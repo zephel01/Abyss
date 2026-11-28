@@ -1763,6 +1763,9 @@ less 24 GB from 100 GiB up - V4 0731 on an RTX 5090 + 123 GB: 70.0 -> 76.5 GB pi
 prompt): the window's dense GEMVs summed in another order than the token path's (now `STRATA_DS4_VERIFY_EXACT`), two
 columns of a pipelined group shared one expert scratch set, and a rejected column's compressor-ring row could land on
 a row a later block end still read. All three are fixed; the drafter's answers now equal `STRATA_DS4_DSPARK=0`'s.
+DeepSeek V4.1 is not there yet: with its DSpark drafter under `STRATA_DETERMINISTIC=1`, a close first choice can
+swap (token 71-72 of an 8K prompt + 512 tokens on our 132G and JA256 GGUFs, back on the same text two tokens later;
+v1.3.225, 2026-11-28). In normal use V4.1's greedy answers also vary from run to run without the drafter.
 
 **Speed** (AI PRO R9700, OCuLink PCIe Gen4 x4, in a Ryzen AI Max+ 395 PC with 94 GB RAM; UD-Q2_K_XL with the Q5_K
 attention pack, through the server):

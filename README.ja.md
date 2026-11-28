@@ -264,7 +264,7 @@ SSD だけの 4〜6 位を省くと 50.5 tok/s、8K の prompt 515 tok/s。
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth の [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL`（17.6 GB）、RTX 5090、
-すべて VRAM、iGPU レーンなし、RAM 123 GB、Abyss v1.3.225。ドラフトモデルは答えを変えない。`STRATA_DETERMINISTIC=1` では、ありとなしでビットまで同じ（165K まで確認）。普段の使い方では、長い文脈（約 64K より先）で、ドラフトモデルの有無にかかわらず回ごとに少し変わることがある。
+すべて VRAM、iGPU レーンなし、RAM 123 GB、Abyss v1.3.225。Inkling のドラフトモデルは答えを変えない。`STRATA_DETERMINISTIC=1` では、ありとなしでビットまで同じ（Inkling で 165K まで確認。DeepSeek V4.1 はまだそうなっていない。[docs/MANUAL](docs/MANUAL.ja.md#dspark-のドラフトモデルdeepseek-v4-flash) を参照）。普段の使い方では、長い文脈（約 64K より先）で、ドラフトモデルの有無にかかわらず回ごとに少し変わることがある。
 
 | 生成（512 トークン、3 回の中央値） | ドラフトモデルなし | DSpark ドラフトモデル（`STRATA_INK_DSPARK`） |
 | --- | :---: | :---: |

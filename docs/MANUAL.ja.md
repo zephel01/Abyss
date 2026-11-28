@@ -1678,6 +1678,9 @@ v1.3.144 までは RAM 層をドラフトモデルなしのときの大きさの
 トークン経路と違う順に足していたこと（今は `STRATA_DS4_VERIFY_EXACT`）、pipelined の窓で同じグループの 2 列が expert の
 作業領域を 1 組で共有していたこと、捨てた列の compressor ring の行が、あとのブロックの終わりで読む行に重なりえたこと、の
 3 つ。すべて直し、ドラフトモデルありの答えは `STRATA_DS4_DSPARK=0` と同じになった。
+DeepSeek V4.1 はまだそうなっていない。DSpark ドラフトモデルありで `STRATA_DETERMINISTIC=1` にしても、僅差の 1 位が
+入れ替わることがある（自作の 132G と JA256 の GGUF、8K プロンプト + 512 トークンの 71〜72 トークン目。2 トークン後には
+同じ文に戻る。v1.3.225、2026-11-28）。普段の使い方では、V4.1 の greedy の答えはドラフトモデルなしでも回ごとに変わる。
 
 **速さ**（AI PRO R9700、OCuLink PCIe Gen4 x4。RAM 94 GB の Ryzen AI Max+ 395 の PC。UD-Q2_K_XL と Q5_K の attention pack、
 サーバー経由）:

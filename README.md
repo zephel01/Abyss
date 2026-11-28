@@ -266,7 +266,7 @@ run broke at task 35 on the 16K bug fixed in v1.3.32. Details:
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth's [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL` (17.6 GB), RTX 5090, all
-in VRAM, no iGPU lane, 123 GB RAM, Abyss v1.3.225. The drafter does not change the answers: with `STRATA_DETERMINISTIC=1` they are bit for bit the same with and without it (checked up to 165K). In normal use a long context (past ~64K) can vary a little from run to run, drafter or not.
+in VRAM, no iGPU lane, 123 GB RAM, Abyss v1.3.225. Inkling's drafter does not change the answers: with `STRATA_DETERMINISTIC=1` they are bit for bit the same with and without it (checked on Inkling up to 165K; not yet so on DeepSeek V4.1, see [docs/MANUAL](docs/MANUAL.md#the-dspark-drafter-deepseek-v4-flash)). In normal use a long context (past ~64K) can vary a little from run to run, drafter or not.
 
 | Decode (512 tokens, median of 3) | Without the drafter | DSpark drafter (`STRATA_INK_DSPARK`) |
 | --- | :---: | :---: |
