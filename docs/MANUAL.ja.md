@@ -38,7 +38,7 @@ Abyss は [Project Maya](https://github.com/mw00/project-maya)（MIT）をコピ
 | コンパイラ | g++ 13 | CUDA が受け付けるバージョン |
 | Python | 3.12 | Abyss のフォルダ内の `.venv` |
 | ROCm（任意） | 10（HIP 7.14 以上、`hipcc`） | AMD APU の内蔵 GPU が RAM 層のエキスパートを計算する（下の「iGPU レーン」）。なければ CPU が計算する |
-| ARM（ベータ） | NVIDIA DGX Spark（GB10、aarch64） | エンジンは CUDA 12.9 以上で `121a` 向けに手でビルドする。下の「NVIDIA DGX Spark」 |
+| ARM | NVIDIA DGX Spark（GB10、aarch64） | エンジンは CUDA 12.9 以上で `121a` 向けに手でビルドする。下の「NVIDIA DGX Spark」 |
 
 `./abyss.sh`（Maya のインストーラの名前を変えたもの）は、今も Maya の GLM-5.3-Flash を入れるためのもの。
 DeepSeek V4 は `./setup-deepseek.sh`（次の節）か、その後の手順を手で行って準備する。
@@ -171,7 +171,7 @@ setup では出さない。同じ測り方で decode 187.5 tok/s、KL 0.0404（�
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS（11.7 GB）
 ```
 
-Ling-3.2-air（inclusionAI、`bailingmoe3`。この版からベータ。[数字](MODELS.ja.md#ling-32-airベータv13201)）:
+Ling-3.2-air（inclusionAI、`bailingmoe3`。v1.3.201 から。[数字](MODELS.ja.md#ling-32-airv13201)）:
 bartowski が公開している Q4_K_M（3 分割、80.4 GB）をそのまま pack する。GPU 24〜32 GB + RAM 64〜96 GB 向け。
 画像も読める（NVIDIA。セットアップが聞く。[画像](SETTINGS.ja.md#ling-32-air-の画像)）。MTP ブロックで下書きもできる（オプトイン、`STRATA_LING_MTP`、v1.3.204）。会話スロットは Qwen3.8 と同じ（`STRATA_GLM_SLOTS`）。設定にはモデルのサンプリング（temperature 1.0、top-p 0.95、
 top-k 20）が入る。RTX 5090 + RAM 123 GB: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。
@@ -704,7 +704,7 @@ NVIDIA の GPU が 2 枚以上あれば、層を分けて載せられる（layer
 - **prestage**（v1.3.27）: 各 part が、次の層で使いそうな RAM 層のエキスパートを mixer の間に VRAM へ送る（1 枚の
   ときと同じ）。分割では chunk の大きさを先に決め（最大 8192）、残った分を prestage に使う。RTX 5090 + RTX 3090 の
   33 / 10 分割で、32K の prompt が 2,177〜2,186 → 2,274〜2,350 tok/s、8K はほぼ同じ。`STRATA_GLM_PRESTAGE=0` でオフ。
-- **Qwen3.8-Flash-Next（qwen4exp、v1.3.109 からベータ）:** 分割したまま、トークン、prompt、検証窓が動く。MTP ドラフター（`STRATA_Q4X_MTP`）は
+- **Qwen3.8-Flash-Next（qwen4exp、v1.3.109 から）:** 分割したまま、トークン、prompt、検証窓が動く。MTP ドラフター（`STRATA_Q4X_MTP`）は
   最後の part に置く（最後の残差と head を使うため。その part も token_embd の pinned コピーを持ち、RAM を 497 MB 多く
   使う）。最初の境目は層 2 以降（層ごとの埋め込みは最初の part が足す）。`auto` は、文脈ぶんの delta-net の状態、K / V
   キャッシュ、QSA の鍵と、最後の part のドラフターを数える。RTX 5090 1 枚を 2 つに見立てて確認した（M16b 版、層 24 で
@@ -791,7 +791,7 @@ RTX 4090 + RAM 96 GB の Qwen3.8-Flash-Next UD-Q4_K_XL では、割合が 0.08 �
 こうした報告をもとに決める。v1.3.115 から、別のフォルダーで手でビルドしたエンジン（設定ファイルの `exe`。例: `build-cuda`）
 も見つけるので、「not built here yet」で止まらない（#37）。
 
-## NVIDIA DGX Spark（GB10、ARM、ベータ）
+## NVIDIA DGX Spark（GB10、ARM）
 
 v1.3.113 から、エンジンは aarch64 + sm_121 でビルドでき、DGX Spark の GB10 で動く。GB10 は GPU と CPU が 1 つの
 メモリを分け合うので、エキスパートの置き場と RAM 層を 1 つの予算から決め（`STRATA_GLM_UMA_HEADROOM_GB` を空けておく）、
@@ -844,10 +844,10 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
   MTP ドラフターありで 128.7 tok/s、16 GB なら 95.1）と、
   [12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)（L448: 512 個のうち 448 個のエキスパート、67.5 GB。
   GPU 12 GB + RAM 32 GB 向け）。
-- **ほかの GGUF**（ベータ）: NVIDIA の NVFP4 チェックポイント（v1.3.101）、unsloth の UD 3.1 のセット（v1.3.112〜v1.3.115）。
+- **ほかの GGUF**: NVIDIA の NVFP4 チェックポイント（v1.3.101、ベータ）、unsloth の UD 3.1 のセット（v1.3.112〜v1.3.115）。
   それぞれの数字は docs/qwen38 にある。
-- **GPU 2 枚**（ベータ、v1.3.109）: [複数の GPU](#複数の-gpu)。**DGX Spark**（ベータ、v1.3.113）:
-  [NVIDIA DGX Spark](#nvidia-dgx-sparkgb10armベータ)。
+- **GPU 2 枚**（v1.3.109）: [複数の GPU](#複数の-gpu)。**DGX Spark**（v1.3.113）:
+  [NVIDIA DGX Spark](#nvidia-dgx-sparkgb10arm)。
 - **DFlash 2 ドラフター**（オプトイン、v1.3.125）: `STRATA_Q4X_DFLASH=<GGUF>` で、incoai の
   [DFlash 2](https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF) ブロックドラフターを nazeshinjite が
   Q8_0 GGUF にしたもの（ファイル 0.65 GB、VRAM 0.76 GB）を MTP 層の代わりに読む。小さな 5 層が、モデルの 6/16/26/36/46 層に

@@ -9,7 +9,7 @@ Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`）は、v1.3.74 から Abyss の�
 計測は orcarouter の
 [Qwen3.8-Flash-Next-Uncensored-GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF) IQ3_XXS
 （2 シャード、85.2 GB）で、AI PRO R9700（32 GB、PCIe Gen4 x4）、RAM 94 GB（`STRATA_GLM_RAM_GB=60`）、iGPU レーンありの
-環境です。NVIDIA でも動きます: RTX 5090 は v1.3.83 から、DGX Spark は v1.3.113 から（ベータ）。数字は
+環境です。NVIDIA でも動きます: RTX 5090 は v1.3.83 から、DGX Spark は v1.3.113 から。数字は
 [NVIDIA での計測](#nvidia-での計測rtx-5090dgx-spark)にあります。
 
 ## モデルの形
@@ -124,7 +124,7 @@ DGX Spark（GB10、共有メモリ 128 GB、レンタル）、16G64G 版、v1.3.
 ## ほかの GGUF（ベータ）
 
 v1.3.76 から、速い経路で下の人気の量子化も使えます。どれも 1 台（上の R9700）で、同じファイルの llama.cpp との
-対数確率の差と、短い速度の測定だけを確かめています。**対応はベータです**。数字がどうであっても、`./abyss.sh --bench`
+対数確率の差と、短い速度の測定だけを確かめています。**対応はベータです**（下の UD 3.1 のセットはベータではなくなりました）。数字がどうであっても、`./abyss.sh --bench`
 を回して、結果を [bench の issue](https://github.com/zephel01/Abyss/issues/new?template=bench.md) に貼ってください
 （ファイルのフォルダ名も添えてください）。これらのファイルでは、`--bench` の結果にもそのお願いが出ます。
 
@@ -179,7 +179,7 @@ Q8_0 で、PLE 表も Q8_0 です（54.4 GB、SSD から読む。常駐分 73.4 
 プロンプト経路は Blackwell の FP4 テンソルコア（RTX 50、RTX PRO Blackwell、DGX Spark）で NVFP4 を計算します。ほかの
 NVIDIA の GPU と AMD はまだ確認していません。ほかの GPU での報告も歓迎です（上と同じベンチの issue）。
 
-### unsloth UD-IQ1_S（UD 3.1、v1.3.112、ベータ）
+### unsloth UD-IQ1_S（UD 3.1、v1.3.112）
 
 [unsloth の UD 3.1 UD-IQ1_S](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（66.4 GB）は、1 つの層だけ gate と up
 のエキスパートの型が違います（層 18: gate が IQ2_S、up が IQ2_XXS。down はすべて Q2_0）。v1.3.112 から、pack はその層を
@@ -196,7 +196,7 @@ RTX 5090（PCIe Gen4 x4）+ RAM 94 GB、MTP ドラフターあり、iGPU レー�
 
 ファイルは小さいぶん、品質は 16G64G より下がります。大きいファイルが入らないときに選んでください。
 
-### unsloth UD-IQ2_XS（UD 3.1、v1.3.114、ベータ）
+### unsloth UD-IQ2_XS（UD 3.1、v1.3.114）
 
 [unsloth の UD 3.1 UD-IQ2_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（75.8 GB）は、gate と up の
 エキスパートが IQ2_S / IQ2_XXS（同じ層の中では同じ型）、down が IQ4_NL / Q2_0 で、down の 1 層（層 4）だけが Q5_0 です。
@@ -213,7 +213,7 @@ iGPU レーンなしで確かめました:
 
 品質は UD-IQ1_S と 16G64G の間です。ファイルが大きいぶん VRAM に載る割合が下がり、UD-IQ1_S より遅くなります。
 
-### unsloth のほかの UD 3.1 セット（v1.3.115、ベータ）
+### unsloth のほかの UD 3.1 セット（v1.3.115）
 
 [unsloth の UD 3.1](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) のほかの 6 セットも動きます。
 UD-IQ4_XS（33 層）と UD-Q3_K_XL（20 層）には Q5_0 の down エキスパートがあり、v1.3.115 より前のプロンプト経路は
@@ -251,7 +251,7 @@ UD-IQ3_XXS、いちばん小さく速いのは UD-IQ1_M。UD-Q2_K_XL は、品�
 
 ## 制限
 
-- GPU 2 枚（ベータ、v1.3.109〜v1.3.110）: `--gpus 0,1` で層を分けます。ドラフターは最後のカードに置きます。分割中は会話の
+- GPU 2 枚（v1.3.109〜v1.3.110）: `--gpus 0,1` で層を分けます。ドラフターは最後のカードに置きます。分割中は会話の
   再利用がオフです。16 GB + 16 GB の組では、`--layer-split auto` はまだ 1 枚を選びますが、層 32 で分けると長いリクエストで
   22% 速いと測られています（#35）。コストモデルを合わせ直すまでは、手で分けてください（`--layer-split 32`）。
 - `--abl-build` / `--uncensor` は v1.3.84 からこのモデルでも動きます（[UNCENSOR](../UNCENSOR.ja.md)）。

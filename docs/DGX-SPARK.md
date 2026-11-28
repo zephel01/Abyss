@@ -1,4 +1,4 @@
-# NVIDIA DGX Spark (GB10, ARM) - beta
+# NVIDIA DGX Spark (GB10, ARM)
 
 [日本語](DGX-SPARK.ja.md)
 

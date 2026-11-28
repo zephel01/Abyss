@@ -9,7 +9,7 @@ fast path is several times faster on prompts and faster on answers.
 Measured with orcarouter's
 [Qwen3.8-Flash-Next-Uncensored-GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF) IQ3_XXS
 (two shards, 85.2 GB) on an AI PRO R9700 (32 GB, PCIe Gen4 x4), 94 GB of RAM (`STRATA_GLM_RAM_GB=60`) and the iGPU
-lane. NVIDIA runs it too: an RTX 5090 from v1.3.83 and a DGX Spark from v1.3.113 (beta); their numbers are under
+lane. NVIDIA runs it too: an RTX 5090 from v1.3.83 and a DGX Spark from v1.3.113; their numbers are under
 [Measured on NVIDIA](#measured-on-nvidia-rtx-5090-dgx-spark).
 
 ## The model
@@ -123,7 +123,7 @@ median of 3 x 512 tokens; 31.2 without), 43-54 tok/s through the server, 8K prom
 ## Other GGUFs (beta)
 
 From v1.3.76 the fast path also takes the popular quants below. Each was checked on one PC (the R9700 above): the
-engine's log-probs against llama.cpp's on the same file, and a short speed run. **Support for them is beta**: please
+engine's log-probs against llama.cpp's on the same file, and a short speed run. **Support for them is beta** (the UD 3.1 sets further down are out of beta): please
 run `./abyss.sh --bench` and post the report ([a bench issue](https://github.com/zephel01/Abyss/issues/new?template=bench.md),
 with the file's folder name), whatever the numbers; the report says so for these files.
 
@@ -180,7 +180,9 @@ iGPU lane), MTP drafter on:
 The prompt path multiplies NVFP4 with Blackwell's FP4 tensor cores (RTX 50, RTX PRO Blackwell, DGX Spark); other
 NVIDIA GPUs and AMD are not checked yet. Reports from other GPUs are welcome (a bench issue as above).
 
-### unsloth UD-IQ1_S (UD 3.1, v1.3.112, beta)
+<a id="unsloth-ud-iq1_s-ud-31-v13112-beta"></a>
+
+### unsloth UD-IQ1_S (UD 3.1, v1.3.112)
 
 [unsloth's UD 3.1 UD-IQ1_S](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) (66.4 GB) stores one layer's gate
 and up experts in different types (layer 18: IQ2_S gate, IQ2_XXS up; down Q2_0 everywhere). From v1.3.112 the pack
@@ -197,7 +199,7 @@ to the CPU. Checked on an RTX 5090 (PCIe Gen4 x4) + 94 GB RAM, MTP drafter on, i
 
 Lower quality than the 16G64G build at a smaller file; take it when the larger files do not fit.
 
-### unsloth UD-IQ2_XS (UD 3.1, v1.3.114, beta)
+### unsloth UD-IQ2_XS (UD 3.1, v1.3.114)
 
 [unsloth's UD 3.1 UD-IQ2_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) (75.8 GB) has IQ2_S / IQ2_XXS
 gate and up experts (the same type within a layer) and IQ4_NL / Q2_0 down experts, with one Q5_0 down (layer 4).
@@ -214,7 +216,7 @@ off:
 
 Between UD-IQ1_S and the 16G64G build in quality; slower than UD-IQ1_S because less of the larger file fits in VRAM.
 
-### unsloth's other UD 3.1 sets (v1.3.115, beta)
+### unsloth's other UD 3.1 sets (v1.3.115)
 
 Six more sets of [unsloth's UD 3.1 upload](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF) run. UD-IQ4_XS
 (33 layers) and UD-Q3_K_XL (20 layers) have Q5_0 down experts, which the prompt path read one expert at a time in
@@ -252,7 +254,7 @@ From the RTX 5090 runs above (v1.3.112-v1.3.115):
 
 ## Limits
 
-- Two GPUs (beta, v1.3.109-v1.3.110): `--gpus 0,1` splits the layers, the drafter on the last card; conversation
+- Two GPUs (v1.3.109-v1.3.110): `--gpus 0,1` splits the layers, the drafter on the last card; conversation
   reuse is off under a split. On a 16 GB + 16 GB pair `--layer-split auto` still picks one card where a split at
   layer 32 measured 22% faster on long requests (#35): set the split by hand (`--layer-split 32`) until the cost model
   is refitted.

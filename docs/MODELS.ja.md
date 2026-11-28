@@ -125,7 +125,7 @@ numpy の参照と、短いプロンプトで top-1 が一致（位置ごとの 
 こちらの `32G96G` は `./setup-deepseek.sh --model hy4` の 1 行で入ります（ベータ、NVIDIA、GPU 1 枚、テキストだけ。パックと設定も作る。
 [MANUAL](MANUAL.ja.md#hy4-flashベータ)）。
 
-### Inkling 2 Mini（ベータ、v1.3.183）
+### Inkling 2 Mini（v1.3.183）
 
 Thinking Machines の Inkling-2-Mini（Apache-2.0、26B。深さ方向の注意による混ぜ合わせと、層 6〜17 を 3 回まわすループ）。
 今はテキストだけ。GGUF は 2 つの形式とも読める: mainline の `inkling2_loop` と、unsloth の `inkling2`。品質は
@@ -172,7 +172,7 @@ orcarouter の abliterated（検閲を外した）モデル [orcarouter/Inkling-
 元のモデルからのずれは abliteration そのものの分です（llama.cpp で同じファイルを動かしても同じ KL）。drafter は unsloth の旧形式
 `dspark-Inkling-2-Mini-Q8_0_Old.gguf`（v1.3.203 の案内）で、つけても出るトークンは同じです。
 
-### Ling-3.2-air（ベータ、v1.3.201）
+### Ling-3.2-air（v1.3.201）
 
 inclusionAI の Ling-3.2-air（`bailingmoe3`。KDA の線形 attention 層 35 + MLA 層 7、エキスパート 512、グループ制限つきの
 top-8）。画像も読める（下記）。MTP（NextN）ブロックの下書きは v1.3.204 から opt-in（`STRATA_LING_MTP`、[MANUAL](MANUAL.ja.md)。RTX 5090 + RAM で生成 +3〜+16%、出るトークンは同じ）。会話スロットは Qwen3.8 / Ornith と同じ（[MANUAL](MANUAL.ja.md)、`STRATA_GLM_SLOTS`）。品質: 混在テキストの 96 位置での
@@ -297,9 +297,9 @@ RAM 94 GB、iGPU レーンなし。
 
 | ファイル（入手先） | サイズ | 品質 | 速さ | おすすめ |
 | --- | ---: | --- | --- | --- |
-| UD 3.1 `UD-IQ4_XS`（[unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)、ベータ） | 93.7 GB | KL 0.077（同じファイルの llama.cpp は 0.076） | 32 GB: 117.0、16 GB: 80.9（v1.3.115） | 32 GB + 96 GB で品質重視 |
-| UD 3.1 `UD-IQ3_XXS`（unsloth、ベータ） | 83.6 GB | KL 0.099 | 32 GB: 133.0、16 GB: 87.4（v1.3.115） | 速さと品質の釣り合い |
-| UD 3.1 `UD-IQ1_M`（unsloth、ベータ） | 68.0 GB | KL 0.190 | 32 GB: 151.8、16 GB: 77.0（v1.3.115） | いちばん小さく速い |
+| UD 3.1 `UD-IQ4_XS`（[unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)） | 93.7 GB | KL 0.077（同じファイルの llama.cpp は 0.076） | 32 GB: 117.0、16 GB: 80.9（v1.3.115） | 32 GB + 96 GB で品質重視 |
+| UD 3.1 `UD-IQ3_XXS`（unsloth） | 83.6 GB | KL 0.099 | 32 GB: 133.0、16 GB: 87.4（v1.3.115） | 速さと品質の釣り合い |
+| UD 3.1 `UD-IQ1_M`（unsloth） | 68.0 GB | KL 0.190 | 32 GB: 151.8、16 GB: 77.0（v1.3.115） | いちばん小さく速い |
 | `16G64G`（[zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)、ベータ） | モデルカード参照 | KL 0.083 | 32 GB: 131.3、16 GB: 96.4（v1.3.112）。DGX Spark 47.05（v1.3.113） | GPU 16 GB + RAM 64 GB |
 | `12G32G` L448（[zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)、512 個中 448 個のエキスパート、ベータ） | 67.5 GB | 本ページの尺度では未計測 | 本ページの尺度では未計測 | GPU 12 GB + RAM 32 GB |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | llama.cpp との KL 0.026（R9700、v1.3.76） | 5090、コンテキスト 32K: `--bench` 128.5〜129.5（v1.3.87）。プロンプト 8K 2,240〜2,376、32K 3,002〜3,027（v1.3.88） | – |
@@ -341,7 +341,7 @@ R9700 単体の UD-IQ1_S は 1 トークンずつ約 22.7 tok/s（44.0 ms、v1.3
 
 ### DGX Spark
 
-レンタルの DGX Spark（GB10、共有メモリ 128 GB）、Abyss v1.3.113〜v1.3.114（2026-11-05 / 06）、ベータ
+レンタルの DGX Spark（GB10、共有メモリ 128 GB）、Abyss v1.3.113〜v1.3.114（2026-11-05 / 06）
 （[DGX Spark](DGX-SPARK.ja.md)）:
 
 | モデル / ファイル | 生成 | prompt |
@@ -382,7 +382,7 @@ GitHub の issue で利用者が報告した値です。**利用者が測った�
 | #1 | 同上 | v1.3.35 / v1.3.37 / v1.3.42 | V4.1 nazeshinjite Q2、RAM 層 80 GB | `TAIL_SKIP=3` + `_DISK=1`（KL 0.241） | 24〜28 / 30.5 / 22〜25。8K prompt 42〜48 → 60（v1.3.42） |
 | #23 | RTX A2000 Laptop 8 GB + RAM 64 GB、PCIe Gen4 x8 | v1.3.82 より前 | GLM Maya-S-v2（IQ4_XS の dense pack）、Ornith IQ3_XXS-B | route より小さいエキスパートの置き場（8 スロット中 6） | GLM 4〜4.7（512 GB の SSD の読みが上限）。v1.3.82 でこうした置き場でも起動し、prompt をまとめて読めるようになった（[VRAM の小さいカード](SMALL-VRAM.ja.md)） |
 | #31 | RTX 4090 + RAM 96 GB、Windows | v1.3.107 より前 | – | `STRATA_GLM_RAM_GB=72` | –（約 20K トークンからの prompt が失敗し、約 40K からエンジンが落ちた。v1.3.107 で、CPU 分担の pinned バッファが確保できないときは PCIe に回すようにした） |
-| #35 | 16 GB の GeForce 2 枚 | v1.3.109〜v1.3.110 | Qwen3.8-Flash-Next、GPU 2 枚への分割（ベータ） | `--layer-split 32` と 1 枚の比較 | –（長いリクエストで分割が 22% 速い。`auto` はまだ 1 枚を選ぶので、手で分ける） |
+| #35 | 16 GB の GeForce 2 枚 | v1.3.109〜v1.3.110 | Qwen3.8-Flash-Next、GPU 2 枚への分割 | `--layer-split 32` と 1 枚の比較 | –（長いリクエストで分割が 22% 速い。`auto` はまだ 1 枚を選ぶので、手で分ける） |
 | #37 | DGX Spark | v1.3.113〜v1.3.114 | – | `./abyss.sh --check`、`--gpu-tune` | –（短くて正しい日本語の答えが `--check` で不合格になった。v1.3.114 で修正。`--gpu-tune` は v1.3.115 から手でビルドしたエンジンを見つける） |
 
 #8 の行と #11 の「レーン有効」の行は、iGPU レーンが誤って 9070 XT 自身の上で動いた状態で測ったもの（iGPU が見えないとき、

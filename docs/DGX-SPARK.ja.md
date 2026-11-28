@@ -1,4 +1,4 @@
-# NVIDIA DGX Spark（GB10、ARM）- ベータ
+# NVIDIA DGX Spark（GB10、ARM）
 
 [English](DGX-SPARK.md)
 

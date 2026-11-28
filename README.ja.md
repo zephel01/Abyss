@@ -79,8 +79,8 @@ QSA indexer 付き：**MiMo-V2.6-Distill-Qwen-9B QSA**（[zephel01 の Q4_K_M](h
 **SenseNova-Loop-9B**（ループする Qwen3.5-9B: 32 ブロックを 56 層として回し、ループの前後を 2 本の流れの mHC でつなぐ。[guideboardlabs の Q4_K_M](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF)、5.6 GB、`--model sensenova-loop-9b`、v1.3.169）：
 モデル自身の llama.cpp fork との KL は 0.005〜0.009、RTX 5090 で生成は 4K / 32K / 128K で 102 / 97 / 63 tok/s、32K なら 10 GB の GPU で動きます。文字だけです。日本語の回答に中国語の語がときどき混じります（モデル自身の癖です）。詳しくは [MANUAL](docs/MANUAL.ja.md#sensenova-loop-9b)。
 
-**Ling-3.2-air**（inclusionAI、KDA + MLA、エキスパート 512。ベータ、画像も読める。[bartowski の Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF)、80.4 GB、`--model ling32air`）は GPU 24〜32 GB + RAM 64〜96 GB 向け:
-RTX 5090 + RAM 123 GB、512 トークン: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。詳しくは [docs/MODELS](docs/MODELS.ja.md#ling-32-airベータv13201)。
+**Ling-3.2-air**（inclusionAI、KDA + MLA、エキスパート 512。画像も読める。[bartowski の Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF)、80.4 GB、`--model ling32air`）は GPU 24〜32 GB + RAM 64〜96 GB 向け:
+RTX 5090 + RAM 123 GB、512 トークン: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。詳しくは [docs/MODELS](docs/MODELS.ja.md#ling-32-airv13201)。
 
 **Laguna-S-2.1**（poolside の 118B MoE、[docs/laguna](docs/laguna/README.ja.md)、unsloth の UD-IQ4_XS、58 GB、`--model laguna`、v1.3.140）：RTX 5090 を 16 / 24 / 32 GB に制限、
 4K のプロンプト + 512 トークンで、生成は 42.5 / 50.9 / 60.6 tok/s（v1.3.142。v1.3.140 では 36.3 / 41.4 / 47.4。llama.cpp 32.0 / 38.1 / 43.2）、プロンプトは 859 / 1,005 / 1,174 tok/s（llama.cpp 318 / 391 / 470）。
@@ -139,8 +139,8 @@ RTX 4090 で +12%、[#39](https://github.com/zephel01/Abyss/issues/39)）。正�
 
 | | |
 | --- | --- |
-| OS | Linux（Ubuntu で確認）。Windows 11 は利用者が動かして確認（`setup-deepseek.bat`。DeepSeek V4 Flash 0731 を RTX 4090 で [#31](https://github.com/zephel01/Abyss/issues/31)、RX 7900 XT で [#5](https://github.com/zephel01/Abyss/issues/5) / [#9](https://github.com/zephel01/Abyss/issues/9)、DeepSeek V4.1 は [#6](https://github.com/zephel01/Abyss/issues/6)。こちらの確認は Linux）。DGX Spark では ARM64（DGX OS、ベータ） |
-| GPU | NVIDIA: RTX 5090 32 GB と RTX 3090 で測定、DGX Spark（GB10）はベータ。V100（sm_70）は、CUDA 12.9 でソースからビルドして動いたと報告あり（#57。V100 SXM2 16 GB 1 枚で GLM-5.3-Flash IQ2_XS-32G96G、ctx 65536、25K のプロンプト 652.9 tok/s、decode 16.3 / 14.3 tok/s（25K）。同じカードで V4 Q2_K_XL は 504 / 12.5。#57 の報告による）。16 GB では、軽い dense overlay（`tools/dense_overlay.py`）で 1M のコンテキストが入る。AMD Radeon は HIP で試験的に対応: Radeon 8060S と AI PRO R9700（8060S をレーンに）で動作。[docs/amd](docs/amd/README.ja.md) |
+| OS | Linux（Ubuntu で確認）。Windows 11 は利用者が動かして確認（`setup-deepseek.bat`。DeepSeek V4 Flash 0731 を RTX 4090 で [#31](https://github.com/zephel01/Abyss/issues/31)、RX 7900 XT で [#5](https://github.com/zephel01/Abyss/issues/5) / [#9](https://github.com/zephel01/Abyss/issues/9)、DeepSeek V4.1 は [#6](https://github.com/zephel01/Abyss/issues/6)。こちらの確認は Linux）。DGX Spark では ARM64（DGX OS） |
+| GPU | NVIDIA: RTX 5090 32 GB と RTX 3090 で測定、DGX Spark（GB10）も動く。V100（sm_70）は、CUDA 12.9 でソースからビルドして動いたと報告あり（#57。V100 SXM2 16 GB 1 枚で GLM-5.3-Flash IQ2_XS-32G96G、ctx 65536、25K のプロンプト 652.9 tok/s、decode 16.3 / 14.3 tok/s（25K）。同じカードで V4 Q2_K_XL は 504 / 12.5。#57 の報告による）。16 GB では、軽い dense overlay（`tools/dense_overlay.py`）で 1M のコンテキストが入る。AMD Radeon は HIP で試験的に対応: Radeon 8060S と AI PRO R9700（8060S をレーンに）で動作。[docs/amd](docs/amd/README.ja.md) |
 | メモリ | VRAM + RAM がファイルの大きさくらいあれば、全エキスパートがメモリに載る（少なくても SSD から読んで動く） |
 | ディスク | 下の容量が空いた NVMe SSD（モデルがメモリに入りきらないときは、速いほどよい） |
 | ツール | CUDA 13.x（`nvcc`。V100 は 12.9）、g++、Python 3.10 以上。AMD APU の iGPU レーンと AMD ビルドには、Linux は ROCm 10、Windows は AMD の ROCm SDK 7.14（`hipcc`。HIP 7.14 以降。ROCm 7.0〜7.2 はいまのドライバと組み合わせると失敗する。Visual Studio 2026（MSVC 14.51）では `'isgreater' cannot overload` 対策として、セットアップが SDK のヘッダを 1 行直す: [docs/amd](docs/amd/README.ja.md#windows)） |
@@ -304,8 +304,8 @@ setup がオンにする（`--no-dspark` でオフ）。8〜12 GB の GPU なら
 - **Abyss Terminal** — `./abyss.sh --terminal`: decode / prompt の tok/s、1 トークンの時間の行き先と `--bench` と同じ
   判定、GPU、メモリ、リクエストをターミナルで。この PC でも別の PC のサーバーでも見られ、モデルの起動・停止・切替もでき、
   閉じてもサーバーは動き続ける（[MANUAL](docs/MANUAL.ja.md#abyss-terminalabysssh---terminal)）。
-- **複数 GPU、AMD、V100** — NVIDIA の複数カードに層を分けて載せる（Qwen3.8-Flash-Next も v1.3.109 からベータで対応）。Radeon 向けの HIP ビルド（試験的）、CUDA 12 での sm_70 ビルド
-- **NVIDIA DGX Spark（ベータ、v1.3.113）** — GB10 の ARM CPU と共有メモリ: aarch64 + sm_121 のビルド、エキスパートの置き場と RAM 層をひとつのメモリ予算で管理。Qwen3.8-Flash-Next は MTP ドラフターありで 47 tok/s（[DGX Spark](docs/DGX-SPARK.ja.md)）
+- **複数 GPU、AMD、V100** — NVIDIA の複数カードに層を分けて載せる（Qwen3.8-Flash-Next も v1.3.109 から対応）。Radeon 向けの HIP ビルド（試験的）、CUDA 12 での sm_70 ビルド
+- **NVIDIA DGX Spark（v1.3.113）** — GB10 の ARM CPU と共有メモリ: aarch64 + sm_121 のビルド、エキスパートの置き場と RAM 層をひとつのメモリ予算で管理。Qwen3.8-Flash-Next は MTP ドラフターありで 47 tok/s（[DGX Spark](docs/DGX-SPARK.ja.md)）
 - **コマンド 1 つでセットアップ** — エンジン、モデル、pack、設定、運用スクリプトの `Abyss-tools` まで
 - **EXL3 量子化（GLM-5.3-Flash、試験的）** — exllamav3 のトレリス量子化をそのまま読む。turboderp の sc_2.10bpw は
   Maya-S-v2 より 8 GB 小さく、文章の予測が良い（nll 1.59 対 1.63）。APU の lane では生成が約 8 割の速さ（v1.3.36）。
@@ -351,9 +351,9 @@ setup がオンにする（`--no-dspark` でオフ）。8〜12 GB の GPU なら
 | | 自作の [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF)（GPU 24 GB + RAM 64 GB 向け、ベータ） | 93.7 GB | VRAM を 24 GB に制限して計測（[モデルカード](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF)） |
 | | 自作の [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)（512 個中 448 個のエキスパート。GPU 12 GB + RAM 32 GB 向け、ベータ、2026-11-04。報告歓迎） | 67.5 GB | MTP ドラフターは v1.3.106 から読み込める。#33 のプロンプトは v1.3.108 の修正後 8 回中 8 回正解 |
 | | magnitudedev の [NVFP4](https://huggingface.co/magnitudedev/Qwen3.8-Flash-Next-NVFP4-GGUF)（v1.3.101、ベータ、[docs/qwen38](docs/qwen38/README.ja.md#nvfp4nvidia-の-fp4-チェックポイントv13101ベータ)） | 127.8 GB | RTX 5090 + 96 GB で計測: llama.cpp 比 KL 0.018、プロンプト 32K で 2,515 tok/s、swe-bench 3 問 105.3 tok/s（MTP ドラフターあり） |
-| | unsloth の [UD 3.1 UD-IQ1_S](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（v1.3.112、ベータ。1 つの層で gate と up のエキスパートの型が違う、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-ud-iq1_sud-31v13112ベータ)） | 66.4 GB | RTX 5090 + 94 GB で計測: KL 0.201（同じファイルの llama.cpp も 0.201）、32 GB で MTP ドラフターあり 153 tok/s、コード 4 / 5 |
-| | unsloth の [UD 3.1 UD-IQ2_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（v1.3.114、ベータ。1 つの層の down が Q5_0、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-ud-iq2_xsud-31v13114ベータ)） | 75.8 GB | RTX 5090 + 94 GB で計測: KL 0.136（同じファイルの llama.cpp も 0.136）、32 GB で MTP ドラフターあり 134 tok/s、`--check --quick` 7 / 7 |
-| | unsloth のほかの UD 3.1 セット: UD-IQ4_XS、UD-Q3_K_XL、UD-IQ3_XXS、UD-Q2_K_XL、UD-Q2_0、UD-IQ1_M（v1.3.115、ベータ、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-のほかの-ud-31-セットv13115ベータ)） | 68〜94 GB | RTX 5090 + 94 GB で計測: KL 0.077（UD-IQ4_XS）〜0.190（UD-IQ1_M）、どれも同じファイルの llama.cpp と 0.001 以内、32 GB で MTP ドラフターあり 117〜152 tok/s、`--check --quick` は 6 セットとも 7 / 7 |
+| | unsloth の [UD 3.1 UD-IQ1_S](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（v1.3.112。1 つの層で gate と up のエキスパートの型が違う、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-ud-iq1_sud-31v13112)） | 66.4 GB | RTX 5090 + 94 GB で計測: KL 0.201（同じファイルの llama.cpp も 0.201）、32 GB で MTP ドラフターあり 153 tok/s、コード 4 / 5 |
+| | unsloth の [UD 3.1 UD-IQ2_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)（v1.3.114。1 つの層の down が Q5_0、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-ud-iq2_xsud-31v13114)） | 75.8 GB | RTX 5090 + 94 GB で計測: KL 0.136（同じファイルの llama.cpp も 0.136）、32 GB で MTP ドラフターあり 134 tok/s、`--check --quick` 7 / 7 |
+| | unsloth のほかの UD 3.1 セット: UD-IQ4_XS、UD-Q3_K_XL、UD-IQ3_XXS、UD-Q2_K_XL、UD-Q2_0、UD-IQ1_M（v1.3.115、[docs/qwen38](docs/qwen38/README.ja.md#unsloth-のほかの-ud-31-セットv13115)） | 68〜94 GB | RTX 5090 + 94 GB で計測: KL 0.077（UD-IQ4_XS）〜0.190（UD-IQ1_M）、どれも同じファイルの llama.cpp と 0.001 以内、32 GB で MTP ドラフターあり 117〜152 tok/s、`--check --quick` は 6 セットとも 7 / 7 |
 | GLM-5.3-Flash | 自作の [GLM-5.3-Flash-IQ2_XS-32G96G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF) / [IQ3_XXS-32G128G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF)（BETA） | 94.1 / 127.9 GB | RTX 5090 + RAM 96 GB で計測、`--check` 12 問中 12（32G96G）、DGX Spark で 27.4 tok/s（[モデルカード](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF)） |
 | | Maya の Maya-S-v2 IQ2_XXS、Maya-S24 | 96.5 / 94.7 GB | 計測済み |
 | | turboderp の EXL3 sc_2.10bpw（[EXL3](docs/exl3/README.md)） | | 計測済み、試験的 |
@@ -364,9 +364,9 @@ setup がオンにする（`--no-dspark` でオフ）。8〜12 GB の GPU なら
 | | nace-ai の [Q4_K_M](https://huggingface.co/nace-ai/Hy4-flash-GGUF) | 127.2 GB | 未確認 |
 | | 私たちの [32G96G](https://huggingface.co/zephel01/Hy4-flash-32G96G-GGUF)（`--model hy4`。日本語に効く 18 層のエキスパートを Q3_K、ほかを IQ2_XXS。NVIDIA、GPU 1 枚、テキストだけ。v1.3.199） | 92.9 GB | RTX 5090 ＋ RAM 段 60 GB で計測済み: 生成 52.2 tok/s（3 回の中央値）。日本語の長い説明で事実がすべて正しい答え 60 中 44、ほかの日本語の問い 60 中 49。混ざった文で BF16 の重みに対する KL 0.567 |
 | Inkling 2 Mini（Thinking Machines、ループする 128x1.8B の MoE、`inkling2`。[MANUAL](docs/MANUAL.ja.md)） | unsloth の [UD-Q4_K_XL](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)（`--model inkling2mini`、v1.3.183）。8〜12 GB の GPU には UD-IQ3_XXS。DSpark ドラフトモデル `dspark-Inkling-2-Mini-Q8_0_Old.gguf`（unsloth の今の `dspark-Inkling-2-Mini-Q8_0.gguf` は新しい形で、v1.3.213 から読める。`STRATA_INK_DSPARK`） | 17.6 GB | RTX 5090 で計測（すべて VRAM）: 生成 183〜185 tok/s（ドラフトモデルありでコード・編集 223〜245）、プロンプト 8K 約 6,900〜8,300 / 165K 5,298 tok/s、llama.cpp の Q8_0 比 KL 0.0058、コーディング 8 問中 8 問 ×3 回（品質 84.1〜84.9）、ツール呼び出しの誤り 0（[数字](#-性能)） |
-| | AtomicChat の [AD-Q4_K](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)（`tools/iq_pack.py` で手で pack する。v1.3.203） | 16.5 GB | RTX 5090 で計測、4K のプロンプト＋512 トークン: 生成 全部 VRAM 198.3 / 16 GB 177.5 / 12 GB 142.0 tok/s（同じ実行の UD-Q4_K_XL は 194.6 / 154.8 / 127.0）。Abyss で動かした ggml-org Q8_0 との KL は UD-Q4_K_XL の約 2 倍（0.0108 と 0.0058）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniベータv13183)） |
-| | orcarouter の abliterated（検閲を外したもの）[Mix-16G / Mix-12G](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)（`--model inkling2mini-abl`、`--quant Mix-12G`。v1.3.197） | 15.7 / 11.6 GB | 測定: 元のモデルの Q8_0（llama.cpp の参照、3,071 位置）に対する KL 0.112 / 0.130、上位 1 位の一致 86.8% / 86.1%。これは abliteration そのもののずれ（llama.cpp で同じファイルでも同じ）。同じファイルでの Abyss と llama.cpp の差 0.0117 / 0.0071。unsloth の `_Old` の DSpark drafter が使える（RTX 3090、コード 104 → 132 / 114 → 132 tok/s）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniベータv13183)） |
-| Ling-3.2-air（inclusionAI、KDA + MLA、エキスパート 512、`bailingmoe3`。ベータ、画像も読める。[docs/MODELS](docs/MODELS.ja.md#ling-32-airベータv13201)） | bartowski の [Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF) をそのまま（`--model ling32air`） | 80.4 GB | RTX 5090 + RAM 123 GB で測定: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。同じ重みの float64 の forward に対して KL 0.0165。会話スロットあり（Claude Code のスレッドの切り替え）。MTP ブロックの下書きは opt-in（`STRATA_LING_MTP`、v1.3.204。生成 +3〜+16%、出るトークンは同じ） |
+| | AtomicChat の [AD-Q4_K](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)（`tools/iq_pack.py` で手で pack する。v1.3.203） | 16.5 GB | RTX 5090 で計測、4K のプロンプト＋512 トークン: 生成 全部 VRAM 198.3 / 16 GB 177.5 / 12 GB 142.0 tok/s（同じ実行の UD-Q4_K_XL は 194.6 / 154.8 / 127.0）。Abyss で動かした ggml-org Q8_0 との KL は UD-Q4_K_XL の約 2 倍（0.0108 と 0.0058）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniv13183)） |
+| | orcarouter の abliterated（検閲を外したもの）[Mix-16G / Mix-12G](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)（`--model inkling2mini-abl`、`--quant Mix-12G`。v1.3.197） | 15.7 / 11.6 GB | 測定: 元のモデルの Q8_0（llama.cpp の参照、3,071 位置）に対する KL 0.112 / 0.130、上位 1 位の一致 86.8% / 86.1%。これは abliteration そのもののずれ（llama.cpp で同じファイルでも同じ）。同じファイルでの Abyss と llama.cpp の差 0.0117 / 0.0071。unsloth の `_Old` の DSpark drafter が使える（RTX 3090、コード 104 → 132 / 114 → 132 tok/s）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniv13183)） |
+| Ling-3.2-air（inclusionAI、KDA + MLA、エキスパート 512、`bailingmoe3`。画像も読める。[docs/MODELS](docs/MODELS.ja.md#ling-32-airv13201)） | bartowski の [Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF) をそのまま（`--model ling32air`） | 80.4 GB | RTX 5090 + RAM 123 GB で測定: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。同じ重みの float64 の forward に対して KL 0.0165。会話スロットあり（Claude Code のスレッドの切り替え）。MTP ブロックの下書きは opt-in（`STRATA_LING_MTP`、v1.3.204。生成 +3〜+16%、出るトークンは同じ） |
 | MemT-1.0-Nano（MemTensor、Qwen3.6-35B-A3B + ネイティブのメモリ、`qwen35moe`。ベータ、NVIDIA。[MANUAL](docs/MANUAL.ja.md#memt-10-nanoネイティブのメモリベータ)） | 私たちの [Q4_K_M](https://huggingface.co/zephel01/MemT-1.0-Nano-Q4_K_M-GGUF)（`--model memt-nano`）、または [HF のファイル](https://huggingface.co/MemTensor/MemT-1.0-Nano)から `tools/memt_convert.py` で変換: Q8_0 / Q4_K_M（v1.3.204） | 37.8 / 22.1 GB | RTX 5090 で測定: 1 ターンで書いた事実を、新しい会話でメモリだけから思い出す（Q8_0 と Q4_K_M、サーバーの `memory` フィールド）。メモリの読みは HF のコードの float64 の forward に対して KL 0.003（メモリなしでは 3.0）。Q4_K_M の生成はメモリなし 304.8 tok/s、あり 279.8、4K のプロンプト 8,802 / 8,336 tok/s（v1.3.205） |
 | MemT-1.0-Flash（MemTensor、DeepSeek-V4-Flash-0731 + ネイティブのメモリ、`deepseek4`。ベータ、NVIDIA。[MANUAL](docs/MANUAL.ja.md#memt-10-flashネイティブのメモリベータ)） | 私たちの V4 Flash 0731 `32G96G` L97 に重ねる[ファイル](https://huggingface.co/zephel01/MemT-1.0-Flash-32G96G-GGUF)（`--model memt-flash` が両方を用意）、または `tools/memt_flash_fetch.py`（HF のファイルのうち 21.9 GB）と `tools/memt_flash.py` で作る:「B」（MemT 自身の骨格、メモリは Q8_0。v1.3.205） | 106.1 GB（L97 のファイルに足すのは 9.3 GB） | RTX 5090 + RAM 123 GB で測定: 1 ターンで書いた事実や、文書として書いた日本語のメモを、新しい会話でメモリだけから思い出す。メモリの読みは同じ重みの HF のコードの float64 の forward から 0.5〜1.1%。生成はメモリなし 77.5 tok/s（L97 は 78.9）、あり 68.2、4K のプロンプト 983 / 867 tok/s |
 | Raon-1 mini（KRAFTON、残差 4 本 + RDA 線形 attention + NoPE のゲート付き MLA、`raon1`。ベータ、NVIDIA、テキストのみ。[docs/MODELS](docs/MODELS.ja.md#raon-1-miniベータv13211)） | KRAFTON の [Q4_K_M](https://huggingface.co/KRAFTON/Raon-1-mini-gguf)（`--model raon`） | 19.7 GB | RTX 5090 で測定（各 1 回）: 生成は全部 VRAM で 173 tok/s、16 / 12 / 8 GB に絞って 169 / 162 / 142。プロンプト 4K / 16K で約 6,480 / 5,220 tok/s。同じ重みでのモデルのコードの float64 の forward に対して KL 0.0009〜0.017、greedy の答えも同じ。4K / 8K / 16K の針を見つけた。`reasoning_effort` はリクエストごと |
@@ -454,7 +454,7 @@ FP32 のものと 2e-6 程度で一致し、投機デコードは 1 トークン
 | [SSD を 2 枚](docs/SSD2.ja.md) · [Two SSDs](docs/SSD2.md) | `STRATA_GLM_MIRROR`: 2 枚目の NVMe に置いたモデルの写しを 1 枚目と一緒に読む、実測、必要な容量 |
 | [無検閲化](docs/UNCENSOR.ja.md) · [Uncensoring](docs/UNCENSOR.md) | `--uncensor` の有効化、自分のモデル用のファイル作り、実測、以前からある方法 |
 | [AMD Radeon](docs/amd/README.ja.md) · [English](docs/amd/README.md) | AMD: ドライバ、ROCm（アーキテクチャ別のパッケージ）、単体の Radeon と APU の iGPU、トラブル対応 |
-| [DGX Spark](docs/DGX-SPARK.ja.md) · [English](docs/DGX-SPARK.md) | NVIDIA DGX Spark（GB10、ARM、共有メモリ、ベータ）: ビルド、測った数字、まだ試していないこと |
+| [DGX Spark](docs/DGX-SPARK.ja.md) · [English](docs/DGX-SPARK.md) | NVIDIA DGX Spark（GB10、ARM、共有メモリ）: ビルド、測った数字、まだ試していないこと |
 | [更新履歴](CHANGELOG.md) | 各リリースの内容と測定結果 |
 | [移植の記録](docs/deepseek4/PORT.md) | Abyss が足したものと、その確認方法 |
 | [仕様](docs/deepseek4/SPEC.md) | 実装した DeepSeek V4 の計算 |
@@ -488,8 +488,8 @@ FP32 のものと 2e-6 程度で一致し、投機デコードは 1 トークン
 - [x] Windows 11（`setup-deepseek.bat`）: 利用者が RTX 4090 と RX 7900 XT で動作を確認（[#31](https://github.com/zephel01/Abyss/issues/31)、[#5](https://github.com/zephel01/Abyss/issues/5)、[AMD HIP](docs/maya/AMD_HIP.md)）。こちらの確認は Linux
 - [x] DeepSeek V4.1: 投機デコード（DSpark のドラフト、v1.3.53、任意）と prompt の attention のまとめ処理（v1.3.60）
 - [x] DeepSeek V4.1 を自作の GGUF でコマンド 1 つのセットアップ（`./setup-deepseek.sh --model v41`、v1.3.100）
-- [x] Qwen3.8-Flash-Next を GPU 2 枚で（層の分割、MTP ドラフターも。ベータ、v1.3.109〜v1.3.110）
-- [x] NVIDIA DGX Spark（GB10、ARM、共有メモリ。ベータ、v1.3.113）
+- [x] Qwen3.8-Flash-Next を GPU 2 枚で（層の分割、MTP ドラフターも。v1.3.109〜v1.3.110）
+- [x] NVIDIA DGX Spark（GB10、ARM、共有メモリ。v1.3.113）
 - [ ] DeepSeek V4.1: モデル自身の MTP 層でのドラフト（GGUF に入っていない）、層の分割、SSD の読みを減らす（追い出し方の見直し、SSD から届いたエキスパートを lane で計算）
 - [ ] 複数カードでの速度: 分割時の prompt（ここでは RTX 5090 1 枚より 30% 遅い）、V100 の実機、単体の Radeon
 - [ ] 短い prompt のまとめ処理の調整（8K では RAM 層のエキスパートを GPU に送る時間が大半）
@@ -501,7 +501,7 @@ FP32 のものと 2e-6 程度で一致し、投機デコードは 1 トークン
   IQ2_XXS / IQ2_M、LDLQ、BETA）。Ornith-1.5-122B の IQ4_XS（24 GB + 64 GB 向け）も。32G96G は unsloth の UD-Q2_K_XL と同じ大きさで、
   元のモデルに近く（KL 0.150 / 0.186）、少し速い。GPU 32 GB では DSpark ドラフトモデルなしで使う。
   `./setup-deepseek.sh --quant 32G96G`（または 16G64G / 32G64G）。
-- **2026-11-05〜11-07: GLM-5.3-Flash の GGUF**（32 GB + 96 GB、32 GB + 128 GB 向け）と、DGX Spark 対応（ベータ）。Spark 向けの
+- **2026-11-05〜11-07: GLM-5.3-Flash の GGUF**（32 GB + 96 GB、32 GB + 128 GB 向け）と、DGX Spark 対応。Spark 向けの
   Qwen3.8、GLM-5.3-Flash、V4 0731 の GGUF もある（[DGX Spark](docs/DGX-SPARK.ja.md)）。
 - **2026-11-04: Qwen3.8-Flash-Next の GGUF** — 12 GB + 32 GB（E448: 512 個中 448 個のエキスパート）、16 GB + 64 GB、24 GB + 64 GB 向け。
 - **2026-11-03: [DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF)**

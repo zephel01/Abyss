@@ -38,7 +38,7 @@ installer) is kept under [docs/maya/](maya/README.md).
 | Compiler | g++ 13 | a version your CUDA accepts |
 | Python | 3.12 | a private `.venv` in the Abyss folder |
 | ROCm (optional) | 10 (HIP 7.14 or newer, `hipcc`) | an AMD APU's integrated GPU computes the RAM-tier experts (the iGPU lane, below); without it the CPU does |
-| ARM (beta) | NVIDIA DGX Spark (GB10, aarch64) | the engine built by hand for `121a` with CUDA 12.9 or newer; see "NVIDIA DGX Spark" below |
+| ARM | NVIDIA DGX Spark (GB10, aarch64) | the engine built by hand for `121a` with CUDA 12.9 or newer; see "NVIDIA DGX Spark" below |
 
 `./abyss.sh` (Maya's installer, renamed) still installs Maya's GLM-5.3-Flash models. DeepSeek V4 is set up with
 `./setup-deepseek.sh` (next section), or by hand with the steps after it.
@@ -174,7 +174,7 @@ not offered: in the same runs decode 187.5 tok/s, KL 0.0404 (Japanese 0.0456), J
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS (11.7 GB)
 ```
 
-Ling-3.2-air (inclusionAI, `bailingmoe3`, beta from this version; [the numbers](MODELS.md#ling-32-air-beta-v13201)):
+Ling-3.2-air (inclusionAI, `bailingmoe3`, from v1.3.201; [the numbers](MODELS.md#ling-32-air-v13201)):
 bartowski's public Q4_K_M (3 shards, 80.4 GB), packed as it is, for a 24-32 GB GPU + 64-96 GB RAM. It reads images (NVIDIA; the setup asks, see
 [images](SETTINGS.md#images-on-ling-32-air)); its MTP block can draft (opt-in, `STRATA_LING_MTP`, v1.3.204); conversation slots as on Qwen3.8 (`STRATA_GLM_SLOTS`). The config takes the model's sampling (temperature 1.0, top-p 0.95, top-k
 20). RTX 5090 + 123 GB RAM: a 4K prompt 2,061 tok/s, decode 142.8 tok/s; 16K 3,092 / 120.7. In the server, expect the
@@ -738,7 +738,7 @@ experts in VRAM, so the second card's VRAM holds more of them.
   GPU does; on a split the chunk is sized first (8192 at most) and the prestage buffer takes what it leaves. RTX 5090 +
   RTX 3090 split 33 / 10: 32K-token prompts 2,177-2,186 -> 2,274-2,350 tok/s, 8K about even. `STRATA_GLM_PRESTAGE=0`
   turns it off.
-- **Qwen3.8-Flash-Next (qwen4exp, BETA from v1.3.109):** the split runs its token path, prompts and verify windows; the MTP drafter
+- **Qwen3.8-Flash-Next (qwen4exp, from v1.3.109):** the split runs its token path, prompts and verify windows; the MTP drafter
   (`STRATA_Q4X_MTP`) sits on the last part (it reads the final residual and the head; that part also keeps a pinned
   copy of token_embd, +497 MB of RAM). The first boundary is layer 2 or later (the first part applies the per-layer
   embeddings). `auto` counts its delta-net states, K / V caches and QSA keys at the context, and the drafter on the last
@@ -848,7 +848,7 @@ those two, please paste it into an [issue](https://github.com/zephel01/Abyss/iss
 engine's defaults for that GPU come from such reports. From v1.3.115 it also finds an engine built by hand in another
 folder (the configs' `exe`, e.g. `build-cuda`) instead of stopping with "not built here yet" (#37).
 
-## NVIDIA DGX Spark (GB10, ARM, beta)
+## NVIDIA DGX Spark (GB10, ARM)
 
 From v1.3.113 the engine builds for aarch64 + sm_121 and runs on a DGX Spark's GB10, whose GPU and CPU share one
 memory: the expert pool and the RAM tier are sized from one budget (`STRATA_GLM_UMA_HEADROOM_GB` left free),
@@ -902,10 +902,10 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
   32 GB 128.7 tok/s with the MTP drafter, at 16 GB 95.1) and
   [12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) (L448: 448 of 512 experts, 67.5 GB, for a
   12 GB GPU + 32 GB RAM).
-- **Other GGUFs** (beta): NVIDIA's NVFP4 checkpoints (v1.3.101) and unsloth's UD 3.1 sets (v1.3.112-v1.3.115), each
+- **Other GGUFs**: NVIDIA's NVFP4 checkpoints (v1.3.101, beta) and unsloth's UD 3.1 sets (v1.3.112-v1.3.115), each
   with its numbers in docs/qwen38.
-- **Two GPUs** (beta, v1.3.109): see [Several GPUs](#several-gpus). **DGX Spark** (beta, v1.3.113): see
-  [NVIDIA DGX Spark](#nvidia-dgx-spark-gb10-arm-beta).
+- **Two GPUs** (v1.3.109): see [Several GPUs](#several-gpus). **DGX Spark** (v1.3.113): see
+  [NVIDIA DGX Spark](#nvidia-dgx-spark-gb10-arm).
 - **The DFlash 2 drafter** (opt-in, v1.3.125): `STRATA_Q4X_DFLASH=<the GGUF>` loads nazeshinjite's Q8_0 GGUF of
   incoai's [DFlash 2](https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF) block drafter (0.65 GB file,
   0.76 GB of VRAM) instead of the MTP layer: five small layers read the model's residual entering layers 6/16/26/36/46

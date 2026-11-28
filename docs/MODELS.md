@@ -128,7 +128,7 @@ Tencent's semantics gives the same top-1 on a short prompt (KL 0.0006-0.23 a pos
 Our `32G96G` sets up with one command: `./setup-deepseek.sh --model hy4` (beta, NVIDIA, one GPU, text only; the pack and
 the config, [MANUAL](MANUAL.md#hy4-flash-beta)).
 
-### Inkling 2 Mini (beta, v1.3.183)
+### Inkling 2 Mini (v1.3.183)
 
 Thinking Machines' Inkling-2-Mini (Apache-2.0, 26B, depth-attention mixes and a 3-pass loop over layers 6-17), text
 only. Both GGUF layouts load: the mainline `inkling2_loop` files and unsloth's root `inkling2` files. Quality: KL
@@ -175,7 +175,7 @@ inkling2mini-abl`, `--quant Mix-12G` for the smaller one; [MANUAL](MANUAL.md)). 
 The shift against the original is the abliteration itself: llama.cpp on the same files gives the same KL. The drafter is
 unsloth's old layout, `dspark-Inkling-2-Mini-Q8_0_Old.gguf` (v1.3.203's note); the tokens are the same with it.
 
-### Ling-3.2-air (beta, v1.3.201)
+### Ling-3.2-air (v1.3.201)
 
 inclusionAI's Ling-3.2-air (`bailingmoe3`: 35 KDA linear-attention layers + 7 MLA layers, 512 experts, top-8 with
 group-limited routing); it reads images (below). Its MTP (NextN) block drafts opt-in from v1.3.204 (`STRATA_LING_MTP`, [MANUAL](MANUAL.md): decode +3 to +16% on an RTX 5090 + RAM, the same tokens). Conversation slots as on
@@ -308,9 +308,9 @@ context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| UD 3.1 `UD-IQ4_XS` ([unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF), beta) | 93.7 GB | KL 0.077 (llama.cpp on the same file 0.076) | 32 GB: 117.0, 16 GB: 80.9 (v1.3.115) | quality on 32 GB + 96 GB |
-| UD 3.1 `UD-IQ3_XXS` (unsloth, beta) | 83.6 GB | KL 0.099 | 32 GB: 133.0, 16 GB: 87.4 (v1.3.115) | speed and quality together |
-| UD 3.1 `UD-IQ1_M` (unsloth, beta) | 68.0 GB | KL 0.190 | 32 GB: 151.8, 16 GB: 77.0 (v1.3.115) | the smallest and fastest |
+| UD 3.1 `UD-IQ4_XS` ([unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)) | 93.7 GB | KL 0.077 (llama.cpp on the same file 0.076) | 32 GB: 117.0, 16 GB: 80.9 (v1.3.115) | quality on 32 GB + 96 GB |
+| UD 3.1 `UD-IQ3_XXS` (unsloth) | 83.6 GB | KL 0.099 | 32 GB: 133.0, 16 GB: 87.4 (v1.3.115) | speed and quality together |
+| UD 3.1 `UD-IQ1_M` (unsloth) | 68.0 GB | KL 0.190 | 32 GB: 151.8, 16 GB: 77.0 (v1.3.115) | the smallest and fastest |
 | `16G64G` ([zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF), beta) | see the model card | KL 0.083 | 32 GB: 131.3, 16 GB: 96.4 (v1.3.112); DGX Spark 47.05 (v1.3.113) | 16 GB GPU + 64 GB RAM |
 | `12G32G` L448 ([zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF), 448 of 512 experts, beta) | 67.5 GB | not on this page's scale | not measured on this page's scale | 12 GB GPU + 32 GB RAM |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | KL against llama.cpp 0.026 (R9700, v1.3.76) | 5090, ctx 32K: `--bench` 128.5-129.5 (v1.3.87); prompts 8K 2,240-2,376, 32K 3,002-3,027 (v1.3.88) | – |
@@ -353,7 +353,7 @@ v1.3.25).
 
 ### DGX Spark
 
-A rented DGX Spark (GB10, 128 GB unified memory), Abyss v1.3.113-v1.3.114 (2026-11-05 / 06), beta
+A rented DGX Spark (GB10, 128 GB unified memory), Abyss v1.3.113-v1.3.114 (2026-11-05 / 06)
 ([DGX Spark](DGX-SPARK.md)):
 
 | model / file | decode | prompt |
@@ -395,7 +395,7 @@ tables above.
 | #1 | same | v1.3.35 / v1.3.37 / v1.3.42 | V4.1 nazeshinjite Q2, 80 GB RAM tier | `TAIL_SKIP=3` + `_DISK=1` (KL 0.241) | 24-28 / 30.5 / 22-25; 8K prompt 42-48 -> 60 (v1.3.42) |
 | #23 | RTX A2000 Laptop 8 GB + 64 GB RAM, PCIe Gen4 x8 | before v1.3.82 | GLM Maya-S-v2 (IQ4_XS dense pack), Ornith IQ3_XXS-B | an expert pool under a route (6 of 8 slots) | GLM 4-4.7 (bound by a 512 GB SSD); v1.3.82 lets such pools start and read prompts in chunks ([Small VRAM](SMALL-VRAM.md)) |
 | #31 | RTX 4090 + 96 GB RAM, Windows | before v1.3.107 | – | `STRATA_GLM_RAM_GB=72` | – (prompts from ~20K tokens failed, from ~40K the engine died; v1.3.107 moves the CPU's share to PCIe when its pinned buffers do not allocate) |
-| #35 | two 16 GB GeForce cards | v1.3.109-v1.3.110 | Qwen3.8-Flash-Next, two-GPU split (beta) | `--layer-split 32` against one card | – (the split 22% faster on long requests; `auto` still picks one card: set the split by hand) |
+| #35 | two 16 GB GeForce cards | v1.3.109-v1.3.110 | Qwen3.8-Flash-Next, two-GPU split | `--layer-split 32` against one card | – (the split 22% faster on long requests; `auto` still picks one card: set the split by hand) |
 | #37 | DGX Spark | v1.3.113-v1.3.114 | – | `./abyss.sh --check`, `--gpu-tune` | – (a short right Japanese answer failed `--check`'s check, fixed in v1.3.114; `--gpu-tune` finds a hand-built engine from v1.3.115) |
 
 The #8 rows and #11's "lane on" ones were measured with the iGPU lane wrongly running on the 9070 XT itself (no
