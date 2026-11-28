@@ -7,6 +7,39 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.227 - 2026-11-29
+
+Faster short turns for DeepSeek V4 0731 and GLM-5.3-Flash, a bigger RAM tier for DeepSeek V4.1 and Hy4 on Linux, and a
+little more decode speed for V4 0731 on Linux. Answers do not change (md5 under `STRATA_DETERMINISTIC=1`).
+
+### Short appends through the verify window (V4 0731, GLM-5.3-Flash)
+
+- A prompt part of 2 to 31 tokens (the next turn of a conversation the server reuses, a tool result) now goes through
+  the decode's verify window, 8 tokens at a time, instead of the prompt path. RTX 5090, after an 8K conversation, time
+  to the first token, median of 3: V4 0731 8 / 16 / 31 tokens 147 / 285 / 511 -> 84 / 157 / 294 ms; GLM-5.3-Flash
+  196 / 359 / 691 -> 135 / 240 / 477 ms. A short server turn ("Continue."): V4 466 -> 277 ms, GLM 603 -> 366 ms.
+  `STRATA_GLM_APPEND_WINDOW` (default 31; 0 = off). V4.1 keeps the old path (its window is not exact yet); GLM on 12-24
+  GB cards has the verify window off by default, so nothing changes there.
+
+### Linux lets go of the model files after the load (V4 / V4.1 / Hy4)
+
+- Once the weights are in VRAM and the RAM tier, the engine unmaps the shard files and drops their page cache, as it
+  already did on Windows. The pinned RAM tier no longer sits beside ~12 GB of mapped page cache, so a box under memory
+  pressure from other programs keeps running: a 12 GB memory hog beside V4.1 on a 123 GB box, RAM tier 89 GB, memory
+  pressure (PSI) 0-4% instead of 21-29%. `STRATA_GLM_KEEP_MAP=1` keeps the old behaviour.
+- Hy4: the embedding copy used the wrong width (n_embd 1536 vs 3072); fixed. It may have crashed on Windows before.
+
+### V4.1 / Hy4 RAM tier back to RAM - 34 GB in the setup
+
+- `setup.sh` / `abyss_setup.py` now set the V4.1 RAM tier to RAM - 34 GB (89 GB on a 123 GB box; was 80 there). V4.1
+  UD-IQ2_XXS, 8K prompt + 512 tokens, v1.3.225: RAM tier 80 / 89 GB -> 30.6 / 34.9 tok/s (SSD reads 4.4 / 3.3 per
+  token). Our 132G GGUF: 58.3 -> 61.1 tok/s.
+
+### V4 0731 keeps 700 MB free beside the expert pool on Linux CUDA
+
+- `STRATA_GLM_RESERVE_MB` defaults to 700 instead of 1536 for V4 0731 on Linux CUDA: 8K prompt 72.3 -> 73.8 tok/s, 32K
+  73.0 -> 74.7 tok/s (RTX 5090, median of 3); the md5 under `STRATA_DETERMINISTIC=1` is the same.
+
 ## v1.3.226 - 2026-11-28
 
 Docs only: five features are out of beta, the docs are brought up to v1.3.225, and the speed numbers are re-measured on
