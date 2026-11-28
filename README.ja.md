@@ -174,25 +174,27 @@ Qwen3.8-Flash-Next UD-IQ3_XXS を、RTX 5090（32 GB）+ RAM 123 GB で動かし
 ## 📊 性能
 
 unsloth の [DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF) `UD-Q2_K_XL`
-（96.8 GB）、RTX 5090（32 GB、PCIe Gen4 x4）+ Ryzen AI Max+ 395（RAM 94 GB、iGPU レーンあり）、Linux。生成の行は
-Abyss v1.3.21〜1.3.27、prompt と 125K の行は v1.3.16〜1.3.18。llama.cpp（`bed0a8566`）は同じマシン・同じファイルで、
-いちばん速い設定（`-ngl 99 -ncmoe 32`）:
+（96.8 GB）、RTX 5090（32 GB、PCIe Gen4 x4、400 W）+ RAM 123 GB、iGPU レーンなし、Linux、Abyss v1.3.225（3 回の中央値。
+応答はサーバー経由、prompt と 125K の行は CLI の 1 回目）。llama.cpp（`bed0a8566`）は前の PC（Ryzen AI Max+ 395、RAM 94 GB）で、
+同じファイル・いちばん速い設定（`-ngl 99 -ncmoe 32`）で測った:
 
 | | Abyss | llama.cpp |
 | --- | :---: | :---: |
-| 生成（1,024 トークンの応答、文章 / コード） | **約 92〜95 tok/s** | 28〜30 tok/s |
-| 生成（swe-bench のコーディング問題 16 問 × 3、通し） | **約 100 tok/s** | – |
-| 生成（swe-bench のコーディング問題 60 問 × 5、通し） | **約 107 tok/s**（1 問 100.5〜114.5、60 問中 59 問解決） | – |
-| 生成（コンテキスト 125K トークン） | **約 65 tok/s** | – |
-| prompt（8K トークン） | **約 1,630〜1,760 tok/s** | 78（ubatch 512）〜 660（ubatch 8192） |
-| prompt（32K トークン） | **約 3,100〜3,270 tok/s** | – |
-| prompt（125K トークン） | **約 2,800 tok/s** | – |
+| 生成（1,024 トークンの応答、文章 / コード） | **72.8 / 67.0 tok/s** | 28〜30 tok/s |
+| 生成（swe-bench のコーディング問題 16 問 × 3、通し。前の PC） | **約 100 tok/s** | – |
+| 生成（swe-bench のコーディング問題 60 問 × 5、通し。前の PC） | **約 107 tok/s**（1 問 100.5〜114.5、60 問中 59 問解決） | – |
+| 生成（コンテキスト 125K トークン） | **69.9 tok/s** | – |
+| prompt（8K トークン） | **1,287 tok/s** | 78（ubatch 512）〜 660（ubatch 8192） |
+| prompt（32K トークン） | **3,051 tok/s** | – |
+| prompt（125K トークン） | **2,856 tok/s** | – |
 | 起動（重み + エキスパートの読み込み） | 約 1 分 | 約 50 秒 |
 
-エキスパート 11,008 個がすべて VRAM（23 GB）+ pinned RAM（70 GB）に収まる。読み込み後は SSD を読まない。生成の数値は
-attention の射影を Q5_K にした「軽い dense pack」（マニュアル参照。配布 GGUF のままより +8%、swe-bench の品質は同じ）での実測。
-内蔵 GPU がなく CPU レーンで計算する環境（RAM が足りる NVIDIA の PC）では、生成は約 55〜60 tok/s。
-数値はすべて測り方とともに[更新履歴](CHANGELOG.md)にある。
+エキスパート 11,008 個がすべて VRAM（22 GB）+ pinned RAM（70 GB）に収まる。読み込み後は SSD を読まない。pack の attention は
+GGUF のままの Q8_0（Q5_K にした pack は +8% だが、この PC にはもうない）。前の PC（v1.3.16〜1.3.27、iGPU レーンあり、Q5_K の
+attention pack、prompt はサーバーの 2 回目）では、応答が約 92〜95 tok/s、125K で約 65、prompt 8K / 32K / 125K が
+約 1,630〜1,760 / 約 3,100〜3,270 / 約 2,800 tok/s だった。llama.cpp の列と swe-bench の行はその PC の数字。
+応答が遅くなったのは、iGPU レーンがないことと attention が Q8_0 のため。8K の prompt は、今回は CLI の 1 回目、前はサーバーの 2 回目。
+前の数値は測り方とともに[更新履歴](CHANGELOG.md)にある。
 
 <details>
 <summary><b>ほかに測った構成</b></summary>
@@ -236,7 +238,7 @@ RAM 層エキスパートを計算する時間とほぼ同じだけ延びる。�
 <details>
 <summary><b>DeepSeek V4.1 Flash（1017）</b></summary>
 
-同じマシン、nazeshinjite の [Q2 GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)（366 GB）、
+前の PC（RAM 94 GB、iGPU レーンあり）、nazeshinjite の [Q2 GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)（366 GB）、
 RAM 層 60 GB、モデルは NVMe（3.4 GB/s）、Abyss v1.3.31:
 
 | | 生成 | 品質（量子化前の 1017 に対する KL、top-1 一致） |
@@ -244,6 +246,10 @@ RAM 層 60 GB、モデルは NVMe（3.4 GB/s）、Abyss v1.3.31:
 | SSD だけの 4〜6 位を省く（`STRATA_GLM_TAIL_SKIP=3` + `_DISK=1`） | 約 28 tok/s（1 トークン 35.9 ms、held-out の 8 本） | 0.241、78.9% |
 | ルーティングどおり | 17.7 tok/s | 0.229、79.2% |
 | swe-bench、部分実行（v1.3.31: 60 問 × 5 のうち最初の 35 問、省く設定。全 60 問は未了） | 通しで 51.6 tok/s、35 問中 34 問解決 | （DeepSeek V4 Flash: 107.2 tok/s、35 問） |
+
+このファイルはもう手元にない。unsloth の UD-IQ2_XXS（300 GB）を RTX 5090 + RAM 123 GB で測った（RAM 層 98 GB、iGPU レーンなし、
+Abyss v1.3.225、8K の prompt + 512 トークン、3 回の中央値。ページキャッシュは落としていない）。ルーティングどおり 39.8 tok/s、
+SSD だけの 4〜6 位を省くと 50.5 tok/s、8K の prompt 515 tok/s。
 
 速さは 1 トークンに SSD から読むエキスパートの数で決まる。ほとんど読まない回答は 65〜75 tok/s。60 問の実行は、v1.3.32 で
 直した 16K のバグで 35 問目に止まった。詳しくは
@@ -255,19 +261,19 @@ RAM 層 60 GB、モデルは NVMe（3.4 GB/s）、Abyss v1.3.31:
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth の [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL`（17.6 GB）、RTX 5090、
-すべて VRAM、iGPU レーンなし、Abyss v1.3.191〜1.3.194。下の答えは、ドラフトモデルありとなしでビットまで同じ。
+すべて VRAM、iGPU レーンなし、RAM 123 GB、Abyss v1.3.225。下の答えは、ドラフトモデルありとなしでビットまで同じ。
 
 | 生成（512 トークン、3 回の中央値） | ドラフトモデルなし | DSpark ドラフトモデル（`STRATA_INK_DSPARK`） |
 | --- | :---: | :---: |
-| コード・編集 | 182〜185 tok/s | **217〜222 tok/s** |
-| 8K の文脈、コード・編集 | 183 tok/s | **232〜235 tok/s** |
-| 日本語の本文（1,024 トークン） | 181 tok/s | **238 tok/s** |
-| 英語の思考・文章（512 トークン） | 179〜183 tok/s | 176〜181 tok/s |
-| 165K のプロンプトのあと（1,024 トークン） | 97〜98 tok/s | **112〜116 tok/s** |
+| コード・編集 | 195.3 / 192.5 tok/s | **222.4 / 259.0 tok/s** |
+| 8K の文脈、コード・編集 | 189.8 / 190.0 tok/s | **247.3 / 246.4 tok/s** |
+| 日本語の本文（1,024 トークン） | 193.3 tok/s | **257.6 tok/s** |
+| 英語の思考・文章（512 トークン） | 195.6 tok/s | 193.4 tok/s |
+| 165K のプロンプトのあと（1,024 トークン） | 112.1 tok/s | **129.9 tok/s** |
 
 | プロンプト | 4K | 8K | 32K | 165K | 255K |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| tok/s | 5,572 | 6,874〜8,300 | 7,795〜8,150 | 5,298 | 4,896 |
+| tok/s | 5,912 | 7,087〜7,107 | 8,345 | 5,598 | 4,896（v1.3.191〜1.3.194） |
 
 | 品質 | Inkling 2 Mini UD-Q4_K_XL | 比較 |
 | --- | :---: | :---: |
@@ -277,7 +283,7 @@ unsloth の [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-
 | 日本語の事実（40 問 ×3） | 666 個中 593 個（Q8_0 も 593） | UD-IQ3_XXS 589、UD-IQ2_XXS 552 |
 | llama.cpp の Q8_0 に対する KL | 0.0058（日本語 0.0066） | UD-IQ3_XXS 0.028、UD-IQ2_XXS 0.078 |
 
-ドラフトモデルは、同じ文字列が繰り返される場面（コード、編集、長い文脈）で速く、日本語の本文でも速く、遅いのは英語の思考と文章だけ（1〜3%）。drafter のファイルがあれば
+ドラフトモデルは、同じ文字列が繰り返される場面（コード、編集、長い文脈）で速く、日本語の本文でも速く、遅いのは英語の思考と文章だけ（約 1%）。drafter のファイルがあれば
 setup がオンにする（`--no-dspark` でオフ）。8〜12 GB の GPU なら、UD-IQ3_XXS（11.7 GB）で日本語の品質はほぼ同じ。UD-IQ2_XXS ははっきり落ちる。
 v1.3.225 から、長い文脈の生成の attention がテンソルコアで動く（ドラフトモデルなし、3 回の中央値: 128K 105.5 → 113.8 tok/s、
 165K 95.5 → 106.3。DSpark ありで 165K 107.8 → 120.8）。incoai の DFlash 2 ドラフトモデルも opt-in で使える（DSpark より速いのは日本語だけ）。
@@ -289,8 +295,8 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 
 - **50〜280 GB の MoE を GPU 1 枚で** — DeepSeek V4（284B）と V4.1、GLM-5.3-Flash、Qwen3.8-Flash-Next、Ornith-1.5 / Qwen3.5-122B。エキスパートを VRAM・pinned RAM・SSD に分けて置き、どれを先に載せるかは使い方から学ぶ
 - **DeepSeek V4.1 Flash にも対応** — 層ごとに 384 個のエキスパート、共有の圧縮 KV スロット、Engram の n-gram 表。表は GGUF から 1 トークン 48 行だけ読む。載りきらないエキスパートは SSD から読みながら VRAM に流し込む
-- **生成は llama.cpp の約 3 倍、prompt の読み込みは約 5 倍**（同じ GGUF・同じマシン。llama.cpp は `-ncmoe` で調整した状態。エキスパートを CPU に置いた llama.cpp と比べると 10 倍以上）。prompt は約 1,600〜3,300 tok/s、生成は約 92〜95 tok/s
-- **長いコンテキストでも落ちない** — lightning indexer と prompt の attention を tensor core で計算する。125K トークンの prompt を約 2,800 tok/s で読み、125K でも生成は約 65 tok/s
+- **生成は llama.cpp の約 3 倍、prompt の読み込みは約 5 倍**（同じ GGUF・同じマシン。llama.cpp は `-ncmoe` で調整した状態。エキスパートを CPU に置いた llama.cpp と比べると 10 倍以上。前の RAM 94 GB・iGPU レーンありの PC で測った）。prompt は約 1,300〜3,050 tok/s、生成は約 67〜73 tok/s（v1.3.225、iGPU レーンなし）
+- **長いコンテキストでも落ちない** — lightning indexer と prompt の attention を tensor core で計算する。125K トークンの prompt を約 2,850 tok/s で読み、125K でも生成は約 70 tok/s（v1.3.225）
 - **AMD APU の内蔵 GPU を 2 本目のレーンに** — Ryzen AI Max では Radeon の内蔵 GPU が RAM 層のエキスパートをその場で計算する。生成でも prompt でも使う（ROCm。起動時に CPU より速ければ使う）
 - **RAID なしで SSD を 2 枚（オプトイン）** — モデルのシャードを 2 枚目の NVMe にコピーして `STRATA_GLM_MIRROR=<フォルダ>`
   を指定すると、エキスパートを読むたびに早く終わりそうな方の SSD から読む。SSD 待ち −20%、GPU 32 GB + メモリ 64 GB の
@@ -350,7 +356,7 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 | SenseNova-Loop-9B（2 本の流れの mHC 付きでループする Qwen3.5-9B、`sensenova_loop`。[MANUAL](docs/MANUAL.ja.md#sensenova-loop-9b)） | guideboardlabs の [Q4_K_M / Q3_K_M / Q4_0 / Q8_0](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF)（v1.3.169） | 5.6 / 4.6 / 5.3 / 9.5 GB | RTX 5090 で計測: モデルの llama.cpp fork との KL 0.005〜0.009（Q4_K_M。Q3_K_M / Q4_0 / Q8_0 は 0.0002〜0.004）、生成は 4K / 32K / 128K で 102 / 97 / 63 tok/s（n-gram の下書き。Q4_K_M。NextN ブロックなし）、プロンプト 5,120 / 5,045 / 3,553 tok/s。GPU メモリは 10 / 12 / 14 GB に制限して 32K / 64K / 128K で 8.4 / 10.2 / 13.8 GB |
 | Laguna-S-2.1（poolside、`laguna`。[docs/laguna](docs/laguna/README.ja.md)） | unsloth の [UD-IQ4_XS](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF)（v1.3.140） | 58 GB | RTX 5090（iGPU なし）で計測: llama.cpp との KL 0.024（llama.cpp 自身の CPU と CUDA の差も 0.024）、生成は 16 / 24 / 32 GB で 42.5 / 50.9 / 60.6 tok/s（n-gram の下書きあり、v1.3.142。llama.cpp 32.0 / 38.1 / 43.2）、プロンプト 859 / 1,005 / 1,174（llama.cpp 318 / 391 / 470）。NextN ドラフターなし |
 | Qwen3.8-Flash-Next（qwen4exp、[docs/qwen38](docs/qwen38/README.ja.md)） | orcarouter の [Uncensored IQ3_XXS](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF) を速い経路で（v1.3.74）。v1.3.76 からベータ: ISTA-DASLab GSQ-RCO IQ3_XXS / IQ3_S、unsloth UD-IQ4_XS / UD-Q4_K_XL（どの PC にどれか: [docs/qwen38](docs/qwen38/README.ja.md#ほかの-ggufベータ)） | 85.2 GB | AI PRO R9700 で計測: プロンプト 30K で 1,037 tok/s、答えは MTP ドラフターありで文章 64〜65 tok/s / コード 86、llama.cpp 比 KL 0.026。NVIDIA: RTX 5090 は v1.3.83 から（ISTA IQ3_S でドラフターあり 128.5〜129.5 tok/s、v1.3.87）、DGX Spark は v1.3.113 から（[数字](docs/qwen38/README.ja.md#nvidia-での計測rtx-5090dgx-spark)） |
-| | 自作の [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)（GPU 16 GB + RAM 64 GB 向け、ベータ。報告歓迎） | 86.9 GB | RTX 5090 + 94 GB で計測: KL 0.083、MTP ドラフターありで 32 GB 131.3 tok/s、16 GB 96.4（v1.3.112）。レンタルの DGX Spark で 47.05（v1.3.113） |
+| | 自作の [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)（GPU 16 GB + RAM 64 GB 向け、ベータ。報告歓迎） | 86.9 GB | RTX 5090 + 123 GB で計測: KL 0.083、MTP ドラフターありで 32 GB 162.5 tok/s、16 GB 103.3（v1.3.225）。レンタルの DGX Spark で 47.05（v1.3.113） |
 | | 自作の [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF)（GPU 24 GB + RAM 64 GB 向け、ベータ） | 93.7 GB | VRAM を 24 GB に制限して計測（[モデルカード](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF)） |
 | | 自作の [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)（512 個中 448 個のエキスパート。GPU 12 GB + RAM 32 GB 向け、ベータ、2026-11-04。報告歓迎） | 67.5 GB | MTP ドラフターは v1.3.106 から読み込める。#33 のプロンプトは v1.3.108 の修正後 8 回中 8 回正解 |
 | | magnitudedev の [NVFP4](https://huggingface.co/magnitudedev/Qwen3.8-Flash-Next-NVFP4-GGUF)（v1.3.101、ベータ、[docs/qwen38](docs/qwen38/README.ja.md#nvfp4nvidia-の-fp4-チェックポイントv13101ベータ)） | 127.8 GB | RTX 5090 + 96 GB で計測: llama.cpp 比 KL 0.018、プロンプト 32K で 2,515 tok/s、swe-bench 3 問 105.3 tok/s（MTP ドラフターあり） |
@@ -366,7 +372,7 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 | | nace-ai の [Q3_K_M](https://huggingface.co/nace-ai/Hy4-flash-GGUF)（Engram の表は IQ4_NL で各ファイルの中。v1.3.178） | 107.5 GB | 同じ条件で計測済み: 生成 40.5 tok/s（CPU で計算するエキスパートが多い）。日本語の事実問題 80 中 76。nll は日本語 4K の文で 3.91（Maya-XS 4.17）、日英コードの組で 1.75（Maya-XS 1.58） |
 | | nace-ai の [Q4_K_M](https://huggingface.co/nace-ai/Hy4-flash-GGUF) | 127.2 GB | 未確認 |
 | | 私たちの [32G96G](https://huggingface.co/zephel01/Hy4-flash-32G96G-GGUF)（`--model hy4`。日本語に効く 18 層のエキスパートを Q3_K、ほかを IQ2_XXS。NVIDIA、GPU 1 枚、テキストだけ。v1.3.199） | 92.9 GB | RTX 5090 ＋ RAM 段 60 GB で計測済み: 生成 52.2 tok/s（3 回の中央値）。日本語の長い説明で事実がすべて正しい答え 60 中 44、ほかの日本語の問い 60 中 49。混ざった文で BF16 の重みに対する KL 0.567 |
-| Inkling 2 Mini（Thinking Machines、ループする 128x1.8B の MoE、`inkling2`。[MANUAL](docs/MANUAL.ja.md)） | unsloth の [UD-Q4_K_XL](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)（`--model inkling2mini`、v1.3.183）。8〜12 GB の GPU には UD-IQ3_XXS。DSpark ドラフトモデル `dspark-Inkling-2-Mini-Q8_0_Old.gguf`（unsloth の今の `dspark-Inkling-2-Mini-Q8_0.gguf` は新しい形で、v1.3.213 から読める。`STRATA_INK_DSPARK`） | 17.6 GB | RTX 5090 で計測（すべて VRAM）: 生成 183〜185 tok/s（ドラフトモデルありでコード・編集 223〜245）、プロンプト 8K 約 6,900〜8,300 / 165K 5,298 tok/s、llama.cpp の Q8_0 比 KL 0.0058、コーディング 8 問中 8 問 ×3 回（品質 84.1〜84.9）、ツール呼び出しの誤り 0（[数字](#-性能)）。会話スロットあり（v1.3.222）。長い文脈の生成は 165K で +11%（v1.3.225）。incoai の DFlash 2 ドラフトモデルは opt-in（`tools/ink_dflash2_convert.py`、v1.3.225） |
+| Inkling 2 Mini（Thinking Machines、ループする 128x1.8B の MoE、`inkling2`。[MANUAL](docs/MANUAL.ja.md)） | unsloth の [UD-Q4_K_XL](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)（`--model inkling2mini`、v1.3.183）。8〜12 GB の GPU には UD-IQ3_XXS。DSpark ドラフトモデル `dspark-Inkling-2-Mini-Q8_0_Old.gguf`（unsloth の今の `dspark-Inkling-2-Mini-Q8_0.gguf` は新しい形で、v1.3.213 から読める。`STRATA_INK_DSPARK`） | 17.6 GB | RTX 5090 で計測（すべて VRAM）: 生成 192〜196 tok/s（ドラフトモデルありでコード・編集 222〜259）、プロンプト 8K 約 7,100 / 165K 5,598 tok/s（v1.3.225）、llama.cpp の Q8_0 比 KL 0.0058、コーディング 8 問中 8 問 ×3 回（品質 84.1〜84.9）、ツール呼び出しの誤り 0（[数字](#-性能)）。会話スロットあり（v1.3.222）。長い文脈の生成は 165K で +11%（v1.3.225）。incoai の DFlash 2 ドラフトモデルは opt-in（`tools/ink_dflash2_convert.py`、v1.3.225） |
 | | AtomicChat の [AD-Q4_K](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)（`tools/iq_pack.py` で手で pack する。v1.3.203） | 16.5 GB | RTX 5090 で計測、4K のプロンプト＋512 トークン: 生成 全部 VRAM 198.3 / 16 GB 177.5 / 12 GB 142.0 tok/s（同じ実行の UD-Q4_K_XL は 194.6 / 154.8 / 127.0）。Abyss で動かした ggml-org Q8_0 との KL は UD-Q4_K_XL の約 2 倍（0.0108 と 0.0058）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniv13183)） |
 | | orcarouter の abliterated（検閲を外したもの）[Mix-16G / Mix-12G](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)（`--model inkling2mini-abl`、`--quant Mix-12G`。v1.3.197） | 15.7 / 11.6 GB | 測定: 元のモデルの Q8_0（llama.cpp の参照、3,071 位置）に対する KL 0.112 / 0.130、上位 1 位の一致 86.8% / 86.1%。これは abliteration そのもののずれ（llama.cpp で同じファイルでも同じ）。同じファイルでの Abyss と llama.cpp の差 0.0117 / 0.0071。unsloth の `_Old` の DSpark drafter が使える（RTX 3090、コード 104 → 132 / 114 → 132 tok/s）（[docs/MODELS](docs/MODELS.ja.md#inkling-2-miniv13183)） |
 | Ling-3.2-air（inclusionAI、KDA + MLA、エキスパート 512、`bailingmoe3`。画像も読める。[docs/MODELS](docs/MODELS.ja.md#ling-32-airv13201)） | bartowski の [Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF) をそのまま（`--model ling32air`）。GPU 24 GB ＋ RAM 64 GB には IQ3_XS（`--quant IQ3_XS`、v1.3.214: `--bench` で生成 116.6 tok/s、Q4_K_M に対する KL 0.056） | 80.4 / 58.6 GB | RTX 5090 + RAM 123 GB で測定: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。同じ重みの float64 の forward に対して KL 0.0165。会話スロットあり（Claude Code のスレッドの切り替え）。MTP ブロックの下書きは opt-in（`STRATA_LING_MTP`、v1.3.204。生成 +3〜+16%、出るトークンは同じ） |

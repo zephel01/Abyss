@@ -114,7 +114,7 @@ RTX 5090 (PCIe Gen4 x4) + 94 GB RAM, MTP drafter on:
 | ISTA-DASLab GSQ-RCO IQ3_S, ctx 32K | v1.3.83 | 100.4 tok/s with the drafter, 72.0 without; math 43 / 50 either way |
 | | v1.3.86 / v1.3.87 | `--bench` decode 116.1 / 128.5-129.5 tok/s; KL against bench/ref 0.0022 |
 | | v1.3.88 | prompts 8K 2,240-2,376 tok/s, 32K 3,002-3,027 tok/s |
-| zephel01's 16G64G build | v1.3.112 | 4K prompt, 512 tokens (median of 3): 32 GB 131.3 tok/s with the drafter, 90.0 without; 16 GB 96.4 / 71.4 |
+| zephel01's 16G64G build | v1.3.225 (123 GB RAM) | 4K prompt, 512 tokens (median of 3): 32 GB 162.5 tok/s with the drafter, 121.0 without; 16 GB 103.3 / 93.0 |
 
 Later, on the same RTX 5090 with 123 GB RAM and the iGPU lane off (v1.3.132, 4K prompt + 512 tokens, median of 3, 32
 GB): unsloth UD 3.1 UD-IQ3_XXS 197.6 tok/s with the drafter, 142.2 without (v1.3.115's run below: 133.0 / 92.7).
@@ -251,7 +251,7 @@ From the RTX 5090 runs above (v1.3.112-v1.3.115):
 | --- | --- |
 | 32 GB + 96 GB, quality | unsloth UD 3.1 UD-IQ4_XS (KL 0.077) |
 | 32 GB + 96 GB, speed and quality | unsloth UD 3.1 UD-IQ3_XXS (KL 0.099, 133 tok/s with the drafter) |
-| 16 GB + 64 GB | zephel01's [16G64G build](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) (KL 0.083; 16 GB: 96.4 tok/s with the drafter) |
+| 16 GB + 64 GB | zephel01's [16G64G build](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) (KL 0.083; 16 GB: 103.3 tok/s with the drafter, v1.3.225) |
 | 12 GB + 32 GB | zephel01's [12G32G build](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) (L448: 448 of 512 experts, 67.5 GB, beta) |
 | the smallest and fastest | unsloth UD 3.1 UD-IQ1_M (KL 0.190, 152 tok/s with the drafter at 32 GB) |
 

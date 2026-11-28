@@ -63,6 +63,10 @@ with the Q5_K attention pack; prompt and 125K rows: v1.3.16-1.3.18 with the GGUF
 | Prompt, 8K tokens (server, second run) | ~1,630-1,760 tok/s (v1.1: ~1,000-1,090 at 5.6K; v1.0: ~690) | 78 (ubatch 512) - 660 (ubatch 8192) | 3-6 tok/s |
 | Prompt, 32K / 125K tokens | ~3,100-3,270 / ~2,800 tok/s (v1.3.1: 1,720 / 1,010) | - | - |
 
+That box is gone. On an RTX 5090 + 123 GB RAM without the iGPU lane, with the GGUF's Q8_0 attention (v1.3.225, median
+of 3): 1,024-token answers 72.8 / 67.0 tok/s, 69.9 at 125K, prompts 1,287 / 3,051 / 2,856 tok/s at 8K / 32K / 125K
+(CLI, first run).
+
 How it got there (each step's measurement and its KL check are in [CHANGELOG.md](../../CHANGELOG.md)):
 
 - **v1.1.0:** the token-path attention split over key chunks (flash-decoding), a lighter route kernel and CPU-answer

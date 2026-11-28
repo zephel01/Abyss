@@ -35,18 +35,21 @@ prompt tok/s, decode = generation tok/s with that context filled. iGPU off, one 
 
 | Model (file) | 64K | 128K | 256K |
 |---|---|---|---|
-| V4 0731 UD-Q2_K_XL | OK / 2,815 / 66.8 | OK / 2,686 / 70.7 | OK / 2,336 / 65.6 |
-| V4.1 Compact JA256 | OK / 2,356 / 57.0 | secrets OK, function wrong / 2,678 / 68.9 | secrets OK, function wrong / 4,651 / 67.5 |
-| GLM-5.3-Flash Maya-S-v2 IQ2_XXS | OK / 2,247 / 36.0 | OK / 2,299 / 39.9 | OK / 2,127 / 30.0 |
+| V4 0731 UD-Q2_K_XL | OK / 2,982 / 65.6 | OK / 2,854 / 70.8 | OK / 2,336 / 65.6 |
+| V4.1 Compact JA256 | OK / 3,585 / 63.7 | secrets OK, function wrong / 4,481 / 68.1 | secrets OK, function wrong / 4,651 / 67.5 |
+| GLM-5.3-Flash Maya-S-v2 IQ2_XXS | OK / 2,469 / 34.5 | OK / 2,515 / 39.4 | OK / 2,127 / 30.0 |
 | Qwen3.8-Flash-Next UD3.1 IQ3_XXS | OK / 2,830 / 111.2 | OK / 2,898 / 124.6 | OK / 2,562 / 84.2 |
-| Ornith-1.5-122B 24G64G | OK / 2,186 / 53.0 | OK / 1,510 / 60.6 | OK / 1,608 / 41.5 |
-| Ornith-1.5-35B-A3B Q4_K_M | OK / 1,888 / 299.8 | OK / 926 / 254.8 | OK / 3,857 / 170.6 |
+| Ornith-1.5-122B 24G64G | OK / 3,073 / 62.4 | OK / 2,453 / 63.5 | OK / 1,608 / 41.5 |
+| Ornith-1.5-35B-A3B Q4_K_M | OK / 8,344 / 343.2 | OK / 6,108 / 277.9 | OK / 3,857 / 170.6 |
 | Qwen3.8-27B UD-Q4_K_XL, fp16 KV | OK / 1,892 / 73.6 | OK / 1,274 / 51.7 | OK / 1,530 / 25.2 |
 | Qwen3.8-27B UD-Q4_K_XL, `--kv int8` | - | - | OK / 1,410 / 38.4 |
 | Laguna-S-2.1 UD-IQ4_XS, fp16 KV | OK / 526 / 45.5 | secrets OK, function wrong / 258 / 37.2 | OK or 2 of 3 secrets (varies run to run) / 2,347 / 19.8 |
 | Laguna-S-2.1 UD-IQ4_XS, `--kv int8` | - | - | OK / 2,329 / 20.9 |
 
-Cells: result / prompt tok/s / decode tok/s. 64K and 128K: v1.3.150 (2026-11-15); 256K: v1.3.174, the `--kv int8`
+Cells: result / prompt tok/s / decode tok/s. 64K and 128K: v1.3.225 (2026-11-28) for V4, V4.1 JA256, GLM and the two
+Ornith rows, with the prompts built the same way (the same three secrets, function and random seed) from the v1.3.225
+source tree, since the v1.3.150 tree they were built from is gone; v1.3.150 (2026-11-15) for the others. GLM's 64K
+decode was 36.0 on v1.3.150 (one run each, so the spread is not known). 256K: v1.3.174, the `--kv int8`
 rows and the 27B / Laguna fp16 256K rows v1.3.175 (2026-11-19). Prompt speeds of different versions are not
 comparable (prompt-path work between them; Laguna's 128K -> 256K jump is that). The V4.1 Compact JA256 function answer
 is the same wrong value (196) at 128K and 256K: a weakness of that quant in reading, not of the length.

@@ -115,7 +115,7 @@ RTX 5090（PCIe Gen4 x4）+ RAM 94 GB、MTP ドラフターあり:
 | ISTA-DASLab GSQ-RCO IQ3_S、コンテキスト 32K | v1.3.83 | ドラフターあり 100.4 tok/s、なし 72.0。数学はどちらも 43 / 50 |
 | | v1.3.86 / v1.3.87 | `--bench` の生成 116.1 / 128.5〜129.5 tok/s。bench/ref との KL 0.0022 |
 | | v1.3.88 | プロンプト 8K 2,240〜2,376 tok/s、32K 3,002〜3,027 tok/s |
-| zephel01 の 16G64G 版 | v1.3.112 | 4K プロンプト、512 トークン（3 回の中央値）: 32 GB でドラフターあり 131.3 tok/s、なし 90.0。16 GB で 96.4 / 71.4 |
+| zephel01 の 16G64G 版 | v1.3.225（RAM 123 GB） | 4K プロンプト、512 トークン（3 回の中央値）: 32 GB でドラフターあり 162.5 tok/s、なし 121.0。16 GB で 103.3 / 93.0 |
 
 その後、同じ RTX 5090 で RAM 123 GB、iGPU レーンなし（v1.3.132、4K プロンプト + 512 トークン、3 回の中央値、32 GB）:
 unsloth の UD 3.1 UD-IQ3_XXS はドラフターあり 197.6 tok/s、なし 142.2 です（下の v1.3.115 の測定では 133.0 / 92.7）。
@@ -248,7 +248,7 @@ UD-IQ3_XXS、いちばん小さく速いのは UD-IQ1_M。UD-Q2_K_XL は、品�
 | --- | --- |
 | 32 GB + 96 GB、品質重視 | unsloth UD 3.1 の UD-IQ4_XS（KL 0.077） |
 | 32 GB + 96 GB、速さと品質の釣り合い | unsloth UD 3.1 の UD-IQ3_XXS（KL 0.099、ドラフターあり 133 tok/s） |
-| 16 GB + 64 GB | zephel01 の [16G64G 版](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)（KL 0.083。16 GB でドラフターあり 96.4 tok/s） |
+| 16 GB + 64 GB | zephel01 の [16G64G 版](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)（KL 0.083。16 GB でドラフターあり 103.3 tok/s、v1.3.225） |
 | 12 GB + 32 GB | zephel01 の [12G32G 版](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)（L448: 512 個中 448 個のエキスパート、67.5 GB、ベータ） |
 | いちばん小さく速い | unsloth UD 3.1 の UD-IQ1_M（KL 0.190、32 GB でドラフターあり 152 tok/s） |
 

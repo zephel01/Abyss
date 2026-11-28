@@ -19,7 +19,7 @@ against V4 are in [SPEC.md](SPEC.md).
 | Chat | V4 template | `<｜System｜>`, DSML tags with a leading space; the ds4-layout GGUFs mark the chat tokens as normal (handled from v1.3.30) |
 
 What this means for speed: V4 keeps every expert in VRAM + RAM, so its decode is bound by the GPU and the iGPU lane
-(~92-95 tok/s). V4.1 reads experts from the SSD (10 MB each, ~3-4 ms at 3.4 GB/s), and how many a token decides the
+(~92-95 tok/s; 67-73 on the CPU lane, v1.3.225). V4.1 reads experts from the SSD (10 MB each, ~3-4 ms at 3.4 GB/s), and how many a token decides the
 speed: 13-15 ms a token when it is near zero, ~28 ms past 1.5 a token. A faster NVMe is the cheapest lever on one GPU.
 
 ```mermaid
@@ -321,6 +321,9 @@ DeepSeek V4 Flash 35 and 85.0) at **51.6 tok/s** end to end, 38-59 a task (V4 Fl
 The engine averaged 19.1 ms a token over those 175 answers: 15.3 ms where it read under 0.5 experts a token from the
 SSD, 28.2 ms past 1.5. The run stops at task 35, where a 15K-token reasoning hit the 16K bug fixed in v1.3.32; the
 later tasks were not run with this config. On the 16 long tasks of the L7 set it resolved 14 at 28.9 tok/s.
+
+The nazeshinjite file is no longer here. unsloth's UD-IQ2_XXS on an RTX 5090 + 123 GB RAM (RAM tier 98 GB, no iGPU
+lane, v1.3.225, an 8K prompt + 512 tokens, median of 3): exact routing 39.8 tok/s, the disk tail skip above 50.5 tok/s.
 
 On the same GGUF Abyss matches llama.cpp's V4.1 pull request (teacher KL 0.639 against 0.636). The prompt path
 (batched MoE; in v1.3.31 the attention ran a token at a time, batched since v1.3.60) agrees with the token path at KL 0.013; a chat's next turn reuses the

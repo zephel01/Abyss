@@ -21,7 +21,7 @@ x4, 94 GB RAM), `./abyss.sh --bench`:
 | Ornith-1.5-122B IQ3_XXS-B, pool 1.45 GB (8 slots a layer) - prompt 2K / 8K | 46 tok/s (token by token) | **356 / 347 tok/s** (chunks of 768) |
 | the same - decode | 48.3 tok/s | 45.5 tok/s (run-to-run spread 42-49) |
 | the same - quality (KL vs a 16 GB run's reference) | 0.0073 | 0.0073 |
-| GLM-5.3-Flash Maya-S-v2 (Q6_K dense), pool 1.2 GB (4 slots a layer) | refused (`not enough VRAM`) | **starts**, decode 9.1 tok/s (SSD-bound, RAM tier 40 GB), KL 0.039 (a 32 GB run: 0.036-0.044) |
+| GLM-5.3-Flash Maya-S-v2 (Q6_K dense), pool 1.2 GB (4 slots a layer) | refused (`not enough VRAM`) | **starts**, decode 9.1 tok/s (SSD-bound, RAM tier 40 GB), KL 0.039 (a 32 GB run: 0.036-0.044); v1.3.225 on a 123 GB box after a 4K prompt (not `--bench`): 7.67 tok/s, 34 SSD reads a token (94 ms of a 130 ms token waiting on the SSD) |
 
 A laptop card has a smaller x8 link and CPU, so expect less than these on the same pool; the ratio of the prompt
 numbers (x7.7) is the point.

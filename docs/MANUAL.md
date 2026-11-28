@@ -877,7 +877,8 @@ measurements, and [docs/deepseek41/SPEC.md](deepseek41/SPEC.md) what the model c
   at 125K and 33.3 -> 42.1 at 250K, with 44 GB or more of memory still available.
 - **Speed is the SSD's.** A token that reads no expert from the SSD takes 13-15 ms; each read adds ~3-4 ms at
   3.4 GB/s. With `STRATA_GLM_TAIL_SKIP=3 STRATA_GLM_TAIL_SKIP_DISK=1` (a route's 4th-6th experts left out when they
-  are only on disk; KL 0.229 -> 0.240 against the unquantized model) decode is ~28 tok/s, 17.7 without; swe-bench
+  are only on disk; KL 0.229 -> 0.240 against the unquantized model) decode is ~28 tok/s, 17.7 without (nazeshinjite's
+  Q2 on the 94 GB box, v1.3.29-31; unsloth's UD-IQ2_XXS on a 123 GB box with a 98 GB RAM tier, v1.3.225: 50.5 / 39.8); swe-bench
   coding tasks ran at 51.6 tok/s end to end. Prompts are slower than V4's: the prompt's experts come from the SSD (the
   attention runs batched since v1.3.60).
 - **A lighter dense pack** (v1.3.36, optional): `attn_q_b` / `attn_output_a` / `attn_output_b` at Q5_K instead of
@@ -1649,21 +1650,23 @@ The engine fills the GPU's free VRAM with experts (after the dense weights, 6.2 
 prompt buffers), sizes a pinned RAM tier from the free RAM, and reads the rest from the SSD when needed. It records
 which experts you use (`<pack>/expert_usage.txt`) and loads those first next time.
 
-Measured on one RTX 5090 + Ryzen AI Max+ 395 with 94 GB RAM (UD-Q2_K_XL, context 65536, every expert in VRAM 23 GB +
-RAM 70 GB; the iGPU lane on):
+Measured on one RTX 5090 (PCIe Gen4 x4, 400 W) + 123 GB RAM, no iGPU lane, Abyss v1.3.225 (UD-Q2_K_XL with the GGUF's
+Q8_0 attention, context 65536, every expert in VRAM 22 GB + RAM 70 GB; median of 3). The swe-bench rows are from the
+earlier box (Ryzen AI Max+ 395, 94 GB RAM, iGPU lane on):
 
 | | |
 | --- | --- |
-| Decode, 1,024-token answers (prose / code, greedy) | ~92-95 tok/s (CPU lane instead of the iGPU: ~55-60) |
+| Decode, 1,024-token answers (prose / code, greedy, server) | 72.8 / 67.0 tok/s (the earlier box: ~92-95) |
 | Decode, 16 swe-bench coding tasks x 3 (sampled, end to end) | ~100 tok/s (10.1 ms a token averaged over the run; 1,024-token answers: a single token 11.1 ms, the 2-token verify window 14.6) |
 | Decode, 60 swe-bench coding tasks x 5 (sampled, end to end) | ~107 tok/s (100.5-114.5 a task; v1.3.27) |
-| Decode at a 125K-token context | ~65 tok/s |
-| Prompt, 8K / 32K / 125K tokens (server, second run) | ~1,630-1,760 / ~3,100-3,270 / ~2,800 tok/s |
+| Decode at a 125K-token context | 69.9 tok/s (the earlier box: ~65) |
+| Prompt, 8K / 32K / 125K tokens (CLI, first run) | 1,287 / 3,051 / 2,856 tok/s (the earlier box, server second run: ~1,630-1,760 / ~3,100-3,270 / ~2,800) |
 | Start-up (weights + expert warm-up) | ~1 min |
 | Attention caches at 65536 tokens | 0.44 GB |
 
-(Decode rows: Abyss v1.3.21 with the Q5_K attention pack ("A lighter dense pack", above; the GGUF as published:
-~82-84 and ~91-94). Prompt and 125K rows: v1.3.16-1.3.18, the GGUF as published. On the same machine and file
+(The earlier box's numbers: decode Abyss v1.3.21 with the Q5_K attention pack ("A lighter dense pack", above; the
+GGUF as published: ~82-84 and ~91-94), prompt and 125K v1.3.16-1.3.18, the GGUF as published. The answers are slower
+now without the iGPU lane and with the Q8_0 attention. On that machine and file
 llama.cpp `bed0a8566` with `-ngl 99 -ncmoe 32` decodes at 28-30 tok/s
 and reads prompts at 78 tok/s with ubatch 512, 660 with ubatch 8192.) The numbers of every release, and how each was
 measured, are in [CHANGELOG.md](../CHANGELOG.md).

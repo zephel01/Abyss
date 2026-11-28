@@ -176,26 +176,28 @@ uses found in VRAM, the rest in pinned RAM, none read from the SSD; the GPU itse
 ## 📊 Performance
 
 unsloth's [DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF) `UD-Q2_K_XL`
-(96.8 GB), RTX 5090 (32 GB, PCIe Gen4 x4) + Ryzen AI Max+ 395 with 94 GB RAM (iGPU lane on), Linux. Decode rows:
-Abyss v1.3.21-1.3.27; prompt and 125K rows: v1.3.16-1.3.18. llama.cpp (`bed0a8566`) on the same machine and file, at
-its best settings (`-ngl 99 -ncmoe 32`):
+(96.8 GB), RTX 5090 (32 GB, PCIe Gen4 x4, 400 W) + 123 GB RAM, no iGPU lane, Linux, Abyss v1.3.225 (median of 3;
+answers through the server, prompts and the 125K row from the CLI's first run). llama.cpp (`bed0a8566`) was measured on
+the earlier box (Ryzen AI Max+ 395, 94 GB RAM) with the same file, at its best settings (`-ngl 99 -ncmoe 32`):
 
 | | Abyss | llama.cpp |
 | --- | :---: | :---: |
-| Decode (1,024-token answers, prose / code) | **~92–95 tok/s** | 28–30 tok/s |
-| Decode (16 swe-bench coding tasks x 3, end to end) | **~100 tok/s** | – |
-| Decode (60 swe-bench coding tasks x 5, end to end) | **~107 tok/s** (100.5–114.5 a task, resolved 59 of 60) | – |
-| Decode at a 125K-token context | **~65 tok/s** | – |
-| Prompt (8K tokens) | **~1,630–1,760 tok/s** | 78 (ubatch 512) – 660 (ubatch 8192) |
-| Prompt (32K tokens) | **~3,100–3,270 tok/s** | – |
-| Prompt (125K tokens) | **~2,800 tok/s** | – |
+| Decode (1,024-token answers, prose / code) | **72.8 / 67.0 tok/s** | 28–30 tok/s |
+| Decode (16 swe-bench coding tasks x 3, end to end; earlier box) | **~100 tok/s** | – |
+| Decode (60 swe-bench coding tasks x 5, end to end; earlier box) | **~107 tok/s** (100.5–114.5 a task, resolved 59 of 60) | – |
+| Decode at a 125K-token context | **69.9 tok/s** | – |
+| Prompt (8K tokens) | **1,287 tok/s** | 78 (ubatch 512) – 660 (ubatch 8192) |
+| Prompt (32K tokens) | **3,051 tok/s** | – |
+| Prompt (125K tokens) | **2,856 tok/s** | – |
 | Start-up (weights + expert warm-up) | ~1 min | ~50 s |
 
-All 11,008 routed experts fit in VRAM (23 GB) + pinned RAM (70 GB) — nothing is read from the SSD once warm. Decode is
-measured with the attention projections re-quantized to Q5_K (the lighter dense pack in the manual: +8% over the GGUF as
-published at the same swe-bench quality). With the
-CPU lane instead of the iGPU (any NVIDIA box with enough RAM), decode is ~55–60 tok/s. Every number is in the
-[changelog](CHANGELOG.md) with how it was measured.
+All 11,008 routed experts fit in VRAM (22 GB) + pinned RAM (70 GB) — nothing is read from the SSD once warm. The pack
+keeps the GGUF's Q8_0 attention (the Q5_K-attention pack, +8%, is no longer on this box). The earlier box (v1.3.16-1.3.27,
+iGPU lane on, the Q5_K-attention pack, prompts from a server's second run) gave ~92–95 tok/s for the answers, ~65 at 125K,
+and ~1,630–1,760 / ~3,100–3,270 / ~2,800 tok/s for 8K / 32K / 125K prompts; the llama.cpp column and the swe-bench rows
+are from that box. The answers are slower now because of the missing iGPU lane and the Q8_0 attention; the 8K prompt is a
+CLI first run here against a server's second run then. Those earlier numbers are in the [changelog](CHANGELOG.md) with
+how they were measured.
 
 <details>
 <summary><b>Other setups measured</b></summary>
@@ -238,7 +240,7 @@ accepted. Details: [the manual](docs/MANUAL.md#the-dspark-drafter-deepseek-v4-fl
 <details>
 <summary><b>DeepSeek V4.1 Flash (1017)</b></summary>
 
-Same machine, nazeshinjite's [Q2 GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)
+The earlier box (94 GB RAM, iGPU lane), nazeshinjite's [Q2 GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)
 (366 GB), a 60 GB RAM tier, the model on an NVMe at 3.4 GB/s, Abyss v1.3.31:
 
 | | Decode | Quality (KL against the unquantized 1017, top-1 agreement) |
@@ -246,6 +248,10 @@ Same machine, nazeshinjite's [Q2 GGUF](https://huggingface.co/nazeshinjite/DeepS
 | Disk tail skip (`STRATA_GLM_TAIL_SKIP=3` + `_DISK=1`) | ~28 tok/s (35.9 ms a token, 8 held-out texts) | 0.241, 78.9% |
 | Exact routing | 17.7 tok/s | 0.229, 79.2% |
 | swe-bench, a partial run (v1.3.31: the first 35 of 60 tasks x 5, tail skip; the full 60 still owed) | 51.6 tok/s end to end, 34 of 35 resolved | (DeepSeek V4 Flash: 107.2 tok/s, 35 of 35) |
+
+That file is no longer here. unsloth's UD-IQ2_XXS (300 GB) on the RTX 5090 + 123 GB RAM (RAM tier 98 GB, no iGPU lane,
+Abyss v1.3.225, an 8K prompt + 512 tokens, median of 3, page cache not dropped): exact routing 39.8 tok/s, the disk tail
+skip 50.5 tok/s, 8K prompt 515 tok/s.
 
 Speed follows the experts read from the SSD a token: answers that read almost none run at 65–75 tok/s. The 60-task
 run broke at task 35 on the 16K bug fixed in v1.3.32. Details:
@@ -257,19 +263,19 @@ run broke at task 35 on the 16K bug fixed in v1.3.32. Details:
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth's [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL` (17.6 GB), RTX 5090, all
-in VRAM, no iGPU lane, Abyss v1.3.191-1.3.194. Every answer below is bit for bit the same with and without the drafter.
+in VRAM, no iGPU lane, 123 GB RAM, Abyss v1.3.225. Every answer below is bit for bit the same with and without the drafter.
 
 | Decode (512 tokens, median of 3) | Without the drafter | DSpark drafter (`STRATA_INK_DSPARK`) |
 | --- | :---: | :---: |
-| Code / edits | 182-185 tok/s | **217-222 tok/s** |
-| 8K context, code / edits | 183 tok/s | **232-235 tok/s** |
-| Japanese answer text (1,024 tokens) | 181 tok/s | **238 tok/s** |
-| English thinking / prose (512 tokens) | 179-183 tok/s | 176-181 tok/s |
-| After a 165K prompt (1,024 tokens) | 97-98 tok/s | **112-116 tok/s** |
+| Code / edits | 195.3 / 192.5 tok/s | **222.4 / 259.0 tok/s** |
+| 8K context, code / edits | 189.8 / 190.0 tok/s | **247.3 / 246.4 tok/s** |
+| Japanese answer text (1,024 tokens) | 193.3 tok/s | **257.6 tok/s** |
+| English thinking / prose (512 tokens) | 195.6 tok/s | 193.4 tok/s |
+| After a 165K prompt (1,024 tokens) | 112.1 tok/s | **129.9 tok/s** |
 
 | Prompts | 4K | 8K | 32K | 165K | 255K |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| tok/s | 5,572 | 6,874-8,300 | 7,795-8,150 | 5,298 | 4,896 |
+| tok/s | 5,912 | 7,087-7,107 | 8,345 | 5,598 | 4,896 (v1.3.191-1.3.194) |
 
 | Quality | Inkling 2 Mini UD-Q4_K_XL | For comparison |
 | --- | :---: | :---: |
@@ -279,7 +285,7 @@ in VRAM, no iGPU lane, Abyss v1.3.191-1.3.194. Every answer below is bit for bit
 | Japanese facts (40 questions x 3) | 593 of 666 facts (Q8_0 593) | UD-IQ3_XXS 589, UD-IQ2_XXS 552 |
 | KL against llama.cpp's Q8_0 | 0.0058 (Japanese 0.0066) | UD-IQ3_XXS 0.028, UD-IQ2_XXS 0.078 |
 
-The drafter wins where text repeats (code, edits, long contexts) and on Japanese answer text, and loses 1-3% only on English thinking and prose; setup turns it on
+The drafter wins where text repeats (code, edits, long contexts) and on Japanese answer text, and loses ~1% only on English thinking and prose; setup turns it on
 when the drafter file is on disk (`--no-dspark` to leave it off). For 8-12 GB GPUs, UD-IQ3_XXS (11.7 GB) keeps nearly the same Japanese quality; UD-IQ2_XXS loses clearly.
 From v1.3.225 the long-context decode attention runs on tensor cores (no drafter, median of 3: 128K 105.5 -> 113.8 tok/s,
 165K 95.5 -> 106.3; with DSpark 165K 107.8 -> 120.8), and incoai's DFlash 2 drafter is an opt-in (faster than DSpark on
@@ -295,9 +301,10 @@ instead of 3.6 s.
 - **DeepSeek V4.1 Flash too** — 384 experts a layer, shared compressed-KV slots and the Engram n-gram tables, read
   48 rows a token straight from the GGUF; the experts that do not fit stream from the SSD into VRAM as they are read.
 - **~3x llama.cpp's decode speed and ~5x its prompt speed** on the same GGUF and machine (llama.cpp tuned with
-  `-ncmoe`; 10x+ against its experts on the CPU). Prompts at ~1,600–3,300 tok/s, decode at ~92–95 tok/s.
+  `-ncmoe`; 10x+ against its experts on the CPU; the earlier 94 GB box with the iGPU lane). Prompts at ~1,300–3,050 tok/s,
+  decode at ~67–73 tok/s (v1.3.225, no iGPU lane).
 - **Long contexts stay fast** — the lightning indexer and the prompt attention run on tensor cores: a 125K-token
-  prompt reads at ~2,800 tok/s, and decode holds ~65 tok/s at 125K.
+  prompt reads at ~2,850 tok/s, and decode holds ~70 tok/s at 125K (v1.3.225).
 - **An AMD APU's integrated GPU as a second lane** — on a Ryzen AI Max the Radeon iGPU computes the RAM-tier experts
   in place, for decode and for prompts (ROCm; picked at start when it is faster than the CPU).
 - **Speculative decoding without a draft model** — n-gram drafts from the prompt and the answer, verified in one pass;
@@ -365,7 +372,7 @@ instead of 3.6 s.
 | SenseNova-Loop-9B (a looped Qwen3.5-9B with two-stream mHC, `sensenova_loop`; [MANUAL](docs/MANUAL.md#sensenova-loop-9b)) | guideboardlabs [Q4_K_M / Q3_K_M / Q4_0 / Q8_0](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF) (v1.3.169) | 5.6 / 4.6 / 5.3 / 9.5 GB | measured on an RTX 5090: KL against the model's llama.cpp fork 0.005-0.009 (Q4_K_M; Q3_K_M / Q4_0 / Q8_0 0.0002-0.004), decode 102 / 97 / 63 tok/s at 4K / 32K / 128K with n-gram drafts (Q4_K_M; no NextN block), prompts 5,120 / 5,045 / 3,553 tok/s; GPU memory 8.4 / 10.2 / 13.8 GB at 32K / 64K / 128K capped at 10 / 12 / 14 GB |
 | Laguna-S-2.1 (poolside, `laguna`; [docs/laguna](docs/laguna/README.md)) | unsloth [UD-IQ4_XS](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF) (v1.3.140) | 58 GB | measured on an RTX 5090 (no iGPU): KL 0.024 against llama.cpp (its own CPU vs CUDA: 0.024), decode 42.5 / 50.9 / 60.6 tok/s at 16 / 24 / 32 GB with the n-gram drafts (v1.3.142; llama.cpp 32.0 / 38.1 / 43.2), prompts 859 / 1,005 / 1,174 (llama.cpp 318 / 391 / 470); no NextN drafter |
 | Qwen3.8-Flash-Next (qwen4exp, [docs/qwen38](docs/qwen38/README.md)) | orcarouter's [Uncensored IQ3_XXS](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF) on the fast path (v1.3.74); beta from v1.3.76: ISTA-DASLab GSQ-RCO IQ3_XXS / IQ3_S, unsloth UD-IQ4_XS / UD-Q4_K_XL (which fits where: [docs/qwen38](docs/qwen38/README.md#other-ggufs-beta)) | 85.2 GB | measured on an AI PRO R9700: prompts 1,037 tok/s at 30K, answers 64-65 tok/s prose / 86 code with its MTP drafter, KL 0.026 against llama.cpp; NVIDIA: RTX 5090 from v1.3.83 (ISTA IQ3_S 128.5-129.5 tok/s with the drafter, v1.3.87), DGX Spark from v1.3.113 ([numbers](docs/qwen38/README.md#measured-on-nvidia-rtx-5090-dgx-spark)) |
-| | our [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) for a 16 GB GPU + 64 GB RAM (beta; reports welcome) | 86.9 GB | measured on an RTX 5090 + 94 GB: KL 0.083, 131.3 tok/s with its MTP drafter at 32 GB, 96.4 at 16 GB (v1.3.112); a rented DGX Spark 47.05 (v1.3.113) |
+| | our [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) for a 16 GB GPU + 64 GB RAM (beta; reports welcome) | 86.9 GB | measured on an RTX 5090 + 123 GB: KL 0.083, 162.5 tok/s with its MTP drafter at 32 GB, 103.3 at 16 GB (v1.3.225); a rented DGX Spark 47.05 (v1.3.113) |
 | | our [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF) for a 24 GB GPU + 64 GB RAM (beta) | 93.7 GB | measured with VRAM capped at 24 GB ([model card](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF)) |
 | | our [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) (448 of 512 experts) for a 12 GB GPU + 32 GB RAM (beta, 2026-11-04; reports welcome) | 67.5 GB | its MTP drafter loads from v1.3.106; 8 of 8 right answers on #33's prompt after v1.3.108's fix |
 | | magnitudedev's [NVFP4](https://huggingface.co/magnitudedev/Qwen3.8-Flash-Next-NVFP4-GGUF) (v1.3.101, beta, [docs/qwen38](docs/qwen38/README.md#nvfp4-nvidias-fp4-checkpoints-v13101-beta)) | 127.8 GB | measured on an RTX 5090 + 96 GB: KL 0.018 against llama.cpp, prompts 2,515 tok/s at 32K, swe-bench 3 tasks 105.3 tok/s with its MTP drafter |
@@ -381,7 +388,7 @@ instead of 3.6 s.
 | | nace-ai [Q3_K_M](https://huggingface.co/nace-ai/Hy4-flash-GGUF) (the Engram table as IQ4_NL inside the shards; v1.3.178) | 107.5 GB | measured the same way: decode 40.5 tok/s (more experts on the CPU), Japanese facts 76 of 80, nll on a Japanese 4K text 3.91 (Maya-XS 4.17), on a JA / EN / code set 1.75 (Maya-XS 1.58) |
 | | nace-ai [Q4_K_M](https://huggingface.co/nace-ai/Hy4-flash-GGUF) | 127.2 GB | untested |
 | | our [32G96G](https://huggingface.co/zephel01/Hy4-flash-32G96G-GGUF) (`--model hy4`; Q3_K experts on the 18 layers that matter most for Japanese, IQ2_XXS on the rest; NVIDIA, one GPU, text only; v1.3.199) | 92.9 GB | measured on an RTX 5090 + RAM tier 60 GB: decode 52.2 tok/s (median of 3); long Japanese explanations 44 of 60 answers with every fact right, other Japanese questions 49 of 60; KL 0.567 against the BF16 weights on a mixed text |
-| Inkling 2 Mini (Thinking Machines, a looped 128x1.8B MoE, `inkling2`; [MANUAL](docs/MANUAL.md)) | unsloth [UD-Q4_K_XL](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) (`--model inkling2mini`, v1.3.183); UD-IQ3_XXS for 8-12 GB GPUs; its DSpark drafter `dspark-Inkling-2-Mini-Q8_0_Old.gguf` (unsloth's file now named `dspark-Inkling-2-Mini-Q8_0.gguf` is a newer layout, read too since v1.3.213; `STRATA_INK_DSPARK`) | 17.6 GB | measured on an RTX 5090 (all in VRAM): decode 183-185 tok/s (223-245 on code / edits with the drafter), prompts 8K ~6,900-8,300 / 165K 5,298 tok/s, KL 0.0058 against llama.cpp's Q8_0, coding 8 of 8 x 3 (quality 84.1-84.9), tool calls 0 errors ([numbers](#-performance)); conversation slots (v1.3.222); long-context decode +11% at 165K (v1.3.225); incoai's DFlash 2 drafter opt-in (`tools/ink_dflash2_convert.py`, v1.3.225) |
+| Inkling 2 Mini (Thinking Machines, a looped 128x1.8B MoE, `inkling2`; [MANUAL](docs/MANUAL.md)) | unsloth [UD-Q4_K_XL](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) (`--model inkling2mini`, v1.3.183); UD-IQ3_XXS for 8-12 GB GPUs; its DSpark drafter `dspark-Inkling-2-Mini-Q8_0_Old.gguf` (unsloth's file now named `dspark-Inkling-2-Mini-Q8_0.gguf` is a newer layout, read too since v1.3.213; `STRATA_INK_DSPARK`) | 17.6 GB | measured on an RTX 5090 (all in VRAM): decode 192-196 tok/s (222-259 on code / edits with the drafter), prompts 8K ~7,100 / 165K 5,598 tok/s (v1.3.225), KL 0.0058 against llama.cpp's Q8_0, coding 8 of 8 x 3 (quality 84.1-84.9), tool calls 0 errors ([numbers](#-performance)); conversation slots (v1.3.222); long-context decode +11% at 165K (v1.3.225); incoai's DFlash 2 drafter opt-in (`tools/ink_dflash2_convert.py`, v1.3.225) |
 | | AtomicChat [AD-Q4_K](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF) (packed by hand with `tools/iq_pack.py`, v1.3.203) | 16.5 GB | measured on an RTX 5090, a 4K prompt + 512 tokens: decode all in VRAM 198.3 / 16 GB 177.5 / 12 GB 142.0 tok/s (UD-Q4_K_XL in the same runs 194.6 / 154.8 / 127.0); KL about twice UD-Q4_K_XL's against Abyss's run of the ggml-org Q8_0 (0.0108 vs 0.0058) ([docs/MODELS](docs/MODELS.md#inkling-2-mini-v13183)) |
 | | orcarouter's abliterated (uncensored) [Mix-16G / Mix-12G](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF) (`--model inkling2mini-abl`, `--quant Mix-12G`; v1.3.197) | 15.7 / 11.6 GB | measured: KL against the original model's Q8_0 (llama.cpp reference, 3,071 positions) 0.112 / 0.130, same top-1 86.8% / 86.1% - the abliteration's own shift (llama.cpp on the same files gives the same); Abyss against llama.cpp on the same file 0.0117 / 0.0071; unsloth's `_Old` DSpark drafter works with them (RTX 3090, code 104 -> 132 / 114 -> 132 tok/s) ([docs/MODELS](docs/MODELS.md#inkling-2-mini-v13183)) |
 | Ling-3.2-air (inclusionAI, KDA + MLA, 512 experts, `bailingmoe3`; images too; [docs/MODELS](docs/MODELS.md#ling-32-air-v13201)) | bartowski [Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF) as it is (`--model ling32air`); IQ3_XS for a 24 GB GPU + 64 GB RAM (`--quant IQ3_XS`, v1.3.214: `--bench` decode 116.6 tok/s, KL 0.056 against the Q4_K_M) | 80.4 / 58.6 GB | measured on an RTX 5090 + 123 GB RAM: a 4K prompt 2,061 tok/s, decode 142.8 tok/s; 16K 3,092 / 120.7; KL 0.0165 against a float64 forward on the same weights; conversation slots (Claude Code threads taking turns); its MTP block drafts opt-in (`STRATA_LING_MTP`, v1.3.204: decode +3 to +16%, the same tokens) |

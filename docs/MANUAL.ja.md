@@ -820,7 +820,8 @@ LDLQ GGUF を入れる（[まとめてセットアップ](#まとめてセット
   37.8 → 50.7 tok/s、125K で 40.3 → 49.5、250K で 33.3 → 42.1 になった（空きメモリは常に 44 GB 以上）。
 - **速さは SSD で決まる。** SSD からエキスパートを読まないトークンは 13〜15 ms。読むたびに 3.4 GB/s で約 3〜4 ms 増える。
   `STRATA_GLM_TAIL_SKIP=3 STRATA_GLM_TAIL_SKIP_DISK=1`（ルートの 4〜6 位が SSD にしかないときは計算しない。量子化前の
-  モデルに対する KL は 0.229 → 0.240）で生成は約 28 tok/s、なしで 17.7 tok/s。swe-bench のコーディング問題は通しで
+  モデルに対する KL は 0.229 → 0.240）で生成は約 28 tok/s、なしで 17.7 tok/s（nazeshinjite の Q2、RAM 94 GB の PC、v1.3.29〜31。
+  unsloth の UD-IQ2_XXS を RAM 123 GB・RAM 層 98 GB の PC で測ると 50.5 / 39.8 tok/s、v1.3.225）。swe-bench のコーディング問題は通しで
   51.6 tok/s。prompt は V4 より遅い。prompt のエキスパートを SSD から読むため（アテンションは v1.3.60 からまとめて計算する）。
 - **軽い dense pack**（v1.3.36、任意）: `attn_q_b` / `attn_output_a` / `attn_output_b` を Q8_0 から Q5_K にすると、
   dense が 8.14 → 6.50 GB、VRAM のエキスパート枠が 177 増え、生成が 10〜15% 速くなる。KL は 0.242 → 0.251。作り方は
@@ -1570,21 +1571,23 @@ safetensors からそのまま読む。詳しくは [docs/exl3/README.md](exl3/R
 埋め、空き RAM から pinned の RAM 層を確保し、足りない分は必要なときに SSD から読む。使ったエキスパートを
 `<pack>/expert_usage.txt` に記録し、次の起動ではそれを先に読み込む。
 
-RTX 5090 + Ryzen AI Max+ 395（RAM 94 GB）での実測（UD-Q2_K_XL、コンテキスト 65536、全エキスパートが
-VRAM 23 GB + RAM 70 GB に載った状態、iGPU レーンあり）:
+RTX 5090（PCIe Gen4 x4、400 W）+ RAM 123 GB、iGPU レーンなし、Abyss v1.3.225 での実測（UD-Q2_K_XL、attention は GGUF のままの
+Q8_0、コンテキスト 65536、全エキスパートが VRAM 22 GB + RAM 70 GB に載った状態、3 回の中央値）。swe-bench の行は前の PC
+（Ryzen AI Max+ 395、RAM 94 GB、iGPU レーンあり）の数字:
 
 | | |
 | --- | --- |
-| 生成（1,024 トークンの応答、文章 / コード、greedy） | 約 92〜95 tok/s（iGPU の代わりに CPU レーンなら約 55〜60） |
+| 生成（1,024 トークンの応答、文章 / コード、greedy、サーバー） | 72.8 / 67.0 tok/s（前の PC: 約 92〜95） |
 | 生成（swe-bench のコーディング問題 16 問 × 3、サンプリングあり、通し） | 約 100 tok/s（通しで 1 トークン平均 10.1 ms。1,024 トークンの応答では単発 1 トークン 11.1 ms、2 トークンの検証窓 14.6） |
 | 生成（swe-bench のコーディング問題 60 問 × 5、サンプリングあり、通し） | 約 107 tok/s（1 問 100.5〜114.5。v1.3.27） |
-| 生成（コンテキスト 125K トークン） | 約 65 tok/s |
-| prompt（8K / 32K / 125K トークン、サーバー、2 回目） | 約 1,630〜1,760 / 約 3,100〜3,270 / 約 2,800 tok/s |
+| 生成（コンテキスト 125K トークン） | 69.9 tok/s（前の PC: 約 65） |
+| prompt（8K / 32K / 125K トークン、CLI、1 回目） | 1,287 / 3,051 / 2,856 tok/s（前の PC、サーバーの 2 回目: 約 1,630〜1,760 / 約 3,100〜3,270 / 約 2,800） |
 | 起動（重み + エキスパートの読み込み） | 約 1 分 |
 | 65536 トークン分のアテンションキャッシュ | 0.44 GB |
 
-（生成の行: Abyss v1.3.21、Q5_K の attention pack（上の「軽い dense pack」。配布 GGUF のままなら約 82〜84 と約 91〜94）。
-prompt と 125K の行: v1.3.16〜1.3.18、配布 GGUF のまま。同じマシン・同じファイルで llama.cpp `bed0a8566` は `-ngl 99 -ncmoe 32` で生成 28〜30 tok/s、
+（前の PC の数字: 生成は Abyss v1.3.21、Q5_K の attention pack（上の「軽い dense pack」。配布 GGUF のままなら約 82〜84 と約 91〜94）。
+prompt と 125K は v1.3.16〜1.3.18、配布 GGUF のまま。今の応答が遅いのは、iGPU レーンがなく attention が Q8_0 のため。
+その PC・同じファイルで llama.cpp `bed0a8566` は `-ngl 99 -ncmoe 32` で生成 28〜30 tok/s、
 prompt は ubatch 512 で 78 tok/s、ubatch 8192 で 660 tok/s。）各リリースの数値と測り方は
 [CHANGELOG.md](../CHANGELOG.md) にある。
 

@@ -21,7 +21,7 @@ v1.3.82 で、RTX 5090 に報告者と同じ大きさの置き場を与えて測
 | Ornith-1.5-122B IQ3_XXS-B、置き場 1.45 GB（層あたり 8 個）— prompt 2K / 8K | 46 tok/s（1 トークンずつ） | **356 / 347 tok/s**（768 トークンの chunk） |
 | 同 — decode | 48.3 tok/s | 45.5 tok/s（実行ごとの幅 42〜49） |
 | 同 — 品質（16 GB で作った参照との KL） | 0.0073 | 0.0073 |
-| GLM-5.3-Flash Maya-S-v2（dense Q6_K）、置き場 1.2 GB（層あたり 4 個） | 起動拒否（`not enough VRAM`） | **起動する**。decode 9.1 tok/s（SSD 律速、RAM 層 40 GB）、KL 0.039（32 GB での実行は 0.036〜0.044） |
+| GLM-5.3-Flash Maya-S-v2（dense Q6_K）、置き場 1.2 GB（層あたり 4 個） | 起動拒否（`not enough VRAM`） | **起動する**。decode 9.1 tok/s（SSD 律速、RAM 層 40 GB）、KL 0.039（32 GB での実行は 0.036〜0.044）。v1.3.225 で RAM 123 GB の PC、4K のプロンプトの後（`--bench` ではない）: 7.67 tok/s。SSD 読みは 1 トークン 34 回（1 トークン 130 ms のうち 94 ms が SSD 待ち） |
 
 ノート PC のカードはリンク（x8）も CPU も違うので、同じ置き場でもこれより下がります。見てほしいのは prompt の比
 （7.7 倍）です。

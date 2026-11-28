@@ -33,7 +33,7 @@ of RAM with no SSD reads.
 | --- | ---: | --- | --- | --- | --- |
 | `DeepSeek-V4-Flash-Q2-0731.gguf` ([huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF), packed with `--compat-bf16`) | 86.8 GB | KL against llama.cpp 0.0075, ppl 6.32 (v1.2.2). swe-bench resolved rate not measured | 5090: swe 6 tasks 91.1 tok/s (v1.3.27). R9700 + iGPU lane: swe 6 tasks 38.1 (v1.3.39) | 32 GB VRAM + ~70 GB RAM | when you want the uncensored model; set up by hand |
 | huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF (0422) | ~87-100 GB | not measured | not measured | – | loads: not yet checked |
-| `UD-Q2_K_XL` ([unsloth/DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF), the setup's default; the default pack has Q5_K attention, KL 0.0055 -> 0.0119) | 96.8 GB | KL against llama.cpp 0.0096. swe-bench 60 x 5: 59/60 resolved, pass@1 95.8% (v1.3.27) | 5090: swe 60 tasks 106.7 tok/s (v1.3.27), one token at a time 92-95. R9700 + lane + DSpark: swe 60 tasks 70.2 (the build just before v1.3.43) | 32 GB VRAM + ~70 GB RAM hold every expert | **the default; start here** |
+| `UD-Q2_K_XL` ([unsloth/DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF), the setup's default; the default pack has Q5_K attention, KL 0.0055 -> 0.0119) | 96.8 GB | KL against llama.cpp 0.0096. swe-bench 60 x 5: 59/60 resolved, pass@1 95.8% (v1.3.27) | 5090: swe 60 tasks 106.7 tok/s (v1.3.27), one token at a time 92-95 (iGPU lane, Q5_K attention; 123 GB RAM, no lane, Q8_0 attention: 1,024-token answers 72.8 / 67.0, v1.3.225). R9700 + lane + DSpark: swe 60 tasks 70.2 (the build just before v1.3.43) | 32 GB VRAM + ~70 GB RAM hold every expert | **the default; start here** |
 | 0xSero's DGX-Spark EXL3 | – | not measured | – | – | DeepSeek EXL3 does not load yet |
 | DSpark drafter `DSpark-drafter-Q2K-Q8-MarkovQ8-0731.gguf` ([bleysg](https://huggingface.co/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF), `--dspark`) | 6.94 GB | the answers do not change (a draft is kept only when the target's own sample agrees) | R9700, swe 6 tasks: no lane 48.4 -> 61.9, with the lane 51.7 -> 67.3 tok/s (v1.3.43) | +6.5 GB VRAM (as many experts move to the SSD) | speed on an R9700; a DGX Spark 21.0 -> 22.8 tok/s (v1.3.114) |
 
@@ -52,7 +52,7 @@ V4.1's experts do not fit in RAM, so some are read from the SSD every token; a s
 | --- | ---: | --- | --- | --- |
 | `Q2` ([nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)) | 366 GB | 0.229 / 79.2% / 9.69 (exact routing), with `TAIL_SKIP` 0.241 / 78.9% / 9.75. swe-bench 60 x 5: 60/60 resolved, pass@1 98.4% (v1.3.33) | 5090: swe 60 tasks 50.6 tok/s (v1.3.33, with TAIL_SKIP, ORICO), one token at a time 27.9 (with) / 17.7 (without) (v1.3.31). R9700 + lane: 19.7 (with, v1.3.46, ORICO) | the most quality data; UD-IQ2_XXS's speed with 66 GB more on the SSD |
 | antirez/deepseek-v4.1-flash-gguf, its 1017 files | – | not measured | not measured | loads: not yet checked (September files are out of scope) |
-| `UD-IQ2_XXS` ([unsloth/DeepSeek-V4.1-Flash-1017-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF)) | 300 GB | 0.186 (without) / 0.209 (with TAIL_SKIP). top-1 / ppl / swe-bench not measured | R9700 + lane, one token at a time: 17.3 (without) / 24.3 (with) (v1.3.46, ORICO) | **quality first** (recommended from v1.3.46) |
+| `UD-IQ2_XXS` ([unsloth/DeepSeek-V4.1-Flash-1017-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF)) | 300 GB | 0.186 (without) / 0.209 (with TAIL_SKIP). top-1 / ppl / swe-bench not measured | R9700 + lane, one token at a time: 17.3 (without) / 24.3 (with) (v1.3.46, ORICO). 5090 + 123 GB RAM (RAM tier 98 GB, no lane): 39.8 / 50.5 (v1.3.225) | **quality first** (recommended from v1.3.46) |
 | `UD-IQ1_M` (unsloth) | 266 GB | 0.270 (without) / 0.281 (with) | R9700 + lane: 20.5 / 26.5 (v1.3.46, ORICO) | in between |
 | `LDLQ-132G` / `LDLQ-139G` ([zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF), BETA) | 275.8 / 283.0 GB | 0.194 / 0.182 (exact routing, 8 texts; UD-IQ1_M 0.198). 10 hard swe tasks 10/10 both, quality 77.6 / 81.4 | 5090 + lane, 32 GB + 96 GB (RAM tier 60 GB) + DSpark: swe 3 tasks 67.5 / 57.9 tok/s (UD-IQ1_M 71.8), 10 hard tasks 58.0 / 47.8 (2026-11-02) | our own LDLQ re-quantization for 32 GB + 96 GB: `132G` = speed, `139G` = quality ([details](deepseek41/README.md)) |
 | `Compact-JA256` ([zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF), BETA) | 207.1 GB (experts 88.4 + Engram IQ4_NL 110.6) | 0.383 / 75.2% (exact routing, 8 texts). 10 hard swe tasks 8/10, quality 80.5 | 5090 + lane, 32 GB + 96 GB (RAM tier 60 GB) + DSpark: swe 3 tasks **87.0 tok/s**, 10 hard tasks 75.7, 32K prompt 1,833 tok/s (2026-11-03) | 256 of 384 experts, chosen on ja / zh / en / code / math / tool text: general-purpose, Japanese intact; hard coding: `LDLQ-132G` ([details](deepseek41/README.md)) |
@@ -73,7 +73,7 @@ V4.1 overlays (UD-IQ1_S, R9700 + lane, v1.3.52):
 The refusal edits (`--abl` overlay, `STRATA_GLM_ABL`) and the run-time `--uncensor` are measured in [UNCENSOR.md](UNCENSOR.md).
 
 V4.1 lossy settings (KL on nazeshinjite Q2, 8 sequences): `STRATA_GLM_TAIL_SKIP=3 STRATA_GLM_TAIL_SKIP_DISK=1` 0.229 ->
-0.240-0.241 (5090: 17.7 -> ~28-29 tok/s); `=4` 0.235. `STRATA_GLM_ROUTE_AFFINITY_RAM=0.08` 0.2406 -> 0.2438 (-8-12% a
+0.240-0.241 (5090: 17.7 -> ~28-29 tok/s; UD-IQ2_XXS on 123 GB RAM, v1.3.225: 39.8 -> 50.5); `=4` 0.235. `STRATA_GLM_ROUTE_AFFINITY_RAM=0.08` 0.2406 -> 0.2438 (-8-12% a
 token). `STRATA_GLM_DEFER=1` 0.15 -> 0.28 on one sequence (left off). UD-IQ2_XXS on the R9700 + lane (NM790, 4
 sequences, 2026-10-27): exact routing 48.5-53.4 ms a token (~19 tok/s, ~20 ms of it SSD waits), `TAIL_SKIP=4` +
 `_DISK=1` 39.8 ms (25.1 tok/s) for KL +0.007, `=3` 38.6 ms for +0.020 - `=4` is the pick there.
@@ -88,7 +88,7 @@ Download counts not surveyed. Every file holds all its experts in 32 GB of VRAM 
 
 | file (source) | size | quality: nll (lower is better) | speed | use |
 | --- | ---: | --- | --- | --- |
-| Maya-S-v2-IQ2_XXS (Project Maya) | 96.5 GB | 1.634, top-1 62.3%. swe-bench L7: 13/16 resolved (Abyss 1.1.2, 2026-10-11) | 5090: one token at a time ~67 (14.8 ms, 2026-10-19), swe 6 tasks 64.1 (v1.3.27). R9700 + lane: 34.3-38.3 (v1.3.40), swe 6 tasks 35.8 (v1.3.39) | **the default** |
+| Maya-S-v2-IQ2_XXS (Project Maya) | 96.5 GB | 1.634, top-1 62.3%. swe-bench L7: 13/16 resolved (Abyss 1.1.2, 2026-10-11) | 5090: one token at a time ~67 with the iGPU lane (14.8 ms, 2026-10-19); 123 GB RAM, no lane: 53.6 (default RAM tier) / 50.6 (`RAM_GB=60`, 0.22 SSD reads a token) (v1.3.225); swe 6 tasks 64.1 (v1.3.27). R9700 + lane: 34.3-38.3 (v1.3.40), swe 6 tasks 35.8 (v1.3.39) | **the default** |
 | Maya-S24 | 94.7 GB | not measured on this page's scale | 5090: swe 6 tasks 70.7 (v1.3.27). R9700 + lane: swe 6 tasks 41.2 (v1.3.39) | cards of 24 GB or less |
 | EXL3 `sc_2.10bpw` ([turboderp/GLM-5.3-Flash-exl3](https://huggingface.co/turboderp/GLM-5.3-Flash-exl3/tree/sc_2.10bpw), experimental) | 88.3 GB | 1.591-1.598, top-1 63.3-63.7%. KL 0.168 (difference to Maya-S-v2) | 5090: ~53 tok/s (18.8 ms, v1.3.36) | smaller with better text; ~80% of the speed |
 | EXL3 `3.05bpw` (turboderp) | 125.3 GB | not measured | not measured | offered by the installer, not measured |
@@ -134,15 +134,15 @@ Thinking Machines' Inkling-2-Mini (Apache-2.0, 26B, depth-attention mixes and a 
 only. Both GGUF layouts load: the mainline `inkling2_loop` files and unsloth's root `inkling2` files. Quality: KL
 against llama.cpp mainline (690b87d881 or later, GPU experts) on a 3,072-token EN / JA / code set, and on positions
 8,960-9,471 of a 9.5K text. Speeds: RTX 5090 (PCIe Gen4 x4), iGPU lane off, a 4K prompt, then 512 tokens, median of
-3. llama.cpp is `llama-bench -fa 1 -d 4096 -n 512` on the same Q4_K_XL file. Prompts (the batched prompt path, a 4K prompt): Q4_K_XL
-3,654 tok/s all in VRAM, 2,145 at 16 GB, 1,527 at 12 GB (llama.cpp at a 4K depth: 2,135 all in VRAM, 748 / 527 with `-ncmoe 6` / `12`); Q8_0 2,657.
+3; the speeds in the table are v1.3.225 with 123 GB RAM. llama.cpp is `llama-bench -fa 1 -d 4096 -n 512` on the same Q4_K_XL file. Prompts (the batched prompt path, a 4K prompt, v1.3.225): Q4_K_XL
+5,887 tok/s all in VRAM, 2,654 at 16 GB, 1,914 at 12 GB, 1,148 at 8 GB (v1.3.183: 3,654 / 2,145 / 1,527; llama.cpp at a 4K depth: 2,135 all in VRAM, 748 / 527 with `-ncmoe 6` / `12`); Q8_0 3,456 (v1.3.183: 2,657).
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| `Q8_0` ([ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)) | 27.8 GB | KL 0.0051 (EN 0.0037, JA 0.0067, code 0.0044), same top-1 96.8%; 9K positions KL 0.0046 | all in VRAM: 118.5 tok/s | 32 GB GPU |
-| `UD-Q4_K_XL` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF); NVFP4 experts) | 17.6 GB | KL 0.0126 against llama.cpp on the same file, 0.0057 against the llama.cpp Q8_0 (llama.cpp's own run of this file: 0.0133) | all in VRAM 128.2; `STRATA_GLM_VRAM_GB=16` 122.8; `=12` 104.6 tok/s (v1.3.183). Later, drafter off: all in VRAM 194 (v1.3.225), `=12` 133.7, `=8` 101.3 (v1.3.221). llama.cpp: all in VRAM 94.9, `--n-cpu-moe 6` (15.3 GB) 71.7, `--n-cpu-moe 12` 48.9 | 12-16 GB GPU + RAM |
-| `UD-IQ3_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 11.7 GB | KL 0.0280 against the llama.cpp Q8_0 (EN 0.0304, JA 0.0291, code 0.0218), same top-1 93.6%; Japanese facts 589/666 (Q4_K_XL 593) | all in VRAM 136.1; `STRATA_GLM_VRAM_GB=12` 127.5; `=8` 102.9 tok/s (`=8` 139.8 in v1.3.221, drafter off); prompts 3,799 / 2,526 / 1,667 | 8-12 GB GPU + RAM |
-| `UD-IQ2_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 8.5 GB | KL 0.0782 (EN 0.0835, JA 0.0792, code 0.0693), same top-1 89.1%; Japanese facts 552/666, clearly below - prefer UD-IQ3_XXS at an 8 GB cap | all in VRAM 140.2; `=12` 134.0; `=8` 120.5 tok/s | 8 GB GPU, when speed matters more than Japanese |
+| `Q8_0` ([ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)) | 27.8 GB | KL 0.0051 (EN 0.0037, JA 0.0067, code 0.0044), same top-1 96.8%; 9K positions KL 0.0046 | all in VRAM: 165.3 tok/s | 32 GB GPU |
+| `UD-Q4_K_XL` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF); NVFP4 experts) | 17.6 GB | KL 0.0126 against llama.cpp on the same file, 0.0057 against the llama.cpp Q8_0 (llama.cpp's own run of this file: 0.0133) | all in VRAM 194.1; `STRATA_GLM_VRAM_GB=16` 162.5; `=12` 135.2; `=8` 101.8 tok/s. llama.cpp: all in VRAM 94.9, `--n-cpu-moe 6` (15.3 GB) 71.7, `--n-cpu-moe 12` 48.9 | 12-16 GB GPU + RAM |
+| `UD-IQ3_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 11.7 GB | KL 0.0280 against the llama.cpp Q8_0 (EN 0.0304, JA 0.0291, code 0.0218), same top-1 93.6%; Japanese facts 589/666 (Q4_K_XL 593) | all in VRAM 207.3; `STRATA_GLM_VRAM_GB=12` 186.9; `=8` 134.8 tok/s (139.8 in v1.3.221, -3.6%; the cause not checked); prompts 6,222 / 3,144 / 1,674 | 8-12 GB GPU + RAM |
+| `UD-IQ2_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 8.5 GB | KL 0.0782 (EN 0.0835, JA 0.0792, code 0.0693), same top-1 89.1%; Japanese facts 552/666, clearly below - prefer UD-IQ3_XXS at an 8 GB cap | all in VRAM 217.7; `=12` 196.0; `=8` 167.2 tok/s | 8 GB GPU, when speed matters more than Japanese |
 
 AtomicChat's `Inkling-2-Mini-AD-Q4_K.gguf` ([AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF),
 16.5 GB; Q4_K gate-up and Q5_0 down experts) packs from v1.3.203: its 144 loop-controller tensors are Q8_0 (F32 in the
@@ -332,7 +332,7 @@ context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of
 | UD 3.1 `UD-IQ4_XS` ([unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)) | 93.7 GB | KL 0.077 (llama.cpp on the same file 0.076) | 32 GB: 117.0, 16 GB: 80.9 (v1.3.115) | quality on 32 GB + 96 GB |
 | UD 3.1 `UD-IQ3_XXS` (unsloth) | 83.6 GB | KL 0.099 | 32 GB: 133.0, 16 GB: 87.4 (v1.3.115) | speed and quality together |
 | UD 3.1 `UD-IQ1_M` (unsloth) | 68.0 GB | KL 0.190 | 32 GB: 151.8, 16 GB: 77.0 (v1.3.115) | the smallest and fastest |
-| `16G64G` ([zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF), beta) | see the model card | KL 0.083 | 32 GB: 131.3, 16 GB: 96.4 (v1.3.112); DGX Spark 47.05 (v1.3.113) | 16 GB GPU + 64 GB RAM |
+| `16G64G` ([zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF), beta) | see the model card | KL 0.083 | 32 GB: 162.5, 16 GB: 103.3 (v1.3.225, 123 GB RAM); DGX Spark 47.05 (v1.3.113) | 16 GB GPU + 64 GB RAM |
 | `12G32G` L448 ([zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF), 448 of 512 experts, beta) | 67.5 GB | not on this page's scale | not measured on this page's scale | 12 GB GPU + 32 GB RAM |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | KL against llama.cpp 0.026 (R9700, v1.3.76) | 5090, ctx 32K: `--bench` 128.5-129.5 (v1.3.87); prompts 8K 2,240-2,376, 32K 3,002-3,027 (v1.3.88) | – |
 | magnitudedev `NVFP4` | 127.8 GB | KL against llama.cpp 0.015 / 0.018 (token / prompt path) | 5090 + 96 GB: swe 3 tasks 105.3, 32K prompt 2,515 (v1.3.101) | Blackwell's FP4 prompt path |
@@ -341,31 +341,32 @@ context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of
 
 RTX 5090 numbers up to v1.3.38 are from **before the 2026-10-23 SSD swap** (ORICO, ~3.4 GB/s); the 5090 is back from
 2026-10-31, and the rows from v1.3.82 on are on the NM790. ISTA and UD-IQ1_S on V4.1 are not re-measured on the 5090.
+The 8060S box is gone: the v1.3.225 numbers in the 5090 column are from 2026-11-28 with 123 GB RAM and no iGPU lane.
 
 | model / file | item | RTX 5090 + 8060S lane | AI PRO R9700 alone (CPU lane) | R9700 + 8060S lane | RTX 3090 (USB4) + lane |
 | --- | --- | --- | --- | --- | --- |
-| V4 0731 UD-Q2_K_XL | one token at a time | 92-95 (v1.3.21-27) | 46.1-46.5 (v1.3.41) | 52.2-52.9 (v1.3.40) | 54.4-56.5 (v1.3.27) |
+| V4 0731 UD-Q2_K_XL | one token at a time | 92-95 (v1.3.21-27); no lane, Q8_0 attention: 72.8 / 67.0 prose / code (v1.3.225) | 46.1-46.5 (v1.3.41) | 52.2-52.9 (v1.3.40) | 54.4-56.5 (v1.3.27) |
 | | swe 6 tasks | 104.8 (v1.3.27) | 48.4, DSpark 61.9 (v1.3.43) | 51.7, DSpark 67.3 (v1.3.43) | 57.9 (v1.3.27) |
 | | swe 60 tasks x 5 | 106.7 (v1.3.27) | not measured | DSpark 70.2 (just before v1.3.43) | not measured |
-| | prompt 8K | 1,630-1,760 (v1.3.16-18) | 844 (v1.3.41) | 866-995 (v1.3.40) | 765-864 (v1.3.27) |
+| | prompt 8K | 1,630-1,760 (v1.3.16-18, server second run); no lane, CLI first run: 1,287 (v1.3.225) | 844 (v1.3.41) | 866-995 (v1.3.40) | 765-864 (v1.3.27) |
 | V4 0731 huihui Q2 | swe 6 tasks | 91.1 (v1.3.27) | 33.9 (v1.3.39) | 38.1 (v1.3.39) | 49.1 (v1.3.27) |
 | V4.1 nazeshinjite Q2 + TAIL_SKIP (KL 0.241) | one token at a time | 27.9 (v1.3.31) | not measured | 19.7 (v1.3.46) | not measured |
 | | swe 60 tasks x 5 | 50.6 (v1.3.33) | not measured | not measured | not measured |
 | V4.1 UD-IQ1_S + TAIL_SKIP (KL 0.359) | one token at a time | 45.6 (v1.3.38) | not measured | 31.9 (v1.3.46) | not measured |
 | | swe 8 tasks (NM790) | not measured | not measured | 43.7 (+ affinity, KL 0.3573), DSpark 54.4 (2026-10-24) | not measured |
 | V4.1 ISTA IQ2_XXS + TAIL_SKIP (KL 0.3266) | swe 8 tasks (NM790) | not measured | not measured | 42.2 / 41.3, DSpark 48.3 / 47.3 (2026-10-24) | not measured |
-| V4.1 UD-IQ2_XXS, ctx 64K | `--bench` decode / 8K prompt (no DSpark) | 23.1 / 357 (v1.3.82), 22.9 / 360 (v1.3.87) | not measured | not measured | not measured |
+| V4.1 UD-IQ2_XXS, ctx 64K | decode / 8K prompt (no DSpark) | no lane, RAM tier 98 GB: 39.8 (TAIL_SKIP 50.5) / 515 (v1.3.225); `--bench` 23.1 / 357 (v1.3.82), 22.9 / 360 (v1.3.87) | not measured | not measured | not measured |
 | | swe 3 tasks, everyday settings + DSpark | 51.0 (v1.3.89) | not measured | not measured | not measured |
-| GLM Maya-S-v2 | one token at a time | 64.7-75.4 (v1.3.27); `--bench` 64.0-64.6 (v1.3.82-87) | not measured | 34.3-38.3 (v1.3.40) | 40.5-42.4 (v1.3.27) |
+| GLM Maya-S-v2 | one token at a time | 64.7-75.4 (v1.3.27); `--bench` 64.0-64.6 (v1.3.82-87); no lane: 53.6 (default RAM tier) / 50.6 (`RAM_GB=60`) (v1.3.225) | not measured | 34.3-38.3 (v1.3.40) | 40.5-42.4 (v1.3.27) |
 | | swe 6 tasks | 64.1 (v1.3.27) | 25.8 (v1.3.39) | 35.8 (v1.3.39) | 39.7 (v1.3.27) |
-| | prompt 8K | 1,087-1,113 (v1.3.82-87) | not measured | not measured | not measured |
+| | prompt 8K | 1,112 (default RAM tier) / 1,106 (`RAM_GB=60`) (v1.3.225, no lane) | not measured | not measured | not measured |
 | GLM EXL3 sc_2.10bpw | one token at a time | ~53 (v1.3.36) | not measured | not measured | not measured |
 | GLM exlr8 K2 | one token at a time | not measured | not measured | ~22.9 (2026-10-24) | not measured |
 | GLM exlr8 K3 | one token at a time | not measured | not measured | ~11.2 (2026-10-24) | not measured |
 | Ornith UD-Q4_K_XL + NextN | code / prose | not measured | 42 / 39 (v1.3.46) | 59 / 50 (v1.3.46) | not measured |
 | | swe L7 | not measured | not measured | 54.9 (v1.3.49) | not measured |
 | Qwen3.8 ISTA IQ3_S + MTP | `--bench` decode | 128.5-129.5 (v1.3.87) | not measured | 51 prose / 77 code (v1.3.76) | not measured |
-| Qwen3.8 16G64G + MTP | 4K prompt, 512 tokens | 131.3 at 32 GB, 96.4 at 16 GB (v1.3.112) | not measured | not measured | not measured |
+| Qwen3.8 16G64G + MTP | 4K prompt, 512 tokens | 162.5 at 32 GB, 103.3 at 16 GB (v1.3.225, no lane) | not measured | not measured | not measured |
 
 The R9700's V4.1 one-token numbers are 8-sequence means on the ORICO SSD (2026-10-22); the swe 8-task runs are after
 the switch to the NM790. UD-IQ1_S on the R9700 alone: ~22.7 tok/s one token at a time (44.0 ms, v1.3.46; the source

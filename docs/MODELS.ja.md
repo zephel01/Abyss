@@ -32,7 +32,7 @@ unsloth の 0731（12 万）、0xSero の EXL3（11 万）。この大きさ（�
 | --- | ---: | --- | --- | --- | --- |
 | `DeepSeek-V4-Flash-Q2-0731.gguf`（[huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF)、`--compat-bf16` で pack） | 86.8 GB | llama.cpp との KL 0.0075、ppl 6.32（v1.2.2）。swe-bench 解決率は未計測 | 5090: swe 6 問 91.1 tok/s（v1.3.27）。R9700 + iGPU レーン: swe 6 問 38.1（v1.3.39） | VRAM 32 GB + RAM 約 70 GB | 制限解除版が要るとき。セットアップは手作業 |
 | huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF（0422） | 約 87〜100 GB | 未計測 | 未計測 | – | 動くか未確認 |
-| `UD-Q2_K_XL`（[unsloth/DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF)、セットアップの既定。attention を Q5_K にした pack が既定、KL 0.0055 → 0.0119） | 96.8 GB | llama.cpp との KL 0.0096。swe-bench 60 問 × 5: 59/60 解決、pass@1 95.8%（v1.3.27） | 5090: swe 60 問 106.7 tok/s（v1.3.27）、1 トークンずつ 92〜95。R9700 + レーン + DSpark: swe 60 問 70.2（v1.3.43 直前のビルド） | VRAM 32 GB + RAM 約 70 GB で全エキスパートが載る | **既定。まずこれ** |
+| `UD-Q2_K_XL`（[unsloth/DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF)、セットアップの既定。attention を Q5_K にした pack が既定、KL 0.0055 → 0.0119） | 96.8 GB | llama.cpp との KL 0.0096。swe-bench 60 問 × 5: 59/60 解決、pass@1 95.8%（v1.3.27） | 5090: swe 60 問 106.7 tok/s（v1.3.27）、1 トークンずつ 92〜95（iGPU レーンあり、Q5_K の attention。RAM 123 GB・レーンなし・Q8_0 の attention では 1,024 トークンの応答 72.8 / 67.0、v1.3.225）。R9700 + レーン + DSpark: swe 60 問 70.2（v1.3.43 直前のビルド） | VRAM 32 GB + RAM 約 70 GB で全エキスパートが載る | **既定。まずこれ** |
 | 0xSero の DGX-Spark 向け EXL3 | – | 未計測 | – | – | DeepSeek の EXL3 はまだ読めない |
 | DSpark ドラフトモデル `DSpark-drafter-Q2K-Q8-MarkovQ8-0731.gguf`（[bleysg](https://huggingface.co/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF)、`--dspark`） | 6.94 GB | 答えは変わらない（受理するのは本体のサンプルと一致したものだけ） | R9700、swe 6 問: レーンなし 48.4 → 61.9、レーンあり 51.7 → 67.3 tok/s（v1.3.43） | VRAM 6.5 GB 追加（その分のエキスパートは SSD へ） | R9700 で速さが欲しいとき。DGX Spark では 21.0 → 22.8 tok/s（v1.3.114） |
 
@@ -51,7 +51,7 @@ V4.1 はエキスパートが RAM に収まらず、一部を毎トークン SSD
 | --- | ---: | --- | --- | --- |
 | `Q2`（[nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF](https://huggingface.co/nazeshinjite/DeepSeek-V4.1-Flash-1017-ds4-GGUF)） | 366 GB | 0.229 / 79.2% / 9.69（ルーティングどおり）、`TAIL_SKIP` ありで 0.241 / 78.9% / 9.75。swe-bench 60 問 × 5: 60/60 解決、pass@1 98.4%（v1.3.33） | 5090: swe 60 問 50.6 tok/s（v1.3.33、TAIL_SKIP あり、ORICO）、1 トークンずつ 27.9（あり）/ 17.7（なし）（v1.3.31）。R9700 + レーン: 19.7（あり、v1.3.46、ORICO） | 品質の実績が最も多い。速さは UD-IQ2_XXS と同じで SSD を 66 GB 多く使う |
 | antirez/deepseek-v4.1-flash-gguf の 1017 ファイル | – | 未計測 | 未計測 | 動くか未確認（9 月版は対象外） |
-| `UD-IQ2_XXS`（[unsloth/DeepSeek-V4.1-Flash-1017-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF)） | 300 GB | 0.186（なし）/ 0.209（TAIL_SKIP あり）。top-1 / ppl / swe-bench は未計測 | R9700 + レーン、1 トークンずつ: 17.3（なし）/ 24.3（あり）（v1.3.46、ORICO） | **品質重視ならこれ**（v1.3.46 からの推奨） |
+| `UD-IQ2_XXS`（[unsloth/DeepSeek-V4.1-Flash-1017-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF)） | 300 GB | 0.186（なし）/ 0.209（TAIL_SKIP あり）。top-1 / ppl / swe-bench は未計測 | R9700 + レーン、1 トークンずつ: 17.3（なし）/ 24.3（あり）（v1.3.46、ORICO）。5090 + RAM 123 GB（RAM 層 98 GB、レーンなし）: 39.8 / 50.5（v1.3.225） | **品質重視ならこれ**（v1.3.46 からの推奨） |
 | `UD-IQ1_M`（unsloth） | 266 GB | 0.270（なし）/ 0.281（あり） | R9700 + レーン: 20.5 / 26.5（v1.3.46、ORICO） | 中間 |
 | `LDLQ-132G` / `LDLQ-139G`（[zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF)、BETA） | 275.8 / 283.0 GB | 0.194 / 0.182（ルーティングどおり、8 系列。UD-IQ1_M は 0.198）。難しめの swe 10 問は両方 10/10、品質 77.6 / 81.4 | 5090 + レーン、32 GB + 96 GB（RAM 枠 60 GB）+ DSpark: swe 3 問 67.5 / 57.9 tok/s（UD-IQ1_M は 71.8）、難しめ 10 問 58.0 / 47.8（2026-11-02） | GPU 32 GB + RAM 96 GB 向けの自作 LDLQ 量子化。`132G` は速さ重視、`139G` は品質重視（[詳細](deepseek41/README.md)） |
 | `Compact-JA256`（[zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF)、BETA） | 207.1 GB（エキスパート 88.4 + Engram IQ4_NL 110.6） | 0.383 / 75.2%（ルーティング厳密、8 本）。難しめ swe 10 問 8/10、品質 80.5 | 5090 + レーン、32 GB + 96 GB（RAM 段 60 GB）+ DSpark: swe 3 問 **87.0 tok/s**、難しめ 10 問 75.7、32K の入力処理 1,833 tok/s（2026-11-03） | 384 個中 256 個を日本語・中国語・英語・コード・数学・ツールの文章で選んだ汎用版。日本語は崩れない。本格的なコーディングは `LDLQ-132G`（[詳細](deepseek41/README.md)） |
@@ -72,7 +72,7 @@ V4.1 のオーバーレイ（UD-IQ1_S、R9700 + レーン、v1.3.52）:
 拒否の編集（`--abl` のオーバーレイ、`STRATA_GLM_ABL`）と実行時の `--uncensor` の計測は [UNCENSOR.ja.md](UNCENSOR.ja.md) にあります。
 
 V4.1 の lossy な設定（KL は nazeshinjite Q2、8 系列）: `STRATA_GLM_TAIL_SKIP=3 STRATA_GLM_TAIL_SKIP_DISK=1` は 0.229 → 0.240〜0.241
-（5090 で 17.7 → 約 28〜29 tok/s）。`=4` は 0.235。`STRATA_GLM_ROUTE_AFFINITY_RAM=0.08` は 0.2406 → 0.2438（-8〜12% / トークン）。
+（5090 で 17.7 → 約 28〜29 tok/s。UD-IQ2_XXS を RAM 123 GB で測ると 39.8 → 50.5、v1.3.225）。`=4` は 0.235。`STRATA_GLM_ROUTE_AFFINITY_RAM=0.08` は 0.2406 → 0.2438（-8〜12% / トークン）。
 `STRATA_GLM_DEFER=1` は 1 系列で 0.15 → 0.28（不採用）。
 R9700 + レーンの UD-IQ2_XXS（NM790、4 系列、2026-10-27）: 省略なしで 1 トークン 48.5〜53.4 ms（約 19 tok/s。うち約 20 ms が SSD 待ち）、`TAIL_SKIP=4` + `_DISK=1` で 39.8 ms（25.1 tok/s）、KL +0.007。`=3` は 38.6 ms、+0.020 で、ここでは `=4` を選ぶ。
 
@@ -85,7 +85,7 @@ V4.1 の DSpark ドラフトモデル（Lucebox の `deepseek41-dflash-draft`、
 
 | ファイル（入手先） | サイズ | 品質: nll（小さいほど良い） | 速さ | おすすめ |
 | --- | ---: | --- | --- | --- |
-| Maya-S-v2-IQ2_XXS（Project Maya） | 96.5 GB | 1.634、top-1 62.3%。swe-bench L7: 13/16 解決（Abyss 1.1.2、2026-10-11） | 5090: 1 トークンずつ 約 67（14.8 ms、2026-10-19）、swe 6 問 64.1（v1.3.27）。R9700 + レーン: 34.3〜38.3（v1.3.40）、swe 6 問 35.8（v1.3.39） | **既定** |
+| Maya-S-v2-IQ2_XXS（Project Maya） | 96.5 GB | 1.634、top-1 62.3%。swe-bench L7: 13/16 解決（Abyss 1.1.2、2026-10-11） | 5090: 1 トークンずつ 約 67（iGPU レーンあり、14.8 ms、2026-10-19）。RAM 123 GB・レーンなしでは 53.6（RAM 層は既定）/ 50.6（`RAM_GB=60`、SSD 読み 1 トークン 0.22 回）（v1.3.225）。swe 6 問 64.1（v1.3.27）。R9700 + レーン: 34.3〜38.3（v1.3.40）、swe 6 問 35.8（v1.3.39） | **既定** |
 | Maya-S24 | 94.7 GB | 未計測（本ページの尺度では） | 5090: swe 6 問 70.7（v1.3.27）。R9700 + レーン: swe 6 問 41.2（v1.3.39） | VRAM 24 GB 以下のカード向け |
 | EXL3 `sc_2.10bpw`（[turboderp/GLM-5.3-Flash-exl3](https://huggingface.co/turboderp/GLM-5.3-Flash-exl3/tree/sc_2.10bpw)、試験的） | 88.3 GB | 1.591〜1.598、top-1 63.3〜63.7%。KL 0.168（Maya-S-v2 との差） | 5090: 約 53 tok/s（18.8 ms、v1.3.36） | 小さくて文章の予測が良い。速さは約 8 割 |
 | EXL3 `3.05bpw`（turboderp） | 125.3 GB | 未計測 | 未計測 | インストーラに載っているが未計測 |
@@ -131,15 +131,15 @@ Thinking Machines の Inkling-2-Mini（Apache-2.0、26B。深さ方向の注意�
 今はテキストだけ。GGUF は 2 つの形式とも読める: mainline の `inkling2_loop` と、unsloth の `inkling2`。品質は
 llama.cpp mainline（690b87d881 以降、エキスパートは GPU）との KL。3,072 トークンの英語・日本語・コードの組と、9.5K
 の文の 8,960〜9,471 番目で測った。速さは RTX 5090（PCIe Gen4 x4）、iGPU レーンなし、4K のプロンプトの後に 512
-トークン生成、3 回の中央値。llama.cpp は同じ Q4_K_XL のファイルで `llama-bench -fa 1 -d 4096 -n 512`。
-プロンプト（一括読み込み、4K）: Q4_K_XL は全部 VRAM で 3,654 tok/s、16 GB で 2,145、12 GB で 1,527（llama.cpp は 4K の位置で全部 VRAM 2,135、`-ncmoe 6` / `12` で 748 / 527）。Q8_0 は 2,657。
+トークン生成、3 回の中央値。表の速さは v1.3.225、RAM 123 GB。llama.cpp は同じ Q4_K_XL のファイルで `llama-bench -fa 1 -d 4096 -n 512`。
+プロンプト（一括読み込み、4K、v1.3.225）: Q4_K_XL は全部 VRAM で 5,887 tok/s、16 GB で 2,654、12 GB で 1,914、8 GB で 1,148（v1.3.183 では 3,654 / 2,145 / 1,527。llama.cpp は 4K の位置で全部 VRAM 2,135、`-ncmoe 6` / `12` で 748 / 527）。Q8_0 は 3,456（v1.3.183 では 2,657）。
 
 | ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
 | --- | ---: | --- | --- | --- |
-| `Q8_0`（[ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)） | 27.8 GB | KL 0.0051（英語 0.0037、日本語 0.0067、コード 0.0044）、top-1 の一致 96.8%。9K の位置で KL 0.0046 | 全部 VRAM: 118.5 tok/s | GPU 32 GB |
-| `UD-Q4_K_XL`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)。エキスパートは NVFP4） | 17.6 GB | 同じファイルの llama.cpp との KL 0.0126。llama.cpp の Q8_0 との KL 0.0057（llama.cpp でこのファイルを動かすと 0.0133） | 全部 VRAM 128.2、`STRATA_GLM_VRAM_GB=16` 122.8、`=12` 104.6 tok/s（v1.3.183）。その後（ドラフトモデルなし）: 全部 VRAM 194（v1.3.225）、`=12` 133.7、`=8` 101.3（v1.3.221）。llama.cpp: 全部 VRAM 94.9、`--n-cpu-moe 6`（15.3 GB）71.7、`--n-cpu-moe 12` 48.9 | GPU 12〜16 GB ＋ RAM |
-| `UD-IQ3_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 11.7 GB | llama.cpp の Q8_0 との KL 0.0280（英語 0.0304、日本語 0.0291、コード 0.0218）、top-1 の一致 93.6%。日本語の事実 589/666（Q4_K_XL は 593） | 全部 VRAM 136.1、`STRATA_GLM_VRAM_GB=12` 127.5、`=8` 102.9 tok/s（v1.3.221 では `=8` 139.8、ドラフトモデルなし）。プロンプト 3,799 / 2,526 / 1,667 | GPU 8〜12 GB ＋ RAM |
-| `UD-IQ2_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 8.5 GB | KL 0.0782（英語 0.0835、日本語 0.0792、コード 0.0693）、top-1 の一致 89.1%。日本語の事実 552/666 とはっきり落ちる。VRAM 8 GB でも UD-IQ3_XXS のほうがよい | 全部 VRAM 140.2、`=12` 134.0、`=8` 120.5 tok/s | GPU 8 GB で、日本語より速さを取るとき |
+| `Q8_0`（[ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)） | 27.8 GB | KL 0.0051（英語 0.0037、日本語 0.0067、コード 0.0044）、top-1 の一致 96.8%。9K の位置で KL 0.0046 | 全部 VRAM: 165.3 tok/s | GPU 32 GB |
+| `UD-Q4_K_XL`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)。エキスパートは NVFP4） | 17.6 GB | 同じファイルの llama.cpp との KL 0.0126。llama.cpp の Q8_0 との KL 0.0057（llama.cpp でこのファイルを動かすと 0.0133） | 全部 VRAM 194.1、`STRATA_GLM_VRAM_GB=16` 162.5、`=12` 135.2、`=8` 101.8 tok/s。llama.cpp: 全部 VRAM 94.9、`--n-cpu-moe 6`（15.3 GB）71.7、`--n-cpu-moe 12` 48.9 | GPU 12〜16 GB ＋ RAM |
+| `UD-IQ3_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 11.7 GB | llama.cpp の Q8_0 との KL 0.0280（英語 0.0304、日本語 0.0291、コード 0.0218）、top-1 の一致 93.6%。日本語の事実 589/666（Q4_K_XL は 593） | 全部 VRAM 207.3、`STRATA_GLM_VRAM_GB=12` 186.9、`=8` 134.8 tok/s（v1.3.221 の 139.8 より 3.6% 遅い。原因は未確認）。プロンプト 6,222 / 3,144 / 1,674 | GPU 8〜12 GB ＋ RAM |
+| `UD-IQ2_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 8.5 GB | KL 0.0782（英語 0.0835、日本語 0.0792、コード 0.0693）、top-1 の一致 89.1%。日本語の事実 552/666 とはっきり落ちる。VRAM 8 GB でも UD-IQ3_XXS のほうがよい | 全部 VRAM 217.7、`=12` 196.0、`=8` 167.2 tok/s | GPU 8 GB で、日本語より速さを取るとき |
 
 AtomicChat の `Inkling-2-Mini-AD-Q4_K.gguf`（[AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)、
 16.5 GB。エキスパートは gate-up が Q4_K、down が Q5_0）は v1.3.203 から pack できる。ループのコントローラ 144 テンソルが
@@ -320,7 +320,7 @@ RAM 94 GB、iGPU レーンなし。
 | UD 3.1 `UD-IQ4_XS`（[unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)） | 93.7 GB | KL 0.077（同じファイルの llama.cpp は 0.076） | 32 GB: 117.0、16 GB: 80.9（v1.3.115） | 32 GB + 96 GB で品質重視 |
 | UD 3.1 `UD-IQ3_XXS`（unsloth） | 83.6 GB | KL 0.099 | 32 GB: 133.0、16 GB: 87.4（v1.3.115） | 速さと品質の釣り合い |
 | UD 3.1 `UD-IQ1_M`（unsloth） | 68.0 GB | KL 0.190 | 32 GB: 151.8、16 GB: 77.0（v1.3.115） | いちばん小さく速い |
-| `16G64G`（[zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)、ベータ） | モデルカード参照 | KL 0.083 | 32 GB: 131.3、16 GB: 96.4（v1.3.112）。DGX Spark 47.05（v1.3.113） | GPU 16 GB + RAM 64 GB |
+| `16G64G`（[zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF)、ベータ） | モデルカード参照 | KL 0.083 | 32 GB: 162.5、16 GB: 103.3（v1.3.225、RAM 123 GB）。DGX Spark 47.05（v1.3.113） | GPU 16 GB + RAM 64 GB |
 | `12G32G` L448（[zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)、512 個中 448 個のエキスパート、ベータ） | 67.5 GB | 本ページの尺度では未計測 | 本ページの尺度では未計測 | GPU 12 GB + RAM 32 GB |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | llama.cpp との KL 0.026（R9700、v1.3.76） | 5090、コンテキスト 32K: `--bench` 128.5〜129.5（v1.3.87）。プロンプト 8K 2,240〜2,376、32K 3,002〜3,027（v1.3.88） | – |
 | magnitudedev `NVFP4` | 127.8 GB | llama.cpp との KL 0.015 / 0.018（トークン経路 / プロンプト経路） | 5090 + 96 GB: swe 3 問 105.3、32K プロンプト 2,515（v1.3.101） | Blackwell の FP4 でプロンプト経路 |
@@ -329,31 +329,32 @@ RAM 94 GB、iGPU レーンなし。
 
 RTX 5090 の v1.3.38 までの値は **2026-10-23 の SSD 交換より前**（ORICO 約 3.4 GB/s）。5090 は 2026-10-31 に戻し、v1.3.82
 以降の行は NM790 での値です。V4.1 の ISTA と UD-IQ1_S は 5090 で測り直していません。
+8060S の PC はもうありません。5090 の列の v1.3.225 の値は 2026-11-28、RAM 123 GB、iGPU レーンなしで測りました。
 
 | モデル / ファイル | 項目 | RTX 5090 + 8060S レーン | AI PRO R9700 単体（CPU レーン） | R9700 + 8060S レーン | RTX 3090（USB4）+ レーン |
 | --- | --- | --- | --- | --- | --- |
-| V4 0731 UD-Q2_K_XL | 1 トークンずつ | 92〜95（v1.3.21〜27） | 46.1〜46.5（v1.3.41） | 52.2〜52.9（v1.3.40） | 54.4〜56.5（v1.3.27） |
+| V4 0731 UD-Q2_K_XL | 1 トークンずつ | 92〜95（v1.3.21〜27）。レーンなし・Q8_0 の attention: 文章 / コード 72.8 / 67.0（v1.3.225） | 46.1〜46.5（v1.3.41） | 52.2〜52.9（v1.3.40） | 54.4〜56.5（v1.3.27） |
 | | swe 6 問 | 104.8（v1.3.27） | 48.4、DSpark 61.9（v1.3.43） | 51.7、DSpark 67.3（v1.3.43） | 57.9（v1.3.27） |
 | | swe 60 問 × 5 | 106.7（v1.3.27） | 未計測 | DSpark 70.2（v1.3.43 直前） | 未計測 |
-| | prompt 8K | 1,630〜1,760（v1.3.16〜18） | 844（v1.3.41） | 866〜995（v1.3.40） | 765〜864（v1.3.27） |
+| | prompt 8K | 1,630〜1,760（v1.3.16〜18、サーバーの 2 回目）。レーンなし・CLI の 1 回目: 1,287（v1.3.225） | 844（v1.3.41） | 866〜995（v1.3.40） | 765〜864（v1.3.27） |
 | V4 0731 huihui Q2 | swe 6 問 | 91.1（v1.3.27） | 33.9（v1.3.39） | 38.1（v1.3.39） | 49.1（v1.3.27） |
 | V4.1 nazeshinjite Q2 + TAIL_SKIP（KL 0.241） | 1 トークンずつ | 27.9（v1.3.31） | 未計測 | 19.7（v1.3.46） | 未計測 |
 | | swe 60 問 × 5 | 50.6（v1.3.33） | 未計測 | 未計測 | 未計測 |
 | V4.1 UD-IQ1_S + TAIL_SKIP（KL 0.359） | 1 トークンずつ | 45.6（v1.3.38） | 未計測 | 31.9（v1.3.46） | 未計測 |
 | | swe 8 問（NM790） | 未計測 | 未計測 | 43.7（+ affinity、KL 0.3573）、DSpark 54.4（2026-10-24） | 未計測 |
 | V4.1 ISTA IQ2_XXS + TAIL_SKIP（KL 0.3266） | swe 8 問（NM790） | 未計測 | 未計測 | 42.2 / 41.3、DSpark 48.3 / 47.3（2026-10-24） | 未計測 |
-| V4.1 UD-IQ2_XXS、コンテキスト 64K | `--bench` の生成 / 8K prompt（DSpark なし） | 23.1 / 357（v1.3.82）、22.9 / 360（v1.3.87） | 未計測 | 未計測 | 未計測 |
+| V4.1 UD-IQ2_XXS、コンテキスト 64K | 生成 / 8K prompt（DSpark なし） | レーンなし、RAM 層 98 GB: 39.8（TAIL_SKIP 50.5）/ 515（v1.3.225）。`--bench` 23.1 / 357（v1.3.82）、22.9 / 360（v1.3.87） | 未計測 | 未計測 | 未計測 |
 | | swe 3 問、普段の設定 + DSpark | 51.0（v1.3.89） | 未計測 | 未計測 | 未計測 |
-| GLM Maya-S-v2 | 1 トークンずつ | 64.7〜75.4（v1.3.27）。`--bench` 64.0〜64.6（v1.3.82〜87） | 未計測 | 34.3〜38.3（v1.3.40） | 40.5〜42.4（v1.3.27） |
+| GLM Maya-S-v2 | 1 トークンずつ | 64.7〜75.4（v1.3.27）。`--bench` 64.0〜64.6（v1.3.82〜87）。レーンなし: 53.6（RAM 層は既定）/ 50.6（`RAM_GB=60`）（v1.3.225） | 未計測 | 34.3〜38.3（v1.3.40） | 40.5〜42.4（v1.3.27） |
 | | swe 6 問 | 64.1（v1.3.27） | 25.8（v1.3.39） | 35.8（v1.3.39） | 39.7（v1.3.27） |
-| | prompt 8K | 1,087〜1,113（v1.3.82〜87） | 未計測 | 未計測 | 未計測 |
+| | prompt 8K | 1,112（RAM 層は既定）/ 1,106（`RAM_GB=60`）（v1.3.225、レーンなし） | 未計測 | 未計測 | 未計測 |
 | GLM EXL3 sc_2.10bpw | 1 トークンずつ | 約 53（v1.3.36） | 未計測 | 未計測 | 未計測 |
 | GLM exlr8 K2 | 1 トークンずつ | 未計測 | 未計測 | 約 22.9（2026-10-24） | 未計測 |
 | GLM exlr8 K3 | 1 トークンずつ | 未計測 | 未計測 | 約 11.2（2026-10-24） | 未計測 |
 | Ornith UD-Q4_K_XL + NextN | コード / 文章 | 未計測 | 42 / 39（v1.3.46） | 59 / 50（v1.3.46） | 未計測 |
 | | swe L7 | 未計測 | 未計測 | 54.9（v1.3.49） | 未計測 |
 | Qwen3.8 ISTA IQ3_S + MTP | `--bench` の生成 | 128.5〜129.5（v1.3.87） | 未計測 | 文章 51 / コード 77（v1.3.76） | 未計測 |
-| Qwen3.8 16G64G + MTP | 4K プロンプト、512 トークン | 32 GB で 131.3、16 GB で 96.4（v1.3.112） | 未計測 | 未計測 | 未計測 |
+| Qwen3.8 16G64G + MTP | 4K プロンプト、512 トークン | 32 GB で 162.5、16 GB で 103.3（v1.3.225、レーンなし） | 未計測 | 未計測 | 未計測 |
 
 V4.1 の R9700 の 1 トークンずつの値は 8 系列の平均で、ORICO の SSD（2026-10-22）。swe 8 問は NM790 に替えた後。
 R9700 単体の UD-IQ1_S は 1 トークンずつ約 22.7 tok/s（44.0 ms、v1.3.46。TAIL_SKIP の有無は記載なし）。
