@@ -7,6 +7,33 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.226 - 2026-11-28
+
+Docs only: five features are out of beta, the docs are brought up to v1.3.225, and the speed numbers are re-measured on
+v1.3.225. The engine is the same as v1.3.225; no output changes.
+
+### Out of beta
+
+- Ling-3.2-air, Inkling 2 Mini, unsloth's UD 3.1 sets for Qwen3.8-Flash-Next, Qwen3.8-Flash-Next on two GPUs (the
+  layer split) and NVIDIA DGX Spark: users have run each on their own PCs (#62, #63, #56, #58, #39, #35, #37), and
+  `--bench` no longer asks for a report on the Ling / Qwen3.8 reference files. Still beta: Hy4-flash, MemT-1.0-Nano /
+  Flash, Raon-1 mini, Hy-MT3, GigaChat4, ERNIE-5.5-Flash-Preview, Ternary Bonsai, NVIDIA's NVFP4 checkpoints, Inkling's
+  `parallel`, builds without llama.cpp on Windows / ARM / HIP, and our Hugging Face GGUFs marked BETA.
+
+### Docs
+
+- Not-yet items and next-version promises that shipped are updated (Inkling conversation slots, ERNIE's batched
+  prompts, Ornith slots and layer split, Inkling elastic KV, ...); GigaChat4, ERNIE and Hy-MT3 are in the model lists,
+  `STRATA_ERNIE_PREFILL` is in the settings table, and the Windows / AMD troubleshooting has the #61 / #62 / #66 cases.
+- Speeds re-measured on v1.3.225 (RTX 5090 Gen4 x4, 123 GB RAM, no iGPU lane, median of 3). Many old rows were from a
+  94 GB box with the Radeon 8060S iGPU lane, which no longer exists; the docs now say which is which. Examples:
+  DeepSeek V4 0731 1,024-token answers 72.8 / 67.0 tok/s (92-95 with the iGPU lane), GLM-5.3-Flash Maya-S-v2 53.6
+  (~64-67 with it), Qwen3.8 16G64G 162.5 with MTP (131.3 in v1.3.112), Inkling UD-IQ2_XXS all in VRAM 217.7 (140.2 in
+  v1.3.183), V4.1 UD-IQ2_XXS 39.8 (23.1 in v1.3.82).
+- The drafter note is precise now: with `STRATA_DETERMINISTIC=1` answers are bit for bit the same with and without the
+  drafter (checked up to 165K on Inkling); in normal use a long context can vary a little from run to run, drafter
+  or not.
+
 ## v1.3.225 - 2026-11-28
 
 Inkling 2 Mini decodes faster at long context (165K: 95.5 -> 106.3 tok/s, +11%), and can use incoai's DFlash 2 drafter
