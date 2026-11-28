@@ -4117,25 +4117,49 @@ static bool pack_shard_mmap(const std::string& path, strata::core::Glm5Model::Sh
 // reads the shards through h_direct only, and token_embd through pack_emb_src_: the table moves to the heap
 // (~0.7 GB for GLM-5.3-Flash's Q8_0 rows) and the views go.  Kept when a shard has no unbuffered handle (its reads
 // fall back to the view) or with STRATA_GLM_KEEP_MAP=1.
+// Linux (DeepSeek V4 / V4.1 and Hy4): the same, then the shards' page cache goes (POSIX_FADV_DONTNEED).  The dense
+// weights went to VRAM through the mapping and stayed there as mapped page cache, counted against the engine's memory
+// beside the pinned RAM tier that fast_setup allocates next: V4.1 UD-IQ2_XXS at an 89 GB tier on a 123 GB host peaked at
+// 30.5 GB of page cache kept, 18.7 released, and with another 12 GB taken the memory pressure (PSI some, avg10) peaked
+// at 21-29% kept, 0-4% released (systemd-oomd acts at 50%; it stopped three V4.1 132G server loads at 89 on 11-26).  Every later read takes the shard's fd (O_DIRECT, else a buffered pread).  Kept where
+// a model still reads its mapping after the load (the dense qwen35's FFN, MemT's memory rows, ERNIE, GLM), where a
+// shard has no fd, and with STRATA_GLM_PREFILL_DENSE_TIER on (its rows come back from the mapping, not a 6.6 GB copy).
 void strata::core::Glm5Model::pack_release_views() {
-#ifdef _WIN32
     const char* km = getenv("STRATA_GLM_KEEP_MAP");
     if (km != nullptr && std::atoi(km) != 0) return;
+#ifdef _WIN32
     for (const Shard& s : pack_shards_)
         if (s.base != nullptr && s.h_direct == nullptr) return;
+#else
+    if (!((g_.dsv4() && !g_.ernie) || g_.is_hy4()) || g_.memt || dt_mode() != 0) return;
+    for (const Shard& s : pack_shards_)
+        if (s.base != nullptr && s.fd < 0) return;
+#endif
     for (const Shard& s : pack_shards_)
         if (pack_emb_src_ != nullptr && pack_emb_src_ >= s.base && pack_emb_src_ < s.base + s.size) {
-            const size_t bytes = (size_t) g_.n_vocab * strata::qt::row_size((strata::qt::Type) pack_emb_type_, g_.n_embd);
+            // (the tensor's own bytes: Hy4's rows are hy_dim wide, not n_embd - n_vocab x n_embd cut its table short)
+            size_t bytes = pack_emb_bytes_ > 0 ? pack_emb_bytes_
+                                               : (size_t) g_.n_vocab * strata::qt::row_size((strata::qt::Type) pack_emb_type_, g_.n_embd);
+            bytes = std::min(bytes, (size_t) (s.base + s.size - pack_emb_src_));
             pack_emb_copy_.assign(pack_emb_src_, pack_emb_src_ + bytes);
             pack_emb_src_ = pack_emb_copy_.data();
             break;
         }
+    uint64_t released = 0;
     for (Shard& s : pack_shards_)
         if (s.base != nullptr) {
+#ifdef _WIN32
             UnmapViewOfFile(s.base);
-            s.base = nullptr;
-        }
+#else
+            munmap(s.base, (size_t) s.size);
+            posix_fadvise(s.fd, 0, 0, POSIX_FADV_DONTNEED);
 #endif
+            s.base = nullptr;
+            released += s.size;
+        }
+    if (released > 0)
+        fprintf(stderr, "pack: the shards' mappings released after the load (%.1f GB of files; STRATA_GLM_KEEP_MAP=1 "
+                        "keeps them)\n", (double) released / 1e9);
 }
 
 bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max_ctx, std::string& err, int dev,
@@ -4600,6 +4624,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             }
             pack_emb_src_ = pack_shards_[(size_t) si].base + gfs[(size_t) si]->data_start() + ti->offset;
             pack_emb_type_ = (int) ti->type;
+            pack_emb_bytes_ = strata::qt::row_size((strata::qt::Type) ti->type, (int64_t) ti->shape[0]) * (size_t) (ti->elements() / ti->shape[0]);
             continue;
         }
         if (dense_q8_row(r.name, r.kind, t, fast_mode_, glm5_q8)) {
@@ -4687,6 +4712,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             if (r.name == "token_embd.weight") {
                 pack_emb_src_ = src;
                 pack_emb_type_ = (int) ti->type;
+                pack_emb_bytes_ = strata::qt::row_size((strata::qt::Type) ti->type, (int64_t) ti->shape[0]) * (size_t) (ti->elements() / ti->shape[0]);
             }
             at += (nbytes + 255u) & ~(uint64_t) 255u;
             continue;
