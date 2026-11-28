@@ -84,6 +84,9 @@ KL 0.005-0.009 against the model's own llama.cpp fork, decode 102 / 97 / 63 tok/
 **Ling-3.2-air** (inclusionAI, KDA + MLA, 512 experts; reads images too; [bartowski's Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF), 80.4 GB, `--model ling32air`), for a 24-32 GB GPU + 64-96 GB RAM:
 RTX 5090 + 123 GB RAM, 512 tokens: a 4K prompt 2,061 tok/s, decode 142.8 tok/s; 16K 3,092 / 120.7. For a 24 GB GPU + 64 GB RAM, bartowski's IQ3_XS (58.6 GB, `--quant IQ3_XS`, v1.3.214). Details: [docs/MODELS](docs/MODELS.md#ling-32-air-v13201).
 
+**ERNIE-5.5-Flash-Preview** (Baidu, a latent MoE of 512 experts with a DSA indexer; beta, NVIDIA, text only; [Xylolabs' IQ2_XXS](https://huggingface.co/Xylolabs/ERNIE-5.5-Flash-Preview-GGUF), 82.84 GB, `--model ernie55`, v1.3.223), for a 24-32 GB GPU + 64-128 GB RAM:
+RTX 5090 + 123 GB RAM, a 4K prompt + 512 tokens: decode 21.7 tok/s, prompts ~90 tok/s on the batched prompt path (v1.3.224). Details: [docs/MODELS](docs/MODELS.md#ernie-55-flash-preview-beta).
+
 **Laguna-S-2.1** (poolside, 118B MoE, [docs/laguna](docs/laguna/README.md), unsloth's UD-IQ4_XS, 58 GB, `--model laguna`, v1.3.140): RTX 5090 capped at 16 / 24 / 32 GB,
 4K prompt + 512 tokens: decode 42.5 / 50.9 / 60.6 tok/s (v1.3.142; 36.3 / 41.4 / 47.4 in v1.3.140) against llama.cpp's 32.0 / 38.1 / 43.2, prompts 859 / 1,005 / 1,174 tok/s against 318 / 391 / 470.
 
@@ -263,7 +266,7 @@ run broke at task 35 on the 16K bug fixed in v1.3.32. Details:
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth's [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL` (17.6 GB), RTX 5090, all
-in VRAM, no iGPU lane, 123 GB RAM, Abyss v1.3.225. Every answer below is bit for bit the same with and without the drafter.
+in VRAM, no iGPU lane, 123 GB RAM, Abyss v1.3.225. The drafter does not change the answers: with `STRATA_DETERMINISTIC=1` they are bit for bit the same with and without it (checked up to 165K). In normal use a long context (past ~64K) can vary a little from run to run, drafter or not.
 
 | Decode (512 tokens, median of 3) | Without the drafter | DSpark drafter (`STRATA_INK_DSPARK`) |
 | --- | :---: | :---: |

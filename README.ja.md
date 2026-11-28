@@ -82,6 +82,9 @@ QSA indexer 付き：**MiMo-V2.6-Distill-Qwen-9B QSA**（[zephel01 の Q4_K_M](h
 **Ling-3.2-air**（inclusionAI、KDA + MLA、エキスパート 512。画像も読める。[bartowski の Q4_K_M](https://huggingface.co/bartowski/Ling-3.2-air-GGUF)、80.4 GB、`--model ling32air`）は GPU 24〜32 GB + RAM 64〜96 GB 向け:
 RTX 5090 + RAM 123 GB、512 トークン: 4K のプロンプト 2,061 tok/s、decode 142.8 tok/s。16K では 3,092 / 120.7。GPU 24 GB + RAM 64 GB なら bartowski の IQ3_XS（58.6 GB、`--quant IQ3_XS`、v1.3.214）。詳しくは [docs/MODELS](docs/MODELS.ja.md#ling-32-airv13201)。
 
+**ERNIE-5.5-Flash-Preview**（Baidu、DSA インデクサ付き、エキスパート 512 の latent MoE。ベータ、NVIDIA、テキストのみ。[Xylolabs の IQ2_XXS](https://huggingface.co/Xylolabs/ERNIE-5.5-Flash-Preview-GGUF)、82.84 GB、`--model ernie55`、v1.3.223）は GPU 24〜32 GB + RAM 64〜128 GB 向け:
+RTX 5090 + RAM 123 GB、4K のプロンプト + 512 トークン: decode 21.7 tok/s、プロンプトはまとめて読む経路で約 90 tok/s（v1.3.224）。詳しくは [docs/MODELS](docs/MODELS.ja.md#ernie-55-flash-previewベータ)。
+
 **Laguna-S-2.1**（poolside の 118B MoE、[docs/laguna](docs/laguna/README.ja.md)、unsloth の UD-IQ4_XS、58 GB、`--model laguna`、v1.3.140）：RTX 5090 を 16 / 24 / 32 GB に制限、
 4K のプロンプト + 512 トークンで、生成は 42.5 / 50.9 / 60.6 tok/s（v1.3.142。v1.3.140 では 36.3 / 41.4 / 47.4。llama.cpp 32.0 / 38.1 / 43.2）、プロンプトは 859 / 1,005 / 1,174 tok/s（llama.cpp 318 / 391 / 470）。
 
@@ -261,7 +264,7 @@ SSD だけの 4〜6 位を省くと 50.5 tok/s、8K の prompt 515 tok/s。
 <summary><b>Inkling 2 Mini</b></summary>
 
 unsloth の [Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-Q4_K_XL`（17.6 GB）、RTX 5090、
-すべて VRAM、iGPU レーンなし、RAM 123 GB、Abyss v1.3.225。下の答えは、ドラフトモデルありとなしでビットまで同じ。
+すべて VRAM、iGPU レーンなし、RAM 123 GB、Abyss v1.3.225。ドラフトモデルは答えを変えない。`STRATA_DETERMINISTIC=1` では、ありとなしでビットまで同じ（165K まで確認）。普段の使い方では、長い文脈（約 64K より先）で、ドラフトモデルの有無にかかわらず回ごとに少し変わることがある。
 
 | 生成（512 トークン、3 回の中央値） | ドラフトモデルなし | DSpark ドラフトモデル（`STRATA_INK_DSPARK`） |
 | --- | :---: | :---: |
