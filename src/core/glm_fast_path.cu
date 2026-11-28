@@ -516,11 +516,17 @@ namespace glmfast {
 // Qwen3.8 (q4x) on CUDA keeps 700 MB on every card: no DSpark, and its prompt borrows from the pool; an RTX 5090 at
 // --max-context 40960 ran a 32K prompt + MTP decode with 700 kept, and the 432 more slots (12,667 -> 13,099) took a
 // 4K + 512 decode 113.9 -> 121.1 tok/s without the drafter, 167.7 -> 175.7 with MTP (2026-11-11, bench/parity)
+// DeepSeek V4 0731 (v4: dsv4 and not V4.1 / ERNIE) on CUDA keeps 700 MB too (2026-11-29): RTX 5090, DSpark on,
+// --max-context 65536 and 131072 ran 32K prompts with 700 kept; 8K + 512 decode 72.3 -> 73.8 tok/s, 32K 73.0 -> 74.7,
+// STRATA_DETERMINISTIC=1 tokens the same (bench/spd1129).  GLM / V4.1 keep 1536: their prompts' MoE take a
+// lighter kernel for the experts the pool holds few rows of (gf::rows_experts), so the pool's size moves their tokens
 constexpr int kVramReserveMb = 1536;
-inline int default_reserve_mb(size_t total_b, bool q4x = false) {
+inline bool v4_0731(const Glm5Geometry& g) { return g.dsv4() && !g.v41 && !g.ernie; }
+inline int default_reserve_mb(size_t total_b, bool q4x = false, bool v4 = false) {
 #if defined(STRATA_USE_HIP)
     (void) total_b;
     (void) q4x;
+    (void) v4;
     return kVramReserveMb;
 #else
 #if defined(_WIN32)
@@ -528,12 +534,13 @@ inline int default_reserve_mb(size_t total_b, bool q4x = false) {
     // allocations to host RAM without an error (CUDA Sysmem Fallback).  Keep 2 GB free beside a pool on a card above
     // 12.5 GB, 1.5 GB (the low end of 1.5-2) on a smaller card or for q4x, where each pool slot counts for more.
     constexpr int kWinBigMb = 2048, kWinSmallMb = 1536;
+    (void) v4;
     if (q4x) return kWinSmallMb;
     const double wcap = strata::core::env_num("STRATA_GLM_VRAM_GB", 0.0, 0.0, 65536.0) * 1073741824.0;
     const double wcard = wcap > 0.0 && wcap < (double) total_b ? wcap : (double) total_b;
     return wcard > 12.5 * 1073741824.0 ? kWinBigMb : kWinSmallMb;
 #else
-    if (q4x) return 700;
+    if (q4x || v4) return 700;
     const double cap = strata::core::env_num("STRATA_GLM_VRAM_GB", 0.0, 0.0, 65536.0) * 1073741824.0;
     const double card = cap > 0.0 && cap < (double) total_b ? cap : (double) total_b;
     return card > 12.5 * 1073741824.0 ? kVramReserveMb : 700;
@@ -676,7 +683,7 @@ bool Glm5Model::dspark_auto_keep(const void* fs, double dsp_bytes) const {
     const double G = 1073741824.0;
     size_t free_b = 0, total_b = 0;
     cudaMemGetInfo(&free_b, &total_b);
-    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, g.q4x));
+    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, g.q4x, glmfast::v4_0731(g)));
     size_t room = free_b > reserve ? free_b - reserve : 0;
     if (const size_t cap = vram_cap(); cap > 0) {
         const size_t used = total_b - free_b - std::min(vram_base_, total_b - free_b);
@@ -1345,7 +1352,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                          (double) (sc_bytes_ + F->arena_bytes + 8 * sstride) / G, (used - known) / G);
         }
         // headroom: the context's own growth is already allocated (state arena); see default_reserve_mb
-        const size_t reserve = glmfast::vram_reserve_bytes(F->unified_memory ? 1024 : glmfast::default_reserve_mb(total_b, g_.q4x));
+        const size_t reserve = glmfast::vram_reserve_bytes(F->unified_memory ? 1024 : glmfast::default_reserve_mb(total_b, g_.q4x, glmfast::v4_0731(g_)));
         size_t avail = glmfast::expert_pool_budget(false, free_b, 0, reserve, 0, 0);
         // what a pool holding every expert AND the prompt's lendable tail on top may take (below): a discrete card's
         // budget; unified memory's is capped at the experts' bytes, so its room is kept here
@@ -5027,7 +5034,7 @@ bool Glm5Model::fast_warm(std::string& err) {
     size_t warm_free = 0, warm_total = 0;
     if (cudaMemGetInfo(&warm_free, &warm_total) != cudaSuccess) warm_free = warm_total = 0;
     const int warm_reserve_mb = (int) (glmfast::vram_reserve_bytes(F->unified_memory ? 1024
-                                       : glmfast::default_reserve_mb(warm_total, g_.q4x)) >> 20);
+                                       : glmfast::default_reserve_mb(warm_total, g_.q4x, glmfast::v4_0731(g_))) >> 20);
     auto warm_retry = [&](cudaError_t e, const char* what) {
 #if defined(STRATA_USE_HIP)
         const bool fault = e == hipErrorLaunchFailure || e == hipErrorIllegalAddress || e == hipErrorOutOfMemory;
@@ -8533,8 +8540,8 @@ void Glm5Model::gap_report() {
 // counts everything this process already holds on the device, so the pool gets what such a card would have).  The
 // prompt path and the layer split search size from the same number, before the pool is carved (a discrete card's:
 // fast_setup prices a unified-memory APU's pool itself).
-size_t Glm5Model::pool_avail(size_t free_b, size_t total_b, bool q4x) {
-    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, q4x));
+size_t Glm5Model::pool_avail(size_t free_b, size_t total_b, bool q4x, bool v4) {
+    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, q4x, v4));
     size_t avail = glmfast::expert_pool_budget(false, free_b, 0, reserve, 0, 0);
     if (getenv("STRATA_GLM_POOL_GB")) avail = std::min(avail, glmfast::env_gib("STRATA_GLM_POOL_GB"));
     if (getenv("STRATA_GLM_VRAM_GB")) {   // (the split search's estimate, before the parts exist: the one cap)
@@ -8552,7 +8559,7 @@ size_t Glm5Model::pool_avail(size_t free_b, size_t total_b, bool q4x) {
 size_t Glm5Model::pool_avail_uma(size_t free_b, size_t total_b) const {
     const FastState* F = fast_;
     const size_t cap = vram_cap();
-    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, g_.q4x));
+    const size_t reserve = glmfast::vram_reserve_bytes(glmfast::default_reserve_mb(total_b, g_.q4x, glmfast::v4_0731(g_)));
     const size_t used = (size_t) (w_arena_bytes_ + state_bytes_ + sc_bytes_ + (F != nullptr ? F->arena_bytes : 0)) +
                         ((size_t) 1 << 30);
     size_t avail = glmfast::expert_pool_budget(false, free_b, 0, reserve, 0, 0);

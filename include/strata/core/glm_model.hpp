@@ -1046,9 +1046,14 @@ public:
     // the pool pin key's part own_b does not see (glm_pool_pin.hpp): the qwen35 family's caches sit in qwen35_state_,
     // outside state_bytes_ - Inkling's context length and --parallel setting, the others' (Qwen3.5 / 3.8, Ornith,
     // Laguna, Ling) context length and attention cache format (--kv; q35_kv_ is set in qwen35_alloc, before the key)
+    // DeepSeek V4 0731 on Linux CUDA keeps 700 MB of VRAM free (default_reserve_mb, was 1536): "|res=700" makes a
+    // budget saved with the old reserve one of another key (the pool grew ~0.8 GB, under the 1 GiB that relearns)
     std::string pin_extra() const {
         if (g_.ink) return "|ctx=" + std::to_string((long long) max_ctx_) + "|par=" + std::to_string(ink_parallel_env());
         if (g_.qwen35()) return "|ctx=" + std::to_string((long long) max_ctx_) + "|kv=" + std::to_string(q35_kv_);
+#if !defined(_WIN32) && !defined(STRATA_USE_HIP)
+        if (g_.dsv4() && !g_.v41 && !g_.ernie) return "|res=700";
+#endif
         return std::string();
     }
     int ink_lane() const;
@@ -1575,7 +1580,7 @@ public:
         size_t staging = 0, hop = 0;
     };
     PinnedPrompt prefill_pinned() const;
-    static size_t pool_avail(size_t free_b, size_t total_b, bool q4x = false);   // the expert pool's bytes from the free VRAM
+    static size_t pool_avail(size_t free_b, size_t total_b, bool q4x = false, bool v4 = false);   // the expert pool's bytes from the free VRAM
     size_t pool_avail_uma(size_t free_b, size_t total_b) const;   // (unified memory + STRATA_GLM_VRAM_GB: as fast_setup)
     bool lend_tail(size_t limit, uint64_t& moved, uint64_t& dropped, std::string& err);
     bool vis_lend_ok_ = false;                             // this half's tail can go to the vision encoder
