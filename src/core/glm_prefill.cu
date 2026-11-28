@@ -7610,6 +7610,59 @@ bool Glm5Model::dump_state(const std::string& path) {
     return true;
 }
 
+// ---------------------------------------------------------------- a short append through the verify window
+// STRATA_GLM_APPEND_WINDOW=<n> (default 31; 0 off): a prompt part of 2..n tokens - a conversation's
+// next turn after the server's reuse, a tool result, the generation prompt's few tokens - goes through the verify
+// window (dsv4_verify.cu) kVerifyMax tokens at a time with every column kept, instead of the token path a token at a
+// time (parts under STRATA_GLM_PREFILL_MIN).  RTX 5090 + RAM tier after an 8K conversation (2026-11-29, median of 3):
+// V4 0731 8 / 16 tokens 149 / 290 -> 93 / 170 ms to the first token, GLM-5.3-Flash 205 / 366 -> 144 / 234 ms; from 32
+// tokens the batched path is as fast or faster (V4 32 / 64: 309 / 462 against the window's 311 / 551 ms), so it keeps
+// them.  A window's columns are the token path's bits (STRATA_DS4_VERIFY_EXACT for V4 0731, mvn_mv for GLM): the
+// answers equal the token path's (md5 under STRATA_DETERMINISTIC=1).  DeepSeek V4 0731 and GLM-5.3-Flash only (their
+// decode's window, one part); V4.1's window can still swap a close first choice under STRATA_DETERMINISTIC, so V4.1
+// and the other models keep the token path as before.
+static int64_t append_window_max() {
+    static const int64_t n = [] {
+        const char* v = getenv("STRATA_GLM_APPEND_WINDOW");
+        return v != nullptr && v[0] != 0 ? std::max<int64_t>(0, std::atoll(v)) : (int64_t) 31;
+    }();
+    return n;
+}
+
+bool Glm5Model::append_window_ok(int64_t n) const {
+    if (n < 2 || n > append_window_max() || split_next_ != nullptr || next_port_ != nullptr) return false;
+    const Glm5Geometry& g = g_;
+    const bool v4 = g.dsv4() && !g.v41 && !g.ernie && !g.memt && !g.raon && !g.giga && !g.ink && !g.ling &&
+                    g.prism_block == 0;
+    const bool glm = g.arch == 0 && glm_window() && !g.memt && !g.raon && !g.giga && g.prism_block == 0;
+    if (!(v4 || glm) || abl_loaded()) return false;
+    return verify_ready();
+}
+
+bool Glm5Model::append_window(const std::vector<int32_t>& tokens, std::string& err) {
+    const int64_t n = (int64_t) tokens.size(), p_start = pos_;
+    static const bool trace = getenv("STRATA_GLM_APPEND_TRACE") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<int32_t> win;
+    for (int64_t i = 0; i < n;) {
+        const int T = (int) std::min<int64_t>(kVerifyMax, n - i);
+        win.assign(tokens.begin() + (long) i, tokens.begin() + (long) (i + T));
+        const int64_t p0 = pos_;
+        if (!verify(win, err)) return false;
+        spec_rewind(p0 + T);   // (every column kept: the window's states and the drafter's context past it)
+        i += T;
+        if (prefill_progress && i < n && !prefill_progress(pos_ - p_start, n)) {
+            err = "cancelled";
+            return false;
+        }
+    }
+    if (trace)
+        std::fprintf(stderr, "glm append window: %lld tokens at %lld, %lld windows, %.1f ms\n", (long long) n,
+                     (long long) p_start, (long long) ((n + kVerifyMax - 1) / kVerifyMax),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return true;
+}
+
 // ---------------------------------------------------------------- the prompt
 bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, int32_t next_token) {
     err.clear();
@@ -7619,6 +7672,8 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
     dspark_settle();
     for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get())   // (a tail lent to the vision encoder: the
         if (m->pf_ == nullptr || m->fast_ == nullptr || m->vis_lent_) return false;   // token path, until it is back)
+    // a short append (a conversation's next turn, a tool result) through the verify window (append_window)
+    if (!prefill_logits && append_window_ok((int64_t) tokens.size())) return append_window(tokens, err);
     // a handful of tokens costs less through the token path (the batched path streams every expert they touch)
     int64_t min_n = 32;
     if (const char* mn = getenv("STRATA_GLM_PREFILL_MIN")) min_n = std::max<int64_t>(1, std::atoll(mn));

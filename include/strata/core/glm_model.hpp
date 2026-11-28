@@ -1593,6 +1593,10 @@ public:
     /// left; no logits.  false with `err` empty when the fast path has no prompt path (feed them to forward()).
     bool prefill(const std::vector<int32_t>& tokens, std::string& err, int32_t next_token = -1);
     bool prefill_run(const std::vector<int32_t>& tokens, std::string& err);   // prefill() between lend and return
+    /// A short prompt part (2..STRATA_GLM_APPEND_WINDOW tokens, default 31) through the verify window instead
+    /// (DeepSeek V4 0731, GLM-5.3-Flash on one part): append_window_ok(n) whether prefill() takes that way.
+    bool append_window_ok(int64_t n) const;
+    bool append_window(const std::vector<int32_t>& tokens, std::string& err);
     int prefill_chunk() const;                             // tokens per chunk (0: no prompt path)
     const char* prefill_off_reason() const;                // why prefill_chunk() is 0 (the line glm prefill printed)
     /// Called (from any thread) when a chunk has gone through every layer: (positions done, total); false cancels
