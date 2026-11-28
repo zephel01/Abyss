@@ -893,11 +893,13 @@ def ling_nextn_step(first: Path, pack: Path) -> None:
 
 
 def v41_ram_tier(ram_gb: float, drafter_bytes: int = 0) -> int:
-    """STRATA_GLM_RAM_GB for V4.1 / Hy4 below 160 GB of RAM: min(RAM - 34, 0.65 x RAM), floor 16.  RAM - 34 alone is
-    right on a 94 GB box (60, validated) but on 123 GB it gave 89 and systemd-oomd killed three V4.1 132G loads (80
-    loaded); the 65% cap gives 94 -> 60, 123 -> 80, 128 -> 83.  A drafter whose weights sit in host RAM at load (its file
-    size, rounded up to whole GB) comes off the tier too."""
-    tier = min(round(ram_gb) - 34, round(0.65 * ram_gb))
+    """STRATA_GLM_RAM_GB for V4.1 / Hy4 below 160 GB of RAM: RAM - 34, floor 16 (94 -> 60, 123 -> 89, 128 -> 94).
+    v1.3.212 capped it at 65% of RAM (123 -> 80) after systemd-oomd killed three V4.1 132G loads at 89; since then
+    the engine drops the shards' mappings and page cache after the load on Linux (~12 GB less page cache on V4.1), and
+    on a 123 GB box 89 loaded and ran both V4.1 packs (UD-IQ2_XXS, our 132G; CLI and server) with another process
+    taking 12 GB, at least 9.6 GB still available; 98 with the same 12 GB was OOM-killed.  A drafter whose weights sit
+    in host RAM at load (its file size, rounded up to whole GB) comes off the tier too."""
+    tier = round(ram_gb) - 34
     tier -= math.ceil(drafter_bytes / 1e9) if drafter_bytes else 0
     return max(16, tier)
 
@@ -1769,7 +1771,7 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(ernie_ram_tier(S.ram_gb()))
     if a.model in ("v41", "hy4") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
-        # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 80 on 123)
+        # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
         drafter = (extra.get("env") or {}).get("STRATA_DS4_DSPARK")
         try:
             dbytes = Path(drafter).stat().st_size if drafter else 0

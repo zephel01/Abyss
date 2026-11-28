@@ -170,12 +170,12 @@ class PickQuant(unittest.TestCase):
 
 class V41RamTier(unittest.TestCase):
     def test_values(self):
-        for ram, want in ((64, 30), (94, 60), (123, 80), (128, 83), (150, 98)):
+        for ram, want in ((64, 30), (94, 60), (123, 89), (128, 94), (150, 116)):
             self.assertEqual(A.v41_ram_tier(ram), want, ram)
 
     def test_floor_and_drafter(self):
         self.assertEqual(A.v41_ram_tier(40), 16)
-        self.assertEqual(A.v41_ram_tier(123, 6_940_214_304), 73)
+        self.assertEqual(A.v41_ram_tier(123, 6_940_214_304), 82)
 
 
 class DSparkStep(unittest.TestCase):
