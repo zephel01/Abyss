@@ -81,7 +81,7 @@ glm fast: CUDA0 layers [0,48) expert pool 1.45 GB, 9-9 slots/layer (432 total)
 
 Where the VRAM goes: the dense weights are the pack's attention / shared-expert / embedding tensors (the IQ4_XS pack
 below makes them ~2 GB smaller on GLM-5.3-Flash), state/KV grows with `--max-context` (`--kv q4_0` halves it), and the
-pool gets the rest less a reserve (`STRATA_GLM_RESERVE_MB`, 700 MB on a CUDA card of 12 GB or less).
+pool gets the rest less a reserve (`STRATA_GLM_RESERVE_MB`, 700 MB on a CUDA card of 12 GB or less on Linux, 1.5 GB on Windows).
 
 ```
 glm fast: not enough VRAM for the expert pool: 3 slots per layer, 4 at least (170 MB short; a whole route's 8 slots:
@@ -188,7 +188,7 @@ be set by hand. The config: `--max-context 8192` (the KV cache is small on this 
 | `STRATA_GLM_PREFILL_DENSE_TIER` | off | DeepSeek V4 / V4.1, GLM-5.3 and the qwen35moe models (Ornith) on one GPU (issue #53; the speed measured on V4.1): `1` = a prompt longer than the prompt chunk also borrows the layers' dense weights in VRAM. They hold the prompt path's buffers, each layer's weights are copied back (from the model file's mapping, through a small pinned buffer) just before that layer runs - the next layer's while this one computes - and after the prompt every borrowed byte is written back, so the decode reads the same weights as before. Longer chunks mean fewer passes over the experts (less SSD and PCIe traffic)  (DeepSeek V4.1 UD-IQ2_XXS on an RTX 5090 capped at 16 GB, 44 GB RAM tier, iGPU off: chunks of 12,544 -> 32,768 and 32K prompts ~440 -> ~670 tokens/s; with a 262,144-token context chunks of 6,400 -> 32,768, 128K prompts 413 -> 1,374 and 250K 445 -> 1,662 tokens/s; decode the same). Each prompt pays the copies (0.9-3.7 s) and the write-back (~1 s, 6.4 GB). Where the model file's mapping is released after loading (Windows) the rows come from a copy in RAM instead (6.6 GB on this model). A pack made with `tools/dense_overlay.py` (a layer's rows in two places) takes it too. A prompt that fits the old chunk is left alone; a 32 GB card whose chunk is already 32,768 gains nothing. The longer chunk changes only the prompt's summing order, as any chunk size does. `2` (a test): every batched prompt takes the dense tier at the old chunk - the tokens must be the same as with `0` (`STRATA_DETERMINISTIC=1`). The start-up line `dense tier ...` and one line per prompt (chunk, layer loads, the time to put the weights back) show what it did |
 | `STRATA_GLM_LANE_LEAN` | 4 | when the CPU lane does an expert this many times faster than the PCIe link, every RAM-tier expert goes to the CPU once the pool has settled. `0`: the measured split only, as before v1.3.82. `STRATA_GLM_PCIE_SHARE` / `_LATE` / `STRATA_GLM_CPU_PLAN` set by hand win |
 | `STRATA_GLM_VRAM_GB` | off | behave like a card with this many GB: the expert pool gets what such a card would have (the context, dense weights and state already held count). For trying this page's rules on a bigger card |
-| `STRATA_GLM_RESERVE_MB` | 700 (CUDA, 12 GB or less), 1536 (bigger CUDA cards, HIP) | VRAM left free beside the pool; issue #23 ran with 64 on CUDA, which gained ~0.6 GB of pool |
+| `STRATA_GLM_RESERVE_MB` | 700 (CUDA, 12 GB or less; Qwen3.8 on every CUDA card from v1.3.132), 1536 (bigger CUDA cards, HIP); Windows CUDA from v1.3.195: 2048 above 12.5 GB, 1536 on a smaller card and for Qwen3.8 | VRAM left free beside the pool; issue #23 ran with 64 on CUDA, which gained ~0.6 GB of pool |
 
 ## Trying it on a bigger card
 

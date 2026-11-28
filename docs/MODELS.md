@@ -140,8 +140,8 @@ against llama.cpp mainline (690b87d881 or later, GPU experts) on a 3,072-token E
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
 | `Q8_0` ([ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)) | 27.8 GB | KL 0.0051 (EN 0.0037, JA 0.0067, code 0.0044), same top-1 96.8%; 9K positions KL 0.0046 | all in VRAM: 118.5 tok/s | 32 GB GPU |
-| `UD-Q4_K_XL` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF); NVFP4 experts) | 17.6 GB | KL 0.0126 against llama.cpp on the same file, 0.0057 against the llama.cpp Q8_0 (llama.cpp's own run of this file: 0.0133) | all in VRAM 128.2; `STRATA_GLM_VRAM_GB=16` 122.8; `=12` 104.6 tok/s. llama.cpp: all in VRAM 94.9, `--n-cpu-moe 6` (15.3 GB) 71.7, `--n-cpu-moe 12` 48.9 | 12-16 GB GPU + RAM |
-| `UD-IQ3_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 11.7 GB | KL 0.0280 against the llama.cpp Q8_0 (EN 0.0304, JA 0.0291, code 0.0218), same top-1 93.6%; Japanese facts 589/666 (Q4_K_XL 593) | all in VRAM 136.1; `STRATA_GLM_VRAM_GB=12` 127.5; `=8` 102.9 tok/s; prompts 3,799 / 2,526 / 1,667 | 8-12 GB GPU + RAM |
+| `UD-Q4_K_XL` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF); NVFP4 experts) | 17.6 GB | KL 0.0126 against llama.cpp on the same file, 0.0057 against the llama.cpp Q8_0 (llama.cpp's own run of this file: 0.0133) | all in VRAM 128.2; `STRATA_GLM_VRAM_GB=16` 122.8; `=12` 104.6 tok/s (v1.3.183). Later, drafter off: all in VRAM 194 (v1.3.225), `=12` 133.7, `=8` 101.3 (v1.3.221). llama.cpp: all in VRAM 94.9, `--n-cpu-moe 6` (15.3 GB) 71.7, `--n-cpu-moe 12` 48.9 | 12-16 GB GPU + RAM |
+| `UD-IQ3_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 11.7 GB | KL 0.0280 against the llama.cpp Q8_0 (EN 0.0304, JA 0.0291, code 0.0218), same top-1 93.6%; Japanese facts 589/666 (Q4_K_XL 593) | all in VRAM 136.1; `STRATA_GLM_VRAM_GB=12` 127.5; `=8` 102.9 tok/s (`=8` 139.8 in v1.3.221, drafter off); prompts 3,799 / 2,526 / 1,667 | 8-12 GB GPU + RAM |
 | `UD-IQ2_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 8.5 GB | KL 0.0782 (EN 0.0835, JA 0.0792, code 0.0693), same top-1 89.1%; Japanese facts 552/666, clearly below - prefer UD-IQ3_XXS at an 8 GB cap | all in VRAM 140.2; `=12` 134.0; `=8` 120.5 tok/s | 8 GB GPU, when speed matters more than Japanese |
 
 AtomicChat's `Inkling-2-Mini-AD-Q4_K.gguf` ([AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF),
@@ -161,6 +161,14 @@ The smaller file keeps more experts in VRAM, so it is faster on 12-16 GB cards; 
 Server answers (EN / JA / code / a tool call, temperature 0) were as right as UD-Q4_K_XL's. Unsloth's old-layout
 drafter (`dspark-Inkling-2-Mini-Q8_0_Old.gguf`, `STRATA_INK_DSPARK=<file>`) works with it: code, 512 tokens, median of 3,
 199.7 -> 237.8 tok/s (+19%), the same tokens (md5; these runs named the file).
+
+Later releases on Inkling 2 Mini (RTX 5090, UD-Q4_K_XL): conversation slots (v1.3.222, `STRATA_GLM_SLOTS`; a 30K thread
+coming back starts answering after 0.49 s instead of 3.6 s, the same answer as alone); the long-context decode attention
+on tensor cores (v1.3.225, no drafter, median of 3: 64K 147.3 -> 150.9, 128K 105.5 -> 113.8, 165K 95.5 -> 106.3 tok/s;
+`STRATA_INK_DECODE_ATTN=0` keeps the old kernel); incoai's DFlash 2 drafter as an opt-in (v1.3.225, converted with
+`tools/ink_dflash2_convert.py`, 526 MB, named in `STRATA_INK_DSPARK`; a 4K prompt + 512, none / DSpark / DFlash 2: prose
+194.2 / 212.5 / 209.2, Japanese 194.6 / 209.9 / 222.1, code 194.2 / 250.3 / 224.2 tok/s - it wins on Japanese only, so
+DSpark stays the default).
 
 orcarouter's abliterated (uncensored) model, [orcarouter/Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)
 (`Mix-16G` 15.7 GB, `Mix-12G` 11.6 GB; mixed per-layer types), runs from v1.3.197 (`./setup-deepseek.sh --model
@@ -186,6 +194,7 @@ code (`modeling_bailing_moe_v3_vl.py` and fla's KDA recurrence), run on the dequ
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
 | `Q4_K_M` ([bartowski/Ling-3.2-air-GGUF](https://huggingface.co/bartowski/Ling-3.2-air-GGUF), 3 shards, imatrix) | 80.4 GB | KL against the same file's weights 0.0165 (token path) / 0.0108 (prompt path) - the engine's own error; against our Q8_0's weights 0.031 / 0.029 (our plain Q4_K_M: 0.057 / 0.055) | a 4K prompt 2,061 tok/s, decode 142.8; a 16K prompt 3,092 tok/s, decode 120.7. VRAM 4.8 GB + a 25.1 GB expert pool, RAM tier 49.7 GB (every expert in VRAM or RAM). Server: 8 chat answers (EN / JA / code, thinking on, 200-700 tokens): on the first start, with no usage profile yet, decode 88-116 tok/s (median 99), TTFT 0.16-0.38 s; from the next start, with the profile those ~4K tokens taught, 124-141 (median 135), TTFT 0.13-0.32 s | 32 GB GPU + 64-96 GB RAM |
+| `IQ3_XS` (bartowski; `--model ling32air --quant IQ3_XS`, v1.3.214) | 58.6 GB | KL 0.056 against the Q4_K_M, same top token 95.5% | `--bench` (RAM tier 80 GB): decode 116.6 tok/s (the Q4_K_M in the same way 101.2) | 24 GB GPU + 64 GB RAM |
 | the other bartowski files (IQ1_S 29.8 GB to Q8_0) | | not measured | not measured | |
 
 The GGUF's `rope.dimension_sections` ([8, 12, 12, 0]) comes from llama.cpp's conversion of the VL model, which applies
@@ -256,6 +265,18 @@ run each (not a median of 3).
 | --- | ---: | --- | --- | --- |
 | `Q4_K_M` (KRAFTON's) | 19.7 GB | token path KL 0.0034 / 0.017 / 0.0037 (raw / en / ja), prompt path 0.0009 / 0.0066 / 0.0041, the same top token at every position; the prompt path against the token path over 1,024 tokens 0.0015; greedy 12 tokens the same as the reference; a needle near the start of a 4K / 8K / 16K chat found; English and Japanese chats with thinking on and off answer right | decode 173 tok/s all in VRAM (205 after a short prompt), 169 / 162 / 142 held to 16 / 12 / 8 GB (`STRATA_GLM_VRAM_GB`, the rest in RAM); prompts 4K 6,480 / 8K 6,330 / 16K 5,220 tok/s, 4K at 16 / 12 / 8 GB 3,610 / 3,130 / 2,500 (a 4K prompt + 512) | an 8-32 GB NVIDIA GPU + 32 GB RAM or more; not measured: a 32 GB-RAM PC, other GPUs, AMD |
 
+### Hy-MT3-30B-A3B (beta, v1.3.218)
+
+Tencent's Hy-MT3-30B-A3B, a translation model (GGUF architecture `hy_v3`): GQA attention with q / k norms before the
+RoPE, 128 experts (top 8) with a sigmoid router, an ungated BF16 shared expert, the first layer dense. The files are
+Tencent's [Q4_K_M / Q8_0](https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF) (`./setup-deepseek.sh --model hymt3`;
+[MANUAL](MANUAL.md#hy-mt3-30b-a3b-beta)); thinking is off. Speeds: RTX 5090, a 4K prompt + 512 tokens, median of 3.
+
+| file | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `Q4_K_M` (Tencent's) | 19.5 GB | the first 16 greedy tokens of ja -> en, en -> ja and zh -> ja translations the same as a float64 forward of the Hugging Face math on the GGUF weights; KL against the Q8_0 over 3,071 tokens: en 0.041, ja 0.047, zh 0.037 (same top token 91.6-92.7%) | decode 175.6 tok/s all in VRAM, 133.0 held to 12 GB (`STRATA_GLM_VRAM_GB`); the 4K prompt ~10,000 / ~3,590 tok/s | a 12-32 GB NVIDIA GPU |
+| `Q8_0` (Tencent's) | 32.8 GB | the same translations as Q4_K_M | not measured | – |
+
 ### GigaChat4-37B-A4B (beta)
 
 ai-sage's GigaChat4-37B-A4B (GGUF architecture `gigachat4`): 24 gated delta-net layers and 8 MLA layers with a DSA
@@ -286,7 +307,7 @@ text (across the indexer's 2,176) and the answer part of an English and a Japane
 
 | file | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| `IQ2_XXS` (Xylolabs'; IQ2_XXS gate / up, IQ2_XS down, the rest Q8_0 / BF16 / F32) | 82.84 GB | KL mean (median) 0.210 (0.056) / 0.165 (0.064; 0.130 past 2,176) / 0.395 (0.023) / 1.01 (0.0004) (raw / text / en answer / ja answer), the same top token at 87.5 / 86.6 / 81.8 / 83.5%; nll on the text 1.756 (MX 1.662). Xylolabs' own (llama.cpp against the original): chat 0.252 / 84.0%. Greedy English and Japanese answers right; a needle in a 4.6K chat found | decode 21.7 tok/s (24 GB: 14.3); prompts ~90 tok/s (4K and 16K; a 4K prompt ~45 seconds; a token at a time ~20.7, 24 GB ~13.8); the 4.6K needle chat decoded at 14.4 | a 24-32 GB NVIDIA GPU + 64 GB RAM or more; not measured: smaller GPUs, a 64 GB-RAM PC, AMD |
+| `IQ2_XXS` (Xylolabs'; IQ2_XXS gate / up, IQ2_XS down, the rest Q8_0 / BF16 / F32) | 82.84 GB | KL mean (median) 0.210 (0.056) / 0.165 (0.064; 0.130 past 2,176) / 0.395 (0.023) / 1.01 (0.0004) (raw / text / en answer / ja answer), the same top token at 87.5 / 86.6 / 81.8 / 83.5%; nll on the text 1.756 (MX 1.662). Xylolabs' own (llama.cpp against the original): chat 0.252 / 84.0%. Greedy English and Japanese answers right; a needle in a 4.6K chat found | decode 21.7 tok/s (24 GB: 14.3); after the batched 4K prompt 22.1, after 16K 17.3 (v1.3.224); prompts ~90 tok/s (4K and 16K; a 4K prompt ~45 seconds; a token at a time ~20.7, 24 GB ~13.8); the 4.6K needle chat decoded at 14.4 | a 24-32 GB NVIDIA GPU + 64 GB RAM or more; not measured: smaller GPUs, a 64 GB-RAM PC, AMD |
 
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 

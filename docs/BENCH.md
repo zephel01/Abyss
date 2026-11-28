@@ -134,14 +134,19 @@ on that GPU, issue #9 style): please report it.
 
 **slightly off** is expected on a smaller GPU: the references were made on a 32 GB card, and a 16 GB one leaves many
 more experts to the CPU lane, which rounds differently (issue #15; here, GLM-5.3 Maya-S-v2 limited to 16 GB: KL 0.000
--> 0.025, V4.1 UD-IQ2_XXS: 0.008 -> 0.012). Only **OFF** points to a fault.
+-> 0.025, V4.1 UD-IQ2_XXS: 0.008 -> 0.012). The iGPU lane and AMD GPUs round differently too (v1.3.214, #64: an R9700
+with the iGPU lane, KL 0.0225; GLM Q120d on an RTX 5090 here, KL 0.0213 with the iGPU lane on and OK with it off). Only
+**OFF** points to a fault.
 
 - The check needs the same model files: another quant, or a pack with an overlay (`tools/dense_overlay.py`), says
   "skipped" instead.
 - Settings that change the numbers on purpose (`STRATA_GLM_TAIL_SKIP*`, `STRATA_GLM_ABL`, `STRATA_GLM_DEFER`) are
   left out of the scoring run, and the result says so.
-- References ship for: Ornith-1.5-122B UD-Q4_K_XL, DeepSeek V4.1 Flash 1017 UD-IQ2_XXS, DeepSeek V4 Flash 0731
-  UD-Q2_K_XL, GLM-5.3-Flash Maya-S-v2 IQ2_XXS.
+- References ship for: Ornith-1.5-122B UD-Q4_K_XL and IQ3_XXS-B, DeepSeek V4.1 Flash 1017 UD-IQ2_XXS and UD-IQ1_M,
+  DeepSeek V4 Flash 0731 UD-Q2_K_XL, GLM-5.3-Flash Maya-S-v2 IQ2_XXS, Q120d and S1, Qwen3.8-Flash-Next UD-Q4_K_XL,
+  UD-IQ4_XS and GSQ-RCO IQ3_XXS / IQ3_S, Ling-3.2-air Q4_K_M and IQ3_XS (`bench/ref/`).
+- A reference made with `tools/bench_ref.py --beta` (a model checked on one PC only) adds a line asking you to post
+  the report, whatever the numbers.
 
 ### The drafter check
 

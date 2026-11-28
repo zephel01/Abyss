@@ -15,8 +15,9 @@ iGPU が計算します（iGPU レーン）。
 | Ryzen AI Max の Radeon 8050S / 8060S | gfx1151 | エンジン（単体）、または iGPU レーン | 8060S で測定 |
 
 - エンジンのビルド対象は gfx1100、gfx1201、gfx1151 です。同じ世代の RX 7800 XT / 7700 XT（gfx1101）、RX 7600（gfx1102）、
-  Radeon 890M（gfx1150）、RX 9060（gfx1200）は同じカーネルで動き、見つかればセットアップがビルドに加えます（v1.3.78、
-  実機未確認 - 報告をお願いします）。RDNA2 以前は対象外です。
+  Radeon 890M（gfx1150）、RX 9060（gfx1200）は同じカーネルで動き、見つかればセットアップがビルドに加えます（v1.3.78）。
+  RX 9060 XT（gfx1200）は Windows での報告があります（[#43](https://github.com/zephel01/Abyss/issues/43)、
+  [#49](https://github.com/zephel01/Abyss/issues/49)）。ほかは実機未確認です。報告をお願いします。RDNA2 以前は対象外です。
 - iGPU レーンは gfx1103 / gfx1150〜1153 の内蔵 GPU で動きます。
 - NVIDIA と AMD を 1 つのプロセスで使うこと（CUDA と HIP の混在）には対応していません。NVIDIA の GPU がある PC
   では、CUDA 版が Radeon の iGPU をレーンに使います（[MANUAL の「iGPU レーン」](../MANUAL.ja.md)）。
@@ -143,7 +144,7 @@ ROCm 7 と 10 はライブラリの名前が同じ（`libamdhip64.so.7` など�
 
 ### Windows
 
-Windows では手順が別になります（試験的。RX 7900 XT での報告があり、R9700 は未確認です）。
+Windows では手順が別になります（試験的。RX 7900 XT と RX 9060 XT での報告があり、R9700 は未確認です）。
 インストールからトラブル対応までの Windows の手順: [docs/WINDOWS.ja.md](../WINDOWS.ja.md)。
 
 > **Visual Studio 2026（MSVC 14.51）+ ROCm SDK 7.14.1 で `'isgreater' cannot overload` が出る場合。** MSVC 14.51 の
@@ -385,9 +386,10 @@ iGPU のない PC でも、R9700 と十分な RAM があれば、この 6 問を
 | 単体カードがあるのに遅く、ログの GPU が iGPU（gfx1151）になっている | HIP の番号が入れ替わり、設定の `"gpu"` が iGPU を指している | 設定に `"gpu_pci"` を書く（「GPU の番号が変わる場合」）。`rocminfo` で順番を確かめる |
 | 単体カードと iGPU があるのに、ログに `-> the iGPU computes the lane` が出ない | 設定の `env` で `HIP_VISIBLE_DEVICES` を単体カードだけにしている、または `STRATA_GLM_IGPU=0` | どちらも外す |
 | （Windows）`ROCm's hipInfo sees no AMD GPU` と出る | ドライバが古い、または入っていない | Adrenalin を更新して再起動し、警告に出る hipInfo で確かめる |
-| （Windows）ビルドが `__device__ function 'isgreater' cannot overload ...` で止まる | MSVC 14.51 と TheRock 7.14.1 の衝突 | [AMD HIP（Maya）](../maya/AMD_HIP.md) の「Windows 11」の手順でヘッダを直す（[issue #2](https://github.com/zephel01/Abyss/issues/2) にスクリプトがある） |
+| （Windows）ビルドが `__device__ function 'isgreater' cannot overload ...` で止まる | MSVC 14.51 と TheRock 7.14.1 の衝突 | v1.3.131 からは、セットアップがヘッダの 1 行を自分で動かす（`ABYSS_NO_ROCM_HEADER_FIX=1` のときを除く）。手で直すなら上の「Windows」か、[AMD HIP（Maya）](../maya/AMD_HIP.md) の「Windows 11」の手順（[issue #2](https://github.com/zephel01/Abyss/issues/2) にスクリプトがある） |
 | （Windows）RAM が空いているのに、エキスパートが SSD から読まれる | ページファイルが小さく、コミット上限に当たっている | 「Windows」の「RAM の扱い」の設定 |
 | （Windows）生成は普通なのに、prompt が数 tok/s しか出ない（#49: RX 9060 XT、TheRock ROCm 7.14.1 で Qwen3.8-Flash-Next 16G64G が 9 tok/s、SenseNova-Loop-9B が 3 tok/s） | v1.3.188 より前に、`CMAKE_HIP_FLAGS_RELEASE` が空のままビルドしたエンジン。MMQ カーネルが -O0 でコンパイルされている（100 倍以上遅い。ログか `--bench` に `MMQ kernels built WITHOUT optimization` と出る）。エンジンは、まとめて読む最初の prompt（32 トークン以上）で MMQ をほかのカーネルと測り比べ、自分で切り替えもする（ログに `the dense FFN's MMQ is slow` / `expert kernels (...) -> the FP16 path` が出る） | v1.3.188 以降に更新し、セットアップをもう一度実行する（エンジンを作り直す）。上の「Windows」のとおりビルドを確かめる。`MMQ kernels built optimized` なのに prompt が遅いときは、`STRATA_GLM_TIMING=1 STRATA_GLM_PREFILL_PROF=1` を付けて実行し、`GPU stages` の行を知らせてほしい（[マニュアル](../MANUAL.ja.md)） |
 | ビルドが `ROCm's HIP compiler ... and hipBLAS are required` で止まる | 開発用パッケージがない、または `/opt/rocm` が別の版を指している | `amdrocm-core-dev10.0-<arch>` を入れる。または `ROCM_PATH=/opt/rocm/core-10.0` を設定する |
 | prompt が「7. 速度の目安」よりかなり遅い（R9700 で DeepSeek V4 の 16K の prompt が約 1,000 ではなく約 680 tok/s） | シェルの `GPU_MAX_HW_QUEUES=1`（R9700 向けの手順の設定）がエンジンに渡っていて、設定ファイルで上書きしていない | 設定ファイルの `env` に `"GPU_MAX_HW_QUEUES": "2"`（セットアップは書く）。「3. 環境変数」を参照 |
+| エキスパートの準備（ウォームアップ）中に GPU のエラー（719 など）で起動に失敗する（[#66](https://github.com/zephel01/Abyss/issues/66): RX 9060 XT 16 GB、128K + MTP） | GPU の障害か、VRAM の不足 | v1.3.219 からは、サーバーが VRAM の空きを 2 GB 増やしてエンジンを起動し直す（`STRATA_GLM_RESERVE_MB` 3072 -> 5120 -> 7168、最大 2 回。`STRATA_GLM_POOL_GB` を指定しているときはしない）。手で直すなら `STRATA_GLM_RESERVE_MB=5120`、小さい `STRATA_GLM_POOL_GB` か `--max-context`。Linux では `sudo dmesg \| grep -i -E "amdgpu\|fault"` |
 | DeepSeek V4.1 で、エンジンのログに `iGPU lane: the late call ran 21-27 ms` が多い | エンジンが SSD を待っている間に iGPU が寝ていた（v1.3.40 より前は、ルーティングから 20 ms で keep-alive が止まっていた） | 更新する。または `STRATA_GLM_IGPU_POKE_MS=500` |

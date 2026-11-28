@@ -39,7 +39,7 @@
 - V4.1 では、KL が abliterated の GGUF の 3 分の 1 以下です。
 
 Qwen3.8-Flash-Next（qwen4exp、[docs/qwen38](qwen38/README.ja.md) の速い経路）でも `--abl-build` と `--uncensor` が使えます
-（未リリース。それまでは、この経路では `--abl-build` が何も測れず、PLE の行も編集されませんでした）。
+（v1.3.84 から。それまでは、この経路では `--abl-build` が何も測れず、PLE の行も編集されませんでした）。
 
 ## 仕組み
 
@@ -84,7 +84,7 @@ SSD 上のルーティングされるエキスパートには触らないので�
 起動時のエンジンログ（設定の `"log"` のファイル）に `glm fast: uncensored (<file>): ...` と出ます。
 
 ほかに 2 つ、同じことをする書き方があります。`"args"` に `"--uncensor", "<file>"` を足すか、設定の `"env"` に
-`"STRATA_GLM_ABL": "<file>"` を書きます。3 つのうち 1 つだけを使ってください。
+`"STRATA_GLM_ABL": "<file>"` を書きます。3 つのうち 1 つだけを使ってください（v1.3.91 から、`--uncensor` と `STRATA_GLM_ABL` を両方書くとエラーになります）。
 
 以後のリクエストは編集つきで動きます。入り切りの方法は次のとおりです。
 

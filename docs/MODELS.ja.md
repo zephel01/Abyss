@@ -131,14 +131,14 @@ Thinking Machines の Inkling-2-Mini（Apache-2.0、26B。深さ方向の注意�
 今はテキストだけ。GGUF は 2 つの形式とも読める: mainline の `inkling2_loop` と、unsloth の `inkling2`。品質は
 llama.cpp mainline（690b87d881 以降、エキスパートは GPU）との KL。3,072 トークンの英語・日本語・コードの組と、9.5K
 の文の 8,960〜9,471 番目で測った。速さは RTX 5090（PCIe Gen4 x4）、iGPU レーンなし、4K のプロンプトの後に 512
-トークン生成、3 回の中央値。llama.cpp は同じ Q4_K_XL のファイルで `llama-bench -fa 1 -d 4096 -n 512`。Abyss のプロンプトは今は
+トークン生成、3 回の中央値。llama.cpp は同じ Q4_K_XL のファイルで `llama-bench -fa 1 -d 4096 -n 512`。
 プロンプト（一括読み込み、4K）: Q4_K_XL は全部 VRAM で 3,654 tok/s、16 GB で 2,145、12 GB で 1,527（llama.cpp は 4K の位置で全部 VRAM 2,135、`-ncmoe 6` / `12` で 748 / 527）。Q8_0 は 2,657。
 
 | ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
 | --- | ---: | --- | --- | --- |
 | `Q8_0`（[ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)） | 27.8 GB | KL 0.0051（英語 0.0037、日本語 0.0067、コード 0.0044）、top-1 の一致 96.8%。9K の位置で KL 0.0046 | 全部 VRAM: 118.5 tok/s | GPU 32 GB |
-| `UD-Q4_K_XL`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)。エキスパートは NVFP4） | 17.6 GB | 同じファイルの llama.cpp との KL 0.0126。llama.cpp の Q8_0 との KL 0.0057（llama.cpp でこのファイルを動かすと 0.0133） | 全部 VRAM 128.2、`STRATA_GLM_VRAM_GB=16` 122.8、`=12` 104.6 tok/s。llama.cpp: 全部 VRAM 94.9、`--n-cpu-moe 6`（15.3 GB）71.7、`--n-cpu-moe 12` 48.9 | GPU 12〜16 GB ＋ RAM |
-| `UD-IQ3_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 11.7 GB | llama.cpp の Q8_0 との KL 0.0280（英語 0.0304、日本語 0.0291、コード 0.0218）、top-1 の一致 93.6%。日本語の事実 589/666（Q4_K_XL は 593） | 全部 VRAM 136.1、`STRATA_GLM_VRAM_GB=12` 127.5、`=8` 102.9 tok/s。プロンプト 3,799 / 2,526 / 1,667 | GPU 8〜12 GB ＋ RAM |
+| `UD-Q4_K_XL`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)。エキスパートは NVFP4） | 17.6 GB | 同じファイルの llama.cpp との KL 0.0126。llama.cpp の Q8_0 との KL 0.0057（llama.cpp でこのファイルを動かすと 0.0133） | 全部 VRAM 128.2、`STRATA_GLM_VRAM_GB=16` 122.8、`=12` 104.6 tok/s（v1.3.183）。その後（ドラフトモデルなし）: 全部 VRAM 194（v1.3.225）、`=12` 133.7、`=8` 101.3（v1.3.221）。llama.cpp: 全部 VRAM 94.9、`--n-cpu-moe 6`（15.3 GB）71.7、`--n-cpu-moe 12` 48.9 | GPU 12〜16 GB ＋ RAM |
+| `UD-IQ3_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 11.7 GB | llama.cpp の Q8_0 との KL 0.0280（英語 0.0304、日本語 0.0291、コード 0.0218）、top-1 の一致 93.6%。日本語の事実 589/666（Q4_K_XL は 593） | 全部 VRAM 136.1、`STRATA_GLM_VRAM_GB=12` 127.5、`=8` 102.9 tok/s（v1.3.221 では `=8` 139.8、ドラフトモデルなし）。プロンプト 3,799 / 2,526 / 1,667 | GPU 8〜12 GB ＋ RAM |
 | `UD-IQ2_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 8.5 GB | KL 0.0782（英語 0.0835、日本語 0.0792、コード 0.0693）、top-1 の一致 89.1%。日本語の事実 552/666 とはっきり落ちる。VRAM 8 GB でも UD-IQ3_XXS のほうがよい | 全部 VRAM 140.2、`=12` 134.0、`=8` 120.5 tok/s | GPU 8 GB で、日本語より速さを取るとき |
 
 AtomicChat の `Inkling-2-Mini-AD-Q4_K.gguf`（[AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)、
@@ -158,6 +158,13 @@ setup の選択肢にはない。手で pack して（`python tools/iq_pack.py -
 サーバーでの回答（英語・日本語・コード・ツール呼び出し、温度 0）は UD-Q4_K_XL と同じくらい正しかった。unsloth の旧形式の
 drafter（`dspark-Inkling-2-Mini-Q8_0_Old.gguf`、`STRATA_INK_DSPARK=<ファイル>`）がそのまま使える: コード、512 トークン、3 回の
 中央値で 199.7 → 237.8 tok/s（+19%）、出るトークンは同じ（md5。この計測ではファイルを指定した）。
+
+その後の版の Inkling 2 Mini（RTX 5090、UD-Q4_K_XL）: 会話スロット（v1.3.222、`STRATA_GLM_SLOTS`。30K のスレッドに戻ったとき、
+答え始めるまで 3.6 秒が 0.49 秒。答えは単独のときと同じ）。長い文脈の生成の attention をテンソルコアで（v1.3.225、ドラフトモデルなし、
+3 回の中央値: 64K 147.3 → 150.9、128K 105.5 → 113.8、165K 95.5 → 106.3 tok/s。`STRATA_INK_DECODE_ATTN=0` で前のカーネル）。
+incoai の DFlash 2 ドラフトモデルを opt-in で（v1.3.225。`tools/ink_dflash2_convert.py` で変換、526 MB、`STRATA_INK_DSPARK` に指定。
+4K のプロンプト＋512、なし / DSpark / DFlash 2: 文章 194.2 / 212.5 / 209.2、日本語 194.6 / 209.9 / 222.1、コード 194.2 / 250.3 /
+224.2 tok/s。勝つのは日本語だけなので、既定は DSpark のまま）。
 
 orcarouter の abliterated（検閲を外した）モデル [orcarouter/Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)
 （`Mix-16G` 15.7 GB、`Mix-12G` 11.6 GB。層ごとに型を混ぜたもの）は v1.3.197 から動きます（`./setup-deepseek.sh --model inkling2mini-abl`、
@@ -183,6 +190,7 @@ forward を、量子化を戻した重みで回したもの。速度: RTX 5090�
 | ファイル（入手先） | サイズ | 品質 | 速度 | 用途 |
 | --- | ---: | --- | --- | --- |
 | `Q4_K_M`（[bartowski/Ling-3.2-air-GGUF](https://huggingface.co/bartowski/Ling-3.2-air-GGUF)、3 分割、imatrix） | 80.4 GB | 同じファイルの重みに対する KL 0.0165（トークン経路）/ 0.0108（プロンプト経路）= エンジン自身の誤差。私たちの Q8_0 の重みに対して 0.031 / 0.029（私たちの素の Q4_K_M: 0.057 / 0.055） | 4K のプロンプト 2,061 tok/s、decode 142.8。16K のプロンプト 3,092 tok/s、decode 120.7。VRAM 4.8 GB + エキスパート置き場 25.1 GB、RAM 層 49.7 GB（エキスパートは全部 VRAM か RAM）。サーバー: チャット 8 回（英語 / 日本語 / コード、thinking あり、200〜700 トークン）: 初回の起動（使用履歴がまだ無い）では decode 88〜116 tok/s（中央値 99）、TTFT 0.16〜0.38 秒。その約 4K トークンで覚えた使用履歴が入る次の起動からは 124〜141（中央値 135）、TTFT 0.13〜0.32 秒 | GPU 32 GB + RAM 64〜96 GB |
+| `IQ3_XS`（bartowski。`--model ling32air --quant IQ3_XS`、v1.3.214） | 58.6 GB | Q4_K_M に対する KL 0.056、1 位のトークンの一致 95.5% | `--bench`（RAM 段 80 GB）: 生成 116.6 tok/s（同じやり方で Q4_K_M は 101.2） | GPU 24 GB ＋ RAM 64 GB |
 | bartowski の他のファイル（IQ1_S 29.8 GB〜Q8_0） | | 未測定 | 未測定 | |
 
 GGUF の `rope.dimension_sections`（[8, 12, 12, 0]）は llama.cpp が VL モデルを変換したときに書くもので、llama.cpp は
@@ -246,6 +254,18 @@ MLA 7 層、128 エキスパート（上位 6）と SiTU の FFN、推論量（r
 | --- | ---: | --- | --- | --- |
 | `Q4_K_M`（KRAFTON） | 19.7 GB | トークン経路 KL 0.0034 / 0.017 / 0.0037（地の文 / en / ja）、プロンプト経路 0.0009 / 0.0066 / 0.0041、全位置でトップのトークンが同じ。1,024 トークンでプロンプト経路とトークン経路の差 0.0015。greedy 12 トークンが参照と同じ。4K / 8K / 16K のチャットの先頭近くの針を見つけた。英語・日本語のチャットは思考オン・オフとも正しく答える | 生成は全部 VRAM で 173 tok/s（短いプロンプトのあとは 205）、16 / 12 / 8 GB に絞って 169 / 162 / 142（`STRATA_GLM_VRAM_GB`、残りは RAM）。プロンプト 4K 6,480 / 8K 6,330 / 16K 5,220 tok/s、16 / 12 / 8 GB での 4K は 3,610 / 3,130 / 2,500（4K のプロンプト + 512） | 8〜32 GB の NVIDIA GPU + RAM 32 GB 以上。未測定: RAM 32 GB の PC、ほかの GPU、AMD |
 
+### Hy-MT3-30B-A3B（ベータ、v1.3.218）
+
+Tencent の Hy-MT3-30B-A3B。翻訳用のモデル（GGUF のアーキテクチャ `hy_v3`）: RoPE の前に q / k の norm がある GQA の attention、
+シグモイドのルーターの 128 エキスパート（上位 8）、ゲートのない BF16 の共有エキスパート、最初の層は dense。ファイルは Tencent の
+[Q4_K_M / Q8_0](https://huggingface.co/tencent/Hy-MT3-30B-A3B-GGUF)（`./setup-deepseek.sh --model hymt3`。
+[MANUAL](MANUAL.ja.md#hy-mt3-30b-a3bベータ)）。思考はオフ。速度: RTX 5090、4K のプロンプト＋512 トークン、3 回の中央値。
+
+| ファイル | サイズ | 品質 | 速度 | 用途 |
+| --- | ---: | --- | --- | --- |
+| `Q4_K_M`（Tencent） | 19.5 GB | 日→英・英→日・中→日の翻訳で、greedy の最初の 16 トークンが GGUF の重みでの Hugging Face の数式の float64 の forward と同じ。Q8_0 に対する KL（3,071 トークン）: 英 0.041、日 0.047、中 0.037（1 位のトークンの一致 91.6〜92.7%） | 生成は全部 VRAM で 175.6 tok/s、12 GB に絞って 133.0（`STRATA_GLM_VRAM_GB`）。4K のプロンプト 約 10,000 / 約 3,590 tok/s | 12〜32 GB の NVIDIA の GPU |
+| `Q8_0`（Tencent） | 32.8 GB | 翻訳は Q4_K_M と同じ | 未測定 | – |
+
 ### GigaChat4-37B-A4B（ベータ）
 
 ai-sage の GigaChat4-37B-A4B（GGUF のアーキテクチャ `gigachat4`）: ゲート付きデルタネット 24 層と、DSA インデクサ付きの MLA 8 層
@@ -275,7 +295,7 @@ MXFP4 + BF16 の変換と値で比べました（`recipes/ernie55/xylo/cmp_tenso
 
 | ファイル | サイズ | 品質 | 速度 | 用途 |
 | --- | ---: | --- | --- | --- |
-| `IQ2_XXS`（Xylolabs。gate / up は IQ2_XXS、down は IQ2_XS、残りは Q8_0 / BF16 / F32） | 82.84 GB | KL 平均（中央値）0.210（0.056）/ 0.165（0.064。2,176 以降は 0.130）/ 0.395（0.023）/ 1.01（0.0004）（地の文 / 2,338 トークン / 英語の答え / 日本語の答え）、1 位のトークンが同じ位置は 87.5 / 86.6 / 81.8 / 83.5%。地の文の nll 1.756（MX 1.662）。Xylolabs 自身の値（llama.cpp と元のモデル）: チャット 0.252 / 84.0%。英語と日本語の greedy の答えは正しく、4.6K のチャットの needle も見つける | デコード 21.7 tok/s（24 GB: 14.3）。プロンプトは約 90 tok/s（4K でも 16K でも。4K のプロンプトで約 45 秒。1 トークンずつなら約 20.7、24 GB で約 13.8）。4.6K の needle のチャットのデコードは 14.4 | 24〜32 GB の NVIDIA の GPU と 64 GB 以上の RAM。未測定: もっと小さい GPU、RAM 64 GB の PC、AMD |
+| `IQ2_XXS`（Xylolabs。gate / up は IQ2_XXS、down は IQ2_XS、残りは Q8_0 / BF16 / F32） | 82.84 GB | KL 平均（中央値）0.210（0.056）/ 0.165（0.064。2,176 以降は 0.130）/ 0.395（0.023）/ 1.01（0.0004）（地の文 / 2,338 トークン / 英語の答え / 日本語の答え）、1 位のトークンが同じ位置は 87.5 / 86.6 / 81.8 / 83.5%。地の文の nll 1.756（MX 1.662）。Xylolabs 自身の値（llama.cpp と元のモデル）: チャット 0.252 / 84.0%。英語と日本語の greedy の答えは正しく、4.6K のチャットの needle も見つける | デコード 21.7 tok/s（24 GB: 14.3）。一括で読んだ 4K のプロンプトの後は 22.1、16K の後は 17.3（v1.3.224）。プロンプトは約 90 tok/s（4K でも 16K でも。4K のプロンプトで約 45 秒。1 トークンずつなら約 20.7、24 GB で約 13.8）。4.6K の needle のチャットのデコードは 14.4 | 24〜32 GB の NVIDIA の GPU と 64 GB 以上の RAM。未測定: もっと小さい GPU、RAM 64 GB の PC、AMD |
 
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 

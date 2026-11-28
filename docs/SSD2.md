@@ -109,8 +109,9 @@ Both fit on a **256 GB SSD**, so a small NVMe taken out of a laptop works. A sma
 
 ## How it works
 
-- At start, for each shard on drive 1, Abyss looks for a file of the same name on drive 2 and uses it only when the size
-  and the first and last MiB match (so a different file is never read).
+- At start, for each shard on drive 1, Abyss looks for a file of the same name on drive 2 and uses it only when the size,
+  the first and last MiB and 32 blocks of 256 KiB spread over the file match (v1.3.78; so a different or half-copied
+  file is never read).
 - For every read it picks the drive likely to finish first, from each drive's reads in flight and its recent speed,
   measured again on every read. Drives of different speeds work: the faster one takes more.
 - One read in 32 goes to the drive not picked, so a drive that looked slow once is measured again instead of being left
@@ -161,7 +162,7 @@ reads the same file from two SSDs while answering.
 
 - Linux only (used by the O_DIRECT reads). On Windows the setting is ignored and drive 1 alone is read.
 - Drive 2's files must be the same revision as drive 1's. When the publisher replaces the files, copy them again (a
-  different size or first / last MiB logs a warning, and drive 2 is not used).
+  different size or different sampled bytes log a warning, and drive 2 is not used).
 - Drive 2 needs the space of the shards you copy.
 - Several folders can be given, separated by `:`; each shard uses the first copy found (shards can be spread over a
   second and a third drive, but one shard is not read from three or more drives). A third drive of the same speed would cut the SSD wait from a

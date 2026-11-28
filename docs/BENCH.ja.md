@@ -108,11 +108,12 @@ quality: OK (KL 0.0078 vs a known-good run, same top token 98.2%)
 
 エンジンが、決まった文章（英語と日本語）512 トークンを 1 トークンずつ採点します。そして各位置の上位 32 候補の対数確率を、同じモデルが私たちの PC で出した値と比べます。参照データは `bench/ref/<モデル>.json` と `.topk` で、`tools/bench_ref.py` で作っています。同じ PC でも KL は 0〜0.01 ほど出ます。どのエキスパートを GPU とレーンのどちらで計算するかが実行ごとに少し変わり、両者で丸めの誤差が違うためです。別の GPU では、その計算の誤差が少し上乗せされます。判定は、0.02 までが **OK**、0.05 までが **slightly off**、それを超えると **OFF** です。OFF のときは、この PC が正常な実行と違う計算をしています（issue #9 のような、その GPU でのカーネルの不具合）。報告してください。
 
-**slightly off** は、GPU が小さい PC では普通に出ます。参照データは 32 GB のカードで作っていますが、16 GB のカードでは CPU レーンで計算するエキスパートがずっと多くなり、CPU は GPU と丸め方が違うからです（issue #15。こちらで GPU を 16 GB に制限すると、GLM-5.3 Maya-S-v2 は KL 0.000 → 0.025、V4.1 UD-IQ2_XXS は 0.008 → 0.012 でした）。不具合を疑うのは **OFF** のときだけです。
+**slightly off** は、GPU が小さい PC では普通に出ます。参照データは 32 GB のカードで作っていますが、16 GB のカードでは CPU レーンで計算するエキスパートがずっと多くなり、CPU は GPU と丸め方が違うからです（issue #15。こちらで GPU を 16 GB に制限すると、GLM-5.3 Maya-S-v2 は KL 0.000 → 0.025、V4.1 UD-IQ2_XXS は 0.008 → 0.012 でした）。iGPU レーンや AMD の GPU も丸め方が違います（v1.3.214、#64。R9700 で iGPU レーンありだと KL 0.0225。こちらの RTX 5090 で GLM Q120d を測ると、iGPU レーンありで KL 0.0213、なしで OK でした）。不具合を疑うのは **OFF** のときだけです。
 
 - 品質チェックには、同じモデルのファイルが必要です。別の量子化や、上乗せをしたパック（`tools/dense_overlay.py`）では「skipped」になります。
 - わざと数値を変える設定（`STRATA_GLM_TAIL_SKIP*`、`STRATA_GLM_ABL`、`STRATA_GLM_DEFER`）は、採点のときだけ外し、結果にそう書きます。
-- 参照データがあるモデル：Ornith-1.5-122B UD-Q4_K_XL、DeepSeek V4.1 Flash 1017 UD-IQ2_XXS、DeepSeek V4 Flash 0731 UD-Q2_K_XL、GLM-5.3-Flash Maya-S-v2 IQ2_XXS
+- 参照データがあるモデル：Ornith-1.5-122B UD-Q4_K_XL と IQ3_XXS-B、DeepSeek V4.1 Flash 1017 UD-IQ2_XXS と UD-IQ1_M、DeepSeek V4 Flash 0731 UD-Q2_K_XL、GLM-5.3-Flash Maya-S-v2 IQ2_XXS と Q120d と S1、Qwen3.8-Flash-Next UD-Q4_K_XL と UD-IQ4_XS と GSQ-RCO IQ3_XXS / IQ3_S、Ling-3.2-air Q4_K_M と IQ3_XS（`bench/ref/`）
+- `tools/bench_ref.py --beta` で作った参照データ（1 台の PC でしか確かめていないモデル）では、結果の数字にかかわらず、報告を投稿してほしいという 1 行が加わります。
 
 ### ドラフターチェック
 

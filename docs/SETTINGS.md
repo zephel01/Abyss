@@ -74,7 +74,7 @@ Setup picks the `<name>`:
 
 | Setup | Config file | Start script | Default port |
 | --- | --- | --- | --- |
-| `./setup-deepseek.sh` (DeepSeek V4 / V4.1, ...) | `abyss-<name>.json`; the name defaults to `dsv4-<quant>` (e.g. `abyss-dsv4-q2_k_xl.json`), `--name` changes it | `run-abyss-<name>.sh` | 8082 |
+| `./setup-deepseek.sh` (DeepSeek V4 / V4.1 and every other `--model`, GLM-5.3-Flash's own GGUFs too) | `abyss-<name>.json`; the name defaults to `<model>-<quant>` (e.g. `abyss-dsv4-q2_k_xl.json`, `abyss-raon-q4_k_m.json`, `abyss-glm-32g96g.json`), `--name` changes it | `run-abyss-<name>.sh` | 8082 |
 | `./abyss.sh` (GLM-5.3-Flash) | `maya-<model>.json`; on AMD `maya-<model>-hip.json` | `run-maya-<model>.sh` (Windows: `.bat`) | 8080 |
 | by hand ([MANUAL: Configure and start](MANUAL.md#configure-and-start)) | any name, in the Abyss folder | none (`serve/server.py --config <file>`) | your choice |
 

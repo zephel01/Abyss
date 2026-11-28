@@ -32,7 +32,7 @@ The edit removes refusals. It adds no knowledge, and what the model then writes 
 
 The run-time edit needs no second copy of the model, keeps the ordinary model one request away, and on V4.1 costs a
 third of the abliterated GGUF's KL. Qwen3.8-Flash-Next (qwen4exp, the fast path of
-[docs/qwen38](qwen38/README.md)) takes `--abl-build` and `--uncensor` too (Unreleased; before it `--abl-build`
+[docs/qwen38](qwen38/README.md)) takes `--abl-build` and `--uncensor` too (from v1.3.84; before it `--abl-build`
 measured nothing on that path and the PLE rows were not edited).
 
 ## How it works
@@ -79,7 +79,8 @@ Then restart the server (`../Abyss-tools/abyss.sh restart`, or stop it and run `
 start the engine log (the config's `"log"`) says `glm fast: uncensored (<file>): ...`.
 
 Two other ways do the same: `"--uncensor", "<file>"` added to `"args"`, or `"STRATA_GLM_ABL": "<file>"` in the
-config's `"env"`. Use one of the three, not several.
+config's `"env"`. Use one of the three, not several (from v1.3.91 `--uncensor` and `STRATA_GLM_ABL` both set is an
+error).
 
 Requests then run with the edit:
 

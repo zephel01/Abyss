@@ -3,7 +3,7 @@
 [日本語](WINDOWS.ja.md)
 
 How to install and run Abyss on Windows 11, with an NVIDIA GeForce or an AMD Radeon card. This page is written for
-v1.3.189.
+v1.3.225.
 
 **Read this first.** We develop and test Abyss on Linux. There is no Windows PC here, so nothing on this page was run
 on Windows by us. The steps come from the setup's code and from what users reported in GitHub issues; each report is
@@ -42,7 +42,7 @@ Reported on Windows so far:
 | RTX 4090 24 GB + 96 GB RAM, own build (MSVC + CUDA) | DeepSeek V4 Flash 0731 (#31, #46), Qwen3.8-Flash-Next UD-Q4_K_XL (#39) |
 | 2x RTX 5060 Ti 16 GB + 128 GB RAM, own build, CUDA 13.3 | GLM-5.3-Flash (#40) |
 | RX 7900 XT 20 GB + 128 GB RAM, ROCm SDK 7.14.1 | DeepSeek V4 0731, V4.1 (#2-#6, #9, #12) |
-| RX 9060 XT 16 GB + 64 GB RAM, ROCm SDK 7.14.1, VS 2026 Build Tools (MSVC 14.51), Adrenalin 26.11.2; v1.3.189 builds and runs (MMQ built optimized) | Ornith-1.5-122B, Qwen3.8-Flash-Next 12G32G / 16G64G, SenseNova-Loop-9B (#43, #47, #49) |
+| RX 9060 XT 16 GB + 64 GB RAM, ROCm SDK 7.14.1, VS 2026 Build Tools (MSVC 14.51), Adrenalin 26.11.2; v1.3.189 builds and runs (MMQ built optimized) | Ornith-1.5-122B, Qwen3.8-Flash-Next 12G32G / 16G64G, SenseNova-Loop-9B (#43, #47, #49, #61) |
 
 The prebuilt NVIDIA engine on Windows: **not reported yet**.
 
@@ -314,6 +314,8 @@ The setup picks the size for your PC when you leave out `--quant`: it shows `thi
   `abyss-<name>.json` in the Abyss folder). Use that name if it differs from the table.
 - Every size and model, with speed and quality: the [README](../README.md) ("Pick a model for your PC") and
   [docs/MODELS](MODELS.md). 8-12 GB cards: [docs/SMALL-VRAM](SMALL-VRAM.md).
+- More models than this table (Inkling 2 Mini `--model inkling2mini`, Ling-3.2-air `--model ling32air`, Qwen3.8-27B
+  `--model qwen38-27b`, ...): `.\setup-deepseek.bat --help` lists each with the GPU + RAM it is for.
 - Numbers users reported on Windows, for reference (`--bench` decode): RX 9060 XT 16 GB + 64 GB, Ornith-122B 16-17
   tok/s (#43), Qwen3.8 12G32G 28 tok/s (#47), Qwen3.8 16G64G 22 tok/s (#49; 23.1 on v1.3.189, where 2K prompts went 9 -> 391 tok/s), SenseNova-Loop-9B 31.7
   tok/s with 8K prompts at 1,014 tok/s (#49, v1.3.189, Adrenalin 26.11.2); RTX 4090 + 96 GB, DeepSeek V4 0731 37-39
@@ -427,6 +429,9 @@ The GPU driver can refuse more pinned memory before the RAM is full:
   PC `"STRATA_GLM_PREFILL_CPU": "0"` was also slightly faster (#31, #46).
 - AMD (#49, RX 9060 XT): the start stopped at `pinned disk staging did not allocate`. Since v1.3.181 the RAM tier gives
   slots back instead (`gave back ... GB of RAM-tier slots`).
+- AMD (#61, RX 9060 XT + 64 GB, Qwen3.8 at the setup's `STRATA_GLM_RAM_GB=46`): the first prompt stopped at
+  `glm prefill: qwen4exp's PLE rows did not allocate`, and with the pinned memory used up prompts ran token by token.
+  Since v1.3.207 / v1.3.208 those buffers come from ordinary memory (the log says so once); the output is the same.
 
 ### Intel CPUs with P-cores and E-cores
 
@@ -474,6 +479,10 @@ more as expert slots (#46). The engine turns DSpark on by itself only on 48 GB+ 
 | AMD: very slow everything (~1 tok/s) | every kernel at `-O0` (before v1.3.29) | update | #3 |
 | AMD: `--bench` says `the engine stopped during the benchmark`; the log shows a crash in `amdhip64_7.dll` (`hipblasGemmEx` -> `hipblasLtMatmul`) | hipBLASLt in ROCm SDK 7.14.1 | v1.3.182+ (own GEMM) and v1.3.188+ (`ROCBLAS_USE_HIPBLASLT=0` by default). On an older version: `$env:ROCBLAS_USE_HIPBLASLT="0"` before the command | #49 |
 | AMD: the start stops at `pinned disk staging did not allocate` | the driver's pinnable memory ran out before the RAM | v1.3.181+ gives RAM-tier slots back | #49 |
+| AMD: the first prompt stops at `glm prefill: qwen4exp's PLE rows did not allocate` | the RAM tier used up the driver's pinned memory | v1.3.207+ takes ordinary memory | #61 |
+| AMD: the start fails with a GPU error (e.g. 719) while warming the expert tiers | a GPU fault or VRAM running short | v1.3.219+ the server starts the engine again with 2 GB more VRAM left free (at most twice); by hand `"STRATA_GLM_RESERVE_MB": "5120"` or a smaller `--max-context` | #66 |
+| The log says `pool_pin.txt` / `expert_usage.txt` `could not be kept in (read-only?)` | Windows did not replace an existing file (before v1.3.214), or another program (an antivirus scan, the search indexer) held it for a moment (before v1.3.221) | update; v1.3.221+ retries and prints the system's reason | #61, #62 |
+| The engine ends with an illegal instruction (`0xC000001D`) | the CPU lacks an instruction the build uses (the prebuilt engine needs AVX2) | build the engine on that PC ([3.2](#32-building-the-engine-yourself)); v1.3.221+ says so instead of pointing at RAM | - |
 | AMD: `--bench`, `--check` or the setup name an old card (e.g. "RX 6600 XT 8 GB" for an RX 9060 XT 16 GB) | Windows' adapter registry keeps removed cards | v1.3.139+ asks ROCm's hipInfo. Display only: the engine measures its own VRAM | #43 |
 | AMD: `PCIe ?` in the bench | the link is not readable for an AMD card on Windows | none (the rest of the bench is valid) | #43 |
 | `START-ABYSS.bat` without `--config` goes into Maya's GLM-5.3 setup | before v1.3.139 it looked only for Maya's configs | update, or pass `--config .\abyss-<name>.json` | #43 |

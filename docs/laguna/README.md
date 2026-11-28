@@ -47,7 +47,9 @@ the same caps for comparison:
 
 (v1.3.142: the n-gram drafts and a faster decode attention; v1.3.140 had 36.3 / 41.4 / 47.4 tok/s decode and 842 / 975 /
 1,144 prompts. The drafts help on edit tasks - +5-14% on a 400-token code rewrite at 24 GB - and little on plain prose.
-The verify window costs ~0.4 GB of VRAM. Outputs are bit-identical to v1.3.141's.)
+The verify window costs ~0.4 GB of VRAM. Outputs are bit-identical to v1.3.141's. The CPU lane's later changes took
+16 GB decode on, 4K prompt + 512, median of 3: 43.38 -> 47.97 tok/s in v1.3.142 (one batch an expert), 47.42 -> 48.19
+in v1.3.144; 24 / 32 GB were not measured again.)
 
 Every expert sits in VRAM or the RAM tier (nothing from the SSD); the decode waits on the CPU lane (the RAM tier's
 experts, 10-17 ms a token).

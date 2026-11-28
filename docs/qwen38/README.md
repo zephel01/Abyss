@@ -116,6 +116,9 @@ RTX 5090 (PCIe Gen4 x4) + 94 GB RAM, MTP drafter on:
 | | v1.3.88 | prompts 8K 2,240-2,376 tok/s, 32K 3,002-3,027 tok/s |
 | zephel01's 16G64G build | v1.3.112 | 4K prompt, 512 tokens (median of 3): 32 GB 131.3 tok/s with the drafter, 90.0 without; 16 GB 96.4 / 71.4 |
 
+Later, on the same RTX 5090 with 123 GB RAM and the iGPU lane off (v1.3.132, 4K prompt + 512 tokens, median of 3, 32
+GB): unsloth UD 3.1 UD-IQ3_XXS 197.6 tok/s with the drafter, 142.2 without (v1.3.115's run below: 133.0 / 92.7).
+
 DGX Spark (GB10, 128 GB unified memory, rented), the 16G64G build, v1.3.113: 47.05 tok/s with the drafter (CLI, 4K,
 median of 3 x 512 tokens; 31.2 without), 43-54 tok/s through the server, 8K prompts ~1,040 tok/s
 ([docs/DGX-SPARK.md](../DGX-SPARK.md)).

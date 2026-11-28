@@ -16,7 +16,9 @@ the iGPU computes the RAM-tier experts (the iGPU lane).
 
 - The engine is built for gfx1100, gfx1201 and gfx1151. Their siblings - RX 7800 XT / 7700 XT (gfx1101), RX 7600
   (gfx1102), the Radeon 890M (gfx1150) and RX 9060 (gfx1200) - run the same kernels and setup builds for them when it
-  finds one (v1.3.78; not validated on a real card yet - please report). RDNA2 and older are not targets.
+  finds one (v1.3.78). An RX 9060 XT (gfx1200) has been reported on Windows ([#43](https://github.com/zephel01/Abyss/issues/43),
+  [#49](https://github.com/zephel01/Abyss/issues/49)); the others are not validated on a real card yet - please report.
+  RDNA2 and older are not targets.
 - The iGPU lane runs on the integrated gfx1103 and gfx1150-1153.
 - NVIDIA and AMD in one process (CUDA and HIP together) is not supported. On a PC with an NVIDIA GPU, the CUDA engine
   uses the Radeon iGPU as its lane (the "iGPU lane" in the [manual](../MANUAL.md)).
@@ -138,7 +140,7 @@ options when the compiler changes. With those versions, delete `build-hip/` firs
 
 ### Windows
 
-Windows has its own steps (experimental: reported on an RX 7900 XT, not yet run on an R9700).
+Windows has its own steps (experimental: reported on an RX 7900 XT and an RX 9060 XT, not yet run on an R9700).
 The full Windows guide, from the install to troubleshooting: [docs/WINDOWS.md](../WINDOWS.md).
 
 > **Visual Studio 2026 (MSVC 14.51) + ROCm SDK 7.14.1: `'isgreater' cannot overload`.** MSVC 14.51's `<cmath>` makes
@@ -376,9 +378,10 @@ windows are pipelined in two groups on the two hardware queues - another reason 
 | Slow with a discrete card attached, and the log's GPU is the iGPU (gfx1151) | the HIP numbers flipped and the config's `"gpu"` now names the iGPU | add `"gpu_pci"` to the config ("When the GPU numbers change"); check the order with `rocminfo` |
 | A discrete card and the iGPU are there, but the log never shows `-> the iGPU computes the lane` | the config's `env` narrows `HIP_VISIBLE_DEVICES` to the discrete card, or sets `STRATA_GLM_IGPU=0` | remove both |
 | (Windows) setup says `ROCm's hipInfo sees no AMD GPU` | the driver is old or missing | update Adrenalin, restart, and check with the hipInfo the warning names |
-| (Windows) the build stops at `__device__ function 'isgreater' cannot overload ...` | MSVC 14.51 against TheRock 7.14.1 | patch the headers as [AMD HIP (Maya)](../maya/AMD_HIP.md) "Windows 11" says ([issue #2](https://github.com/zephel01/Abyss/issues/2) has a script) |
+| (Windows) the build stops at `__device__ function 'isgreater' cannot overload ...` | MSVC 14.51 against TheRock 7.14.1 | from v1.3.131 setup moves the header line itself (unless `ABYSS_NO_ROCM_HEADER_FIX=1`); by hand as "Windows" above says, or as [AMD HIP (Maya)](../maya/AMD_HIP.md) "Windows 11" says ([issue #2](https://github.com/zephel01/Abyss/issues/2) has a script) |
 | (Windows) experts are read from the SSD while RAM is free | the pagefile is small and the commit limit is hit | the settings under "RAM" in "Windows" |
 | (Windows) Decode is fine, but prompts read at a few tokens/s (#49: Qwen3.8-Flash-Next 16G64G 9 tok/s, SenseNova-Loop-9B 3 tok/s on an RX 9060 XT, TheRock ROCm 7.14.1) | an engine built before v1.3.188 with an empty `CMAKE_HIP_FLAGS_RELEASE`: its MMQ kernels were compiled at -O0 (~100x+ slower; the log or `--bench` says `MMQ kernels built WITHOUT optimization`). The engine also times MMQ against its other kernels at the first batched prompt (32+ tokens) and switches by itself (log lines `the dense FFN's MMQ is slow` / `expert kernels (...) -> the FP16 path`) | update to v1.3.188 or newer and run setup again (it rebuilds the engine); check the build as "Windows" above says. If prompts stay slow with `MMQ kernels built optimized`, run with `STRATA_GLM_TIMING=1 STRATA_GLM_PREFILL_PROF=1` and report the `GPU stages` line ([manual](../MANUAL.md)) |
 | The build stops at `ROCm's HIP compiler ... and hipBLAS are required` | no development package, or `/opt/rocm` points at another version | install `amdrocm-core-dev10.0-<arch>`, or set `ROCM_PATH=/opt/rocm/core-10.0` |
 | Prompts far below "What to expect" (an R9700's 16K DeepSeek V4 prompt ~680 tok/s instead of ~1,000) | `GPU_MAX_HW_QUEUES=1` from the shell reaches the engine (an R9700 guide's setting) and the config does not set it | `"GPU_MAX_HW_QUEUES": "2"` in the config's `env` (setup writes it); see "3. Environment variables" |
+| The start fails with a GPU error (e.g. 719) while warming the expert tiers ([#66](https://github.com/zephel01/Abyss/issues/66): RX 9060 XT 16 GB, 128K + MTP) | a GPU fault or VRAM running short | from v1.3.219 the server starts the engine again with 2 GB more VRAM left free (`STRATA_GLM_RESERVE_MB` 3072 -> 5120 -> 7168, at most twice; not with `STRATA_GLM_POOL_GB` set); by hand `STRATA_GLM_RESERVE_MB=5120`, a smaller `STRATA_GLM_POOL_GB` or `--max-context`; `sudo dmesg \| grep -i -E "amdgpu\|fault"` on Linux |
 | DeepSeek V4.1: the engine log shows many `iGPU lane: the late call ran 21-27 ms` | the iGPU slept while the engine waited on the SSD (before v1.3.40 the keep-alive stopped 20 ms after a route) | update, or set `STRATA_GLM_IGPU_POKE_MS=500` |

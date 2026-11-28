@@ -51,7 +51,8 @@ NextN block (`blk.48`) is left out. The pack directory is ~160 MB.
 ## Running it
 
 `./setup-deepseek.sh --model ornith --download-model` installs zephel01's IQ3_XXS-B (16 GB GPU + 64 GB RAM) with the
-engine, the pack and the config. For unsloth's files, build the engine (the manual's [Build](../MANUAL.md#build)) and
+engine, the pack and the config (`--quant 24G64G`: the IQ4_XS for a 24-32 GB GPU + 64 GB RAM; without `--quant` setup
+proposes the size that suits the PC). For unsloth's files, build the engine (the manual's [Build](../MANUAL.md#build)) and
 write a config next to the others:
 
 ```json
@@ -140,8 +141,8 @@ experts, an 8 GB card's) it read prompts at 356 tok/s (2K) / 347 (8K) and decode
 
 ## Not yet
 
-- Conversation slots on disk (`STRATA_GLM_SLOTS`; the live reuse of the last conversation works from v1.3.65); a
-  layer split; images.
+- Images. (Conversation slots work from v1.3.155 - `STRATA_GLM_SLOTS`, up to 8 conversations set aside in RAM, then
+  files; a layer split across GPUs from v1.3.194, reusing the conversation from v1.3.196, without the NextN drafts.)
 - The lane's expert kernels are tuned for DeepSeek's and GLM's shapes - Ornith's 3072 x 1024 experts take the
   generic ones. The recurrence kernel runs far below the memory bound. Both are the next speed-ups.
 

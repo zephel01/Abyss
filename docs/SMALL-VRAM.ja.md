@@ -79,7 +79,7 @@ glm fast: CUDA0 layers [0,48) expert pool 1.45 GB, 9-9 slots/layer (432 total)
 
 VRAM の内訳です。dense weights は pack の attention / 共有エキスパート / 埋め込み（下の IQ4_XS pack で
 GLM-5.3-Flash は約 2 GB 小さくなります）、state/KV は `--max-context` で増え（`--kv q4_0` で半分以下）、置き場は
-残りから予約分（`STRATA_GLM_RESERVE_MB`、12 GB 以下の CUDA カードで 700 MB）を引いたものです。
+残りから予約分（`STRATA_GLM_RESERVE_MB`、12 GB 以下の CUDA カードで Linux は 700 MB、Windows は 1.5 GB）を引いたものです。
 
 ```
 glm fast: not enough VRAM for the expert pool: 3 slots per layer, 4 at least (170 MB short; a whole route's 8 slots:
@@ -183,7 +183,7 @@ RAM 層に入ります（温まれば SSD は読みません）。issue #23 の 
 | `STRATA_GLM_PREFILL_DENSE_TIER` | オフ | DeepSeek V4 / V4.1、GLM-5.3、qwen35moe 系（Ornith）、GPU 1 枚（issue #53。速さは V4.1 で測定）: `1` = prompt の chunk より長い prompt では、VRAM にある各層の dense の重みも作業領域として借ります。そこに prompt 経路のバッファを置き、各層の重みはその層を使う直前に（モデルファイルの mapping から、小さな pinned バッファ経由で）運び直します。次の層の分は今の層の計算中に運びます。prompt が終わったら借りた分をすべて書き戻すので、decode は前と同じ重みを読みます。chunk が長くなると、エキスパートを流す回数が減ります（SSD と PCIe の量が減る）（RTX 5090 を 16 GB に絞り、RAM の置き場 44 GB、iGPU なしの DeepSeek V4.1 UD-IQ2_XXS: chunk 12,544 -> 32,768、32K の prompt 約 440 -> 約 670 tok/s。context 262,144 では chunk 6,400 -> 32,768、128K の prompt 413 -> 1,374、250K 445 -> 1,662 tok/s。decode は同じ）。prompt ごとに運ぶ手間（0.9〜3.7 秒）と書き戻し（約 1 秒、6.4 GB）がかかります。読み込み後にモデルファイルの mapping を手放す環境（Windows）では、行を RAM の写しから運びます（このモデルで 6.6 GB）。`tools/dense_overlay.py` で作った pack（層の行が 2 か所に分かれる）でも使えます。今の chunk に収まる prompt では何もしません。chunk がもともと 32,768 の 32 GB のカードでは変わりません。長い chunk で変わるのは、ほかの chunk の大きさと同じく prompt の足し算の順番だけです。`2`（試験用）: バッチの prompt はすべて、今の chunk のまま dense tier を通ります。`0` とトークンが同じになることを確かめるためのものです（`STRATA_DETERMINISTIC=1`）。起動時の `dense tier ...` の行と、prompt ごとの 1 行（chunk、層の読み込み、重みを戻す時間）で何をしたかが分かります |
 | `STRATA_GLM_LANE_LEAN` | 4 | CPU レーンがエキスパート 1 個を PCIe のこの倍数速くこなすなら、置き場が落ち着いた時点で RAM 層のエキスパートを全部 CPU に回す。`0`: v1.3.82 より前と同じ測った分担だけ。手で書いた `STRATA_GLM_PCIE_SHARE` / `_LATE` / `STRATA_GLM_CPU_PLAN` が優先 |
 | `STRATA_GLM_VRAM_GB` | オフ | この GB のカードのように振る舞う: 置き場はそのカードが持てる分だけ（すでに確保した文脈、dense、状態を数える）。このページの規則を大きいカードで試すためのもの |
-| `STRATA_GLM_RESERVE_MB` | 700（12 GB 以下の CUDA）、1536（それより大きい CUDA、HIP） | 置き場の横に空けておく VRAM。issue #23 は CUDA で 64 にして置き場が約 0.6 GB 増えた |
+| `STRATA_GLM_RESERVE_MB` | 700（12 GB 以下の CUDA。Qwen3.8 は v1.3.132 からどの CUDA カードでも）、1536（それより大きい CUDA、HIP）。Windows の CUDA は v1.3.195 から、12.5 GB を超えるカードで 2048、それ以下のカードと Qwen3.8 で 1536 | 置き場の横に空けておく VRAM。issue #23 は CUDA で 64 にして置き場が約 0.6 GB 増えた |
 
 ## 大きいカードで試す
 

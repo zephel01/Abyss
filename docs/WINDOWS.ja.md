@@ -2,7 +2,7 @@
 
 [English](WINDOWS.md)
 
-Windows 11 に Abyss を入れて動かす手順です。NVIDIA の GeForce と AMD の Radeon の両方を扱います。v1.3.189 の時点の内容です。
+Windows 11 に Abyss を入れて動かす手順です。NVIDIA の GeForce と AMD の Radeon の両方を扱います。v1.3.225 の時点の内容です。
 
 **最初に読んでください。** Abyss の開発と確認は Linux で行っています。こちらには Windows の PC がないため、このページの手順をこちらで
 Windows 上で実行したことはありません。手順はセットアップのコードと、利用者が GitHub の issue に書いてくれた報告をもとにしています。
@@ -41,7 +41,7 @@ Windows 上で実行したことはありません。手順はセットアップ
 | RTX 4090 24 GB + RAM 96 GB、自分でビルド（MSVC + CUDA） | DeepSeek V4 Flash 0731（#31、#46）、Qwen3.8-Flash-Next UD-Q4_K_XL（#39） |
 | RTX 5060 Ti 16 GB × 2 + RAM 128 GB、自分でビルド、CUDA 13.3 | GLM-5.3-Flash（#40） |
 | RX 7900 XT 20 GB + RAM 128 GB、ROCm SDK 7.14.1 | DeepSeek V4 0731、V4.1（#2〜#6、#9、#12） |
-| RX 9060 XT 16 GB + RAM 64 GB、ROCm SDK 7.14.1、VS 2026 Build Tools（MSVC 14.51）、Adrenalin 26.11.2。v1.3.189 でビルドと実行を確認（MMQ が最適化してビルドされた） | Ornith-1.5-122B、Qwen3.8-Flash-Next 12G32G / 16G64G、SenseNova-Loop-9B（#43、#47、#49） |
+| RX 9060 XT 16 GB + RAM 64 GB、ROCm SDK 7.14.1、VS 2026 Build Tools（MSVC 14.51）、Adrenalin 26.11.2。v1.3.189 でビルドと実行を確認（MMQ が最適化してビルドされた） | Ornith-1.5-122B、Qwen3.8-Flash-Next 12G32G / 16G64G、SenseNova-Loop-9B（#43、#47、#49、#61） |
 
 Windows での NVIDIA のビルド済みエンジン: **報告なし**。
 
@@ -307,6 +307,8 @@ AMD について、Linux も含めた詳しい説明: [docs/amd](amd/README.ja.m
   Abyss のフォルダの `abyss-<名前>.json`）。表と違う名前なら、そちらを使ってください。
 - すべてのサイズとモデル、速さと品質: [README](../README.ja.md) の「PC に合うモデル」の表と [docs/MODELS](MODELS.ja.md)。
   8〜12 GB のカード: [docs/SMALL-VRAM](SMALL-VRAM.ja.md)。
+- この表にないモデルもあります（Inkling 2 Mini は `--model inkling2mini`、Ling-3.2-air は `--model ling32air`、Qwen3.8-27B は
+  `--model qwen38-27b` など）。`.\setup-deepseek.bat --help` に、それぞれ向いている GPU と RAM が出ます。
 - Windows の利用者が報告した数字（参考。`--bench` の生成の速さ）: RX 9060 XT 16 GB + 64 GB で Ornith-122B が 16〜17 tok/s（#43）、
   Qwen3.8 12G32G が 28 tok/s（#47）、Qwen3.8 16G64G が 22 tok/s（#49。v1.3.189 では 23.1 tok/s、2K のプロンプトの読み込みは 9 → 391 tok/s）、
   SenseNova-Loop-9B が 31.7 tok/s で 8K のプロンプトが 1,014 tok/s（#49、v1.3.189、Adrenalin 26.11.2）。RTX 4090 + 96 GB で DeepSeek V4 0731 が DSpark の下書きモデル
@@ -419,6 +421,9 @@ GPU のドライバが、RAM が埋まる前に固定メモリの確保を断る
   この PC では `"STRATA_GLM_PREFILL_CPU": "0"` の方がわずかに速くもありました（#31、#46）。
 - AMD（#49、RX 9060 XT）: 起動が `pinned disk staging did not allocate` で止まっていました。v1.3.181 からは、RAM 段の枠を返して起動を
   続けます（`gave back ... GB of RAM-tier slots`）。
+- AMD（#61、RX 9060 XT + 64 GB、セットアップの `STRATA_GLM_RAM_GB=46` の Qwen3.8）: 最初のプロンプトが
+  `glm prefill: qwen4exp's PLE rows did not allocate` で止まり、固定メモリを使い切るとプロンプトが 1 トークンずつになっていました。
+  v1.3.207 / v1.3.208 からは、そのバッファを普通のメモリから取ります（ログに 1 回そう出ます）。出力は変わりません。
 
 ### P コアと E コアのある Intel CPU
 
@@ -466,6 +471,10 @@ RTX 4090 では、DeepSeek V4 は DSpark の下書きモデルなしの方が速
 | AMD: 何もかも極端に遅い（1 tok/s 前後） | 全カーネルが `-O0`（v1.3.29 より前） | 更新 | #3 |
 | AMD: `--bench` が `the engine stopped during the benchmark` で止まり、ログに `amdhip64_7.dll` の中での停止（`hipblasGemmEx` → `hipblasLtMatmul`）がある | ROCm SDK 7.14.1 の hipBLASLt | v1.3.182 以降（自前の行列積）と v1.3.188 以降（`ROCBLAS_USE_HIPBLASLT=0` が既定）。古い版ではコマンドの前に `$env:ROCBLAS_USE_HIPBLASLT="0"` | #49 |
 | AMD: 起動が `pinned disk staging did not allocate` で止まる | RAM より先に、ドライバが固定できるメモリが尽きた | v1.3.181 以降は RAM 段の枠を返して続ける | #49 |
+| AMD: 最初のプロンプトが `glm prefill: qwen4exp's PLE rows did not allocate` で止まる | RAM 段がドライバの固定メモリを使い切った | v1.3.207 以降は普通のメモリを使う | #61 |
+| AMD: エキスパートの準備（ウォームアップ）中に GPU のエラー（719 など）で起動に失敗する | GPU の障害か、VRAM の不足 | v1.3.219 以降は、サーバーが VRAM の空きを 2 GB 増やしてエンジンを起動し直す（最大 2 回）。手で直すなら `"STRATA_GLM_RESERVE_MB": "5120"` か、小さい `--max-context` | #66 |
+| ログに `pool_pin.txt` / `expert_usage.txt` の `could not be kept in (read-only?)` が出る | Windows が既存のファイルを置き換えなかった（v1.3.214 より前）、またはほかのプログラム（ウイルス対策のスキャン、検索のインデックス）が一瞬ファイルを開いていた（v1.3.221 より前） | 更新。v1.3.221 以降はやり直し、失敗したときはシステムの理由を出す | #61、#62 |
+| エンジンが不正な命令（`0xC000001D`）で終わる | ビルドが使う命令を CPU が持っていない（ビルド済みエンジンには AVX2 が要る） | その PC でエンジンをビルドする（[3.2](#32-エンジンを自分でビルドする)）。v1.3.221 以降は、RAM のせいにせずそう表示する | - |
 | AMD: `--bench`、`--check`、セットアップの画面に古いカードの名前が出る（RX 9060 XT 16 GB なのに「RX 6600 XT 8 GB」） | Windows のアダプタの登録情報に、外したカードが残っている | v1.3.139 以降は ROCm の hipInfo に聞く。表示だけの問題で、エンジンは VRAM を自分で測っている | #43 |
 | AMD: ベンチに `PCIe ?` と出る | Windows では AMD のカードのリンクを読めない | 何もしなくてよい（ほかの結果は有効） | #43 |
 | `--config` なしの `START-ABYSS.bat` が Maya の GLM-5.3 のセットアップを始める | v1.3.139 より前は Maya の config だけを探していた | 更新するか、`--config .\abyss-<名前>.json` を付ける | #43 |

@@ -74,7 +74,7 @@ Abyss の設定ファイルについては、このページにまとめてい�
 
 | セットアップ | 設定ファイル | 起動スクリプト | 既定のポート |
 | --- | --- | --- | --- |
-| `./setup-deepseek.sh`（DeepSeek V4 / V4.1 など） | `abyss-<名前>.json`。名前の既定は `dsv4-<量子化>`（例: `abyss-dsv4-q2_k_xl.json`）。`--name` で変えられる | `run-abyss-<名前>.sh` | 8082 |
+| `./setup-deepseek.sh`（DeepSeek V4 / V4.1 とほかの `--model` すべて。GLM-5.3-Flash の自作 GGUF も） | `abyss-<名前>.json`。名前の既定は `<モデル>-<量子化>`（例: `abyss-dsv4-q2_k_xl.json`、`abyss-raon-q4_k_m.json`、`abyss-glm-32g96g.json`）。`--name` で変えられる | `run-abyss-<名前>.sh` | 8082 |
 | `./abyss.sh`（GLM-5.3-Flash） | `maya-<モデル>.json`。AMD では `maya-<モデル>-hip.json` | `run-maya-<モデル>.sh`（Windows は `.bat`） | 8080 |
 | 手で作る（[MANUAL: 設定と起動](MANUAL.ja.md#設定と起動)） | 好きな名前。Abyss フォルダーに置く | なし（`serve/server.py --config <file>` で起動） | 自分で指定 |
 
