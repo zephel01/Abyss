@@ -122,7 +122,9 @@ class ChatTemplate:
         # Inkling 2: reasoning_effort none / minimal / low / medium / high / xhigh / max (0 .. 0.99, 0.9 when absent)
         # goes into a system message "Thinking effort level: <n>"; thinking off is "none" (the model may still think
         # briefly - the server reads its messages either way)
-        self.ink = "Thinking effort level" in self.source and "effort_map" in self.source
+        # (Inkling 2 Mini's template: an effort_map; the Small's - llama.cpp PR #32187's - an effort_text macro)
+        self.ink = "Thinking effort level" in self.source and ("effort_map" in self.source or
+                                                               "Inkling reasoning_effort" in self.source)
         # Ling-3.x (Bailing V3): <role>HUMAN</role> turns; its processor writes a newline after each picture's
         # <|vision_end|> (BailingMM2Processor._expand_image_tokens), which the template itself does not
         self.ling = "<role>HUMAN</role>" in self.source and "<|role_end|>" in self.source
@@ -172,6 +174,11 @@ class ChatTemplate:
                                           raw if raw in ok else level if level in ok else None)
             off = False   # (no think block to close: the effort level says it)
             messages = ink_tool_names(messages)
+            # (Inkling 2 Small's template - llama.cpp PR #32187's - reads OpenAI's form only, {"type": "function",
+            # "function": {...}}; the Mini's reads either and renders both the same)
+            if tools:
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
         elif self.giga:   # (GigaChat4: no effort levels - thinking on or off)
             kwargs.pop("effort_raw", None)
             level = kwargs.pop("reasoning_effort", None)

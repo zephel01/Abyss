@@ -1791,6 +1791,7 @@ static int glm_parallel_serve(strata::core::Glm5Model& model, const Options& o, 
         bool end_guard_on = false;
         std::vector<int64_t> ws_ids, end_ids, stop_ids;
         std::vector<int32_t> think_close;
+        std::vector<int64_t> think_skip;
         int64_t arg_open = -2, arg_close = -2;
         bool arg_set = false;
         const kn::BiasSet* bias = nullptr;
@@ -1885,6 +1886,7 @@ static int glm_parallel_serve(strata::core::Glm5Model& model, const Options& o, 
             else if (k == "end_guard") r->end_guard_on = std::atoi(v.c_str()) != 0;
             else if (k == "ws_ids") parse_i64_list(v.c_str(), r->ws_ids, e);
             else if (k == "end_ids") parse_i64_list(v.c_str(), r->end_ids, e);
+            else if (k == "think_skip") parse_i64_list(v.c_str(), r->think_skip, e);
             else if (k == "think_close") {
                 std::vector<int64_t> c;
                 parse_i64_list(v.c_str(), c, e);
@@ -2114,6 +2116,12 @@ static int glm_parallel_serve(strata::core::Glm5Model& model, const Options& o, 
         strata::core::progress_beat();
         r.gen_hist.push_back(tok);
         const std::vector<int64_t>& stops = r.stops(eos);
+        if (r.in_think && !r.think_closing &&
+            std::find(r.think_skip.begin(), r.think_skip.end(), (int64_t) tok) != r.think_skip.end()) {
+            r.in_think = false;   // (think_skip: the model answers without reasoning - no guard, no budget)
+            r.guard = nullptr;
+            r.gen_hist.clear();
+        }
         if (r.in_think && tok != r.think_end && !r.think_closing) {
             int per = looping(r.gen_hist, loop_w_think);
             if (const int lp = looping_long(r); per == 0) per = lp;
@@ -2813,6 +2821,11 @@ static int glm_pack_generate(const Options& o) {
     // follows in the question's language.  A bare </think> in the middle of a thought let a model go on thinking in
     // the answer (issue #36: English deliberation as the visible reply, 1 in 40 budget closes)
     std::vector<int32_t> req_think_close;
+    // GEN key think_skip=<a,b,..> (the server, Inkling 2): a token that starts the answer (or a call) while the
+    // reasoning is open - the model wrote no reasoning: the block counts as closed there, with no budget close and no
+    // end guard (Inkling 2 Small at effort 0 answers at once: the guard took its end for "no answer" and the budget
+    // closed the answer itself)
+    std::vector<int64_t> req_think_skip;
     // GEN key end_ids=<a,b,..>: the turn's end tokens as the server stops on them (Qwen3.8's <|im_end|> on the glm
     // path, whose own end list is GLM's); the guard watches these, else the engine's end list
     std::vector<int64_t> req_end_ids;
@@ -3249,6 +3262,13 @@ static int glm_pack_generate(const Options& o) {
             strata::core::progress_at("decode: after token", produced);   // the watchdog's heartbeat (issue #40)
             strata::core::progress_beat();
             gen_hist.push_back(tok);
+            if (in_think && !think_closing &&
+                std::find(req_think_skip.begin(), req_think_skip.end(), (int64_t) tok) != req_think_skip.end()) {
+                in_think = false;   // (think_skip: no reasoning - the answer starts here, unguarded, no budget)
+                model.end_guard(nullptr, -1);
+                if (req_bias_ans != nullptr) strata::kernels::bias_activate(req_bias_ans);
+                gen_hist.clear();
+            }
             if (in_think && tok != req_think_end && !think_closing) {
                 int per = looping(loop_w_think);
                 if (const int lp = looping_long(); per == 0) per = lp;
@@ -4890,6 +4910,7 @@ static int glm_pack_generate(const Options& o) {
             req_arg_set = false;
             req_arg_open = req_arg_close = -2;
             req_think_close.clear();
+            req_think_skip.clear();
             req_spec = true;
             req_seeded = false;
             req_effort.clear();
@@ -4929,6 +4950,7 @@ static int glm_pack_generate(const Options& o) {
                     for (int64_t x : c) if (x >= 0 && c.size() <= 96) req_think_close.push_back((int32_t) x);
                 }
                 else if (k == "end_ids") { std::string e; parse_i64_list(v.c_str(), req_end_ids, e); }
+                else if (k == "think_skip") { std::string e; parse_i64_list(v.c_str(), req_think_skip, e); }
                 else if (k == "arg_ids") {
                     std::vector<int64_t> a;
                     std::string e;

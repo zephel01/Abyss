@@ -151,6 +151,15 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
+Inkling 2 Small (Thinking Machines, 594B MoE; beta, NVIDIA, one GPU, text only; [docs/inkling](inkling/README.md)):
+peasantsmith's IQ2_XXS-mix (4 shards, 150.0 GB, llama.cpp PR #32187's layout) for a 32 GB GPU + 96-128 GB RAM, the
+experts that do not fit read from the SSD. RTX 5090 + 123 GB RAM (RAM tier 89 GB), 64K context: decode 31.2 tok/s
+after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 636 at 8K, 1,539 at 32K:
+
+```sh
+./setup-deepseek.sh --model inkling2small --download-model   # Inkling-2-Small-IQ2_XXS-mix-0000{1..4}-of-00004.gguf (150.0 GB)
+```
+
 Inkling 2 Mini abliterated (orcarouter's mixed-type GGUFs of the abliterated model, from v1.3.197): `Mix-16G`
 (15.7 GB, the default) or `Mix-12G` (11.6 GB), all in VRAM on a 16-24 GB GPU. They are the same `inkling2_loop` layout
 as Inkling 2 Mini with stock llama.cpp types mixed per layer (NVFP4 / IQ4_XS / Q5_K gate-up over IQ4_NL / Q5_1 down

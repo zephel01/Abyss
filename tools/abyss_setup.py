@@ -15,6 +15,9 @@
                                              8-16 GB GPU; text only)
     ./setup-deepseek.sh --model inkling2mini-abl  the same model abliterated, orcarouter's Mix-16G (--quant Mix-12G: the
                                              11.6 GB file) for a 12-24 GB GPU + 32 GB RAM (text only)
+    ./setup-deepseek.sh --model inkling2small  Inkling 2 Small (Thinking Machines, 594B MoE; NVIDIA only, text only),
+                                             peasantsmith's IQ2_XXS-mix (150 GB) for a 32 GB GPU + 96-128 GB RAM, the rest
+                                             read from the SSD
     ./setup-deepseek.sh --model ling32air   Ling-3.2-air (inclusionAI, 512 experts, KDA + MLA; BETA, images too), bartowski's
                                              Q4_K_M for a 24-32 GB GPU + 64-96 GB RAM
     ./setup-deepseek.sh --model qwen38-27b   Qwen3.8-27B (dense), unsloth's UD-Q4_K_XL for an 8 GB+ GPU (FFN partly in RAM under ~20 GB)
@@ -248,6 +251,27 @@ MODELS = {
                      "prefix": "inkling2mini", "title": "Inkling 2 Mini", "env": {}, "gb": 18,
                      "gb_by_quant": {"UD-IQ3_XXS": 12}, "pack_args": [],
                      "sampling": {"temperature": 1.0, "top_k": 50}},
+    # Inkling 2 Small (Thinking Machines, 594B: 48 layers, hidden 4,608, 384 experts top 8; gguf arch inkling2 in
+    # llama.cpp PR #32187's layout - tools/iq_pack.py writes its F32 tensors in master's names and form):
+    # peasantsmith's IQ2_XXS-mix (IQ2_XXS gate / up, IQ1_S / IQ1_M / IQ2_XXS / IQ2_XS down; 4 shards at the repo's top
+    # level, 150.0 GB), pinned to the commit it was measured with (the files' SHA-256 below).  The experts that do not
+    # fit VRAM + the RAM tier are read from the SSD (keep it on a fast NVMe).  NVIDIA, one GPU, text only; no drafter
+    # (the repo's MTP block, arch inkling2-mtp, is not read yet).  RAM tier: RAM - 34 GB (v41_ram_tier).  2026-11-29,
+    # RTX 5090 (Gen4 x4) + 123 GB RAM, iGPU off, 64K, 512 tokens, median of 3: tier 89 decode 31.2 tok/s after 4K (80:
+    # 28.9), 30.8 after 8K, 28.8 after 32K; prompts 409 / 636 / 1,539 tok/s (docs/inkling/README.md)
+    "inkling2small": {"repo": "peasantsmith/Inkling-2-Small-GGUF", "quant": "IQ2_XXS-mix", "quants": ("IQ2_XXS-mix",),
+                      "revision": "929dc580eef5d7bbf32c53bcbce1c2280813f3c7",
+                      "files": tuple(("Inkling-2-Small-IQ2_XXS-mix-0000%d-of-00004.gguf" % (i + 1), n, h) for i, (n, h) in
+                                     enumerate(((47542073792, "a6db219302258a24624b8fc30d66767d3d940a4c37aacd13e5d65a7822661355"),
+                                                (47737423904, "6142dea565316e1d1f71689fa04ade629f4b71f11d3242e042f0bf7c09c56594"),
+                                                (47672469440, "79ef9c2084c348a5d163f950baf8960a50554c7d245029d383d7875e51e4f43a"),
+                                                (7060083040, "8b819c2bcee20f0176e27356408dafa5481be9562794545e73c9189667bd4d2f")))),
+                      "folder": "", "prefix_tmpl": "Inkling-2-Small-{q}-", "model_name": "inkling-2-small",
+                      "prefix": "inkling2small", "title": "Inkling 2 Small", "env": {}, "gb": 150, "pack_args": [],
+                      "sampling": {"temperature": 1.0, "top_p": 1.0}, "nvidia_only": True,
+                      "nvidia_why": "Inkling 2 Small runs on NVIDIA GPUs only in this version (CUDA; the HIP build compiles "
+                                    "its path, but it has not run on an AMD GPU)",
+                      "one_gpu_why": "the engine has no layer split for Inkling 2"},
     # Inkling 2 Mini abliterated (orcarouter, 2026-11-24): the same inkling2_loop layout with mixed stock llama.cpp types
     # (Mix-16G: NVFP4 / IQ4_XS / Q5_K gate_up over IQ4_NL / Q5_1 down; Mix-12G: IQ2_XXS..IQ3_S gate_up over IQ4_NL down),
     # one file a quant at the repo's top level.  All in VRAM on a 16-24 GB GPU; unsloth's drafter fits it too
@@ -472,6 +496,16 @@ MODELS = {
 }
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
+# what step 2 says about Inkling 2 Small (2026-11-29, RTX 5090 Gen4 x4 + 123 GB RAM, tier 89 GB, 64K, median of 3)
+INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
+              "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
+# a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
+REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
+
+
+def hf_file(repo: str, path: str) -> str:
+    """the download URL of a repo's file: at the commit REVISIONS pins for the repo, else main"""
+    return HF_FILE.replace("/main/", "/" + REVISIONS.get(repo, "main") + "/").format(repo=repo, path=path)
 # the quant this setup was tested with; its files are known even without the Hugging Face API
 KNOWN = {
     "UD-Q2_K_XL": [
@@ -594,7 +628,7 @@ def fetch_files(a, data: Path, groups) -> None:
     for repo, mdir, files in groups:
         for path, size, sha in files:
             dst = mdir / Path(path).name
-            S.download(HF_FILE.format(repo=repo, path=path), dst, dst.name)
+            S.download(hf_file(repo, path), dst, dst.name)
             if sha and not verified(dst, sha):
                 S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
         S.check_shards([mdir / Path(f[0]).name for f in files])
@@ -1409,7 +1443,7 @@ def side_file(a, repo: str, path: str, mdir: Path, what: str) -> Path:
         if not a.download_model and S.ask("  Download it now?", ["y", "n"], "n", a.yes) != "y":
             S.fail(f"{path} is not downloaded", "run again with --download-model, or put it into " + str(dst.parent))
         dst.parent.mkdir(parents=True, exist_ok=True)
-        S.download(HF_FILE.format(repo=repo, path=path), dst, dst.name)
+        S.download(hf_file(repo, path), dst, dst.name)
     if dst.stat().st_size != size or (sha and not verified(dst, sha)):
         S.fail(f"{dst.name} does not match Hugging Face's size / SHA-256", "delete it and run again")
     S.ok(f"{path} checked")
@@ -1442,7 +1476,7 @@ def borrowed_mtp(a, repo: str, fname: str, mdir: Path, title: str) -> Path | Non
             S.ok(f"draft block: not downloaded - {title} runs without it (setup again asks)")
             return None
         dst.parent.mkdir(parents=True, exist_ok=True)
-        S.download(HF_FILE.format(repo=repo, path=fname), dst, dst.name)
+        S.download(hf_file(repo, fname), dst, dst.name)
     if dst.stat().st_size != size or (sha and not verified(dst, sha)):
         S.fail(f"{dst.name} does not match Hugging Face's size / SHA-256", "delete it and run again")
     S.ok(f"draft block: MTP/{fname} checked")
@@ -1525,10 +1559,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
                     "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; text only), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; text only), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time); "
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size)")
     ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
@@ -1645,6 +1679,13 @@ def main() -> int:
         gb = {"Mix-12G": 12}.get(quant, (model.get("gb_by_quant") or {}).get(quant, model["gb"]))
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB: all in VRAM on a {16 if gb < 17 else 24}-32 GB GPU; "
              "a 12-16 GB GPU + 32 GB RAM holds the rest in RAM)")
+    elif a.model == "inkling2small":
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB: the experts that do not fit the GPU go to RAM, "
+             "the rest are read from the SSD - keep the model on a fast NVMe)")
+        S.say("  " + INK2S_NOTE)
+        if (gpus[0].get("vram_gb") or 0) < 30 or S.ram_gb() < 90:
+            S.warn("Inkling 2 Small is measured on a 32 GB GPU + 123 GB RAM only: with less, more experts come from the "
+                   "SSD and decode is slower")
     elif a.model == "ling32air":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'].get(quant, model['gb'])} GB: a 24-32 GB "
              "GPU + 64-96 GB RAM holds every "
@@ -1732,9 +1773,11 @@ def main() -> int:
         build_engine(a.arch, gpus, a.nvcc)
 
     S.step(4, f"the model: {repo} {quant}")
-    files = quant_files(quant, repo, (model.get("quant_folders") or {}).get(quant, model.get("folder")),
-                        model.get("prefix_file", "") if quant not in (model.get("quant_folders") or {})
-                        else model["prefix_file"].rstrip(".") + "-")
+    # (a pinned entry - Inkling 2 Small: its files at the commit it was measured with, no file list asked for)
+    files = list(model["files"]) if model.get("files") else \
+        quant_files(quant, repo, (model.get("quant_folders") or {}).get(quant, model.get("folder")),
+                    model.get("prefix_file", "") if quant not in (model.get("quant_folders") or {})
+                    else model["prefix_file"].rstrip(".") + "-")
     groups = [(repo, mdir, files)]
     if model.get("base"):
         # (an overlay - MemT-1.0-Flash: its base's shards first, in the base's own setup folder, so a base set up before
@@ -1789,7 +1832,7 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(max(16, round(S.ram_gb()) - 20))
     if a.model == "ernie55":
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(ernie_ram_tier(S.ram_gb()))
-    if a.model in ("v41", "hy4") and S.ram_gb() < 160:
+    if a.model in ("v41", "hy4", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
         drafter = (extra.get("env") or {}).get("STRATA_DS4_DSPARK")
@@ -1843,6 +1886,7 @@ def main() -> int:
              else " (Hy-MT3: no drafter in the files)" if a.model == "hymt3"
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
+             else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")
              else ""))
     if a.model == "qwen38":

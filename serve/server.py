@@ -1028,6 +1028,9 @@ class StrataEngine:
                 think += " end_ids=" + ",".join(str(int(i)) for i in ends)
         # the turn's end tokens as the server stops on them (stop_ids=; an engine that knows the key stops on these
         # instead of its own list, which is GLM's on the glm path - Qwen3.8 there ended at ordinary Russian pieces)
+        sk = sampling.get("_think_skip")   # (Inkling 2: the tokens that start an answer or a call with no reasoning)
+        if think and sk:
+            think += " think_skip=" + ",".join(str(int(i)) for i in sk)
         sid = sampling.get("_stop_ids")
         if sid:
             think += " stop_ids=" + ",".join(str(int(i)) for i in sid)
@@ -3082,6 +3085,9 @@ class Service:
                     # budget only when the run config or the answer room sets one
                     sp = {**base, "_think_budget": max(1, think_budget - done) if in_think else 0,
                           "_think_end": self.think_end_id, "_think_close": self.think_close_ids(ids)}
+                    if getattr(self, "ink_ids", None) is not None:   # (a message that opens with text or a call)
+                        sp["_think_skip"] = [i for i in (self.ink_ids[2], self.ink_invoke_id, *self.ink_more_ids)
+                                             if i is not None]
                     if os.environ.get("STRATA_GLM_END_GUARD", "1") != "0" and self.ws_ids:
                         sp["_ws_ids"] = self.ws_ids
                         sp["_end_ids"] = sorted(self.stop_ids)
@@ -3156,6 +3162,7 @@ class Service:
                                 is_tx = t == ink_tx or (t == ink_err and t is not None)   # (a tool error: text too)
                                 if is_tx and parser.state == "reasoning":
                                     parser.state, parser.lead, closed_by = "content", True, None
+                                    in_think = False   # (no reasoning: the engine's think_skip, the same token)
                                     continue
                                 if t == ink_th and parser.state == "content":
                                     # a thinking message after text or a call (the messages come in any order): its

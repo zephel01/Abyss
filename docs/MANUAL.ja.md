@@ -148,6 +148,15 @@ top_p 0.95）。プロンプトは約 90 tok/s（4K のプロンプトに約 45 
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf（82.84 GB）
 ```
 
+Inkling 2 Small（Thinking Machines、594B の MoE。ベータ、NVIDIA、GPU 1 枚、テキストだけ。[docs/inkling](inkling/README.ja.md)）:
+peasantsmith の IQ2_XXS-mix（4 分割、150.0 GB、llama.cpp PR #32187 のレイアウト）を GPU 32 GB + RAM 96〜128 GB 向けに。
+入らない専門家は SSD から読みます。RTX 5090 + RAM 123 GB（RAM 層 89 GB）、文脈 64K: decode は 4K のプロンプトの後 31.2 tok/s、
+32K の後 28.8、プロンプトは 4K で 409 tok/s、8K で 636、32K で 1,539:
+
+```sh
+./setup-deepseek.sh --model inkling2small --download-model   # Inkling-2-Small-IQ2_XXS-mix-0000{1..4}-of-00004.gguf（150.0 GB）
+```
+
 Inkling 2 Mini abliterated（orcarouter が abliterated 版を型の混在で量子化した GGUF。v1.3.197 から）: `Mix-16G`（15.7 GB、既定）
 か `Mix-12G`（11.6 GB）。どちらも 16〜24 GB の GPU で全部 VRAM に載る。Inkling 2 Mini と同じ `inkling2_loop` の形で、
 llama.cpp の標準の型を層ごとに混ぜている（16G は gate-up が NVFP4 / IQ4_XS / Q5_K、down が IQ4_NL / Q5_1。12G は gate-up が

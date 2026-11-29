@@ -6,6 +6,7 @@ engine's lib_dirs.  No GPU, no network.
 
     python -m unittest tools.test_abyss_setup
 """
+import contextlib
 import hashlib
 import json
 import sys
@@ -1620,6 +1621,76 @@ class Ernie55(unittest.TestCase):
                 mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
             A.main()
         self.assertIn("ERNIE-5.5-Flash-Preview runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
+class Inkling2Small(unittest.TestCase):
+    """--model inkling2small (peasantsmith's Inkling-2-Small IQ2_XXS-mix, 4 shards at the repo's top level, pinned to a
+    commit): the entry, the pinned files (no file list asked for; the downloads at the commit), a plain mirror linked,
+    the config (64K, RAM - 34 GB, the model's sampling), NVIDIA only, one GPU."""
+    SHARDS = [f"Inkling-2-Small-IQ2_XXS-mix-0000{i}-of-00004.gguf" for i in range(1, 5)]
+
+    def test_the_entry(self):
+        m = A.MODELS["inkling2small"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["folder"], m["revision"]),
+                         ("peasantsmith/Inkling-2-Small-GGUF", "IQ2_XXS-mix", ("IQ2_XXS-mix",), "",
+                          "929dc580eef5d7bbf32c53bcbce1c2280813f3c7"))
+        self.assertEqual([f[0] for f in m["files"]], self.SHARDS)
+        self.assertEqual(sum(f[1] for f in m["files"]), 150_012_050_176)
+        self.assertTrue(all(len(f[2]) == 64 for f in m["files"]))
+        self.assertEqual((m["prefix"], m["pack_args"], m["sampling"]), ("inkling2small", [], {"temperature": 1.0, "top_p": 1.0}))
+        self.assertTrue(m["nvidia_only"])
+
+    def test_the_download_url_is_pinned(self):
+        self.assertEqual(A.hf_file("peasantsmith/Inkling-2-Small-GGUF", self.SHARDS[0]),
+                         "https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF/resolve/"
+                         "929dc580eef5d7bbf32c53bcbce1c2280813f3c7/" + self.SHARDS[0])
+        self.assertEqual(A.hf_file("unsloth/Inkling-2-Mini-GGUF", "x.gguf"),
+                         "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/x.gguf")
+
+    def test_the_local_mirror_and_the_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "peasantsmith" / "Inkling-2-Small-GGUF"
+            flat.mkdir(parents=True)
+            for p in self.SHARDS:
+                (flat / p).write_bytes(p.encode())
+            pack = flat / "IQ2_XXS-mix" / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "inkling2small", "--data-dir", str(data)]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=123.0),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            for p in self.SHARDS:
+                self.assertTrue((flat / "IQ2_XXS-mix" / p).samefile(flat / p))
+            got = json.loads((d / "abyss-inkling2small-iq2_xxs-mix.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:4], ["--glm-pack", str(pack), "--max-context", "65536"])
+        self.assertEqual((got["model_name"], got["sampling"]), ("inkling-2-small", {"temperature": 1.0, "top_p": 1.0}))
+        self.assertEqual(got["env"]["STRATA_GLM_RAM_GB"], "89")
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "inkling2small", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Inkling 2 Small runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
 class VenvLayout(unittest.TestCase):
