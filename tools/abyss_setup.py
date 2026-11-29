@@ -892,6 +892,26 @@ def ling_nextn_step(first: Path, pack: Path) -> None:
            f"tools/nextn_pack.py --gguf {first} --out {out} --experts q5_0 makes it by hand")
 
 
+def vram_tier_env(model: str, backend: str, vram_gb: float, ram_gb: float) -> dict:
+    """The env the setup writes per VRAM / RAM tier (v1.3.228; worklog/2026-11-29_vram-tier-plan-v2.md §9-§10: RTX 5090
+    capped with STRATA_GLM_VRAM_GB, the RAM tier the setup writes, CUDA only, 3 x 512 tokens):
+    - GLM-5.3-Flash's verify window (STRATA_GLM_WINDOW=2; the engine turns it on from 24 GB) from 12 GB on a PC with
+      80 GB of RAM or more: S1, RAM tier 62, 16 GB: edit 21.2 -> 22.6 tok/s, prose 28.5 -> 28.9, swe 23.8 -> 23.6, a short
+      append's first token 483 -> 392 ms; 12 GB: edit 18.6 -> 19.0, the append 528 -> 453 ms. Same tokens (md5).
+    - STRATA_GLM_PREFILL_DENSE_TIER=1 on cards under 20 GB: DeepSeek V4.1 (32K prompts 1,046 -> 1,375 tok/s at RAM tier
+      62, 817 -> 1,013 at 30; decode level) and DeepSeek V4 0731 with 80 GB of RAM or more (1,879 -> 2,432 tok/s, decode
+      44.0 -> 47.7; on a 64 GB PC its decode fell 9%). Only the prompt's summing order changes (V4.1 KL, V4 nll the
+      same as between two runs without it). Not GLM: its nll moved more than between two runs (3.73 -> 3.82)."""
+    env = {}
+    if backend != "cuda" or not vram_gb:
+        return env
+    if model == "glm" and ram_gb >= 80 and vram_gb >= 11.5:
+        env["STRATA_GLM_WINDOW"] = "2"
+    if vram_gb < 20 and (model == "v41" or (model == "v4" and ram_gb >= 80)):
+        env["STRATA_GLM_PREFILL_DENSE_TIER"] = "1"
+    return env
+
+
 def v41_ram_tier(ram_gb: float, drafter_bytes: int = 0) -> int:
     """STRATA_GLM_RAM_GB for V4.1 / Hy4 below 160 GB of RAM: RAM - 34, floor 16 (94 -> 60, 123 -> 89, 128 -> 94).
     v1.3.212 capped it at 65% of RAM (123 -> 80) after systemd-oomd killed three V4.1 132G loads at 89; since then
@@ -1778,6 +1798,8 @@ def main() -> int:
         except OSError:
             dbytes = 0
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(v41_ram_tier(S.ram_gb(), dbytes))
+    for k, v in vram_tier_env(a.model, backend, (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0, S.ram_gb()).items():
+        extra.setdefault("env", {}).setdefault(k, v)
     if mtp is not None:
         # (the engine also finds MTP/ beside the GGUF by itself; the config names it)
         extra.setdefault("env", {})["STRATA_GLM_MTP_GGUF"] = str(mtp)

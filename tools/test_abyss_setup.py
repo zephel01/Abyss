@@ -1670,5 +1670,23 @@ class LinkMirror(unittest.TestCase):
             self.assertFalse((mdir / "a-00001-of-00002.gguf").is_symlink())
 
 
+
+class VramTierEnv(unittest.TestCase):
+    """The per VRAM / RAM tier env (v1.3.228)."""
+
+    def test_glm_window(self):
+        f = lambda v, r: A.vram_tier_env("glm", "cuda", v, r).get("STRATA_GLM_WINDOW")
+        self.assertEqual([f(12, 96), f(16, 96), f(24, 96), f(32, 123), f(8, 96)], ["2", "2", "2", "2", None])
+        self.assertEqual([f(16, 64), f(24, 64), f(32, 64)], [None, None, None])
+
+    def test_dense_tier(self):
+        f = lambda m, v, r=96: A.vram_tier_env(m, "cuda", v, r).get("STRATA_GLM_PREFILL_DENSE_TIER")
+        self.assertEqual([f("v41", 16), f("v41", 12, 64), f("v4", 16), f("v4", 16, 64), f("glm", 16), f("v41", 24),
+                          f("qwen38", 16)], ["1", "1", "1", None, None, None, None])
+
+    def test_cuda_only(self):
+        self.assertEqual(A.vram_tier_env("glm", "hip", 16, 96), {})
+        self.assertEqual(A.vram_tier_env("v41", "cuda", 0, 96), {})
+
 if __name__ == "__main__":
     unittest.main()

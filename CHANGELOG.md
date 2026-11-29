@@ -7,6 +7,29 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.228 - 2026-11-29
+
+The setup now picks two settings by the GPU's VRAM and the PC's RAM: GLM-5.3-Flash's verify window from 12 GB on PCs
+with 80 GB of RAM or more, and the prompt's dense tier on cards under 20 GB for DeepSeek V4.1 (and V4 0731 with 80 GB
+of RAM or more). The engine is the same as v1.3.227; an existing config gets them with the setup's `--rewrite-config`.
+
+### GLM-5.3-Flash: the verify window from 12 GB (80 GB of RAM or more)
+
+- `STRATA_GLM_WINDOW=2` (the engine's default from 24 GB) is written from 12 GB too. S1, RTX 5090 capped with
+  `STRATA_GLM_VRAM_GB`, RAM tier 62 (a 96 GB PC), 3 x 512 tokens, median: 16 GB edit 21.2 -> 22.6 tok/s, prose 28.5 ->
+  28.9, swe-bench text 23.8 -> 23.6, a short append's first token 483 -> 392 ms; 12 GB edit 18.6 -> 19.0, the append
+  528 -> 453 ms. The same md5 under `STRATA_DETERMINISTIC=1`. A 64 GB PC keeps the engine's rule (from 24 GB): off
+  there was slower (24 GB, RAM tier 46: edit 16.5 -> 15.0).
+
+### The prompt's dense tier on cards under 20 GB (DeepSeek V4.1, V4 0731)
+
+- `STRATA_GLM_PREFILL_DENSE_TIER=1`: a long prompt borrows the layers' dense weights' VRAM for longer chunks. RTX 5090
+  capped at 16 GB, 32K prompts, median of 3: V4.1 132G 1,046 -> 1,375 tokens/s (RAM tier 62) and 817 -> 1,013 (RAM tier
+  30, a 64 GB PC), decode level; V4 0731 UD-Q2_K_XL 1,879 -> 2,432, decode 44.0 -> 47.7 (written only with 80 GB of RAM
+  or more: on a 64 GB PC its decode fell 28.6 -> 25.9). 4K prompts are unchanged (they fit the old chunk). Only the
+  prompt's summing order changes (V4.1 KL 0.00666 vs 0.00671 between two runs without it). Not for GLM-5.3: the score
+  of a fixed text moved more than between two runs (nll 3.73 -> 3.82).
+
 ## v1.3.227 - 2026-11-29
 
 Faster short turns for DeepSeek V4 0731 and GLM-5.3-Flash, a bigger RAM tier for DeepSeek V4.1 and Hy4 on Linux, and a
