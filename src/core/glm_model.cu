@@ -26,6 +26,7 @@
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/laguna_fast.hpp"
+#include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/glm_ffn.hpp"
 #include "strata/kernels/glm_hc.hpp"
 #include "strata/kernels/glm_kda.hpp"
@@ -2772,12 +2773,20 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
             (g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
              : q35_kv != 0 ? (double) (strata::kernels::q35::kv_row_bytes(q35_kv, false) + strata::kernels::q35::kv_row_bytes(q35_kv, true)) : 4.0 * g.head_dim) +
         (g.q4x ? 4.0 * 128.0 * ((double) max_ctx / 4.0 + 2.0 + 3.0) : 0.0);
+#if defined(STRATA_USE_HIP)
+    constexpr bool kInkKv8 = false;   // (inkling's --kv int8: CUDA only for now - ink_alloc)
+#else
+    constexpr bool kInkKv8 = true;
+#endif
     const auto layer_state = [&](int l) {
         if (g.ink) {   // (inkling: a slot a pass - a window layer's ring of n_swa + kLagSlice rows - and its conv rows)
             const double passes = l >= g.ink_lo && l < g.ink_hi ? (double) g.ink_passes : 1.0;
             const double rows = g.ink_swa[(size_t) l] ? std::min<double>((double) max_ctx, (double) g.n_swa + Glm5Geometry::kLagSlice)
                                                       : (double) max_ctx;
-            return passes * (rows * g.attn_head_kv * 4.0 * g.head_dim +
+            // (--kv int8: a full layer's K and V rows int8 - inkling_fast_path.cu's ink_alloc; CUDA, head_dim 128)
+            const double row = !g.ink_swa[(size_t) l] && q35_kv == 2 && kInkKv8 && g.head_dim == strata::kernels::ink::kHeadDim
+                                   ? 2.0 * (double) strata::kernels::ink::kv_row_bytes(2) : 4.0 * g.head_dim;
+            return passes * (rows * g.attn_head_kv * row +
                              4.0 * 3.0 * (2.0 * g.attn_head_kv * g.head_dim + 2.0 * g.n_embd));
         }
         if (g.qwen35()) return g.is_recr(l) ? gdn_state : q35_attn_state;

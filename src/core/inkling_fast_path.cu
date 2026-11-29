@@ -73,6 +73,7 @@ struct Ink {
     struct Slot {
         uint16_t *kc = nullptr, *vc = nullptr;
         int ring = 0;
+        int kv = 0;              // (the caches' format, inkling_fast.hpp's kv: --kv int8 on a full layer, else 0 FP16)
         float* conv = nullptr;   // [K | V | attn post | ffn post] channels x 3
     };
     std::vector<Slot> S;
@@ -438,12 +439,37 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
     const auto ring_of = [&](int il) -> size_t {
         return K.L[(size_t) il].swa ? std::min(ctx, (size_t) g.n_swa + (size_t) Glm5Geometry::kLagSlice) : ctx;
     };
-    size_t bytes = 0, kv_bytes = 0;
-    for (int sl = 0; sl < NS; ++sl) {
-        const size_t r = ring_of(g.ink_phys(sl));
-        kv_bytes += 2 * ink_al(r * KV * 2);
-        bytes += 2 * ink_al(r * KV * 2) + ink_al(K.conv_floats * 4);
+    // --kv int8 (STRATA_GLM_KV_Q35=2, set by --kv int8 on --glm-pack): the full layers' caches as int8 rows (kRow8 =
+    // 136 B a KV head and position against FP16's 256; inkling_fast.hpp) - every kernel that writes or reads them
+    // (post_proj / kv_store, attn_part / the decode and prompt tensor-core kernels) takes the format.  The window
+    // layers' rings stay FP16 (a fixed n_swa + kLagSlice rows).  Lossy, opt-in; FP16 the default.  q4_0 / k8v4 are
+    // not here (they stay FP16, said once), nor on HIP yet (not checked there)
+    {
+        const char* kve = getenv("STRATA_GLM_KV_Q35");
+        const int want = kve != nullptr ? std::max(0, std::min(3, std::atoi(kve))) : 0;
+#if defined(STRATA_USE_HIP)
+        const bool ok = false;
+#else
+        const bool ok = D == (size_t) ik::kHeadDim;
+#endif
+        q35_kv_ = want == 2 && ok ? 2 : 0;
+        if (want != 0 && q35_kv_ == 0)
+            std::fprintf(stderr, "inkling: --kv %s is not supported on this model's fast path%s - the KV cache stays FP16\n",
+                         want == 1 ? "q4_0" : want == 3 ? "k8v4" : "int8", want != 2 ? " (--kv int8 is)" : " on this GPU build");
     }
+    const auto kv_of = [&](int il) { return K.L[(size_t) il].swa ? 0 : q35_kv_; };
+    const auto row_of = [&](int il) { return KVh * ik::kv_row_bytes(kv_of(il)); };   // (a position's K or V bytes)
+    size_t bytes = 0, kv_bytes = 0, kv16_bytes = 0, kv8_bytes = 0;
+    for (int sl = 0; sl < NS; ++sl) {
+        const int il = g.ink_phys(sl);
+        const size_t r = ring_of(il);
+        kv_bytes += 2 * ink_al(r * row_of(il));
+        kv16_bytes += 2 * ink_al(r * KV * 2);
+        kv8_bytes += 2 * ink_al(r * KVh * ik::kv_row_bytes(K.L[(size_t) il].swa ? 0 : 2));
+        bytes += 2 * ink_al(r * row_of(il)) + ink_al(K.conv_floats * 4);
+    }
+    q35_kv_b_ = kv16_bytes;                       // (the start-up hint's: q35_kv_hint)
+    q35_kv8_b_ = q35_kv_ == 0 ? kv8_bytes : 0;
     const size_t T = 1;
     const size_t part = ik::attn_part_floats((int) T, (int) H, ik::kMaxSplits);
     bytes += Ink::kBufs * ink_al(E * 4) + ink_al(4 * E * 4) * 2 + ink_al(6 * E * 4) + ink_al(3 * 256 * 4) + 2 * ink_al(3 * E * 4) +
@@ -462,8 +488,8 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
     if (ink_kv_lend_env() && ink_parallel_env() == 1) {
         for (int sl = 0; sl < NS; ++sl)
             if (!K.L[(size_t) g.ink_phys(sl)].swa && ring_of(g.ink_phys(sl)) == ctx) {
-                erows.push_back(KV * 2);
-                erows.push_back(KV * 2);
+                erows.push_back(row_of(g.ink_phys(sl)));
+                erows.push_back(row_of(g.ink_phys(sl)));
             }
         if (!erows.empty() && ekv_kv_setup(erows, eptr))
             for (size_t r : erows) bytes -= ink_al(ctx * r);
@@ -489,12 +515,13 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
     for (int sl = 0; sl < NS; ++sl) {
         auto& S = K.S[(size_t) sl];
         S.ring = (int) ring_of(g.ink_phys(sl));
+        S.kv = kv_of(g.ink_phys(sl));
         if (!eptr.empty() && !K.L[(size_t) g.ink_phys(sl)].swa && (size_t) S.ring == ctx) {   // (elastic: above)
             S.kc = (uint16_t*) eptr[ei++];
             S.vc = (uint16_t*) eptr[ei++];
         } else {
-            S.kc = (uint16_t*) take((size_t) S.ring * KV * 2);
-            S.vc = (uint16_t*) take((size_t) S.ring * KV * 2);
+            S.kc = (uint16_t*) take((size_t) S.ring * row_of(g.ink_phys(sl)));
+            S.vc = (uint16_t*) take((size_t) S.ring * row_of(g.ink_phys(sl)));
         }
         S.conv = (float*) take(K.conv_floats * 4);
     }
@@ -543,7 +570,8 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
     {
         size_t lane_b = 0;
         for (int sl = 0; sl < NS; ++sl)
-            lane_b += 2 * ink_al((size_t) K.S[(size_t) sl].ring * KV * 2) + ink_al(K.conv_floats * 4);
+            lane_b += 2 * ink_al((size_t) K.S[(size_t) sl].ring * KVh * ik::kv_row_bytes(K.S[(size_t) sl].kv)) +
+                      ink_al(K.conv_floats * 4);
         const int want = ink_parallel_env();
         int n = want;
         size_t expert_b = 0;
@@ -581,8 +609,9 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
             for (int sl = 0; sl < NS; ++sl) {
                 auto& S = L.S[(size_t) sl];
                 S.ring = K.S[(size_t) sl].ring;
-                S.kc = (uint16_t*) ltake((size_t) S.ring * KV * 2);
-                S.vc = (uint16_t*) ltake((size_t) S.ring * KV * 2);
+                S.kv = K.S[(size_t) sl].kv;
+                S.kc = (uint16_t*) ltake((size_t) S.ring * KVh * ik::kv_row_bytes(S.kv));
+                S.vc = (uint16_t*) ltake((size_t) S.ring * KVh * ik::kv_row_bytes(S.kv));
                 S.conv = (float*) ltake(K.conv_floats * 4);
             }
             K.lanes.push_back(std::move(L));
@@ -597,9 +626,10 @@ bool Glm5Model::ink_alloc(size_t& bytes_out, bool place, uint8_t*& at_out, std::
         std::fprintf(stderr, "inkling: CUDA%d the loop controllers' rows BF16 (STRATA_INK_CTL_BF16): %d tensors, %d kept F32 "
                              "(a value not BF16)\n", dev_, K.ctl_packed, K.ctl_kept);
     std::fprintf(stderr, "inkling: CUDA%d %d layer applications a token (%d physical, layers %d-%d x %d), KV %.2f GB for "
-                         "%lld tokens (window layers' rings %lld rows)\n",
+                         "%lld tokens (window layers' rings %lld rows)%s\n",
                  dev_, NS, g.n_layers, g.ink_lo, g.ink_hi - 1, g.ink_passes, (double) kv_bytes / 1073741824.0,
-                 (long long) ctx, (long long) std::min(ctx, (size_t) g.n_swa + (size_t) Glm5Geometry::kLagSlice));
+                 (long long) ctx, (long long) std::min(ctx, (size_t) g.n_swa + (size_t) Glm5Geometry::kLagSlice),
+                 q35_kv_ == 2 ? " (--kv int8: the full layers' caches int8, the rings FP16)" : "");
     return true;
 }
 
@@ -679,10 +709,11 @@ void Glm5Model::ink_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& 
     if (F == nullptr || F->ink == nullptr || n <= 0) return;
     // (a full layer's row p is position p - its rows are written once and only read after, so rows 0 .. n-1 are all a
     // position below n left there; on the elastic KV they are mapped: written by this conversation, or kv_ensure'd)
-    const size_t row = (size_t) g_.attn_head_kv * g_.head_dim * 2, N = (size_t) n;
+    const size_t N = (size_t) n;
     for (size_t sl = 0; sl < F->ink->S.size(); ++sl) {
         if (F->ink->L[(size_t) g_.ink_phys((int) sl)].swa) continue;
         const auto& S = F->ink->S[sl];
+        const size_t row = (size_t) g_.attn_head_kv * ik::kv_row_bytes(S.kv);   // (--kv int8: the int8 rows)
         out.emplace_back(S.kc, N * row);
         out.emplace_back(S.vc, N * row);
     }
@@ -901,6 +932,7 @@ bool Glm5Model::fast_ink_layers(int64_t p, std::string& err) {
                                 Ly.q_clip, Ly.rel_clip, (int64_t) ik::kConv * Hkv, KV, HD, H, Hkv, S.ring, p, g.ink_qk_clip,
                                 g.ink_rel_clip, lf, g.ink_log_alpha, g.norm_eps, S.kc, S.vc};
                 pp.pd = pdv;
+                pp.kv = S.kv;
                 ik::post_proj(pp, s);
             } else {
                 ik::conv_rows(K.kf, KV, Ly.k_conv, swa ? nullptr : K.kd, ik::kConv * Hkv, D, conv, KV, 1, K.kf, KV, s);
@@ -909,16 +941,17 @@ bool Glm5Model::fast_ink_layers(int64_t p, std::string& err) {
                 ik::clip_heads(K.qf, HD, Ly.q_clip, D, H, g.ink_qk_clip, p, lf, g.ink_log_alpha, 1, s);
                 ik::clip_heads(K.kf, KV, nullptr, D, Hkv, g.ink_qk_clip, p, 0.0f, 0.0f, 1, s);
                 ik::clip_heads(K.rf, H * ik::kRel, Ly.rel_clip, ik::kRel, H, g.ink_rel_clip, p, lf, g.ink_log_alpha, 1, s);
-                ik::kv_store(K.kf, KV, K.vf, KV, g.norm_eps, Hkv, p, 1, S.ring, S.kc, S.vc, s);
+                ik::kv_store(K.kf, KV, K.vf, KV, g.norm_eps, Hkv, p, 1, S.ring, S.kc, S.vc, s, S.kv);
             }
             // ---- attention, gate, output, post conv
             if (ftok) {   // (the combine, the gate and the q8_1 in one launch)
                 ik::attn_tok(K.qf, K.rf, K.sk, Ly.rel_bias, swa ? g.n_swa : g.ink_extent, S.kc, S.vc, S.ring, H, Hkv, p,
                              pdv, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), K.part, ik::kMaxSplits, K.gl, K.ao,
-                             K.aoq, s);
+                             K.aoq, s, S.kv);
             } else {
                 ik::attn(K.qf, HD, K.rf, H * ik::kRel, K.sk, H, Ly.rel_bias, swa ? g.n_swa : g.ink_extent, S.kc, S.vc, S.ring,
-                         H, Hkv, p, 1, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), K.part, ik::kMaxSplits, K.ao, HD, s);
+                         H, Hkv, p, 1, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), K.part, ik::kMaxSplits, K.ao, HD, s,
+                         false, nullptr, nullptr, S.kv);
                 ik::gate_sigmoid(K.ao, HD, K.gl, HD, HD, 1, s);
                 gf::quantize_q8_1(K.ao, K.aoq, HD, s);
             }
@@ -1641,6 +1674,7 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
                                 Ly.q_clip, Ly.rel_clip, (int64_t) ik::kConv * Hkv, KV, HD, H, Hkv, S.ring, p0, g.ink_qk_clip,
                                 g.ink_rel_clip, lf, g.ink_log_alpha, g.norm_eps, S.kc, S.vc};
                 pp.pd = pdv;
+                pp.kv = S.kv;
                 if (bt) ik::post_proj_batch(pp, rows_of(sl), kraw, vraw, T, s);
                 else ik::post_proj_rows(pp, kraw, vraw, T, s);
             } else {
@@ -1650,13 +1684,13 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
                 ik::clip_heads(W.qf, HD, Ly.q_clip, D, H, g.ink_qk_clip, p0, lf, g.ink_log_alpha, T, s);
                 ik::clip_heads(W.kf, KV, nullptr, D, Hkv, g.ink_qk_clip, p0, 0.0f, 0.0f, T, s);
                 ik::clip_heads(W.rf, H * ik::kRel, Ly.rel_clip, ik::kRel, H, g.ink_rel_clip, p0, lf, g.ink_log_alpha, T, s);
-                ik::kv_store(W.kf, KV, W.vf, KV, g.norm_eps, Hkv, p0, T, S.ring, S.kc, S.vc, s);
+                ik::kv_store(W.kf, KV, W.vf, KV, g.norm_eps, Hkv, p0, T, S.ring, S.kc, S.vc, s, S.kv);
             }
             // ---- attention (a row's keys up to its own position, its own split count), gate, output, post conv
             const ik::BatchRows br = bt ? rows_of(sl) : ik::BatchRows();
             ik::attn(W.qf, HD, W.rf, H * ik::kRel, W.sk, H, Ly.rel_bias, swa ? g.n_swa : g.ink_extent, S.kc, S.vc, S.ring, H,
                      Hkv, bt ? p_last - (T - 1) : p0, T, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), W.part,
-                     ik::kMaxSplits, W.ao, HD, s, true, bt ? nullptr : pdv, bt ? &br : nullptr);
+                     ik::kMaxSplits, W.ao, HD, s, true, bt ? nullptr : pdv, bt ? &br : nullptr, S.kv);
             ik::gate_sigmoid(W.ao, HD, W.gl, HD, HD, T, s);
             gf::quantize_q8_1(W.ao, W.aoq, T * HD, s);
             float* praw = slot_save(sl, 2);
@@ -2221,15 +2255,15 @@ bool Glm5Model::ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& i
         ik::clip_heads(B.qf, HD, Ly.q_clip, D, H, g.ink_qk_clip, pt, lf, g.ink_log_alpha, tn, s);
         ik::clip_heads(B.kc, KV, nullptr, D, Hkv, g.ink_qk_clip, pt, 0.0f, 0.0f, tn, s);
         ik::clip_heads(B.rf, H * ik::kRel, Ly.rel_clip, ik::kRel, H, g.ink_rel_clip, pt, lf, g.ink_log_alpha, tn, s);
-        ik::kv_store(B.kc, KV, B.vc, KV, g.norm_eps, Hkv, pt, tn, S.ring, S.kc, S.vc, s);
+        ik::kv_store(B.kc, KV, B.vc, KV, g.norm_eps, Hkv, pt, tn, S.ring, S.kc, S.vc, s, S.kv);
         if (io.mark) io.mark(io.mark_ctx, "ink_conv", s);
         // ---- attention, gate, output, post conv
         if (!ik::attn_prompt(B.qf, HD, B.rf, H * ik::kRel, B.sk, H, Ly.rel_bias, swa ? g.n_swa : g.ink_extent, S.kc,
                              S.vc, S.ring, H, Hkv, pt, tn, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), B.part,
-                             kPromptSplits, B.ao, HD, s))
+                             kPromptSplits, B.ao, HD, s, S.kv))
             ik::attn(B.qf, HD, B.rf, H * ik::kRel, B.sk, H, Ly.rel_bias, swa ? g.n_swa : g.ink_extent, S.kc, S.vc,
                      S.ring, H, Hkv, pt, tn, swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), B.part, kPromptSplits, B.ao,
-                     HD, s);
+                     HD, s, false, nullptr, nullptr, S.kv);
         if (io.mark) io.mark(io.mark_ctx, "ink_attn_core", s);
         ik::gate_sigmoid(B.ao, HD, B.gl, HD, HD, tn, s);
         gb::f32_to_f16(B.ao, B.ao16, (int64_t) tn * HD, s);

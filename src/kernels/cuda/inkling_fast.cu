@@ -374,10 +374,42 @@ __global__ void clip_kernel(float* __restrict__ x, int64_t xs, const float* __re
 }
 
 // ---------------------------------------------------------------- the KV rows
-// a warp a (row, KV head): k as it is, v normalised, both FP16
+// --kv int8 (kv 2, inkling_fast.hpp): a lane's 4 dims (lane * 4 ..) of a row x into the int8 row at b - the lane's
+// group of 32 dims is its 8 lanes (lane / 8); the scale max |x| / 127 kept as FP16 and the codes taken against that
+// FP16 value (what a read multiplies back)
+__device__ __forceinline__ void kv8_put4(uint8_t* __restrict__ b, const float* x, int lane) {
+    float a = fmaxf(fmaxf(fabsf(x[0]), fabsf(x[1])), fmaxf(fabsf(x[2]), fabsf(x[3])));
+#pragma unroll
+    for (int o = 1; o < 8; o <<= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
+    const __half sh = __float2half(a / 127.0f);
+    const float sc = __half2float(sh), id = sc > 0.0f ? 1.0f / sc : 0.0f;
+    uint32_t w = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int c = max(-127, min(127, __float2int_rn(x[i] * id)));
+        w |= (uint32_t) (uint8_t) (int8_t) c << (8 * i);
+    }
+    reinterpret_cast<uint32_t*>(b + 8)[lane] = w;
+    if ((lane & 7) == 0) reinterpret_cast<__half*>(b)[lane >> 3] = sh;
+}
+// 4 int8 codes (a 32-bit word) as exact floats without I2F: each byte ^ 0x80 under the exponent of 2^23 is
+// 2^23 + 128 + code, so one PRMT and one FADD a code (the int-to-float pipe is a quarter of the FMA's)
+__device__ __forceinline__ void kv8_f4(uint32_t w, float* f) {
+    const uint32_t x = w ^ 0x80808080u;
+    f[0] = __int_as_float((int) __byte_perm(x, 0x4B000000u, 0x7650)) - 8388736.0f;
+    f[1] = __int_as_float((int) __byte_perm(x, 0x4B000000u, 0x7651)) - 8388736.0f;
+    f[2] = __int_as_float((int) __byte_perm(x, 0x4B000000u, 0x7652)) - 8388736.0f;
+    f[3] = __int_as_float((int) __byte_perm(x, 0x4B000000u, 0x7653)) - 8388736.0f;
+}
+// an int8 cache's row (a position, a KV head)
+__device__ __forceinline__ const uint8_t* kv8_row(const __half* c, size_t row, int n_head_kv, int h) {
+    return reinterpret_cast<const uint8_t*>(c) + (row * (size_t) n_head_kv + (size_t) h) * kRow8;
+}
+// a warp a (row, KV head): k as it is, v normalised, both FP16 (kv 2: int8 rows)
 __device__ __forceinline__ void kv_store_head(const float* __restrict__ k, int64_t ks, const float* __restrict__ v,
                                               int64_t vs, float eps, int n_head_kv, int64_t p0, int ring,
-                                              __half* __restrict__ kc, __half* __restrict__ vc, int t, int h, int lane) {
+                                              __half* __restrict__ kc, __half* __restrict__ vc, int t, int h, int lane,
+                                              int kv = 0) {
     const float* kr = k + (int64_t) t * ks + (size_t) h * kD;
     const float* vr = v + (int64_t) t * vs + (size_t) h * kD;
     float vv[4];
@@ -389,6 +421,18 @@ __device__ __forceinline__ void kv_store_head(const float* __restrict__ k, int64
     }
     ss = warp_sum(ss);
     const float inv = rsqrtf(ss / (float) kD + eps);
+    if (kv == 2) {
+        const size_t pr = (size_t) ((p0 + t) % ring);
+        float kx[4], vx[4];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            kx[q] = kr[lane * 4 + q];
+            vx[q] = vv[q] * inv;
+        }
+        kv8_put4(const_cast<uint8_t*>(kv8_row(kc, pr, n_head_kv, h)), kx, lane);
+        kv8_put4(const_cast<uint8_t*>(kv8_row(vc, pr, n_head_kv, h)), vx, lane);
+        return;
+    }
     const size_t row = ((size_t) ((p0 + t) % ring) * n_head_kv + h) * kD;
 #pragma unroll
     for (int q = 0; q < 4; ++q) {
@@ -398,10 +442,10 @@ __device__ __forceinline__ void kv_store_head(const float* __restrict__ k, int64
 }
 __global__ void kv_store_kernel(const float* __restrict__ k, int64_t ks, const float* __restrict__ v, int64_t vs, float eps,
                                 int n_head_kv, int64_t p0, int T, int ring, __half* __restrict__ kc,
-                                __half* __restrict__ vc) {
+                                __half* __restrict__ vc, int kv) {
     const int wid = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (wid >= T * n_head_kv) return;
-    kv_store_head(k, ks, v, vs, eps, n_head_kv, p0, ring, kc, vc, wid / n_head_kv, wid % n_head_kv, lane);
+    kv_store_head(k, ks, v, vs, eps, n_head_kv, p0, ring, kc, vc, wid / n_head_kv, wid % n_head_kv, lane, kv);
 }
 
 // a decode token's conv_rows (k, v) + clip_heads (q, k, rel) + kv_store in one launch, the same functions as the
@@ -422,7 +466,7 @@ __global__ void __launch_bounds__(kD) post_proj_kernel(PostProj a) {
         if (threadIdx.x >= 32) return;
         clip_head(a.kf, a.KV, nullptr, kD, a.qk_clip, p, 0.0f, 0.0f, 0, h, lane);
         __syncwarp();
-        kv_store_head(a.kf, a.KV, a.vf, a.KV, a.eps, a.Hkv, p, a.ring, (__half*) a.kc, (__half*) a.vc, 0, h, lane);
+        kv_store_head(a.kf, a.KV, a.vf, a.KV, a.eps, a.Hkv, p, a.ring, (__half*) a.kc, (__half*) a.vc, 0, h, lane, a.kv);
         return;
     }
     const int wid = ((int) blockIdx.x - a.Hkv) * (kD / 32) + (int) (threadIdx.x >> 5);
@@ -453,7 +497,7 @@ __global__ void __launch_bounds__(kD) post_proj_rows_kernel(PostProj a, const fl
         for (int t = 0; t < T; ++t) {
             clip_head(a.kf, a.KV, nullptr, kD, a.qk_clip, a.p, 0.0f, 0.0f, t, h, lane);
             __syncwarp();
-            kv_store_head(a.kf, a.KV, a.vf, a.KV, a.eps, a.Hkv, a.p, a.ring, (__half*) a.kc, (__half*) a.vc, t, h, lane);
+            kv_store_head(a.kf, a.KV, a.vf, a.KV, a.eps, a.Hkv, a.p, a.ring, (__half*) a.kc, (__half*) a.vc, t, h, lane, a.kv);
         }
         return;
     }
@@ -497,7 +541,7 @@ __global__ void __launch_bounds__(kD) post_proj_batch_kernel(PostProj a, BatchRo
         if (threadIdx.x >= 32) return;
         clip_head(kf, a.KV, nullptr, kD, a.qk_clip, p, 0.0f, 0.0f, 0, h, lane);
         __syncwarp();
-        kv_store_head(kf, a.KV, vf, a.KV, a.eps, a.Hkv, p, a.ring, (__half*) br.kc[t], (__half*) br.vc[t], 0, h, lane);
+        kv_store_head(kf, a.KV, vf, a.KV, a.eps, a.Hkv, p, a.ring, (__half*) br.kc[t], (__half*) br.vc[t], 0, h, lane, a.kv);
         return;
     }
     const int wid = ((int) blockIdx.x - a.Hkv) * (kD / 32) + (int) (threadIdx.x >> 5);
@@ -526,7 +570,8 @@ __host__ __device__ __forceinline__ int attn_row_splits(int64_t nk, int max_spli
 
 // kRows (the verify window's): each row its own split count, the one a token at that position alone gets - the same
 // key ranges, so the same sums (blocks past a row's count leave at once)
-template <int kG, bool kRows = false>
+// KF: the caches' format (0 FP16, 2 int8 - kv_row_bytes)
+template <int kG, bool kRows = false, int KF = 0>
 __global__ void __launch_bounds__(kAttnWarps * 32) attn_part_kernel(
     const float* __restrict__ q, int64_t qs, const float* __restrict__ r, int64_t rs, const float* __restrict__ relb,
     int extent, const __half* __restrict__ kc, const __half* __restrict__ vc, int ring, int H, int Hkv, int64_t p0,
@@ -608,7 +653,35 @@ __global__ void __launch_bounds__(kAttnWarps * 32) attn_part_kernel(
             float lg[kG];
 #pragma unroll
             for (int g = 0; g < kG; ++g) lg[g] = 0.0f;
-            if (ok) {
+            if (ok && KF == 2) {   // (int8: a group's 32 products of the codes, times its scale)
+                const uint8_t* b8 = kv8_row(kc, (size_t) (j % ring), Hkv, kvh);
+                const uint2 sw = *reinterpret_cast<const uint2*>(b8);
+                uint2 kw[kD / 8];
+#pragma unroll
+                for (int d8 = 0; d8 < kD / 8; ++d8) kw[d8] = reinterpret_cast<const uint2*>(b8 + 8)[d8];
+                const __half* sh = reinterpret_cast<const __half*>(&sw);
+#pragma unroll
+                for (int gi = 0; gi < kD / 32; ++gi) {
+                    float pg[kG];
+#pragma unroll
+                    for (int g = 0; g < kG; ++g) pg[g] = 0.0f;
+#pragma unroll
+                    for (int d8 = 4 * gi; d8 < 4 * gi + 4; ++d8) {
+                        float kf[8];
+                        kv8_f4(kw[d8].x, kf);
+                        kv8_f4(kw[d8].y, kf + 4);
+#pragma unroll
+                        for (int e = 0; e < 8; ++e) {
+#pragma unroll
+                            for (int g = 0; g < kG; ++g)
+                                if (g < G) pg[g] += s_q[g][d8 * 8 + e] * kf[e];
+                        }
+                    }
+                    const float sc = __half2float(sh[gi]);
+#pragma unroll
+                    for (int g = 0; g < kG; ++g) lg[g] += pg[g] * sc;
+                }
+            } else if (ok) {
                 const uint4* kr = reinterpret_cast<const uint4*>(kc + ((size_t) (j % ring) * Hkv + kvh) * kD);
                 uint4 kw[kD / 8];
 #pragma unroll
@@ -646,7 +719,36 @@ __global__ void __launch_bounds__(kAttnWarps * 32) attn_part_kernel(
             // a row at a time waited on each load - the decode's attention was latency-bound)
             const int64_t r0 = w0 % ring;
             const size_t hoff = (size_t) kvh * kD + (size_t) lane * 4, rstride = (size_t) Hkv * kD;
-            if (nkk == 32) {
+            if (KF == 2) {   // (int8: a lane's 4 codes of a value row and its group's scale)
+                uint2 vr[32];
+#pragma unroll
+                for (int kk = 0; kk < 32; ++kk) {
+                    int64_t rr = r0 + kk;
+                    if (rr >= ring) rr -= ring;
+                    if (kk < nkk) {
+                        const uint8_t* b8 = kv8_row(vc, (size_t) rr, Hkv, kvh);
+                        vr[kk].x = reinterpret_cast<const uint32_t*>(b8 + 8)[lane];
+                        vr[kk].y = reinterpret_cast<const uint16_t*>(b8)[lane >> 3];
+                    }
+                }
+#pragma unroll
+                for (int kk = 0; kk < 32; ++kk) {
+                    if (kk >= nkk) break;
+                    const float sc = __half2float(__ushort_as_half((unsigned short) vr[kk].y));
+                    float c4[4];
+                    kv8_f4(vr[kk].x, c4);
+                    const float v0 = c4[0] * sc, v1 = c4[1] * sc, v2 = c4[2] * sc, v3 = c4[3] * sc;
+#pragma unroll
+                    for (int g = 0; g < kG; ++g) {
+                        if (g >= G) break;
+                        const float pk = __shfl_sync(0xffffffffu, pj[g], kk);
+                        acc[g][0] += pk * v0;
+                        acc[g][1] += pk * v1;
+                        acc[g][2] += pk * v2;
+                        acc[g][3] += pk * v3;
+                    }
+                }
+            } else if (nkk == 32) {
                 uint2 vr[32];
 #pragma unroll
                 for (int kk = 0; kk < 32; ++kk) {
@@ -818,13 +920,64 @@ __device__ __forceinline__ uint32_t tc_h2(float lo, float hi) {
 __device__ __forceinline__ int tc_at(int key, int c) {
     return key * kD + ((c ^ (key & 7)) << 3);
 }
+// 8 int8 codes (w) times their FP16 scale as 8 FP16 values: each code ^ 0x80 under FP16's 1024 is 1152 + code
+// exactly, the subtraction exact, the product rounded once - the bits of tc_h2((float) code * scale), without I2F
+__device__ __forceinline__ uint4 kv8_h8(uint2 w, __half s) {
+    const __half2 s2 = __half2half2(s), k = __float2half2_rn(1152.0f);
+    const uint32_t a = w.x ^ 0x80808080u, b = w.y ^ 0x80808080u;
+    const auto h = [&](uint32_t x, uint32_t sel) {
+        const uint32_t r = __byte_perm(x, 0x64646464u, sel);
+        const __half2 v = __hmul2(__hsub2(*reinterpret_cast<const __half2*>(&r), k), s2);
+        return *reinterpret_cast<const uint32_t*>(&v);
+    };
+    return make_uint4(h(a, 0x4140), h(a, 0x4342), h(b, 0x4140), h(b, 0x4342));
+}
+// --kv int8 in the loops: the next tile's chunks loaded into registers before the current tile's MMAs (issue) and
+// decoded into shared memory after them (put) - the loads in flight while the tensor cores work, as cp.async's are.
+// NT threads, N chunks a thread (chunk i = threadIdx.x + u NT: key i / 16, dims (i % 16) * 8 ..); keys past jmax zeros
+template <int N, int NT>
+struct Tile8 {
+    uint2 w[N];
+    uint32_t sc[N];
+    template <typename J>
+    __device__ __forceinline__ void issue(const __half* src, J j0, J jmax, int ring, int Hkv, int kvh) {
+#pragma unroll
+        for (int u = 0; u < N; ++u) {
+            const int i = (int) threadIdx.x + u * NT;
+            w[u] = make_uint2(0u, 0u);
+            sc[u] = 0u;
+            if (i >= kTcBK * 16) continue;
+            const J j = j0 + (J) (i >> 4);
+            if (j > jmax) continue;
+            const uint8_t* b = kv8_row(src, (size_t) (j % ring), Hkv, kvh);
+            w[u] = reinterpret_cast<const uint2*>(b + 8)[i & 15];
+            sc[u] = reinterpret_cast<const uint16_t*>(b)[(i & 15) >> 2];
+        }
+    }
+    __device__ __forceinline__ void put(__half* dst) const {
+#pragma unroll
+        for (int u = 0; u < N; ++u) {
+            const int i = (int) threadIdx.x + u * NT;
+            if (i >= kTcBK * 16) continue;
+            *reinterpret_cast<uint4*>(dst + tc_at(i >> 4, i & 15)) = kv8_h8(w[u], __ushort_as_half((unsigned short) sc[u]));
+        }
+    }
+};
+// --kv int8: a tile chunk (8 dims c * 8 ..) of int8 row b decoded to FP16 into shared memory (on false: zeros) - a
+// plain load and store, not cp.async (the tile is in once the block's next barrier passes, as cp.async's after its
+// wait); the FP16 cache's chunk stays tc_cp16's
+__device__ __forceinline__ void tc_ld8(__half* dst, const uint8_t* b, int c, bool on) {
+    uint4 u = make_uint4(0u, 0u, 0u, 0u);
+    if (on) u = kv8_h8(reinterpret_cast<const uint2*>(b + 8)[c], reinterpret_cast<const __half*>(b)[c >> 2]);
+    *reinterpret_cast<uint4*>(dst) = u;
+}
 
 // grid (ceil(T / (16 MT)), n_head_kv, splits), G MT warps: block (b, kv head, split) runs tokens 16 MT b .. + 16 MT - 1
 // of the KV head's G q heads over the split's share of the block's key tiles (keys lo .. the last token's position);
 // warp w: q head w % G, tokens 16 (w / G) .. + 15 (an m16 tile).  K and V tiles (64 keys) stream through one shared
 // buffer each (cp.async: the next K loads during P V, the next V during the next S).  splits 1: the sink and the
 // division here, out written; else part rows (m, l, acc) for attn_combine_kernel.
-template <int G, int MT>
+template <int G, int MT, int KF = 0>
 __global__ void __launch_bounds__(G * MT * 32, 2) attn_tc_kernel(
     const float* __restrict__ q, int64_t qs, const float* __restrict__ r, int64_t rs, const float* __restrict__ sink,
     int64_t ss, const float* __restrict__ relb, int extent, const __half* __restrict__ kc, const __half* __restrict__ vc,
@@ -887,9 +1040,11 @@ __global__ void __launch_bounds__(G * MT * 32, 2) attn_tc_kernel(
             const int key = i >> 4, c = i & 15;
             const int j = j0 + key;
             const bool on = j <= pl;
-            tc_cp16(dst + tc_at(key, c), src + ((size_t) ((on ? j : lo) % ring) * Hkv + kvh) * kD + c * 8, on);
+            if (KF == 2) tc_ld8(dst + tc_at(key, c), kv8_row(src, (size_t) ((on ? j : lo) % ring), Hkv, kvh), c, on);
+            else tc_cp16(dst + tc_at(key, c), src + ((size_t) ((on ? j : lo) % ring) * Hkv + kvh) * kD + c * 8, on);
         }
     };
+    // (KF 2: the plain loads - a measured 10% faster prompt than Tile8's registers, which cost the kernel occupancy)
     if (i0 < i1) load(sK, kc, lo + i0 * kTcBK);
     tc_commit();
     if (i0 < i1) load(sV, vc, lo + i0 * kTcBK);
@@ -1098,7 +1253,7 @@ __host__ __device__ __forceinline__ int64_t dec_chunk(int64_t nk, int max_splits
     return c;
 }
 
-template <int G, int MT>
+template <int G, int MT, int KF = 0>
 __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
     const float* __restrict__ q, int64_t qs, const float* __restrict__ r, int64_t rs, const float* __restrict__ relb,
     int extent, const __half* __restrict__ kc, const __half* __restrict__ vc, int ring, int H, int Hkv, int64_t p0,
@@ -1186,9 +1341,12 @@ __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
                 const int key = i >> 4, c = i & 15;
                 const int64_t j = j0 + key;
                 const bool on = j <= pmax;
-                tc_cp16(dst + tc_at(key, c), src + ((size_t) ((on ? j : k0) % ring) * Hkv + kvh) * kD + c * 8, on);
+                if (KF == 2) tc_ld8(dst + tc_at(key, c), kv8_row(src, (size_t) ((on ? j : k0) % ring), Hkv, kvh), c, on);
+                else tc_cp16(dst + tc_at(key, c), src + ((size_t) ((on ? j : k0) % ring) * Hkv + kvh) * kD + c * 8, on);
             }
         };
+        constexpr int kN8 = KF == 2 ? (kTcBK * 16 + NW * 32 - 1) / (NW * 32) : 1;
+        Tile8<kN8, NW * 32> tk, tv;   // (KF 2: the next K / V tile in registers)
         if (ntile > 0) load(sK, kc, k0);
         tc_commit();
         if (ntile > 0) load(sV, vc, k0);
@@ -1197,6 +1355,7 @@ __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
             const int64_t j0 = k0 + (int64_t) it * kTcBK, jw = j0 + 16 * kw;   // (the warp's 16 keys from jw)
             tc_wait1();
             __syncthreads();   // K(it) in
+            if (KF == 2 && it + 1 < ntile) tk.issue(kc, j0 + kTcBK, pmax, ring, Hkv, kvh);
             float sc[2][4];
 #pragma unroll
             for (int n = 0; n < 2; ++n) {
@@ -1275,7 +1434,14 @@ __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
                 o[n][3] *= fb;
             }
             __syncthreads();   // sK free
-            if (it + 1 < ntile) load(sK, kc, j0 + kTcBK);
+            if (KF == 2) {
+                if (it + 1 < ntile) {
+                    tk.put(sK);
+                    tv.issue(vc, j0 + kTcBK, pmax, ring, Hkv, kvh);
+                }
+            } else if (it + 1 < ntile) {
+                load(sK, kc, j0 + kTcBK);
+            }
             tc_commit();
             tc_wait1();
             __syncthreads();   // V(it) in
@@ -1293,7 +1459,11 @@ __global__ void __launch_bounds__(MT * 4 * 32) attn_dec_tc_kernel(
                 }
             }
             __syncthreads();   // sV free
-            if (it + 1 < ntile) load(sV, vc, j0 + kTcBK);
+            if (KF == 2) {
+                if (it + 1 < ntile) tv.put(sV);
+            } else if (it + 1 < ntile) {
+                load(sV, vc, j0 + kTcBK);
+            }
             tc_commit();
         }
         // the rows' sums over the quad
@@ -2592,10 +2762,11 @@ void clip_heads(float* x, int64_t xs, const float* scale, int dim, int H, float 
 }
 
 void kv_store(const float* k, int64_t ks, const float* v, int64_t vs, float eps, int n_head_kv, int64_t p0, int T,
-              int ring, uint16_t* kc, uint16_t* vc, cudaStream_t s) {
+              int ring, uint16_t* kc, uint16_t* vc, cudaStream_t s, int kv) {
     if (T <= 0) return;
     const int warps = T * n_head_kv;
-    kv_store_kernel<<<(warps + 7) / 8, 256, 0, s>>>(k, ks, v, vs, eps, n_head_kv, p0, T, ring, (__half*) kc, (__half*) vc);
+    kv_store_kernel<<<(warps + 7) / 8, 256, 0, s>>>(k, ks, v, vs, eps, n_head_kv, p0, T, ring, (__half*) kc, (__half*) vc,
+                                                    kv);
     check("kv_store");
 }
 
@@ -2641,19 +2812,22 @@ int attn_dec_mode(int64_t p_first, int64_t p_last, int window, int G, int T) {
 static void dec_launch(const float* q, int64_t qs, const float* r, int64_t rs, const float* rel_bias, int extent,
                        const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0, int T,
                        float scale, float* part, int max_splits, const int64_t* p0d, const BatchRows& bb, int ns,
-                       cudaStream_t s) {
+                       cudaStream_t s, int kv) {
 #if STRATA_INK_TC == 0
     (void) q, (void) qs, (void) r, (void) rs, (void) rel_bias, (void) extent, (void) kc, (void) vc, (void) ring;
     (void) n_head, (void) n_head_kv, (void) p0, (void) T, (void) scale, (void) part, (void) max_splits, (void) p0d;
-    (void) bb, (void) ns, (void) s;
+    (void) bb, (void) ns, (void) s, (void) kv;
 #else
     const bool bt = bb.pos != nullptr;
     const int G = n_head / n_head_kv, MT = bt ? 1 : (T * G + 15) / 16;
     const dim3 grid((unsigned) ns, (unsigned) n_head_kv, bt ? (unsigned) T : 1u);
     const int64_t from = dec_from();
-#define INK_DEC(GG, MM) strata::kernels::pdl_launch(attn_dec_tc_kernel<GG, MM>, grid, dim3(MM * 128), 0, s, q, qs, r, rs, \
+#define INK_DEC(GG, MM) do { if (kv == 2) strata::kernels::pdl_launch(attn_dec_tc_kernel<GG, MM, 2>, grid, dim3(MM * 128), \
+        0, s, q, qs, r, rs, rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, T, \
+        scale, part, max_splits, from, p0d, bb); \
+        else strata::kernels::pdl_launch(attn_dec_tc_kernel<GG, MM>, grid, dim3(MM * 128), 0, s, q, qs, r, rs, \
         rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, T, scale, part, \
-        max_splits, from, p0d, bb)
+        max_splits, from, p0d, bb); } while (0)
     switch (G * 4 + MT) {
         case 1 * 4 + 1: INK_DEC(1, 1); break;
         case 1 * 4 + 2: INK_DEC(1, 2); break;
@@ -2670,7 +2844,7 @@ static void dec_launch(const float* q, int64_t qs, const float* r, int64_t rs, c
 void attn(const float* q, int64_t qs, const float* r, int64_t rs, const float* sink, int64_t ss, const float* rel_bias,
           int extent, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0, int T,
           int window, float scale, float* part, int max_splits, float* out, int64_t os, cudaStream_t s, bool rows,
-          const int64_t* p0d, const BatchRows* br) {
+          const int64_t* p0d, const BatchRows* br, int kv) {
     if (T <= 0) return;
     const BatchRows bb = br != nullptr ? *br : BatchRows();
     if (n_head % n_head_kv != 0 || n_head / n_head_kv > kMaxG) {
@@ -2692,12 +2866,13 @@ void attn(const float* q, int64_t qs, const float* r, int64_t rs, const float* s
     const int mode = (rows || T == 1) ? attn_dec_mode(bt ? 0 : p0, p1, window, n_head / n_head_kv, T) : 0;
     const int64_t tc_from = mode == 2 ? dec_from() : -1;
     if (mode != 1) {
-#define INK_ATTN(GG) do { if (rows) strata::kernels::pdl_launch(attn_part_kernel<GG, true>, grid_rows, dim3(kAttnWarps * 32), \
-        0, s, q, qs, r, rs, rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, \
-        window, scale, part, max_splits, f16_env(), p0d, bb, tc_from); \
-        else attn_part_kernel<GG><<<grid, kAttnWarps * 32, 0, s>>>(q, qs, r, rs, rel_bias, extent, \
+#define INK_ATTN_KF(GG, KF) do { if (rows) strata::kernels::pdl_launch(attn_part_kernel<GG, true, KF>, grid_rows, \
+        dim3(kAttnWarps * 32), 0, s, q, qs, r, rs, rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, \
+        n_head_kv, p0, window, scale, part, max_splits, f16_env(), p0d, bb, tc_from); \
+        else attn_part_kernel<GG, false, KF><<<grid, kAttnWarps * 32, 0, s>>>(q, qs, r, rs, rel_bias, extent, \
         (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, window, scale, part, max_splits, f16_env()); \
         } while (0)
+#define INK_ATTN(GG) do { if (kv == 2) INK_ATTN_KF(GG, 2); else INK_ATTN_KF(GG, 0); } while (0)
     switch (n_head / n_head_kv) {
         case 1: INK_ATTN(1); break;
         case 2: INK_ATTN(2); break;
@@ -2708,11 +2883,12 @@ void attn(const float* q, int64_t qs, const float* r, int64_t rs, const float* s
         default: std::fprintf(stderr, "inkling kernels: attn: %d q heads a KV head\n", n_head / n_head_kv); return;
     }
 #undef INK_ATTN
+#undef INK_ATTN_KF
     check("attn_part");
     }
     if (mode != 0) {
         dec_launch(q, qs, r, rs, rel_bias, extent, kc, vc, ring, n_head, n_head_kv, p0, T, scale, part, max_splits, p0d,
-                   bb, ns, s);
+                   bb, ns, s, kv);
         check("attn_dec_tc");
     }
     if (rows)
@@ -2745,11 +2921,11 @@ bool attn_prompt_on() {
 bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const float* sink, int64_t ss,
                  const float* rel_bias, int extent, const uint16_t* kc, const uint16_t* vc, int ring, int n_head,
                  int n_head_kv, int64_t p0, int T, int window, float scale, float* part, int max_splits, float* out,
-                 int64_t os, cudaStream_t s) {
+                 int64_t os, cudaStream_t s, int kv) {
 #if STRATA_INK_TC == 0
     (void) q, (void) qs, (void) r, (void) rs, (void) sink, (void) ss, (void) rel_bias, (void) extent, (void) kc;
     (void) vc, (void) ring, (void) n_head, (void) n_head_kv, (void) p0, (void) T, (void) window, (void) scale;
-    (void) part, (void) max_splits, (void) out, (void) os, (void) s;
+    (void) part, (void) max_splits, (void) out, (void) os, (void) s, (void) kv;
     return false;
 #else
     if (T <= 0) return true;
@@ -2772,8 +2948,12 @@ bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const f
     const int64_t want = ((int64_t) 2 * nsm + (int64_t) nb * n_head_kv - 1) / ((int64_t) nb * n_head_kv);
     const int ns = (int) std::max<int64_t>(1, std::min<int64_t>({(int64_t) max_splits, want, tiles / 4}));
     const dim3 grid((unsigned) nb, (unsigned) n_head_kv, (unsigned) ns);
-#define INK_TC(GG, MM) attn_tc_kernel<GG, MM><<<grid, GG * MM * 32, 0, s>>>(q, qs, r, rs, sink, ss, rel_bias, extent, \
-        (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, T, window, scale, part, max_splits, out, os)
+#define INK_TC(GG, MM) do { if (kv == 2) attn_tc_kernel<GG, MM, 2><<<grid, GG * MM * 32, 0, s>>>(q, qs, r, rs, sink, ss, \
+        rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, T, window, scale, part, \
+        max_splits, out, os); \
+        else attn_tc_kernel<GG, MM><<<grid, GG * MM * 32, 0, s>>>(q, qs, r, rs, sink, ss, rel_bias, extent, \
+        (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, T, window, scale, part, max_splits, out, os); \
+        } while (0)
     switch (G) {
         case 1: INK_TC(1, 2); break;
         case 2: INK_TC(2, 2); break;
@@ -2825,7 +3005,8 @@ int attn_splits(int64_t p, int window, int max_splits) {
 
 void attn_tok(const float* q, const float* r, const float* sink, const float* rel_bias, int extent, const uint16_t* kc,
               const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0, const int64_t* pd, int window,
-              float scale, float* part, int max_splits, const float* gate, float* out, void* outq, cudaStream_t s) {
+              float scale, float* part, int max_splits, const float* gate, float* out, void* outq, cudaStream_t s,
+              int kv) {
     if (n_head % n_head_kv != 0 || n_head / n_head_kv > kMaxG) {
         std::fprintf(stderr, "inkling kernels: attn_tok: %d heads over %d KV heads\n", n_head, n_head_kv);
         return;
@@ -2835,12 +3016,15 @@ void attn_tok(const float* q, const float* r, const float* sink, const float* re
     const int64_t qs = (int64_t) n_head * kD, rs = (int64_t) n_head * kRel;
     if (attn_dec_mode(p0, p0, window, n_head / n_head_kv, 1) == 1) {
         dec_launch(q, qs, r, rs, rel_bias, extent, kc, vc, ring, n_head, n_head_kv, p0, 1, scale, part, max_splits, pd,
-                   BatchRows(), ns, s);
+                   BatchRows(), ns, s, kv);
         check("attn_tok dec_tc");
     } else {
-#define INK_ATTN(GG) strata::kernels::pdl_launch(attn_part_kernel<GG>, grid, dim3(kAttnWarps * 32), 0, s, q, qs, r, rs, \
+#define INK_ATTN(GG) do { if (kv == 2) strata::kernels::pdl_launch(attn_part_kernel<GG, false, 2>, grid, \
+        dim3(kAttnWarps * 32), 0, s, q, qs, r, rs, rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, \
+        n_head_kv, p0, window, scale, part, max_splits, f16_env(), pd, BatchRows(), (int64_t) -1); \
+        else strata::kernels::pdl_launch(attn_part_kernel<GG>, grid, dim3(kAttnWarps * 32), 0, s, q, qs, r, rs, \
         rel_bias, extent, (const __half*) kc, (const __half*) vc, ring, n_head, n_head_kv, p0, window, scale, part, \
-        max_splits, f16_env(), pd, BatchRows(), (int64_t) -1)
+        max_splits, f16_env(), pd, BatchRows(), (int64_t) -1); } while (0)
     switch (n_head / n_head_kv) {
         case 1: INK_ATTN(1); break;
         case 2: INK_ATTN(2); break;

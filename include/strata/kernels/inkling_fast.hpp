@@ -22,6 +22,14 @@ constexpr int kTokMaxEmbd = 5120; // the fused token / window kernels' n_embd at
                                   // Small's 4,608 - the Mini's 2,304)
 constexpr int kMaxSplits = 64;    // a row's attention keys over up to this many blocks
 
+/// `kv` (--kv int8 on Inkling, the full layers' caches only - a window layer's ring stays FP16): a cache's format, 0
+/// FP16 ([ring][n_head_kv][128] halves), 2 int8 ([ring][n_head_kv] rows of kRow8 bytes: the 4 FP16 scales of 4 groups
+/// of 32 dims, max |x| / 127, then the 128 codes round(x / scale) in dim order - laguna_fast.hpp's int8 row).  Lossy
+/// (opt-in): the codes stand for the values the FP16 cache holds
+constexpr int kRow8 = 136;
+/// The bytes of one cache row (a position and a KV head) of K or V in format kv
+inline size_t kv_row_bytes(int kv) { return kv == 2 ? (size_t) kRow8 : 2 * (size_t) kHeadDim; }
+
 /// The states of a mix: n pointers, each T rows of n_embd floats (row t at p[i] + t * stride)
 struct States {
     const float* p[kMaxStates] = {};
@@ -93,10 +101,10 @@ void conv_rows_par(const float* in, int64_t is, const float* w, const float* dw,
 void clip_heads(float* x, int64_t xs, const float* scale, int dim, int H, float thr, int64_t p0, float log_floor,
                 float alpha, int T, cudaStream_t s);
 
-/// The KV rows of T positions p0 + t into the FP16 caches' rows (p0 + t) % ring ([ring][n_head_kv][128]): k as it is,
-/// v normalised per head (rms, eps, no gamma)
+/// The KV rows of T positions p0 + t into the caches' rows (p0 + t) % ring (format kv): k as it is, v normalised per
+/// head (rms, eps, no gamma)
 void kv_store(const float* k, int64_t ks, const float* v, int64_t vs, float eps, int n_head_kv, int64_t p0, int T,
-              int ring, uint16_t* kc, uint16_t* vc, cudaStream_t s);
+              int ring, uint16_t* kc, uint16_t* vc, cudaStream_t s, int kv = 0);
 
 /// The batched decode (several conversations in one window, a row each - Glm5Model::ink_batch_step): row t's position
 /// pos[t] and, for the layer application being run, its K / V cache and its conv state (device arrays of the rows)
@@ -124,6 +132,7 @@ struct PostProj {
     float qk_clip, rel_clip_thr, lf, alpha, eps;
     uint16_t *kc, *vc;
     const int64_t* pd = nullptr;                // (non-null: the position read from this device word instead of p)
+    int kv = 0;                                 // (the caches' format: kv_row_bytes)
 };
 void post_proj(const PostProj& a, cudaStream_t s);
 
@@ -196,7 +205,8 @@ void ctrl_tok(const CtrlTok& a, int n_embd, cudaStream_t s);
 /// the position read from that device word (p0 still gives the split count)
 void attn_tok(const float* q, const float* r, const float* sink, const float* rel_bias, int extent, const uint16_t* kc,
               const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0, const int64_t* pd, int window,
-              float scale, float* part, int max_splits, const float* gate, float* out, void* outq, cudaStream_t s);
+              float scale, float* part, int max_splits, const float* gate, float* out, void* outq, cudaStream_t s,
+              int kv = 0);
 /// The split count attn gives a row at position p (a graph's key)
 int attn_splits(int64_t p, int window, int max_splits);
 /// Which kernel the token path's attention (T = 1, or a verify window / batch of T rows at positions p_first .. p_last;
@@ -248,8 +258,9 @@ void attn(const float* q, int64_t qs, const float* r, int64_t rs, const float* s
           int window, float scale, float* part, int max_splits, float* out, int64_t os, cudaStream_t s,
           bool rows = false,    // rows: each row the split count the token path gives its position (the verify window)
           const int64_t* p0d = nullptr,    // (rows: non-null, p0 read from this device word - p0 still gives the grid)
-          const BatchRows* br = nullptr);  // (rows: row t at br->pos[t] over br->kc[t] / vc[t] - p0 + T - 1 the grid's
+          const BatchRows* br = nullptr,   // (rows: row t at br->pos[t] over br->kc[t] / vc[t] - p0 + T - 1 the grid's
                                            // last position: the rows' largest)
+          int kv = 0);                     // (the caches' format)
 
 /// attn for a prompt's rows (T of them at once) on tensor cores: the same math, S = q K^T and P V in FP16 with F32
 /// accumulation (P rounded to FP16), the bias as FP16 pairs (about F32).  False (nothing launched): the caller runs attn - AMD, a GPU
@@ -257,7 +268,7 @@ void attn(const float* q, int64_t qs, const float* r, int64_t rs, const float* s
 bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const float* sink, int64_t ss,
                  const float* rel_bias, int extent, const uint16_t* kc, const uint16_t* vc, int ring, int n_head,
                  int n_head_kv, int64_t p0, int T, int window, float scale, float* part, int max_splits, float* out,
-                 int64_t os, cudaStream_t s);
+                 int64_t os, cudaStream_t s, int kv = 0);
 /// Whether attn_prompt runs at all on this build and setting (CUDA, STRATA_INK_PREFILL_ATTN not 0).
 bool attn_prompt_on();
 
