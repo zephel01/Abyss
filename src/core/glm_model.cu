@@ -1242,11 +1242,24 @@ bool Glm5Geometry::from_gguf_hy4(const strata::GgufFile& g, Glm5Geometry& out, s
 // inputs pass the clamp unchanged)
 bool Glm5Geometry::from_gguf_inkling(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
     const std::string p = g.get("inkling2_loop.block_count") ? "inkling2_loop." : "inkling2.";
-    const auto num = [&](const std::string& key, double def) -> double {
+    const auto num1 = [&](const std::string& key, double def) -> double {
         const auto* v = g.get(p + key);
         if (!v) return def;
         if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
         return v->is_num() ? v->num() : def;
+    };
+    // llama.cpp PR #32187's names for the same keys (Inkling-2-Small's peasantsmith GGUF): read when master's is absent
+    const auto num = [&](const std::string& key, double def) -> double {
+        static const char* const pr[][2] = {
+            {"attention.relative_length", "d_rel"}, {"attention.relative_extent", "rel_extent"},
+            {"attention.qk_clip", "qk_clip_threshold"}, {"attention.relative_clip", "rel_clip_threshold"},
+            {"attention.log_scale_floor", "log_scaling_n_floor"}, {"attention.log_scale_alpha", "log_scaling_alpha"},
+            {"shortconv.l_cache", "shortconv_kernel"}, {"activation.situ_beta", "mlp_gate_softcap"},
+            {"activation.situ_linear_beta", "mlp_up_softcap"}, {"vocab_size_unpadded", "unpadded_vocab_size"}};
+        if (g.get(p + key) == nullptr)
+            for (const auto& kv : pr)
+                if (key == kv[0] && g.get(p + kv[1]) != nullptr) return num1(kv[1], def);
+        return num1(key, def);
     };
     out.arch = 2;
     out.ink = true;
@@ -1318,7 +1331,20 @@ bool Glm5Geometry::from_gguf_inkling(const strata::GgufFile& g, Glm5Geometry& ou
     const auto* tv = g.get("tokenizer.ggml.tokens");
     out.n_vocab = tv != nullptr && tv->type == strata::MetaType::ARRAY ? (int) tv->count
                                                                         : (int) num("vocab_size_unpadded", 200058);
+    // (PR #32187's files list the padded vocabulary - [PAD200058] .. - in the tokens: the head's real rows are the
+    // unpadded count)
+    const int unpadded = (int) num("vocab_size_unpadded", 0);
+    if (unpadded > 0 && unpadded < out.n_vocab) out.n_vocab = unpadded;
     if (out.ink_vocab_pad < out.n_vocab) out.ink_vocab_pad = out.n_vocab;
+    // (PR #32187 states the sliding layers' relative extent and the value / residual norms; the kernels take a sliding
+    // extent equal to the window and both norms on)
+    const auto* vn = g.get(p + "value_norm");
+    const auto* rn = g.get(p + "attn_res_normalize_values");
+    if ((int) num("rel_extent_swa", out.n_swa) != out.n_swa || (vn != nullptr && vn->is_num() && vn->num() == 0) ||
+        (rn != nullptr && rn->is_num() && rn->num() == 0)) {
+        err = "inkling: rel_extent_swa other than the window, or value_norm / attn_res_normalize_values off (not supported)";
+        return false;
+    }
     out.ink_swa.assign((size_t) out.n_layers, 0);
     const auto* sp = g.get(p + "attention.sliding_window_pattern");
     if (sp == nullptr || sp->type != strata::MetaType::ARRAY || sp->items.size() < (size_t) out.n_layers) {

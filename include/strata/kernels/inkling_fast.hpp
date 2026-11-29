@@ -16,7 +16,10 @@ namespace strata::kernels::ink {
 constexpr int kHeadDim = 128;
 constexpr int kRel = 16;          // the relative-position bias's dims a head
 constexpr int kConv = 4;          // the short convolutions' taps
-constexpr int kMaxStates = 8;     // a mix's states at most (the earlier blocks + the current residual)
+constexpr int kMaxStates = 9;     // a mix's states at most (the earlier blocks + the current residual: Inkling-2-Small's
+                                  // head mixes its 8 blocks (48 layers / 6) and the stream; the Mini's loop at most 8)
+constexpr int kTokMaxEmbd = 5120; // the fused token / window kernels' n_embd at most (1024 threads x 5 elements; the
+                                  // Small's 4,608 - the Mini's 2,304)
 constexpr int kMaxSplits = 64;    // a row's attention keys over up to this many blocks
 
 /// The states of a mix: n pointers, each T rows of n_embd floats (row t at p[i] + t * stride)

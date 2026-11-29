@@ -174,7 +174,8 @@ HY4_NATIVE_OK = ("attn_q_a.weight", "attn_q_b.weight", "attn_kv_a_mqa.weight", "
 # tensor (ffn_gate_up_exps: an expert's gate rows, then its up rows): native_experts.txt gives the up role the offset
 # of the gate rows' end, and the engine reads both with the fused stride
 INKLING_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_gate.weight",
-                     "attn_rel.weight", "attn_sink_proj.weight", "attn_k_conv_proj.weight", "attn_v_conv_proj.weight",
+                     "attn_rel.weight", "attn_r.weight", "attn_sink_proj.weight", "attn_k_conv_proj.weight",
+                     "attn_v_conv_proj.weight",
                      "token_embd.weight", "output.weight")
 # the loop controllers some inkling2_loop GGUFs store as Q8_0 (AtomicChat's AD-Q4_K; ggml-org's and unsloth's keep them
 # F32): the engine reads them as F32 rows, so they are dequantized into dense.bin as F32 - a Q8_0 value (an F16 scale
@@ -368,6 +369,9 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
     rows, at = [], 0
     served = 0
     converted = []
+    ink_pr = arch == "inkling2" and inkling_pr_layout(model)
+    if ink_pr:
+        print("inkling2: llama.cpp PR #32187's layout - the F32 tensors under master's names and in its form")
     with open(out / "dense.bin", "wb") as fo:
         def put(nm, raw, kind, ne0, ne1):
             nonlocal at
@@ -380,6 +384,11 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
 
         for name, (g, t, mm, _) in model.where.items():
             if is_expert(t.name) or t.name in NOT_IN_PACK or t.name.endswith(NOT_IN_PACK_SUFFIX):
+                continue
+            if arch == "inkling2" and ink_pr and t.type_name in FLOAT:
+                rc = inkling_pr_rewrite(name, t, model, put, converted)
+                if rc:
+                    return rc
                 continue
             if arch == "ernie5_5" and name.startswith("blk.") and name.endswith(
                     ("ffn_gate_inp.weight", "attn_k_b.weight", "attn_v_b.weight")):
@@ -507,6 +516,102 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
         }, indent=2) + "\n", encoding="utf-8")
         print("compat-bf16: %d tensors, %.2f GiB; expert and PLE table bytes unchanged"
               % (len(converted), sum(t["bytes"] for t in converted) / 2**30))
+    return 0
+
+
+# inkling2 in llama.cpp PR #32187's layout (peasantsmith's Inkling-2-Small IQ2_XXS-mix; the layout Maya's tools write):
+# the same model under other names, the short convs' residual and output scale folded into their taps, the full layers'
+# dynamic taps pre-scaled and the relative projection stored [d_rel][extent].  The engine's kernels take master's form
+# (the one ggml-org's / unsloth's Mini files use): (x_t + sum_j w_j x_{t-3+j} [+ dyn]) * s, s = 1/sqrt(5) (1/3 beside
+# dynamic taps), rel_bias [extent][d_rel].  So the F32 tensors are written under master's names in master's form.  The
+# fold is f = fp32(w * s) for taps 0..2 and fp32(fp32(w + 1) * s) for the current tap, w the checkpoint's BF16 values;
+# the dynamic taps fp32(w * fp32(1/3)).  The unfold takes the BF16 value whose fold gives the file's bytes - checked for
+# every element (a tiny current-tap w can have more than one: the nearest to f / s - 1 is taken) - so the engine runs
+# the checkpoint's own weights.  The native attn_r keeps its name (the engine reads either)
+INKLING_PR_RENAME = {
+    "attn_r_clip.weight": "attn_rel_clip.weight", "attn_rel_proj.weight": "attn_rel_bias.weight",
+    "attn_res_score.weight": "attn_res_query.weight", "ffn_res_score.weight": "ffn_res_query.weight",
+    "output_res_score.weight": "output_res_query.weight", "attn_q_in_norm.weight": "attn_q_inp_norm.weight",
+    "attn_k_in_norm.weight": "attn_k_inp_norm.weight", "attn_v_in_norm.weight": "attn_v_inp_norm.weight",
+    "shortconv_k.weight": "attn_k_conv.weight", "shortconv_v.weight": "attn_v_conv.weight",
+    "shortconv_attn.weight": "attn_post_conv.weight", "shortconv_mlp.weight": "ffn_post_conv.weight",
+    "shortconv_k_dyn.weight": "attn_k_conv_proj.weight", "shortconv_v_dyn.weight": "attn_v_conv_proj.weight",
+}
+
+
+def inkling_pr_layout(model: Model) -> bool:
+    return "blk.0.shortconv_attn.weight" in model.where
+
+
+def _bf16_unfold(f: np.ndarray, s: np.float32, plus_one: bool) -> np.ndarray | None:
+    """the BF16 values w with fp32(w * s) == f (plus_one: fp32(fp32(w + 1) * s) == f), bit for bit; None if one has none"""
+    x = f.astype(np.float64) / np.float64(s) - (1.0 if plus_one else 0.0)
+    u = x.astype(np.float32).view(np.uint32).astype(np.uint64)
+    base = (((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16).astype(np.int64)
+
+    def fold(w):
+        return ((w + np.float32(1)) * s if plus_one else w * s).astype(np.float32)
+
+    out = base.astype(np.uint32).view(np.float32).copy()
+    bad = fold(out).view(np.uint32) != f.view(np.uint32)
+    if bad.any():   # (the neighbours, nearest first)
+        for i in np.flatnonzero(bad):
+            hit = None
+            for d in sorted(range(-8, 9), key=abs):
+                c = np.array([base[i] + (d << 16)], dtype=np.int64).astype(np.uint32).view(np.float32)
+                if fold(c).view(np.uint32)[0] == f.view(np.uint32)[i]:
+                    hit = c[0]
+                    break
+            if hit is None:
+                return None
+            out[i] = hit
+    return out
+
+
+def inkling_pr_rewrite(name, t, model: Model, put, converted) -> int:
+    """one F32 tensor of an inkling2 PR #32187 file: master's name and form (INKLING_PR_RENAME above)"""
+    if name.startswith("blk."):
+        cut = name.index(".", 4) + 1   # "blk.N."
+        P, base = name[:cut], name[cut:]
+    else:
+        P, base = "", name
+    new = P + INKLING_PR_RENAME.get(base, base)
+    raw = model.bytes(name).tobytes()
+    ne0, ne1 = index_shape(t.shape)
+    if base not in INKLING_PR_RENAME or base.endswith(("_clip.weight", "_score.weight", "_in_norm.weight")):
+        if t.type_name not in FLOAT:
+            print("%s is %s: an inkling2 tensor the engine reads as stored must be float" % (name, t.type_name))
+            return 1
+        put(new, raw, {"BF16": "4", "F16": "5", "F32": "2"}[t.type_name], ne0, ne1)
+        return 0
+    if t.type_name != "F32":
+        print("%s is %s (F32 expected in PR #32187's layout)" % (name, t.type_name))
+        return 1
+    f = np.frombuffer(raw, dtype=np.float32)
+    if base == "attn_rel_proj.weight":   # [d_rel][extent] -> [extent][d_rel]
+        w = np.ascontiguousarray(f.reshape(ne1, ne0).T)
+        put(new, w.tobytes(), "2", ne1, ne0)
+        converted.append({"name": new, "source_type": "F32 " + name, "bytes": len(raw), "to": "F32 transposed"})
+        return 0
+    full = P + "shortconv_k_dyn.weight" in model.where
+    if base.endswith("_dyn.weight"):
+        w = _bf16_unfold(f, np.float32(1.0 / 3.0), False)
+        what = "dynamic taps x 3"
+    else:
+        dyn = full and base in ("shortconv_k.weight", "shortconv_v.weight")
+        s = np.float32(1.0 / np.sqrt(9.0 if dyn else 5.0))
+        if ne0 != 4:
+            print("%s: %s (4 taps expected)" % (name, t.shape))
+            return 1
+        rows = f.reshape(ne1, 4)
+        cols = [_bf16_unfold(np.ascontiguousarray(rows[:, j]), s, j == 3) for j in range(4)]
+        w = None if any(c is None for c in cols) else np.stack(cols, axis=1).reshape(-1)
+        what = "unfolded (residual and scale out)"
+    if w is None:
+        print("%s: a value with no BF16 tap that folds to it - not the fold this packer knows" % name)
+        return 1
+    put(new, w.astype(np.float32).tobytes(), "2", ne0, ne1)
+    converted.append({"name": new, "source_type": "F32 " + name, "bytes": len(raw), "to": "F32 " + what})
     return 0
 
 

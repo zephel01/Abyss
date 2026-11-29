@@ -341,7 +341,9 @@ void Glm5Model::ink_bind(int il, std::string& missing) {
     Ly.v = q("attn_v.weight", E, KV);
     Ly.o = q("attn_output.weight", (int64_t) H * D, E);
     Ly.gate = q("attn_gate.weight", E, (int64_t) H * D);
-    Ly.rel = q("attn_rel.weight", E, (int64_t) H * ik::kRel);
+    // (llama.cpp PR #32187's layout - Inkling-2-Small's peasantsmith GGUF - names it attn_r; tools/iq_pack.py keeps
+    // the native tensor's name)
+    Ly.rel = q(ws_map_.count(P + "attn_r.weight") ? "attn_r.weight" : "attn_rel.weight", E, (int64_t) H * ik::kRel);
     Ly.sink = q("attn_sink_proj.weight", E, H);
     Ly.q_clip = f32("attn_q_clip.weight");
     Ly.rel_bias = f32("attn_rel_bias.weight");
@@ -713,7 +715,7 @@ bool Glm5Model::fast_ink_layers(int64_t p, std::string& err) {
     // the head's mix) replayed from one CUDA graph - the same kernels in the same order (the same bits), the position
     // read from a device word.  Not with the profile marks, dumps, prefetch / lookahead, the expert helper or images
     static const bool graph_env = [] { const char* v = getenv("STRATA_INK_GRAPH"); return v == nullptr || std::atoi(v) != 0; }();
-    const bool graph = graph_env && fuse && D == ik::kHeadDim && E % 32 == 0 && E <= 4096 && K.pos_d != nullptr &&
+    const bool graph = graph_env && fuse && D == ik::kHeadDim && E % 32 == 0 && E <= ik::kTokMaxEmbd && K.pos_d != nullptr &&
                        !F->prof_on && !dumps && F->max_pf == 0 && F->n_ahead == 0 && !F->cur_img &&
                        !(F->expert_helper && F->expert_helper->active) && split_next_ == nullptr &&
                        next_port_ == nullptr && getenv("GLM_DUMP_H") == nullptr;
@@ -787,7 +789,7 @@ bool Glm5Model::fast_ink_layers(int64_t p, std::string& err) {
             ik::add_rows(pend.pre_out, E, pend.pre_tmp, E, E, 1, s);
             pend.pre_in = nullptr;
         };
-        const bool ftok = fuse && D == ik::kHeadDim && E % 32 == 0 && E <= 4096;
+        const bool ftok = fuse && D == ik::kHeadDim && E % 32 == 0 && E <= ik::kTokMaxEmbd;
         bool pf_pending = false;
         // one layer application
         const auto layer = [&](int il, int ip, int sl, const float* msgs) -> bool {
@@ -1537,7 +1539,7 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
         };
         // fused (STRATA_INK_FUSE, as the token path's): a mix and its norms in two launches over the rows (mix_tok's
         // rows), the post conv + add in the mix after it, the FFN's post conv + add (pend) in the next mix that reads h
-        const bool wfuse = win_fuse && E % 32 == 0 && E <= 4096 && T <= 8;
+        const bool wfuse = win_fuse && E % 32 == 0 && E <= ik::kTokMaxEmbd && T <= 8;
         ik::MixTok pend;
         const auto take_pend = [&](ik::MixTok& mt) {
             if (pend.pre_in == nullptr) return;

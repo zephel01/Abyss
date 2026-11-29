@@ -1390,8 +1390,11 @@ __global__ void softcap_kernel(float* __restrict__ x, int64_t n, float cap) {
 // rms_q8_kernel<4> (one block of 1024, thread tid the elements tid + 1024 i, the warps' sums added in order) and
 // q8_1_store_warp, and this file's mix_part / mix_out (a chunk's 256 threads), rms_row (256 threads), conv_channel,
 // add_kernel, ctrl_apply_kernel, attn_combine_kernel, gate_kernel.
-constexpr int kTokK = 4;                        // rms_q8_kernel<4>: n_embd <= 4096
-constexpr int kTokChunks = 4096 / kMixChunk;    // the mix's chunks at most
+// (5 elements a thread: rms_q8_kernel<4>'s sums for n_embd <= 4096 and rms_q8_kernel<8>'s above - the elements past
+// n_embd are zeros, so the 5th and the 8th add nothing: the same sums in the same order)
+constexpr int kTokK = kTokMaxEmbd / 1024;        // n_embd <= kTokMaxEmbd
+static_assert(kTokK * 1024 == kTokMaxEmbd, "kTokMaxEmbd: a multiple of 1024");
+constexpr int kTokChunks = kTokMaxEmbd / kMixChunk;    // the mix's chunks at most
 
 struct Q81 {   // ggml's block_q8_1
     __half2 ds;

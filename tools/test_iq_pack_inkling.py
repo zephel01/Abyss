@@ -66,5 +66,61 @@ class InklingControllerTests(unittest.TestCase):
                 self.assertIn("refusing to pack it silently", log)
 
 
+def bf16(x):
+    """x rounded to BF16 values (as F32)"""
+    u = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
+    return (((u + 0x7FFF + ((u >> 16) & 1)) >> 16) << 16).astype(np.uint32).view(np.float32)
+
+
+class InklingPrLayoutTests(unittest.TestCase):
+    """llama.cpp PR #32187's inkling2 layout (Inkling-2-Small): the F32 tensors under master's names, the short convs
+    unfolded back to the checkpoint's BF16 taps, the dynamic taps x 3, the relative projection transposed"""
+
+    def test_master_names_and_form(self):
+        rng = np.random.default_rng(11)
+        w = bf16(rng.standard_normal((8, 4)) * 0.3)                 # 8 channels x 4 taps (tap 3 the current row)
+        w[0, 3] = bf16(-7e-6)                                        # (a current tap the fold cannot tell apart)
+        wk = bf16(rng.standard_normal((8, 4)) * 0.3)
+        dyn = bf16(rng.standard_normal((4, 16)))                     # [heads x 4 lags][n_embd]
+        rel = rng.standard_normal((16, 32)).astype(np.float32)       # [d_rel][extent]
+
+        def fold(w, s):
+            f = (w * s).astype(np.float32)
+            f[:, 3] = ((w[:, 3] + np.float32(1)) * s).astype(np.float32)
+            return f
+        s5, s9 = np.float32(1 / np.sqrt(5.0)), np.float32(1 / 3.0)
+        t = [("blk.5.shortconv_attn.weight", fold(w, s5), F32), ("blk.5.shortconv_k.weight", fold(wk, s9), F32),
+             ("blk.5.shortconv_k_dyn.weight", (dyn * np.float32(1 / 3.0)).astype(np.float32), F32),
+             ("blk.5.attn_rel_proj.weight", rel, F32), ("blk.5.attn_res_score.weight", rel[:3], F32),
+             ("blk.0.shortconv_attn.weight", fold(w, s5), F32)]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            source, out = root / "pr.gguf", root / "pr"
+            out.mkdir()
+            writer = G.Writer(source, "inkling2")
+            for name, values, kind in t:
+                writer.add_tensor(name, list(reversed(np.shape(values))), kind, G.quantize(values, kind))
+            writer.write()
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = iq_pack.index_standalone(source, out, iq_pack.Model(source), False, "inkling2")
+            self.assertEqual(rc, 0)
+            _, rows = iq_pack.read_index(out / "index.txt")
+            dense = (out / "dense.bin").read_bytes()
+
+            def get(name, shape):
+                r = rows[name]
+                return np.frombuffer(dense[int(r[3]):int(r[3]) + int(r[4])], np.float32).reshape(shape)
+        self.assertNotIn("blk.5.shortconv_attn.weight", rows)
+        got = get("blk.5.attn_post_conv.weight", (8, 4))
+        self.assertEqual(got[0, 3].view(np.uint32) & 0xFFFF, 0)      # a BF16 value whose fold is the file's
+        self.assertEqual(fold(got, s5).tobytes(), fold(w, s5).tobytes())
+        np.testing.assert_array_equal(np.delete(got.ravel(), 3), np.delete(w.ravel(), 3))
+        np.testing.assert_array_equal(get("blk.5.attn_k_conv.weight", (8, 4)), wk)
+        np.testing.assert_array_equal(get("blk.5.attn_k_conv_proj.weight", (4, 16)), dyn)
+        np.testing.assert_array_equal(get("blk.5.attn_rel_bias.weight", (32, 16)), rel.T)
+        np.testing.assert_array_equal(get("blk.5.attn_res_query.weight", (3, 32)), rel[:3])
+        self.assertEqual(rows["blk.5.attn_rel_bias.weight"][7:9], ["16", "32"])
+
+
 if __name__ == "__main__":
     unittest.main()
