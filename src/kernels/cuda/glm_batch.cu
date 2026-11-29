@@ -1774,6 +1774,11 @@ __global__ void swiglu_rows_kernel(const float* gu, float* h, int rows, int n_ff
         h[r * ld_h + c] = fminf(gs / (1.0f + expf(-gs)), l) * fminf(fmaxf(row[n_ff + c], -l), l);
         return;
     }
+    if (limit == -2.0f) {   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
+        const float gs = row[c], us = row[n_ff + c];
+        h[r * ld_h + c] = 0.5f * gs * (1.0f + tanhf(0.7978845608028654f * (gs + 0.044715f * gs * gs * gs))) * us;
+        return;
+    }
     if (limit < 0.0f) {   // (Inkling's SITU, selected by a negative clamp: glm_fast.cu's situ_act)
         const float gs = row[c], us = row[n_ff + c];
         h[r * ld_h + c] = (4.0f * tanhf(gs * 0.25f)) * (1.0f / (1.0f + expf(-gs))) * (25.0f * tanhf(us * 0.04f));
@@ -1791,6 +1796,11 @@ __global__ void swiglu_f16_kernel(const float* __restrict__ gate, const float* _
     if (limit <= -1048576.0f) {   // (the llama.cpp form, as swiglu_rows)
         const float l = -limit - 1048576.0f, gs = gate[i];
         h[i] = __float2half(fminf(gs / (1.0f + expf(-gs)), l) * fminf(fmaxf(up[i], -l), l));
+        return;
+    }
+    if (limit == -2.0f) {   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
+        const float gs = gate[i], us = up[i];
+        h[i] = __float2half(0.5f * gs * (1.0f + tanhf(0.7978845608028654f * (gs + 0.044715f * gs * gs * gs))) * us);
         return;
     }
     if (limit < 0.0f) {   // (raon's SITU dense FFN / shared expert: glm_fast.cu's situ_act)

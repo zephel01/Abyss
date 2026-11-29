@@ -60,6 +60,10 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         giga_bind(il, missing);
         return;
     }
+    if (g.gem4) {   // (gemma4: window / full attention, sandwich norms, the dense FFN beside the MoE - gemma4_fast_path.cu)
+        gem4_bind(il, missing);
+        return;
+    }
     auto& Ly = F->L[(size_t) il];
     const std::string P = "blk." + std::to_string(g.phys(il)) + ".";   // (SenseNova-Loop: a second visit's weights)
     const auto f32 = [&](const char* n) -> const float* {
@@ -222,6 +226,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
         uint8_t* a = nullptr;
         return ink_alloc(b, false, a, err);
     }
+    if (g.gem4) return gem4_alloc(err);   // (gemma4: its caches and scratch - gemma4_fast_path.cu)
     if (g.q4x && l1_ == g.n_layers) {   // the output mixer's weights (the head's part)
         const auto nw = w_.find("output_hc_norm.weight");
         const auto dw = ws_map_.find("output_hc_down.weight"), uw = ws_map_.find("output_hc_up.weight");
@@ -884,7 +889,8 @@ size_t Glm5Model::q35_snap_bytes() const {
         const auto& Ly = F->L[(size_t) il];
         if (Ly.recr) total += state_b + conv_b;
         else if (Ly.q4_tail != nullptr) total += tail_b;
-        total += 2 * (Ly.lag_swa ? (size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_) : (size_t) 0);
+        total += 2 * (g.gem4 ? gem4_ring_bytes(il)
+                      : Ly.lag_swa ? (size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_) : (size_t) 0);
     }
     return total;
 }
@@ -903,6 +909,7 @@ bool Glm5Model::q35_snap_copy(bool restore) {
     // laguna: a window layer's ring (the rows a later position overwrites; the full layers' rows past the snapshot are
     // written again in order)
     const auto ring_b = [&](const FastState::Layer& Ly) {
+        if (g.gem4) return gem4_ring_bytes((int) (&Ly - F->L.data()));   // (gemma4: its rings' own rows)
         return Ly.lag_swa ? (size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_) : (size_t) 0;
     };
     const size_t total = q35_snap_bytes();   // (the runs below, in this order)
@@ -1007,6 +1014,10 @@ bool Glm5Model::q35_slot_supported(std::string& why) const {
     }
     if (g_.giga) {   // (its indexer keys are not in the snapshot yet)
         why = "gigachat4's slots are not covered yet";
+        return false;
+    }
+    if (g_.gem4) {   // (its caches' rows are not the qwen35 rows)
+        why = "gemma4's slots are not covered yet";
         return false;
     }
     return true;
@@ -2066,6 +2077,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     if (g.ink) return fast_ink_layers(p, err);
     if (g.raon) return fast_raon_layers(p, err);
     if (g.giga) return fast_giga_layers(p, err);
+    if (g.gem4) return fast_gem4_layers(p, err);
     if (F->prof_on) F->mark("start");
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];

@@ -104,6 +104,12 @@ namespace {
 static inline float situ_host(float g, float u) {
     return (4.0f * std::tanh(g * 0.25f)) * (1.0f / (1.0f + std::exp(-g))) * (25.0f * std::tanh(u * 0.04f));
 }
+// ... or Gemma 4's GELU-tanh GLU at its limit (-2, Glm5Geometry::kGeluLimit; glm_fast.cu's gelu_glu)
+static inline float neg_host(float lim, float g, float u) {
+    if (lim == Glm5Geometry::kGeluLimit)
+        return 0.5f * g * (1.0f + std::tanh(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
+    return situ_host(g, u);
+}
 
 int64_t avail_ram_bytes() {
 #ifdef _WIN32
@@ -1318,6 +1324,11 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             std::fprintf(stderr, "glm prefill: CUDA%d hy4 has no prompt path (%s) - token by token\n", dev_, hw.c_str());
             return true;
         }
+    }
+    // gemma4: no batched prompt path yet - its prompts run through the token path
+    if (g.gem4) {
+        std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path yet - token by token\n", dev_);
+        return true;
     }
     // giga: its norms and mixers are giga_prefill.cu's (giga_prompt_ok); the dense FFN and the experts here
     if (g.giga) {
@@ -7179,7 +7190,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                     continue;
                                 }
                                 if (lim < 0.0f) {   // (Inkling's SITU)
-                                    ff[r] = situ_host(go[(size_t) t][r], uo[(size_t) t][r]);
+                                    ff[r] = neg_host(lim, go[(size_t) t][r], uo[(size_t) t][r]);
                                     continue;
                                 }
                                 const float gg = std::fmin(go[(size_t) t][r], lim);
@@ -7224,7 +7235,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                     continue;
                                 }
                                 if (lim < 0.0f) {   // (Inkling's SITU)
-                                    o[(size_t) t][r0 + r] = situ_host(gg, uu);
+                                    o[(size_t) t][r0 + r] = neg_host(lim, gg, uu);
                                     continue;
                                 }
                                 if (clamp) {
@@ -7999,7 +8010,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                     if (ow.type == 0) job.w = ow.f32;
                     const bool hd = q35d_head_split() ? q35d_head(fast_->head_xq, 1, sc_ + sc_logits, fast_->cs, err, fast_->head_x)
                                                       : gf::mv(&job, 1, fast_->cs);
-                    if (hd && (g.ink || g.giga)) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, fast_->cs);
+                    if (hd && (g.ink || g.giga || g.gem4)) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, fast_->cs);
                     if (hd && g.ernie) ernie_multimax(sc_ + sc_logits, fast_->cs);
                     if (!hd ||
                         !glmfast::cuda_ok(cudaMemcpyAsync(logits.data(), sc_ + sc_logits,

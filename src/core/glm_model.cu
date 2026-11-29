@@ -606,6 +606,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
     if (g.get("bailingmoe3.block_count")) return from_gguf_ling(g, out, err) && eog_from_gguf(g, out);
     if (g.get("raon1.block_count")) return from_gguf_raon(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gigachat4.block_count")) return from_gguf_giga(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("gemma4.block_count")) return from_gguf_gemma4(g, out, err) && eog_from_gguf(g, out);
     // two spellings in the wild: llama.cpp's canonical "glm5-next" and unsloth's "glm5next" -
     // the KV PREFIX follows the file's own arch string, so it is detected once here
     const std::string p = g.get("glm5next.block_count") ? "glm5next." : "glm5-next.";
@@ -1685,6 +1686,113 @@ bool Glm5Geometry::from_gguf_giga(const strata::GgufFile& g, Glm5Geometry& out, 
         out.ling_qk_nope != 128 || out.ling_v != 128 || out.n_head > 64 || out.q_lora % 32 != 0 || out.giga_rank != 16) {
         err = "giga: the kernels take ssm state 128, conv 4, kv_lora 512, rope 64, qk_nope 128, v 128, <= 64 heads, "
               "q_lora a multiple of 32, norm gate rank 16";
+        return false;
+    }
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
+// gemma4 (Google Gemma 4 26B-A4B): the GGUF's gemma4.* keys (llama.cpp's convert names; the meaning checked against
+// the HF config / modeling_gemma4.py), Gemma-4-26B-A4B's values as defaults; the qwen35moe path (arch 2) with gem4 set.
+// Every layer is attention: n_head_kv per layer (head_count_kv: an array), the window layers by
+// attention.sliding_window_pattern (1 = sliding).  The dense model (no expert_count) and the per-layer embeddings
+// (embedding_length_per_layer_input) / shared KV layers of the E2B / E4B models are refused
+bool Glm5Geometry::from_gguf_gemma4(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "gemma4.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        if (!v) return def;
+        if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
+        return v->is_num() ? v->num() : def;
+    };
+    out.arch = 2;
+    out.gem4 = true;
+    out.hc = 1;
+    out.n_embd = (int) num("embedding_length", 2816);
+    out.n_layers = (int) num("block_count", 30);
+    out.nextn = 0;
+    out.n_head = (int) num("attention.head_count", 16);
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-6);
+    out.head_dim = (int) num("attention.key_length", 512);
+    out.gem_hd_swa = (int) num("attention.key_length_swa", 256);
+    const int v_len = (int) num("attention.value_length", out.head_dim);
+    const int v_len_swa = (int) num("attention.value_length_swa", out.gem_hd_swa);
+    out.n_rot = (int) num("rope.dimension_count", out.head_dim);
+    out.n_rot_swa = (int) num("rope.dimension_count_swa", out.gem_hd_swa);
+    out.rope_base = (float) num("rope.freq_base", 1000000.0);
+    out.rope_base_swa = (float) num("rope.freq_base_swa", 10000.0);
+    out.n_swa = (int) num("attention.sliding_window", 1024);
+    out.ink_softcap = (float) num("final_logit_softcapping", 0.0);
+    out.n_expert = (int) num("expert_count", 0);
+    out.n_exp_used = (int) num("expert_used_count", 8);
+    out.n_ff_exp = (int) num("expert_feed_forward_length", 704);
+    out.n_ff_dense = (int) num("feed_forward_length", 2112);
+    out.n_ff_shexp = 0;
+    out.n_shared = 0;
+    out.dense_lead = 0;
+    out.gating = 2;   // (a softmax over every expert, the top-k renormalised - qwen35moe's)
+    out.w_scale = 1.0f;
+    out.norm_w = 1;
+    out.swiglu_exp = out.swiglu_shexp = kGeluLimit;   // (GELU-tanh GLUs: the experts' and the dense FFN's)
+    out.gem_emb_scale = std::sqrt((float) out.n_embd);
+    // no delta-net layers: the GDN scratch at its smallest (qwen35_alloc is not reached for gem4, a few sizes read it)
+    out.ssm_state = 32;
+    out.ssm_k_heads = out.ssm_v_heads = 1;
+    out.ssm_inner = 32;
+    out.d_conv = 4;
+    out.kda_head_dim = out.head_dim;
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY)
+        out.n_vocab = (int) v->count;
+    else
+        out.n_vocab = 262144;
+    // the KV heads per layer and the window layers
+    out.n_head_kv.assign((size_t) out.n_layers, (int) num("attention.head_count_kv", 8));
+    if (const auto* v = g.get(p + "attention.head_count_kv"); v && v->type == strata::MetaType::ARRAY) {
+        if (v->items.size() < (size_t) out.n_layers) {
+            err = "gemma4: attention.head_count_kv lists fewer entries than layers";
+            return false;
+        }
+        for (int il = 0; il < out.n_layers; ++il) out.n_head_kv[(size_t) il] = (int) v->items[(size_t) il].num();
+    }
+    out.gem_swa.assign((size_t) out.n_layers, 0);
+    {
+        const auto* v = g.get(p + "attention.sliding_window_pattern");
+        if (v == nullptr || v->type != strata::MetaType::ARRAY || v->items.size() < (size_t) out.n_layers) {
+            err = "gemma4: attention.sliding_window_pattern (an array a layer) is missing";
+            return false;
+        }
+        for (int il = 0; il < out.n_layers; ++il) out.gem_swa[(size_t) il] = v->items[(size_t) il].u != 0;
+    }
+    out.attn_head_kv = 0;
+    out.gem_kv_swa = 0;
+    for (int il = 0; il < out.n_layers; ++il) {
+        int& kv = out.gem_swa[(size_t) il] ? out.gem_kv_swa : out.attn_head_kv;
+        const int n = out.n_head_kv[(size_t) il];
+        if (kv != 0 && kv != n) {
+            err = "gemma4: the layers of one kind differ in their KV heads (not supported)";
+            return false;
+        }
+        kv = n;
+    }
+    if (out.n_layers < 1 || out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_expert <= 0 || out.n_expert > 512 ||
+        out.n_exp_used < 1 || out.n_exp_used > strata::kernels::glmf::kMaxK || out.n_ff_exp % 32 != 0 ||
+        out.n_ff_dense % 32 != 0) {
+        err = "gemma4: block_count / embedding_length / expert_count / expert_used_count / the FFN widths are off (the "
+              "dense Gemma 4 models are not supported)";
+        return false;
+    }
+    if ((int) num("embedding_length_per_layer_input", 0) != 0 || (int) num("attention.shared_kv_layers", 0) != 0) {
+        err = "gemma4: per-layer embeddings / shared KV layers (Gemma 4 E2B / E4B) are not supported";
+        return false;
+    }
+    if (out.head_dim != v_len || out.gem_hd_swa != v_len_swa || (out.head_dim != 256 && out.head_dim != 512) ||
+        (out.gem_hd_swa != 256 && out.gem_hd_swa != 512) || out.n_rot != out.head_dim || out.n_rot_swa != out.gem_hd_swa ||
+        out.attn_head_kv <= 0 || out.gem_kv_swa <= 0 || out.n_head % out.attn_head_kv != 0 ||
+        out.n_head % out.gem_kv_swa != 0 || out.n_head / out.attn_head_kv > 16 || out.n_head / out.gem_kv_swa > 16 ||
+        out.n_head > 64 || out.n_swa < 1) {
+        err = "gemma4: the attention kernels take head_dim 256 / 512 (k = v), RoPE over the whole head, <= 64 q heads "
+              "in groups of <= 16 a KV head";
         return false;
     }
     out.indexer_full.assign((size_t) out.n_layers, 1);
@@ -2773,6 +2881,11 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
              : q35_kv != 0 ? (double) (strata::kernels::q35::kv_row_bytes(q35_kv, false) + strata::kernels::q35::kv_row_bytes(q35_kv, true)) : 4.0 * g.head_dim) +
         (g.q4x ? 4.0 * 128.0 * ((double) max_ctx / 4.0 + 2.0 + 3.0) : 0.0);
     const auto layer_state = [&](int l) {
+        if (g.gem4) {   // (gemma4: FP16 K and V rows - a window layer's ring of n_swa rows, a full layer's context)
+            const bool w = g.gem_is_swa(l);
+            const double rows = w ? std::min<double>((double) max_ctx, (double) g.n_swa) : (double) max_ctx;
+            return 4.0 * rows * (w ? (double) g.gem_kv_swa * g.gem_hd_swa : (double) g.attn_head_kv * g.head_dim);
+        }
         if (g.ink) {   // (inkling: a slot a pass - a window layer's ring of n_swa + kLagSlice rows - and its conv rows)
             const double passes = l >= g.ink_lo && l < g.ink_hi ? (double) g.ink_passes : 1.0;
             const double rows = g.ink_swa[(size_t) l] ? std::min<double>((double) max_ctx, (double) g.n_swa + Glm5Geometry::kLagSlice)

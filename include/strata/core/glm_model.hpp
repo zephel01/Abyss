@@ -320,6 +320,25 @@ struct Glm5Geometry {
     float giga_gate_w = 2.0f, giga_gdn_gate = 2.0f, yarn_log_mul = 0.1f;
     static bool from_gguf_giga(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
 
+    // ---- gem4 (Google Gemma 4 26B-A4B, GGUF arch gemma4; src/core/gemma4_fast_path.cu, kernels/gemma4_fast.hpp): arch
+    // stays 2 (the qwen35moe path's MoE, pool, tiers and CPU lane) with gem4 set.  The embedding row times gem_emb_scale
+    // (sqrt(n_embd)); every layer attention: the window layers (gem_swa: window n_swa, head_dim gem_hd_swa, gem_kv_swa
+    // KV heads, plain RoPE of rope_base_swa over every dim) and the full ones (head_dim, attn_head_kv KV heads, the
+    // GGUF's rope_freqs factors on rope_base - the proportional RoPE: only the first pairs turn - V = K's projection
+    // where attn_v is absent); q / k RMS norms with weights, v an RMS norm without one, NEOX rotation, attention scale
+    // 1; sandwich norms (post_attention_norm on the mixer; the dense FFN through ffn_norm / post_ffw_norm_1 beside the
+    // MoE through pre_ffw_norm_2 / post_ffw_norm_2, their sum through post_ffw_norm) and the layer's output scale; the
+    // dense FFN and the experts GELU (tanh) GLUs (swiglu_exp = glm_fast's kGeluLimit), the router a softmax (gating 2)
+    // over rms(R) * ffn_gate_inp.scale / sqrt(n_embd), the top-k renormalised, times the per-expert ffn_down_exps.scale;
+    // the tied head (output.weight = token_embd) and a final logit softcap (ink_softcap)
+    bool gem4 = false;
+    int gem_hd_swa = 256, gem_kv_swa = 8;
+    float gem_emb_scale = 1.0f;
+    std::vector<char> gem_swa;
+    bool gem_is_swa(int il) const { return il >= 0 && il < (int) gem_swa.size() && gem_swa[(size_t) il] != 0; }
+    static constexpr float kGeluLimit = -2.0f;   // (glm_fast.cu's gelu_on: the expert / dense kernels' GELU GLU)
+    static bool from_gguf_gemma4(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+
     int d_inner() const { return kda_head_dim * n_head; }
     int top_pools_max() const { return idx_top_k / idx_kpool; }
     int n_sel_max() const { return idx_top_k + (idx_select_tail ? idx_kpool - 1 : 0); }
@@ -976,6 +995,13 @@ public:
     void raon_prompt_read(int il, int site, int T, float* R, float* x, uint16_t* x16, cudaStream_t s);
     // ---- giga (GigaChat4): giga_bind.cu binds a layer's weights (from qwen35_bind) and the head's GatedNorm;
     // giga_fast_path.cu runs the token path (giga_alloc from qwen35_alloc, fast_giga_layers from fast_qwen35_layers)
+    // ---- gem4 (Gemma 4): gemma4_fast_path.cu binds a layer's weights (from qwen35_bind), allocates the caches and
+    // scratch (gem4_alloc from qwen35_alloc) and runs the token path (fast_gem4_layers from fast_qwen35_layers)
+    void gem4_bind(int il, std::string& missing);
+    bool gem4_alloc(std::string& err);
+    bool fast_gem4_layers(int64_t p, std::string& err);
+    void gem4_free();
+    size_t gem4_ring_bytes(int il) const;   // (a window layer's K ring, as many bytes again for V; 0 for a full layer)
     void giga_bind(int il, std::string& missing);
     bool giga_bind_head(std::string& missing);
     bool giga_alloc(std::string& err);

@@ -151,6 +151,14 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
+Google's Gemma 4 26B-A4B (beta, NVIDIA, one GPU, text only; [Gemma 4 26B-A4B](#gemma-4-26b-a4b-beta)): unsloth's
+UD-Q4_K_XL for an 8-24 GB GPU (the experts that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`: 26.9 GB),
+with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off unless a request asks for it:
+
+```sh
+./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf (17.0 GB)
+```
+
 Inkling 2 Small (Thinking Machines, 594B MoE; beta, NVIDIA, one GPU, text only; [docs/inkling](inkling/README.md)):
 peasantsmith's IQ2_XXS-mix (4 shards, 150.0 GB, llama.cpp PR #32187's layout) for a 32 GB GPU + 96-128 GB RAM, the
 experts that do not fit read from the SSD. RTX 5090 + 123 GB RAM (RAM tier 89 GB), 64K context: decode 31.2 tok/s
@@ -1590,6 +1598,27 @@ found.
 `</ernie:think>`), a turn ends at `<|ernie:im_end|>`. Not yet: batched attention in the prompt path, a drafter (DSpark: Xylolabs'
 files have no DSpark head), tool calls as OpenAI / Anthropic calls (the model's `<ernie:tool_call>` blocks come back as
 text), conversation slots, AMD (HIP).
+
+## Gemma 4 26B-A4B (beta)
+
+The engine runs Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`: 25 sliding-window layers of 1,024 positions
+and 5 full-attention layers, 128 experts top 8 plus a dense FFN in every layer). `./setup-deepseek.sh --model gemma4`
+sets up [unsloth/gemma-4-26B-A4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)'s `UD-Q4_K_XL`
+(17.0 GB; `--quant Q8_0` for the 26.9 GB file, or any other UD quant of the repo: `UD-IQ2_XXS` .. `UD-Q8_K_XL`) at the
+commit it was checked with, each file against Hugging Face's SHA-256, the pack, and `abyss-gemma4-q4_k_xl.json` with the
+model card's sampling (temperature 1.0 / top_p 0.95 / top_k 64). The experts that do not fit the GPU go to RAM; the
+RAM tier is the generic one (RAM - 12 GB under 48 GB, - 18 under 80, - 34 above). Context without `--context`: 128K on
+a 20 GB+ GPU, 64K under it (the model takes 256K; the KV cache is small: ~0.2 GB for the sliding layers plus ~20 KB a
+token, 128K ~2.8 GB). NVIDIA only, one GPU, text only (the repo's mmproj is not read).
+
+**Thinking on / off.** Off by default, as the template's own default: the prompt ends with an empty, closed
+`<|channel>thought\n<channel|>`. Any `reasoning_effort` other than `"none"`, or
+`chat_template_kwargs: {"enable_thinking": true}`, turns it on (`<|think|>` in a system turn; Gemma has no effort
+levels); the reasoning (`<|channel>thought ... <channel|>`) comes back as `reasoning_content`. A turn ends with
+`<turn|>`. **Tool calls** in the model's own notation (`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`) come
+back as OpenAI / Anthropic tool calls; results go back in the same turn as `<|tool_response>response:NAME{...}`. Speeds
+and checks: SPEED_TBD ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). Not yet: the repo's MTP drafter, images, AMD
+(HIP).
 
 ## EXL3 quants (GLM-5.3-Flash)
 

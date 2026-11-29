@@ -121,6 +121,16 @@ __device__ __forceinline__ float hc_inv(float mean, float eps, int eps_out) {
 __device__ __forceinline__ float situ_act(float g, float u) {
     return (4.0f * tanhf(g * 0.25f)) * (1.0f / (1.0f + expf(-g))) * (25.0f * tanhf(u * 0.04f));
 }
+// Gemma 4's GELU (tanh) GLU, selected by the negative limit kGeluLimit (-2; Glm5Geometry::kGeluLimit) - every other
+// negative limit above the llama form's stays SITU.  gelu_tanh(g) * u, gelu_tanh(g) = 0.5 g (1 + tanh(sqrt(2 / pi)
+// (g + 0.044715 g^3)))
+constexpr float kGeluLimit = -2.0f;
+__device__ __forceinline__ float gelu_glu(float g, float u) {
+    return 0.5f * g * (1.0f + tanhf(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
+}
+__device__ __forceinline__ float neg_act(float limit, float g, float u) {
+    return limit == kGeluLimit ? gelu_glu(g, u) : situ_act(g, u);
+}
 // Ling's clamped SwiGLU (llama.cpp's bailingmoe3 form, the model's own): min(silu(g), l) * clamp(u, -l, l), selected
 // by a limit of -(kLlamaClamp + l) (Glm5Geometry::lim_at; below SITU's negative limits)
 constexpr float kLlamaClamp = 1048576.0f;
@@ -3025,7 +3035,7 @@ __global__ void swiglu_q8_kernel(const float* __restrict__ gate, const float* __
         return;
     }
     if (limit < 0.0f) {
-        q8_1_store_warp(situ_act(gate[i], up[i]), hq + i / 32, threadIdx.x & 31);
+        q8_1_store_warp(neg_act(limit, gate[i], up[i]), hq + i / 32, threadIdx.x & 31);
         return;
     }
     const float g = fminf(gate[i], limit);
@@ -3399,7 +3409,7 @@ __device__ __forceinline__ void route_body(const RouteArgs& a, unsigned int* syn
             return;
         }
         if (a.sh_limit < 0.0f) {   // (raon: a SITU shared expert)
-            q8_1_store_warp(situ_act(a.sh_gate[i], a.sh_up[i]), a.sh_hq + i / 32, lane);
+            q8_1_store_warp(neg_act(a.sh_limit, a.sh_gate[i], a.sh_up[i]), a.sh_hq + i / 32, lane);
             return;
         }
         const float g = fminf(a.sh_gate[i], a.sh_limit);
@@ -4460,7 +4470,7 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
             q8_1_store_warp(__fmul_rn(fminf(__fdiv_rn(g, __fadd_rn(1.0f, lane_expf(-g))), l), u),
                             hq + (size_t) ei * (n_ff / 32) + chunk, lane);
         } else if (limit < 0.0f) {
-            q8_1_store_warp(situ_act(sc * sg[lane], sc * su[lane]), hq + (size_t) ei * (n_ff / 32) + chunk, lane);
+            q8_1_store_warp(neg_act(limit, sc * sg[lane], sc * su[lane]), hq + (size_t) ei * (n_ff / 32) + chunk, lane);
         } else {
         const float g = fminf(sc * sg[lane], limit);
         const float u = fminf(fmaxf(sc * su[lane], -limit), limit);
@@ -4890,7 +4900,7 @@ __global__ void rows_swiglu_q8_kernel(const float* __restrict__ gu, int ld, int 
         return;
     }
     if (limit < 0.0f) {
-        q8_1_store_warp(situ_act(row[b * 32 + lane], row[n_ff + b * 32 + lane]), hq + (size_t) (r - rlo) * per + b, lane);
+        q8_1_store_warp(neg_act(limit, row[b * 32 + lane], row[n_ff + b * 32 + lane]), hq + (size_t) (r - rlo) * per + b, lane);
         return;
     }
     const float gv = fminf(row[b * 32 + lane], limit);
@@ -5971,7 +5981,7 @@ __global__ void swiglu_f32_kernel(const float* gate, const float* __restrict__ u
         return;
     }
     if (limit < 0.0f) {
-        h[i] = situ_act(gate[i], up[i]);
+        h[i] = neg_act(limit, gate[i], up[i]);
         return;
     }
     const float g = fminf(gate[i], limit);
@@ -5994,7 +6004,7 @@ __global__ void sh_swiglu_kernel(const float* __restrict__ sh_gate, const float*
         return;
     }
     if (sh_limit < 0.0f) {   // (raon: a SITU shared expert)
-        q8_1_store_warp(situ_act(sh_gate[i], sh_up[i]), sh_hq + i / 32, threadIdx.x & 31);
+        q8_1_store_warp(neg_act(sh_limit, sh_gate[i], sh_up[i]), sh_hq + i / 32, threadIdx.x & 31);
         return;
     }
     const float g = fminf(sh_gate[i], sh_limit);
@@ -6618,7 +6628,7 @@ __global__ void __launch_bounds__(GU_WARPS * 32) xrows_gate_up_kernel(const uint
                 q8_1_store_warp(__fmul_rn(fminf(__fdiv_rn(g, __fadd_rn(1.0f, lane_expf(-g))), l), u),
                                 hq + (size_t) (R0 + t0 + warp - rlo) * (n_ff / 32) + chunk, lane);
             } else if (limit < 0.0f) {
-                q8_1_store_warp(situ_act(sc * sg[warp][lane], sc * su[warp][lane]),
+                q8_1_store_warp(neg_act(limit, sc * sg[warp][lane], sc * su[warp][lane]),
                                 hq + (size_t) (R0 + t0 + warp - rlo) * (n_ff / 32) + chunk, lane);
             } else {
             const float g = fminf(sc * sg[warp][lane], limit);

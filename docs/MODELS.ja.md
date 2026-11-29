@@ -297,6 +297,20 @@ MXFP4 + BF16 の変換と値で比べました（`recipes/ernie55/xylo/cmp_tenso
 | --- | ---: | --- | --- | --- |
 | `IQ2_XXS`（Xylolabs。gate / up は IQ2_XXS、down は IQ2_XS、残りは Q8_0 / BF16 / F32） | 82.84 GB | KL 平均（中央値）0.210（0.056）/ 0.165（0.064。2,176 以降は 0.130）/ 0.395（0.023）/ 1.01（0.0004）（地の文 / 2,338 トークン / 英語の答え / 日本語の答え）、1 位のトークンが同じ位置は 87.5 / 86.6 / 81.8 / 83.5%。地の文の nll 1.756（MX 1.662）。Xylolabs 自身の値（llama.cpp と元のモデル）: チャット 0.252 / 84.0%。英語と日本語の greedy の答えは正しく、4.6K のチャットの needle も見つける | デコード 21.7 tok/s（24 GB: 14.3）。一括で読んだ 4K のプロンプトの後は 22.1、16K の後は 17.3（v1.3.224）。プロンプトは約 90 tok/s（4K でも 16K でも。4K のプロンプトで約 45 秒。1 トークンずつなら約 20.7、24 GB で約 13.8）。4.6K の needle のチャットのデコードは 14.4 | 24〜32 GB の NVIDIA の GPU と 64 GB 以上の RAM。未測定: もっと小さい GPU、RAM 64 GB の PC、AMD |
 
+### Gemma 4 26B-A4B（ベータ）
+
+Google の Gemma 4 26B-A4B-it（GGUF のアーキテクチャ `gemma4`）: 30 層のうち 25 層が 1,024 位置のスライディングウィンドウ、5 層が
+全 attention（KV ヘッド 2 本で次元 512、キーとバリューは共通）、各層に 128 エキスパート（上位 8）と密な FFN、ロジットのソフトキャップ。
+コンテキストは 256K。ファイルは unsloth の [GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)（コミット `c099eb4` に固定。
+`./setup-deepseek.sh --model gemma4` で既定は UD-Q4_K_XL、`--quant Q8_0` やほかの UD 量子化も選べます。
+[MANUAL](MANUAL.ja.md#gemma-4-26b-a4bベータ)）。ライセンスは Apache 2.0。品質: SPEED_TBD。速度: SPEED_TBD（RTX 5090（Gen4 x4）、
+RAM 123 GB、iGPU レーンなし）。
+
+| ファイル | サイズ | 品質 | 速度 | 用途 |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL`（unsloth） | 17.0 GB | SPEED_TBD | SPEED_TBD | 8〜24 GB の NVIDIA GPU + RAM 32 GB 以上 |
+| `Q8_0`（unsloth） | 26.9 GB | SPEED_TBD | SPEED_TBD | 32 GB の NVIDIA GPU、または 16〜24 GB + RAM 32 GB 以上 |
+
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 
 prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、ブロックごとの Hadamard の基底で持つモデル（[MANUAL](MANUAL.ja.md#ternary-bonsai-25-27bベータ)）。

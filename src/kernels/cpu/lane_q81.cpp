@@ -879,6 +879,11 @@ void lane_q81_gu_rows(int gate_type, int up_type, const uint8_t* gate_base, size
                 ff[t][r0 + r] = std::fmin(g / (1.0f + q81::lane_expf(-g)), l) * u;
                 continue;
             }
+            if (limit == -2.0f) {   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
+                const float g = scale * go[(size_t) t][r], u = scale * uo[(size_t) t][r];
+                ff[t][r0 + r] = 0.5f * g * (1.0f + std::tanh(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
+                continue;
+            }
             if (limit < 0.0f) {   // (Inkling's SITU: glm_fast.cu's situ_act)
                 const float g = scale * go[(size_t) t][r], u = scale * uo[(size_t) t][r];
                 ff[t][r0 + r] = (4.0f * std::tanh(g * 0.25f)) * (1.0f / (1.0f + std::exp(-g))) * (25.0f * std::tanh(u * 0.04f));

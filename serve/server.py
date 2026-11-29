@@ -109,6 +109,8 @@ ELASTIC_STEP = re.compile(r"glm elastic: ((?:CUDA|HIP)\d+) KV \d+ -> (\d+) token
                           r"weights hold ([\d.]+) GB")
 HY4_END = "<\uff5chy_end:opensource\uff5c>"   # Hy4-flash's turn end (its EOS)
 ERNIE_END = "<|ernie:im_end|>"   # ERNIE 5.5's turn end (its EOS)
+GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_id 106)
+GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
 HY4_IMAGE_START = "<\uff5chy_image\u2581start:opensource\uff5c>"
 HY4_IMAGE_PAD = "<\uff5chy_image\u2581pad:opensource\uff5c>"
 # the thinking budget's bridge (STRATA_GLM_THINK_BRIDGE): said inside the reasoning just before a forced </think>
@@ -2107,8 +2109,17 @@ class Service:
                             _special_ids(ERNIE_END))
         if getattr(template, "giga", False):   # (GigaChat4 ends its answer with the EOS, </s>, as the model card's runs do)
             self.stop_ids |= set(_special_ids("</s>"))
+        gemma = getattr(template, "gemma4", False)
+        if gemma:
+            # Gemma 4: a turn ends with <turn|>; after its calls it writes <|tool_response> (the results come from the
+            # client); <eos> (1) is a NORMAL entry in its GGUF's vocabulary, so it is found by its text, not encoded
+            self.stop_ids |= set(_special_ids(GEMMA_END) + _special_ids(GEMMA_RESULT))
+            vocab = getattr(tokenizer, "ids", None)
+            eos = vocab.get("<eos>") if isinstance(vocab, dict) else None
+            if isinstance(eos, int):
+                self.stop_ids.add(eos)
         # (as the engine gets them: the template's turn end first - the answer-loop guard ends a turn with it)
-        turn_end = (_special_ids(IM_END) + _special_ids("</assistant>") + _special_ids(HY4_END) +
+        turn_end = ((_special_ids(GEMMA_END) if gemma else []) + _special_ids(IM_END) + _special_ids("</assistant>") + _special_ids(HY4_END) +
                     _special_ids(LING_END) + _special_ids(HYMT_END) + _special_ids(GIGA_END) +
                     _special_ids(ERNIE_END))[:1]
         self.stop_order = turn_end + sorted(self.stop_ids - set(turn_end))
@@ -2123,7 +2134,8 @@ class Service:
         # closed with the template's </think> and the answer follows - GLM at High can plan for 14k+ tokens
         self.think_budget = 0
         end = (_special_ids("</think>") or _special_ids("</think:opensource>") or   # (Hy4-flash's spelling)
-               _special_ids("</ernie:think>"))                                     # (ERNIE 5.5's)
+               _special_ids("</ernie:think>") or                                   # (ERNIE 5.5's)
+               (_special_ids("<channel|>") if gemma else []))                      # (Gemma 4's channel close)
         self.think_end_id = end[0] if end else None
         # Inkling 2: no think tags - a turn is messages, <|message_model|><|content_thinking|> reasoning <|end_message|>
         # <|message_model|><|content_text|> answer <|end_message|> <|content_model_end_sampling|> (its EOS).  The
@@ -2145,7 +2157,8 @@ class Service:
             self.stop_order = [self.ink_ids[4]] + sorted(self.stop_ids - {self.ink_ids[4]})
         # <think> as one token: a template that leaves the opening to the model (MiMo-V2.6-Distill-Qwen-9B's ends the
         # prompt at "<|im_start|>assistant\n") gets it as the answer's first token - not reasoning text (run())
-        start = _special_ids("<think>") or _special_ids("<think:opensource>") or _special_ids("<ernie:think>")
+        start = (_special_ids("<think>") or _special_ids("<think:opensource>") or _special_ids("<ernie:think>") or
+                 (_special_ids("<|channel>") if gemma else []))   # (Gemma 4 opens its reasoning channel itself)
         self.think_start_id = start[0] if start else None
         # Qwen's call form (<tool_call><function=NAME>...): its templates' response_template ends the reasoning at a
         # <tool_call> as well as at </think> (2026-11-07), so a call started inside the thinking is still a call
@@ -2556,6 +2569,10 @@ class Service:
                 force = tools[0]["name"]
             prefill = ink_call_open(force) if force else ""
             prompt += prefill
+        elif force is not None and tools and getattr(self.template, "gemma4", False):
+            # Gemma 4: <|tool_call>call:NAME{ (a named tool), or the block's opening for "any"
+            prefill = "<|tool_call>call:" + (force + "{" if force else "")
+            prompt += prefill
         elif force is not None and tools:
             # GLM's form opens with the tool's name, Qwen's with <function=NAME>
             glm_calls = "<arg_key>" in self.template.source
@@ -2606,6 +2623,9 @@ class Service:
             kwargs.pop("effort_raw", None)   # (a forced call does not think at any level, Inkling's "minimal" too)
         if self.default_effort and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             kwargs = {**kwargs, **effort_kwargs(self.default_effort)}   # the run config's thinking level
+        if getattr(self.template, "gemma4", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
+            # Gemma 4: no level is its template's default, thinking off (the prompt ends with a closed, empty channel)
+            kwargs["enable_thinking"] = False
         if getattr(self.template, "hymt", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             # Hy-MT3: no level is the template's no_think (the prompt ends with <think></think>): the answer is content
             kwargs["enable_thinking"] = False
@@ -2986,7 +3006,9 @@ class Service:
                               think_token=self.think_end_id is not None,
                               call_ends_think=getattr(self, "call_ends_think", False),
                               no_calls=(sampling or {}).get("_no_calls") is True,
-                              xml_calls=getattr(self, "ink_ids", None) is not None)   # (Inkling's XML calls)
+                              xml_calls=getattr(self, "ink_ids", None) is not None,   # (Inkling's XML calls)
+                              # (Gemma 4: its channel's name after <|channel>, when the model opens it)
+                              reason_prefix="thought\n" if getattr(self.template, "gemma4", False) else "")
         prefill = (sampling or {}).get("_prefill") or ""   # the call's opening, already in the prompt (prepare)
         # Inkling's call messages: read on the ids (InklingCalls), ahead of the text parser
         ink_calls = None

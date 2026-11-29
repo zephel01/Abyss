@@ -338,7 +338,9 @@ void native_gu_rows_split(const NativeFmt& f, const uint8_t* gate_base, const ui
     const float ll = llama ? -swiglu_limit - 1048576.0f : 0.0f;
     const bool situ = !llama && swiglu_limit < 0.0f;   // (Inkling's SITU: glm_fast.cu's situ_act)
     const bool clamp = !situ && !llama && swiglu_limit != std::numeric_limits<float>::infinity();
-    const auto situ_act = [](float g, float u) {
+    const bool gelu = swiglu_limit == -2.0f;   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
+    const auto situ_act = [gelu](float g, float u) {
+        if (gelu) return 0.5f * g * (1.0f + std::tanh(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
         return (4.0f * std::tanh(g * 0.25f)) * (1.0f / (1.0f + std::exp(-g))) * (25.0f * std::tanh(u * 0.04f));
     };
     if (r1 > r0) {

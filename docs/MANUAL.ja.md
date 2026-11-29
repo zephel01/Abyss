@@ -148,6 +148,14 @@ top_p 0.95）。プロンプトは約 90 tok/s（4K のプロンプトに約 45 
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf（82.84 GB）
 ```
 
+Google の Gemma 4 26B-A4B（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Gemma 4 26B-A4B](#gemma-4-26b-a4bベータ)）: 8〜24 GB の GPU
+（GPU に入らないエキスパートは RAM へ）と RAM 32 GB 以上向けの unsloth の UD-Q4_K_XL（`--quant Q8_0` で 26.9 GB）。サンプリングは
+モデルカードの値（temperature 1.0、top_p 0.95、top_k 64）。思考はリクエストで指定したときだけ:
+
+```sh
+./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf（17.0 GB）
+```
+
 Inkling 2 Small（Thinking Machines、594B の MoE。ベータ、NVIDIA、GPU 1 枚、テキストだけ。[docs/inkling](inkling/README.ja.md)）:
 peasantsmith の IQ2_XXS-mix（4 分割、150.0 GB、llama.cpp PR #32187 のレイアウト）を GPU 32 GB + RAM 96〜128 GB 向けに。
 入らない専門家は SSD から読みます。RTX 5090 + RAM 123 GB（RAM 層 89 GB）、文脈 64K: decode は 4K のプロンプトの後 31.2 tok/s、
@@ -1513,6 +1521,25 @@ greedy の答えは正しく、4.6K のチャットの中の needle も見つけ
 ターンは `<|ernie:im_end|>` で終わります。まだのもの: プロンプト経路でのアテンションのまとめ読み、ドラフター（DSpark: Xylolabs のファイルには
 DSpark のヘッドがありません）、OpenAI / Anthropic のツール呼び出しとしての返却（モデルの `<ernie:tool_call>` ブロックは
 テキストのまま返ります）、会話のスロット、AMD（HIP）。
+
+## Gemma 4 26B-A4B（ベータ）
+
+エンジンは Google の Gemma 4 26B-A4B-it（GGUF のアーキテクチャ `gemma4`: 1,024 位置のスライディングウィンドウの層 25 と全 attention
+の層 5、各層に 128 エキスパートの上位 8 と密な FFN）を動かします。`./setup-deepseek.sh --model gemma4` で
+[unsloth/gemma-4-26B-A4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) の `UD-Q4_K_XL`（17.0 GB。
+`--quant Q8_0` で 26.9 GB のファイル、またはリポジトリのほかの UD 量子化 `UD-IQ2_XXS`〜`UD-Q8_K_XL`）を確かめたコミットの版で入れ
+（各ファイルを Hugging Face の SHA-256 で確かめます）、パックし、`abyss-gemma4-q4_k_xl.json` をモデルカードのサンプリング
+（temperature 1.0 / top_p 0.95 / top_k 64）で書きます。GPU に入らないエキスパートは RAM へ。RAM 段はほかのモデルと同じ式
+（RAM 48 GB 未満は −12 GB、80 GB 未満は −18、それ以上は −34）。`--context` なしのコンテキストは、20 GB 以上の GPU で 128K、それ未満で
+64K（モデルは 256K まで。KV キャッシュは小さく、スライディングの層で約 0.2 GB と 1 トークン約 20 KB、128K で約 2.8 GB）。NVIDIA だけ、
+GPU 1 枚、テキストだけ（リポジトリの mmproj は読みません）。
+
+**思考のオン／オフ。** 既定はオフ（テンプレート自身の既定）: プロンプトは空の閉じた `<|channel>thought\n<channel|>` で終わります。
+`"none"` 以外の `reasoning_effort`、または `chat_template_kwargs: {"enable_thinking": true}` でオン（system のターンに `<|think|>`。
+Gemma に思考の段階はありません）。思考（`<|channel>thought ... <channel|>`）は `reasoning_content` で返ります。ターンの終わりは
+`<turn|>`。**ツール呼び出し**はモデル自身の書き方（`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`）で、OpenAI /
+Anthropic のツール呼び出しとして返ります。結果は同じターンの `<|tool_response>response:NAME{...}` として戻します。速度と確認:
+SPEED_TBD（[docs/MODELS](MODELS.ja.md#gemma-4-26b-a4bベータ)）。まだのもの: リポジトリの MTP ドラフター、画像、AMD（HIP）。
 
 ## EXL3 量子化（GLM-5.3-Flash）
 
