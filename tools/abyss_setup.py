@@ -245,11 +245,19 @@ MODELS = {
     # Mainline_Support copy / ggml-org's; the engine reads both): unsloth's GGUFs, one file a quant at the repo's top
     # level.  17.6 GB at UD-Q4_K_XL (NVFP4 experts): all in VRAM on a 24-32 GB GPU, a 12-16 GB GPU + 32 GB RAM holds
     # the rest in the RAM tier.  Text only; no drafter in the file; the prompt runs token by token for now
+    # --quant IQ4_NL (v1.3.230): ggml-org's imatrix IQ4_NL (layers 0-19's experts IQ4_NL, 20-23's and the rest Q8_0,
+    # the loop controllers F32), pinned to the commit it was measured with.  2026-11-30, RTX 5090, a 4K prompt + 512,
+    # median of 3, the drafter off: prompts +28% (6,545 vs 5,123 tok/s), decode 197.9 vs 193.6 (16 GB: 154.4 vs 144.7);
+    # KL against the ggml-org Q8_0 about twice UD-Q4_K_XL's (0.0124 vs 0.0058) - opt-in, the default stays UD-Q4_K_XL
     "inkling2mini": {"repo": "unsloth/Inkling-2-Mini-GGUF", "quant": "UD-Q4_K_XL",
-                     "quants": ("UD-Q4_K_XL", "UD-IQ3_XXS"),
+                     "quants": ("UD-Q4_K_XL", "UD-IQ3_XXS", "IQ4_NL"),
                      "folder": "", "prefix_tmpl": "Inkling-2-Mini-{q}.", "model_name": "inkling-2-mini",
                      "prefix": "inkling2mini", "title": "Inkling 2 Mini", "env": {}, "gb": 18,
                      "gb_by_quant": {"UD-IQ3_XXS": 12}, "pack_args": [],
+                     "quant_repo": {"IQ4_NL": {"repo": "ggml-org/Inkling-2-Mini-GGUF",
+                                               "revision": "0bdc580634ceac4c4d921f452777bf44228de9af",
+                                               "files": (("Inkling-2-Mini-IQ4_NL.gguf", 17627940768,
+                                                          "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4"),)}},
                      "sampling": {"temperature": 1.0, "top_k": 50}},
     # Inkling 2 Small (Thinking Machines, 594B: 48 layers, hidden 4,608, 384 experts top 8; gguf arch inkling2 in
     # llama.cpp PR #32187's layout - tools/iq_pack.py writes its F32 tensors in master's names and form):
@@ -501,6 +509,9 @@ INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 G
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
+# (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
+REVISIONS.update({r["repo"]: r["revision"] for m in MODELS.values() for r in (m.get("quant_repo") or {}).values()
+                  if r.get("revision")})
 
 
 def hf_file(repo: str, path: str) -> str:
@@ -1664,6 +1675,8 @@ def main() -> int:
         model = {**model, **model["variants"][quant]}
     if "prefix_tmpl" in model:
         model = {**model, "prefix_file": model["prefix_tmpl"].format(q=quant)}
+    if quant in (model.get("quant_repo") or {}):
+        model = {**model, **model["quant_repo"][quant]}   # (another repo's file at its pinned commit)
     repo = model["repo"]
     name = a.name or model["prefix"] + "-" + quant.lower().removeprefix("ud-")
     mdir = data / "models" / repo / quant

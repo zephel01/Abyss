@@ -1693,6 +1693,61 @@ class Inkling2Small(unittest.TestCase):
         self.assertIn("Inkling 2 Small runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class InklingMiniIQ4NL(unittest.TestCase):
+    """--model inkling2mini --quant IQ4_NL (v1.3.230): ggml-org's file from its own repo at the pinned commit (no file
+    list asked for), a plain mirror linked, the config (the Mini's name and sampling); the default stays unsloth's."""
+    FILE = "Inkling-2-Mini-IQ4_NL.gguf"
+    REV = "0bdc580634ceac4c4d921f452777bf44228de9af"
+
+    def test_the_entry_and_the_pinned_url(self):
+        m = A.MODELS["inkling2mini"]
+        self.assertEqual((m["repo"], m["quant"]), ("unsloth/Inkling-2-Mini-GGUF", "UD-Q4_K_XL"))
+        self.assertIn("IQ4_NL", m["quants"])
+        r = m["quant_repo"]["IQ4_NL"]
+        self.assertEqual((r["repo"], r["revision"]), ("ggml-org/Inkling-2-Mini-GGUF", self.REV))
+        self.assertEqual([(f[0], f[1]) for f in r["files"]], [(self.FILE, 17627940768)])
+        self.assertEqual(len(r["files"][0][2]), 64)
+        self.assertEqual(A.hf_file("ggml-org/Inkling-2-Mini-GGUF", self.FILE),
+                         f"https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/{self.REV}/{self.FILE}")
+        self.assertEqual(A.hf_file("unsloth/Inkling-2-Mini-GGUF", "x.gguf"),
+                         "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/x.gguf")
+
+    def test_the_local_mirror_and_the_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "ggml-org" / "Inkling-2-Mini-GGUF"
+            flat.mkdir(parents=True)
+            (flat / self.FILE).write_bytes(b"GGUF")
+            pack = flat / "IQ4_NL" / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            argv = ["abyss_setup.py", "--model", "inkling2mini", "--quant", "IQ4_NL", "--data-dir", str(data)]
+            pats = [mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=123.0),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / "IQ4_NL" / self.FILE).samefile(flat / self.FILE))
+            got = json.loads((d / "abyss-inkling2mini-iq4_nl.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]), ("inkling-2-mini", {"temperature": 1.0, "top_k": 50}))
+
+
 class VenvLayout(unittest.TestCase):
     """The .venv's programs where Windows puts them (issue #39): Scripts/<name>.exe, bin/<name> elsewhere."""
 

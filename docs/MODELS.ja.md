@@ -140,6 +140,25 @@ llama.cpp mainline（690b87d881 以降、エキスパートは GPU）との KL�
 | `UD-Q4_K_XL`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)。エキスパートは NVFP4） | 17.6 GB | 同じファイルの llama.cpp との KL 0.0126。llama.cpp の Q8_0 との KL 0.0057（llama.cpp でこのファイルを動かすと 0.0133） | 全部 VRAM 194.1、`STRATA_GLM_VRAM_GB=16` 162.5、`=12` 135.2、`=8` 101.8 tok/s。llama.cpp: 全部 VRAM 94.9、`--n-cpu-moe 6`（15.3 GB）71.7、`--n-cpu-moe 12` 48.9 | GPU 12〜16 GB ＋ RAM |
 | `UD-IQ3_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 11.7 GB | llama.cpp の Q8_0 との KL 0.0280（英語 0.0304、日本語 0.0291、コード 0.0218）、top-1 の一致 93.6%。日本語の事実 589/666（Q4_K_XL は 593） | 全部 VRAM 207.3、`STRATA_GLM_VRAM_GB=12` 186.9、`=8` 134.8 tok/s（v1.3.221 の 139.8 より 3.6% 遅い。原因は未確認）。プロンプト 6,222 / 3,144 / 1,674 | GPU 8〜12 GB ＋ RAM |
 | `UD-IQ2_XXS`（[unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)） | 8.5 GB | KL 0.0782（英語 0.0835、日本語 0.0792、コード 0.0693）、top-1 の一致 89.1%。日本語の事実 552/666 とはっきり落ちる。VRAM 8 GB でも UD-IQ3_XXS のほうがよい | 全部 VRAM 217.7、`=12` 196.0、`=8` 167.2 tok/s | GPU 8 GB で、日本語より速さを取るとき |
+| `IQ4_NL`（[ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)、imatrix。`--quant IQ4_NL`、v1.3.230） | 17.6 GB | 0〜19 層のエキスパートが IQ4_NL、ほかは Q8_0（FP8 のテンソルは無い）。そのまま読める。Abyss で動かした ggml-org Q8_0 との KL 0.0124（英語 0.0116、日本語 0.0144、コード 0.0107。同じ回の UD-Q4_K_XL は 0.0058）、top-1 の一致 95.6%（97.5%）。日本語の事実 581/666（同じ日の UD-Q4_K_XL は 591）。コード 5/5 | 4K のプロンプト + 512、3 回の中央値、drafter なし（2026-11-30）: 全部 VRAM で生成 197.9 / プロンプト 6,545 tok/s（UD-Q4_K_XL 193.6 / 5,123）、16 GB で 154.4 / 2,144（144.7 / 1,687） | プロンプトが速く、少し弱い。opt-in |
+
+Thinking Machines の研究用チェックポイント **TML-d24-varloop-research**（[ggml-org/TML-d24-varloop-research-GGUF](https://huggingface.co/ggml-org/TML-d24-varloop-research-GGUF)、
+IQ4_NL 17.6 GB / Q8_0 27.8 GB、Apache-2.0）は、Inkling 2 Mini と同じ形で、ループの回数を変えて学習したもの
+（`loop.varying`。重みは Mini と別: 2 つの Q8_0 の KL は 0.16〜0.18、nll は 1.4810 と 1.4791）。v1.3.230 から読めます（v1.3.229 は断っていた）。
+手でパックし（`python tools/iq_pack.py --gguf TML-d24-varloop-research-IQ4_NL.gguf --out pack`）、`--ink-passes 1|2|3`
+（既定はファイルの 3。`STRATA_INK_PASSES`）で回数を選びます。回数を減らすと速く、弱くなります。出力が変わるので opt-in だけです。
+RTX 5090、IQ4_NL、4K のプロンプト + 512、3 回の中央値、drafter なし:
+
+| 回数 | 生成 全部 VRAM / 16 GB | 4K のプロンプト | 3 回との KL（Q8_0、3,071 位置。日本語） | top-1 の一致 | nll | 日本語の事実（/666） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3 | 198.7 / 146.7 tok/s | 5,709 tok/s | - | - | 1.4810 | 573（コード 5/5） |
+| 2 | 266.1 / 189.2 | 7,174 | 0.053（0.059） | 90.9% | +2.1% | 569（5/5） |
+| 1 | 404.1 / 256.7 | 9,567 | 0.119（0.144） | 85.1% | +5.9% | 563（4/5: 1 題は長すぎて途中で切れた） |
+
+どの回数も、同じ回数の transformers の計算を float64 で書いた参照と合います（Q8_0 の重み、513 トークン: KL 0.0072 /
+0.0059 / 0.0035）。unsloth の Mini 用 DSpark drafter は 3 回なら使えます（同じトークン。コード +21%、編集 +47%）。1〜2 回では
+読み込まれず、drafter なしで動きます。
+
 
 AtomicChat の `Inkling-2-Mini-AD-Q4_K.gguf`（[AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)、
 16.5 GB。エキスパートは gate-up が Q4_K、down が Q5_0）は v1.3.203 から pack できる。ループのコントローラ 144 テンソルが
