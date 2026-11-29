@@ -1846,8 +1846,10 @@ def main() -> int:
     if mtp is not None:
         # (the engine also finds MTP/ beside the GGUF by itself; the config names it)
         extra.setdefault("env", {})["STRATA_GLM_MTP_GGUF"] = str(mtp)
+    # (one card named with --gpu goes into the config too: without "gpu" the server leaves the choice to CUDA's own
+    # order, which need not be nvidia-smi's - on a PC with two cards --gpu 1 could run on the other one)
     cfg, _ = write_config(name, pack, ctx, a.port, a.rewrite_config,
-                          gpus if len(gpus) > 1 and backend == "cuda" else None, extra or None, model)
+                          gpus if (len(gpus) > 1 or a.gpu is not None) and backend == "cuda" else None, extra or None, model)
 
     # the engine's per-GPU kernel choices measured on these GPUs (./abyss.sh --gpu-tune; under a minute a GPU, no
     # model): a faster one goes into the config's env.  Never stops the setup
