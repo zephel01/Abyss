@@ -2624,8 +2624,9 @@ class Service:
         if self.default_effort and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             kwargs = {**kwargs, **effort_kwargs(self.default_effort)}   # the run config's thinking level
         if getattr(self.template, "gemma4", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
-            # Gemma 4: no level is its template's default, thinking off (the prompt ends with a closed, empty channel)
-            kwargs["enable_thinking"] = False
+            # Gemma 4: no level is its template's default, thinking off (the prompt ends with a closed, empty channel);
+            # chat_template_kwargs {"enable_thinking": true} turns it on (openai_to_messages' _think_on)
+            kwargs["enable_thinking"] = bool(given.get("_think_on")) and force is None
         if getattr(self.template, "hymt", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             # Hy-MT3: no level is the template's no_think (the prompt ends with <think></think>): the answer is content
             kwargs["enable_thinking"] = False

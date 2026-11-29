@@ -69,6 +69,11 @@ class GemmaTemplate(unittest.TestCase):
         self.assertFalse(svc.prepare(m, None, {})[1])
         self.assertFalse(svc.prepare(m, None, {"enable_thinking": False})[1])
         self.assertTrue(svc.prepare(m, None, {"reasoning_effort": "high"})[1])
+        # chat_template_kwargs {"enable_thinking": true} (vLLM / llama.cpp's form) turns it on; false keeps it off
+        on = openai_to_messages({"messages": m, "chat_template_kwargs": {"enable_thinking": True}})[2]
+        self.assertTrue(svc.prepare(m, None, on)[1])
+        off = openai_to_messages({"messages": m, "chat_template_kwargs": {"enable_thinking": False}})[2]
+        self.assertFalse(svc.prepare(m, None, off)[1])
 
     def test_tools_declared_and_round_trip(self):
         req = {"messages": [{"role": "user", "content": "Weather in Tokyo?"},
@@ -79,9 +84,10 @@ class GemmaTemplate(unittest.TestCase):
         m, tl, kw = openai_to_messages(req)
         out = self.t.render(m, tools=tl, **kw)
         self.assertIn('<|tool>declaration:get_weather{description:<|"|>Weather now<|"|>', out)
-        # the call as the model writes it, its result headed with the call's name, the turn left open for the answer
+        # the call as the model writes it, its result headed with the call's name, then (thinking off) the empty,
+        # closed thought channel a fresh turn has - without it the model opened a channel and answered inside it
         self.assertTrue(out.endswith("<|turn>model\n" + CALL + '<|tool_response>response:get_weather{value:<|"|>'
-                                     'sunny, 21C<|"|>}<tool_response|>'), out[-200:])
+                                     'sunny, 21C<|"|>}<tool_response|><|channel>thought\n<channel|>'), out[-200:])
         # thinking on after a result: the template opens the channel itself
         self.assertTrue(self.t.render(m, tools=tl, **effort_kwargs("high")).endswith("<tool_response|><|channel>thought\n"))
 

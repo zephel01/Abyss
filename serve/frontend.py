@@ -222,6 +222,10 @@ class ChatTemplate:
                                    **kwargs)
         if off and add_generation_prompt and out.endswith("<think>"):
             out += "</think>"
+        if self.gemma4 and add_generation_prompt and not kwargs.get("enable_thinking") and out.endswith("<tool_response|>"):
+            # (Gemma 4 after a tool's result, thinking off: the template adds nothing there, and the model then opens a
+            # thought channel it does not close - the answer went into it.  The empty, closed channel a fresh turn has)
+            out += "<|channel>thought\n<channel|>"
         return out
 
 
@@ -600,6 +604,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     for k, v in (req.get("chat_template_kwargs") or {}).items():
         if k in ("enable_thinking", "reasoning") and not v:   # (GigaChat4's card: "reasoning": false)
             kwargs = {"enable_thinking": False}
+        elif k == "enable_thinking" and v is True:   # (Gemma 4 thinks only when asked: Service.prepare reads it)
+            kwargs["_think_on"] = True
         elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
     # "required" / a named function: the answer starts with the call (Service.prepare; from Strata #790)
