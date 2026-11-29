@@ -1688,5 +1688,46 @@ class VramTierEnv(unittest.TestCase):
         self.assertEqual(A.vram_tier_env("glm", "hip", 16, 96), {})
         self.assertEqual(A.vram_tier_env("v41", "cuda", 0, 96), {})
 
+
+class GatedRepo(unittest.TestCase):
+    """#67: a gated repo (orcarouter's Inkling 2 Mini abliterated) - the token, the message, a file put there by hand."""
+
+    def test_token_only_to_huggingface(self):
+        with mock.patch.dict(A.os.environ, {"HF_TOKEN": "hf_x"}):
+            self.assertEqual(A.S.hf_headers("https://huggingface.co/a/b/resolve/main/f.gguf")["Authorization"], "Bearer hf_x")
+            self.assertNotIn("Authorization", A.S.hf_headers("https://github.com/a/b/releases/x.zip"))
+            self.assertNotIn("Authorization", A.S.hf_headers("https://huggingface.co.evil.example/a"))
+
+    def test_token_from_hf_login(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(A.os.environ, {"HF_HOME": d}, clear=False):
+            A.os.environ.pop("HF_TOKEN", None)
+            A.os.environ.pop("HUGGING_FACE_HUB_TOKEN", None)
+            self.assertEqual(A.S.hf_token(), "")
+            (Path(d) / "token").write_text("hf_saved\n")
+            self.assertEqual(A.S.hf_token(), "hf_saved")
+
+    def test_401_stops_with_the_gated_hint(self):
+        e = urllib.error.HTTPError("https://huggingface.co/o/r/resolve/main/f.gguf", 401, "Unauthorized", {}, None)
+        with mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.S.hf_refused("https://huggingface.co/o/r/resolve/main/f.gguf", e)
+        self.assertIn("gated", fail.call_args[0][0])
+        self.assertIn("o/r", fail.call_args[0][0])
+        A.S.hf_refused("https://huggingface.co/o/r/resolve/main/f.gguf", OSError("timed out"))   # (not a refusal: no stop)
+
+    def test_a_file_put_there_by_hand_is_used(self):
+        body = b"a gguf from the browser"
+        sha = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+            mdir = Path(d) / "orcarouter" / "Inkling-2-Mini-abliterated-GGUF" / "Mix-16G"
+            mdir.mkdir(parents=True)
+            (mdir / "m.gguf").write_bytes(body)
+            groups = [("orcarouter/Inkling-2-Mini-abliterated-GGUF", mdir, [("m.gguf", len(body), sha)])]
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("asked the server")), \
+                    mock.patch.object(A.S, "ask") as ask:
+                A.fetch_files(Namespace(download_model=False, yes=False), Path(d), groups)
+            ask.assert_not_called()
+            self.assertTrue((mdir / "m.gguf.done").exists())
+
 if __name__ == "__main__":
     unittest.main()

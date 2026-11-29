@@ -164,6 +164,12 @@ tok/s; RTX 3090 (all in VRAM): decode 104 / 114 tok/s, the same prompt 1,700-1,9
 ./setup-deepseek.sh --model inkling2mini-abl --quant Mix-12G --download-model  # Mix-12G (11.6 GB)
 ```
 
+The repo is gated (since late November 2026: log in on Hugging Face and accept its terms first). From v1.3.229 the
+setup sends your Hugging Face token: `hf auth login` once (or set `HF_TOKEN`). Without a token it stops with HTTP 401
+and says so. Or download the file in the browser and put it where the setup says (for `Mix-16G`:
+`Abyss-data/models/orcarouter/Inkling-2-Mini-abliterated-GGUF/Mix-16G/Inkling-2-Mini-abliterated-Mix-16G.gguf`): a file
+of the right size is used without asking the server, and its SHA-256 is still checked.
+
 Inkling 2 Mini on an 8-16 GB GPU (from v1.3.214): `--quant UD-IQ3_XXS` sets up unsloth's 11.7 GB file. RTX 5090, a 4K
 prompt + 512 tokens, median of 3, all in VRAM: decode 206.5 tok/s; KL 0.0270 against Abyss's run of the ggml-org Q8_0
 (Japanese 0.0283; UD-Q4_K_XL 0.0058), Japanese facts 589 of 666 (UD-Q4_K_XL 593). ISTA-DASLab's GSQ-RCO IQ3_S
