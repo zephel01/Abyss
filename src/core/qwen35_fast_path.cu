@@ -241,13 +241,14 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     const size_t D = (size_t) g.head_dim, HD = (size_t) g.n_head * D, KV = (size_t) g.attn_head_kv * D;
     const size_t ctx = (size_t) std::max<int64_t>(max_ctx_, 1);
     // --kv (STRATA_GLM_KV_Q35, set by --kv on --glm-pack): 1 q4_0, 2 int8, 3 k8v4 - the caches' rows 144 / 272 / 272 + 144
-    // B a KV head and position against FP16's 512 (qwen35_fast.hpp).  qwen4exp's fast path (its QSA gathers and rows
-    // kernels read FP16) keeps FP16
+    // B a KV head and position against FP16's 512 (qwen35_fast.hpp).  qwen4exp too: its QSA rows kernel and gather
+    // decode the selected rows (attn_decode_rows / gather_rows' kv), the dense rows take attn_decode / attn_prompt's
     {
         const char* kv = getenv("STRATA_GLM_KV_Q35");
         const int want = kv != nullptr ? std::max(0, std::min(3, std::atoi(kv))) : 0;
         // (laguna, head_dim 128: int8 only - laguna_fast.hpp)
-        q35_kv_ = g.laguna ? (want == 2 ? 2 : 0) : !g.q4x && D == 256 ? want : 0;
+        // (qwen4exp from kvsmall: the QSA rows kernels read the quantized rows too - attn_decode_rows / gather_rows' kv)
+        q35_kv_ = g.laguna ? (want == 2 ? 2 : 0) : D == 256 ? want : 0;
         if (want != 0 && q35_kv_ == 0 && l0_ == 0)
             std::fprintf(stderr, "%s: --kv %s is not supported on this model's fast path%s - the KV cache stays FP16\n",
                          g.laguna ? "laguna" : "qwen35moe", want == 1 ? "q4_0" : want == 3 ? "k8v4" : "int8",
@@ -277,7 +278,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     if (q35_kv_ == 0 && g.laguna) {
         for (int il = l0_; il < l1_; ++il)
             q35_kv8_b_ += 2 * al((size_t) g.lag_rows(il, (int64_t) ctx) * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(2));
-    } else if (q35_kv_ == 0 && !g.q4x && D == 256) {
+    } else if (q35_kv_ == 0 && D == 256) {
         q35_kv8_b_ = (size_t) n_attn * 2 * al(ctx * g.attn_head_kv * q35::kv_row_bytes(2, false));
     }
     // elastic KV (glm_elastic.cu): the caches that span the whole context go on the virtual memory API, mapped as the
@@ -1882,13 +1883,14 @@ bool Glm5Model::fast_qwen35_attn(int il, int64_t p64, std::string& err) {
             k::qsa_block_topk(F->q4_scores, F->q4_step, 1, F->q4_max_blocks, F->q4_cap, sh, F->q4_ids, (void*) s);
             if (!(rows_attn && q35::attn_decode_rows(F->q35_q, Ly.kc, Ly.vc, F->q4_ids, F->q4_cap, F->q4_step, 1, width,
                                                      g.n_head, g.attn_head_kv, D, 1.0f / std::sqrt((float) D),
-                                                     F->q35_part, F->q35_ao, s)))
-                q35::gather_rows(Ly.kc, Ly.vc, F->q4_ids, width, KV, F->q4_ks, F->q4_vs, s);
+                                                     F->q35_part, F->q35_ao, s, 0, q35_kv_)))
+                q35::gather_rows(Ly.kc, Ly.vc, F->q4_ids, width, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
             else
                 done = true;
         } else if (rows_attn && !dense &&
                    q35::attn_decode_rows(F->q35_q, Ly.kc, Ly.vc, nullptr, 0, F->q4_step, 1, width, g.n_head,
-                                         g.attn_head_kv, D, 1.0f / std::sqrt((float) D), F->q35_part, F->q35_ao, s)) {
+                                         g.attn_head_kv, D, 1.0f / std::sqrt((float) D), F->q35_part, F->q35_ao, s, 0,
+                                         q35_kv_)) {
             done = true;   // (the dense row: every cell, read in place the same way)
         }
     }

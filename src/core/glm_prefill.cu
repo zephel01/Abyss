@@ -3877,7 +3877,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                       g.norm_eps, ib, sh, F->q4_cos, F->q4_sin, (void*) s);
         const int64_t wmax = sh.idx_top_k + sh.idx_block - 1;   // the rows below see every cell
         const int nd = (int) std::max<int64_t>(0, std::min<int64_t>(tn, wmax - pt0));
-        if (nd > 0) q35::attn_prompt(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd, scale, ao, s);
+        if (nd > 0) q35::attn_prompt(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd, scale, ao, s, q35_kv_);
         const int ns = tn - nd;
         if (ns <= 0) return true;
         float* iq = Q.iq;
@@ -3897,12 +3897,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (qsa_batch && F->q4_pf_part != nullptr &&
                 q35::attn_decode_rows(q + (size_t) (nd + r0) * HDq, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, st, ng,
                                       F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
-                                      ao + (size_t) (nd + r0) * HDq, s))
+                                      ao + (size_t) (nd + r0) * HDq, s, 0, q35_kv_))
                 continue;
             for (int j = 0; j < ng; ++j) {
                 const int t = nd + r0 + j;
                 const int w = (int) k::qsa_selection_width(pt0 + t + 1, sh);
-                q35::gather_rows(Ly.kc, Ly.vc, F->q4_pf_ids + (size_t) j * F->q4_cap, w, KV, F->q4_ks, F->q4_vs, s);
+                q35::gather_rows(Ly.kc, Ly.vc, F->q4_pf_ids + (size_t) j * F->q4_cap, w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
                 q35::attn_decode(q + (size_t) t * HDq, F->q4_ks, F->q4_vs, g.n_head, g.attn_head_kv, D, w, scale,
                                  F->q35_part, ao + (size_t) t * HDq, s);
             }

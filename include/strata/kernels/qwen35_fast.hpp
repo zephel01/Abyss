@@ -46,11 +46,12 @@ void attn_decode(const float* q, const uint16_t* kc, const uint16_t* vc, int n_h
 /// cache rows ids[r * ld_ids + j], j < steps[r * 4 + 3] (<= max_ids; a QSA step record a row, device), read in place,
 /// into out[r]; bit-identical to gather_rows + attn_decode per row.  ids null: row r attends to cells 0 .. its width - 1
 /// (the dense rows, bit-identical to attn_decode on the cache).  hpw: query heads a block (0: by the shape).  part: attn_rows_part_floats(rows, ..) floats.
-/// false (nothing launched): a shape attn_decode runs another kernel for; the caller keeps its per-row path.
+/// false (nothing launched): a shape attn_decode runs another kernel for; the caller keeps its per-row path.  kv: the
+/// cache's format (a quantized row read as gather_rows(kv) would decode it).
 size_t attn_rows_part_floats(int rows, int n_head, int head_dim, int max_ids);
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
-                      float* part, float* out, cudaStream_t s, int hpw = 0);
+                      float* part, float* out, cudaStream_t s, int hpw = 0, int kv = 0);
 /// dst[i] = src[i] by a kernel (src may be mapped host memory: no copy engine).
 void copy_f32(float* dst, const float* src, int n, cudaStream_t s);
 /// The token's QSA step record (4 ints) and the 64 rope positions written by a kernel (the values by argument), not
@@ -140,9 +141,10 @@ void shexp_gate_rows(const float* x, const float* w, float* ffn, int T, int n, c
 /// identity), then xn[t][c] = rms(R[t][c]) * gamma[c] (build_hc_mix's grouped norm; gamma [hc][n_embd]).
 void hc4_combine_norm(float* R, const float* out, const float* inject, int inj_stride, const float* gamma, float eps,
                       int n_embd, int hc, int T, float* xn, cudaStream_t s, void* xq = nullptr);   // xq: xn's q8_1 too
-/// qwen4exp's QSA: the KV cache rows ids[0..n) (FP16 [ctx][row] of `row` halves) into the contiguous ks / vs.
+/// qwen4exp's QSA: the KV cache rows ids[0..n) ([ctx][row] of `row` halves in FP16) into the contiguous FP16 ks / vs.
+/// kv != 0: the cache in that format, the rows decoded to FP16 into ks / vs (a rotated format stays rotated).
 void gather_rows(const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int n, int row, uint16_t* ks, uint16_t* vs,
-                 cudaStream_t s);
+                 cudaStream_t s, int kv = 0);
 /// x[i] = silu(a * x[i]), i < n (build_hc_mix's low-rank activation, a = 1 / hc).
 void silu_scale(float* x, int n, float a, cudaStream_t s, void* xq = nullptr);   // xq: x's q8_1 too
 /// mixed[t][e] = mean_c xn[t][c][e] * sigmoid(gate[t][c][e]) (build_hc_mix's collapse of the streams).

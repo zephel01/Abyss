@@ -2766,7 +2766,7 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
     // layer's BF16 K / V caches at the context, and qwen4exp's QSA block keys (one pooled key per 4 cells)
     const double gdn_state = 4.0 * ((double) g.ssm_state * g.ssm_v_heads * g.ssm_state +
                                     (double) g.ssm_conv_dim() * (g.d_conv - 1));
-    const int q35_kv = g.q4x || getenv("STRATA_GLM_KV_Q35") == nullptr ? 0 : std::max(0, std::min(3, std::atoi(getenv("STRATA_GLM_KV_Q35"))));
+    const int q35_kv = getenv("STRATA_GLM_KV_Q35") == nullptr ? 0 : std::max(0, std::min(3, std::atoi(getenv("STRATA_GLM_KV_Q35"))));
     const double q35_attn_state =
         (double) max_ctx * g.attn_head_kv *
             (g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)

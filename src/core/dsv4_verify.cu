@@ -2446,7 +2446,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 j[2] = {Ly.av.q, V->xq, V->x, V->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
                 if (!q4x_mvn(j, 3, T, s)) { err = "qwen4exp verify: the attention projections"; return false; }
                 q35::attn_prep_rows(V->q35_qf, V->q35_k, V->q35_v, Ly.q_norm, Ly.k_norm, g.norm_eps, g.n_head, g.attn_head_kv, D,
-                                    g.n_rot, g.rope_base, p0, T, Ly.kc, Ly.vc, V->q35_q, s);
+                                    g.n_rot, g.rope_base, p0, T, Ly.kc, Ly.vc, V->q35_q, s, q35_kv_);
                 const float scale = 1.0f / std::sqrt((float) D);
                 // STRATA_Q4X_QSA_DECODE (on for CUDA, off on HIP): the QSA layer's keys and attention for the window's
                 // columns at once (below); the same bits
@@ -2492,10 +2492,11 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                                           (void*) s);
                         cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, V->q4_steps, T,
                                                           F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
-                                                          V->q35_ao, s);
+                                                          V->q35_ao, s, 0, q35_kv_);
                     } else if (dense_all) {
                         cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, nullptr, 0, V->q4_steps, T, (int) (p0 + T),
-                                                          g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part, V->q35_ao, s);
+                                                          g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part, V->q35_ao, s, 0,
+                                                          q35_kv_);
                     }
                 }
                 for (int t = 0; t < T && !cols_done; ++t) {
@@ -2508,13 +2509,14 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                         k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, V->q4_iq + (size_t) t * IH * ID, st, 1, F->q4_max_blocks, sh,
                                             F->q4_scores, (void*) s);
                         k::qsa_block_topk(F->q4_scores, st, 1, F->q4_max_blocks, F->q4_cap, sh, F->q4_ids, (void*) s);
-                        q35::gather_rows(Ly.kc, Ly.vc, F->q4_ids, w, KV, F->q4_ks, F->q4_vs, s);
+                        q35::gather_rows(Ly.kc, Ly.vc, F->q4_ids, w, KV, F->q4_ks, F->q4_vs, s, q35_kv_);
                         q35::attn_decode(q, F->q4_ks, F->q4_vs, g.n_head, g.attn_head_kv, D, w, scale, F->q35_part, ao, s);
                     } else {
-                        q35::attn_decode(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, (int) (p + 1), scale, F->q35_part, ao, s);
+                        q35::attn_decode(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, (int) (p + 1), scale, F->q35_part, ao, s,
+                                         q35_kv_);
                     }
                 }
-                q35::attn_gate_rows(V->q35_ao, V->q35_qf, T, g.n_head, D, s);
+                q35::attn_gate_rows(V->q35_ao, V->q35_qf, T, g.n_head, D, s, q35_kv_);
                 gf::quantize_q8_1(V->q35_ao, V->q35_aoq, T * HD, s);
                 gf::MvJob o = {Ly.out.q, V->q35_aoq, V->q35_ao, V->mixer, nullptr, 1.0f, Ly.out.type, HD, E};
                 if (!q4x_mvn(&o, 1, T, s)) { err = "qwen4exp verify: attn_output"; return false; }

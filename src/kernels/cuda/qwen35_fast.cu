@@ -362,7 +362,9 @@ __global__ void __launch_bounds__(kWarps * 32) attn_part_kernel(const float* __r
 // per head the arithmetic is attn_part_kernel's step for step (the same warp / position split, dot order, online
 // softmax and 4-warp merge), so the partials are bit-identical to gather_rows + attn_part_kernel's.  A chunk past a
 // row's width writes the empty partial (max -inf, sum 0), which attn_merge_kernel adds as exact zeros.
-template <int HPW>
+// KF / VF: the K / V halves' formats (kv_kf / kv_vf; 0 FP16): a quantized row read as the FP16 values a gathered,
+// decoded copy would hold (kv_ld8h) - the same arithmetic as gather_rows(kv) + attn_decode
+template <int HPW, int KF = 0, int VF = 0>
 __global__ void __launch_bounds__(kWarps * 32) attn_part_ids_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc,
                                                                     const uint16_t* __restrict__ vc,
                                                                     const int32_t* __restrict__ ids, int ld_ids,
@@ -398,9 +400,9 @@ __global__ void __launch_bounds__(kWarps * 32) attn_part_ids_kernel(const float*
         for (int u = 0; u < kU; ++u) {
             const int t = tb + u * kWarps;
             if (t < t1) {
-                const size_t row = ((size_t) (id != nullptr ? id[t] : t) * n_head_kv + g) * kD + lane * 8;
-                kw[u] = *(const uint4*) (kc + row);
-                vw[u] = *(const uint4*) (vc + row);
+                const size_t ch = (size_t) (id != nullptr ? id[t] : t) * n_head_kv + g;
+                kw[u] = kv_ld8h<KF>(kc, ch, lane);
+                vw[u] = kv_ld8h<VF>(vc, ch, lane);
             }
         }
         float sc[kU][HPW];
@@ -1736,6 +1738,20 @@ __global__ void __launch_bounds__(256) hc4_combine_norm_kernel(float* __restrict
         if (xq != nullptr) q81_store_warp(v, xq + (q0 + e) / 32, threadIdx.x & 31);   // (n_embd % 256 == 0)
     }
 }
+// a quantized cache (KF / VF): row j's KV heads decoded to FP16 rows (kv_ld8h), 8 dims a thread; row: n_head_kv * kD
+template <int KF, int VF>
+__global__ void gather_rows_q_kernel(const uint16_t* __restrict__ kc, const uint16_t* __restrict__ vc,
+                                     const int32_t* __restrict__ ids, int row, uint16_t* __restrict__ ks,
+                                     uint16_t* __restrict__ vs) {
+    const int nkv = row / kD;
+    const size_t dst = (size_t) blockIdx.x * row;
+    for (int i = threadIdx.x; i < nkv * (kD / 8); i += blockDim.x) {
+        const int g = i / (kD / 8), col = i % (kD / 8);
+        const size_t ch = (size_t) ids[blockIdx.x] * nkv + g;
+        *(uint4*) (ks + dst + (size_t) g * kD + col * 8) = kv_ld8h<KF>(kc, ch, col);
+        *(uint4*) (vs + dst + (size_t) g * kD + col * 8) = kv_ld8h<VF>(vc, ch, col);
+    }
+}
 // ks[j] = kc[ids[j]], vs[j] = vc[ids[j]]: a block a row, 8 bytes a thread
 __global__ void gather_rows_kernel(const uint16_t* __restrict__ kc, const uint16_t* __restrict__ vc,
                                    const int32_t* __restrict__ ids, int row, uint16_t* __restrict__ ks,
@@ -2451,7 +2467,7 @@ static int rows_hpw(int G, int rows, int n_chunks) {
 }
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
-                      float* part, float* out, cudaStream_t s, int hpw) {
+                      float* part, float* out, cudaStream_t s, int hpw, int kv) {
     if (rows <= 0) return true;
     if (head_dim != kD || max_ids <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;
     // attn_decode's own kernel for this shape: attn_split takes G % 8 == 0 (G <= 64) unless STRATA_Q35_ATTN=1, and
@@ -2463,12 +2479,17 @@ bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, co
     // heads a block: more share a K / V row load, fewer give more blocks (a token's single row: 1 = attn_part's grid)
     if (hpw <= 0 || G % hpw != 0 || hpw == 5 || hpw > 6) hpw = rows_hpw(G, rows, n_chunks);
     const dim3 grid((unsigned) (n_head / hpw), (unsigned) n_chunks, (unsigned) rows);
-    switch (hpw) {
-#define Q35_IDS(n) case n: pdl_launch(attn_part_ids_kernel<n>, grid, kWarps * 32, 0, s, q, kc, vc, ids, ld_ids, steps, n_head, n_head_kv, scale, part, n_chunks); break;
-        Q35_IDS(1) Q35_IDS(2) Q35_IDS(3) Q35_IDS(4) Q35_IDS(6)
-#undef Q35_IDS
+#define Q35_IDS(n, KF, VF) case n: pdl_launch(attn_part_ids_kernel<n, KF, VF>, grid, kWarps * 32, 0, s, q, kc, vc, ids, ld_ids, steps, n_head, n_head_kv, scale, part, n_chunks); break;
+#define Q35_IDS_ALL(KF, VF) switch (hpw) { Q35_IDS(1, KF, VF) Q35_IDS(2, KF, VF) Q35_IDS(3, KF, VF) Q35_IDS(4, KF, VF) Q35_IDS(6, KF, VF) default: return false; }
+    switch (kv) {   // (the formats: kv_kf / kv_vf)
+        case 0: Q35_IDS_ALL(0, 0) break;
+        case 1: Q35_IDS_ALL(1, 1) break;
+        case 2: Q35_IDS_ALL(2, 2) break;
+        case 3: Q35_IDS_ALL(2, 1) break;
         default: return false;
     }
+#undef Q35_IDS_ALL
+#undef Q35_IDS
     pdl_launch(attn_merge_kernel, dim3((unsigned) n_head, (unsigned) rows), kD, 0, s, part, n_chunks, out);
     check("attn_decode_rows");
     return true;
@@ -2871,9 +2892,12 @@ void hc4_combine_norm(float* R, const float* out, const float* inject, int inj_s
     check("hc4_combine_norm");
 }
 void gather_rows(const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int n, int row, uint16_t* ks, uint16_t* vs,
-                 cudaStream_t s) {
+                 cudaStream_t s, int kv) {
     if (n <= 0) return;
-    gather_rows_kernel<<<n, 128, 0, s>>>(kc, vc, ids, row, ks, vs);
+    if (kv == 1) gather_rows_q_kernel<1, 1><<<n, 128, 0, s>>>(kc, vc, ids, row, ks, vs);
+    else if (kv == 2) gather_rows_q_kernel<2, 2><<<n, 128, 0, s>>>(kc, vc, ids, row, ks, vs);
+    else if (kv == 3) gather_rows_q_kernel<2, 1><<<n, 128, 0, s>>>(kc, vc, ids, row, ks, vs);
+    else gather_rows_kernel<<<n, 128, 0, s>>>(kc, vc, ids, row, ks, vs);
     check("gather_rows");
 }
 void silu_scale(float* x, int n, float a, cudaStream_t s, void* xq) {
