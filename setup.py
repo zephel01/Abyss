@@ -367,6 +367,40 @@ def find_vcvars(cuda=True):
 
 
 # ------------------------------------------------------------------------------------------------ downloads
+def hf_token() -> str:
+    """The user's Hugging Face token, for gated repos: $HF_TOKEN (or $HUGGING_FACE_HUB_TOKEN), else the one `hf auth
+    login` saved ($HF_HOME/token, default ~/.cache/huggingface/token).  Empty when there is none."""
+    t = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if t:
+        return t.strip()
+    home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    try:
+        return (home / "token").read_text().strip()
+    except OSError:
+        return ""
+
+
+def hf_headers(url: str, extra=None) -> dict:
+    """Request headers: the token goes only to huggingface.co, never to another host."""
+    h = {"User-Agent": "strata-setup", **(extra or {})}
+    tok = hf_token() if url.split("/")[2:3] == ["huggingface.co"] else ""
+    if tok:
+        h["Authorization"] = "Bearer " + tok
+    return h
+
+
+def hf_refused(url: str, e: Exception) -> None:
+    """A 401 / 403 from Hugging Face is a gated (or private) repo, not a network problem: stop with what to do."""
+    code = getattr(e, "code", None)
+    if code in (401, 403) and url.split("/")[2:3] == ["huggingface.co"]:
+        repo = "/".join(url.split("/")[3:5])
+        have = "your token was sent but is not allowed" if hf_token() else "no Hugging Face token was found"
+        fail(f"Hugging Face refused {repo} (HTTP {code}): the repo is gated - {have}",
+             f"open https://huggingface.co/{repo} while logged in and accept its terms, then `hf auth login` (or set "
+             "HF_TOKEN) and run setup again; or download the files in the browser and put them into the folder "
+             "setup names (a file of the right size is used without asking the server)")
+
+
 def download(url, dst: Path, what=None):
     """Resumable HTTP(S) download with a progress line; `file://` and plain paths are copied (tests, mirrors).
     A finished file gets a <name>.done mark, so a later run skips it without asking the server."""
@@ -386,10 +420,11 @@ def download(url, dst: Path, what=None):
     total = 0
     for attempt in range(5):
         try:
-            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "strata-setup"})
+            req = urllib.request.Request(url, method="HEAD", headers=hf_headers(url))
             total = int(urllib.request.urlopen(req, timeout=60).headers.get("Content-Length", 0))
             break
         except OSError as e:
+            hf_refused(url, e)
             if attempt == 4:
                 fail(f"cannot reach {url.split('/')[2]} ({e})", "check your internet connection and run it again")
             time.sleep(5)
@@ -400,7 +435,7 @@ def download(url, dst: Path, what=None):
     have = part.stat().st_size if part.exists() else 0
     for attempt in range(30):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "strata-setup", "Range": f"bytes={have}-"})
+            req = urllib.request.Request(url, headers=hf_headers(url, {"Range": f"bytes={have}-"}))
             with urllib.request.urlopen(req, timeout=60) as r, open(part, "ab" if have else "wb") as f:
                 if have and r.status != 206:                     # the server ignored the range: start over
                     f.seek(0)
@@ -423,6 +458,7 @@ def download(url, dst: Path, what=None):
                 break
         except OSError as e:
             progress()
+            hf_refused(url, e)
             warn(f"download interrupted ({e}); retrying in 10 s ...")
             time.sleep(10)
     if total and part.stat().st_size != total:

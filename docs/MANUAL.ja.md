@@ -170,6 +170,12 @@ RTX 3090（全部 VRAM）: decode 104 / 114 tok/s、同じプロンプト 1,700�
 ./setup-deepseek.sh --model inkling2mini-abl --quant Mix-12G --download-model  # Mix-12G（11.6 GB）
 ```
 
+このリポジトリは gated です（2026 年 11 月下旬から。先に Hugging Face にログインして利用条件に同意してください）。v1.3.229 から、
+setup は Hugging Face のトークンを送ります。一度 `hf auth login` を実行してください（または `HF_TOKEN` を設定）。トークンが無いと、
+HTTP 401 で止まり、その理由を表示します。または、ブラウザでファイルをダウンロードして、setup が示す場所に置いてください（`Mix-16G` なら
+`Abyss-data/models/orcarouter/Inkling-2-Mini-abliterated-GGUF/Mix-16G/Inkling-2-Mini-abliterated-Mix-16G.gguf`）。大きさが合っていれば、
+サーバーに問い合わせずにそのファイルを使います。SHA-256 の確認はこれまでどおり行います。
+
 8〜16 GB の GPU で Inkling 2 Mini（v1.3.214 から）: `--quant UD-IQ3_XXS` で unsloth の 11.7 GB のファイルを設定する。RTX 5090、
 4K のプロンプトのあと 512 トークン、3 回の中央値、全部 VRAM: decode 206.5 tok/s。Abyss で動かした ggml-org の Q8_0 に対する
 KL 0.0270（日本語 0.0283。UD-Q4_K_XL は 0.0058）、日本語の事実 666 問中 589（UD-Q4_K_XL は 593）。ISTA-DASLab の GSQ-RCO

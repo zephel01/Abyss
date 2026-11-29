@@ -550,8 +550,8 @@ def quant_files(quant: str, repo: str = REPO, folder: str | None = None, prefix:
     """(path in the repo, size, sha256) of a quant's GGUF files, from Hugging Face's file list (the quant's folder, or
     `folder` with the files whose names start with `prefix`)."""
     try:
-        req = urllib.request.Request(HF_TREE.format(repo=repo, folder=quant if folder is None else folder),
-                                     headers={"User-Agent": "abyss-setup"})
+        url = HF_TREE.format(repo=repo, folder=quant if folder is None else folder)
+        req = urllib.request.Request(url, headers=S.hf_headers(url))
         items = json.load(urllib.request.urlopen(req, timeout=60))
         files = sorted((i["path"], int(i["size"]), (i.get("lfs") or {}).get("oid", ""))
                        for i in items if i.get("type") == "file" and i["path"].endswith(".gguf")
@@ -628,6 +628,8 @@ def fetch_files(a, data: Path, groups) -> None:
     for repo, mdir, files in groups:
         for path, size, sha in files:
             dst = mdir / Path(path).name
+            if dst.exists() and not S.done(dst) and size and dst.stat().st_size == size:
+                S.mark(dst)    # put there by hand (a browser download, a gated repo): the size matches, SHA-256 below
             S.download(hf_file(repo, path), dst, dst.name)
             if sha and not verified(dst, sha):
                 S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
@@ -1456,7 +1458,8 @@ def borrowed_mtp(a, repo: str, fname: str, mdir: Path, title: str) -> Path | Non
     with a note, when the repo does not have it or cannot be read: the model then runs without it (n-gram drafts)."""
     dst = mdir / "MTP" / fname
     try:
-        req = urllib.request.Request(HF_TREE.format(repo=repo, folder=""), headers={"User-Agent": "abyss-setup"})
+        url = HF_TREE.format(repo=repo, folder="")
+        req = urllib.request.Request(url, headers=S.hf_headers(url))
         items = json.load(urllib.request.urlopen(req, timeout=60))
         got = [(int(i["size"]), (i.get("lfs") or {}).get("oid", "")) for i in items
                if i.get("type") == "file" and i.get("path") == fname]
