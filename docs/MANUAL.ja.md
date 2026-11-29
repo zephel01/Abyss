@@ -148,7 +148,7 @@ top_p 0.95）。プロンプトは約 90 tok/s（4K のプロンプトに約 45 
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf（82.84 GB）
 ```
 
-Google の Gemma 4 26B-A4B（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Gemma 4 26B-A4B](#gemma-4-26b-a4bベータ)）: 8〜24 GB の GPU
+Google の Gemma 4 26B-A4B（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Gemma 4 26B-A4B](#gemma-4-26b-a4bベータ)）: 12〜24 GB の GPU
 （GPU に入らないエキスパートは RAM へ）と RAM 32 GB 以上向けの unsloth の UD-Q4_K_XL（`--quant Q8_0` で 26.9 GB）。サンプリングは
 モデルカードの値（temperature 1.0、top_p 0.95、top_k 64）。思考はリクエストで指定したときだけ:
 
@@ -1539,7 +1539,7 @@ GPU 1 枚、テキストだけ（リポジトリの mmproj は読みません）
 Gemma に思考の段階はありません）。思考（`<|channel>thought ... <channel|>`）は `reasoning_content` で返ります。ターンの終わりは
 `<turn|>`。**ツール呼び出し**はモデル自身の書き方（`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`）で、OpenAI /
 Anthropic のツール呼び出しとして返ります。結果は同じターンの `<|tool_response>response:NAME{...}` として戻します。速度と確認:
-SPEED_TBD（[docs/MODELS](MODELS.ja.md#gemma-4-26b-a4bベータ)）。まだのもの: リポジトリの MTP ドラフター、画像、AMD（HIP）。
+RTX 5090 で生成 202 tok/s（UD-Q4_K_XL、4K プロンプト、全部 VRAM）、12 GB に絞って 173。プロンプトはいまは 1 トークンずつです（[docs/MODELS](MODELS.ja.md#gemma-4-26b-a4bベータ)）。まだのもの: リポジトリの MTP ドラフター、画像、AMD（HIP）。
 
 ## EXL3 量子化（GLM-5.3-Flash）
 

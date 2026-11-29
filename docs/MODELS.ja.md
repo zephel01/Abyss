@@ -303,13 +303,21 @@ Google の Gemma 4 26B-A4B-it（GGUF のアーキテクチャ `gemma4`）: 30 �
 全 attention（KV ヘッド 2 本で次元 512、キーとバリューは共通）、各層に 128 エキスパート（上位 8）と密な FFN、ロジットのソフトキャップ。
 コンテキストは 256K。ファイルは unsloth の [GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)（コミット `c099eb4` に固定。
 `./setup-deepseek.sh --model gemma4` で既定は UD-Q4_K_XL、`--quant Q8_0` やほかの UD 量子化も選べます。
-[MANUAL](MANUAL.ja.md#gemma-4-26b-a4bベータ)）。ライセンスは Apache 2.0。品質: SPEED_TBD。速度: SPEED_TBD（RTX 5090（Gen4 x4）、
-RAM 123 GB、iGPU レーンなし）。
+[MANUAL](MANUAL.ja.md#gemma-4-26b-a4bベータ)）。ライセンスは Apache 2.0。品質: 同じ重みの float64 参照との KL（英語・日本語・コードをモデルの発話として置いた
+512 位置）。速度: 生成 / プロンプトの tok/s。プロンプトの後に 512 トークン生成を 3 回行った中央値（RTX 5090（Gen4 x4）、RAM 123 GB、
+iGPU レーンなし。VRAM は `STRATA_GLM_VRAM_GB` で絞る）。プロンプトはいまは 1 トークンずつ処理する（一括処理の経路がまだない）ため、
+32K のプロンプトには約 3 分かかります。
+
+| UD-Q4_K_XL | 4K プロンプト | 8K プロンプト | 32K プロンプト |
+| --- | ---: | ---: | ---: |
+| 全部 VRAM | 201.7 / 202.3 | 199.6 / 201.4 | 179.8 / 191.6 |
+| VRAM 16 GB | 193.6 / 198.0 | 194.4 / 197.1 | 171.0 / 186.5 |
+| VRAM 12 GB | 172.5 / 189.4 | 174.5 / 188.5 | 155.2 / 177.4 |
 
 | ファイル | サイズ | 品質 | 速度 | 用途 |
 | --- | ---: | --- | --- | --- |
-| `UD-Q4_K_XL`（unsloth） | 17.0 GB | SPEED_TBD | SPEED_TBD | 8〜24 GB の NVIDIA GPU + RAM 32 GB 以上 |
-| `Q8_0`（unsloth） | 26.9 GB | SPEED_TBD | SPEED_TBD | 32 GB の NVIDIA GPU、または 16〜24 GB + RAM 32 GB 以上 |
+| `UD-Q4_K_XL`（unsloth） | 17.0 GB | KL 0.0058、top-1 一致 97.7%（Q8_0 との KL 0.0142） | 202 tok/s（4K、全部 VRAM）、12 GB で 173 | 12〜24 GB の NVIDIA GPU + RAM 32 GB 以上（8 GB は未計測） |
+| `Q8_0`（unsloth） | 26.9 GB | KL 0.0040、top-1 一致 98.4% | 185 tok/s（4K、全部 VRAM）、16 GB で 139 | 32 GB の NVIDIA GPU、または 16〜24 GB + RAM 32 GB 以上 |
 
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 

@@ -315,13 +315,21 @@ Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1
 full attention (2 KV heads of 512, keys and values unified), 128 experts (top 8) plus a dense FFN in every layer, a
 logit softcap; 256K context. The files are unsloth's [GGUFs](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF),
 pinned to commit `c099eb4` (`./setup-deepseek.sh --model gemma4`, UD-Q4_K_XL by default, `--quant Q8_0` or another UD
-quant; [MANUAL](MANUAL.md#gemma-4-26b-a4b-beta)); license Apache 2.0. Quality: SPEED_TBD. Speeds: SPEED_TBD (RTX 5090
-(Gen4 x4), 123 GB RAM, iGPU lane off).
+quant; [MANUAL](MANUAL.md#gemma-4-26b-a4b-beta)); license Apache 2.0. Quality: KL to a float64 reference on the same weights (512 positions of English,
+Japanese and code as the model's turn). Speeds: decode / prompt tok/s, median of 3 runs of a prompt then 512 tokens
+(RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off; VRAM held with `STRATA_GLM_VRAM_GB`). Prompts run token by token for
+now (no batched prompt path), so a 32K prompt takes ~3 minutes.
+
+| UD-Q4_K_XL | 4K prompt | 8K prompt | 32K prompt |
+| --- | ---: | ---: | ---: |
+| all in VRAM | 201.7 / 202.3 | 199.6 / 201.4 | 179.8 / 191.6 |
+| VRAM 16 GB | 193.6 / 198.0 | 194.4 / 197.1 | 171.0 / 186.5 |
+| VRAM 12 GB | 172.5 / 189.4 | 174.5 / 188.5 | 155.2 / 177.4 |
 
 | file | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| `UD-Q4_K_XL` (unsloth's) | 17.0 GB | SPEED_TBD | SPEED_TBD | an 8-24 GB NVIDIA GPU + 32 GB RAM or more |
-| `Q8_0` (unsloth's) | 26.9 GB | SPEED_TBD | SPEED_TBD | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
+| `UD-Q4_K_XL` (unsloth's) | 17.0 GB | KL 0.0058, top-1 97.7% (KL 0.0142 to Q8_0) | 202 tok/s (4K, all in VRAM); 173 at 12 GB | a 12-24 GB NVIDIA GPU + 32 GB RAM or more (8 GB not measured) |
+| `Q8_0` (unsloth's) | 26.9 GB | KL 0.0040, top-1 98.4% | 185 tok/s (4K, all in VRAM); 139 at 16 GB | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
 
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 
