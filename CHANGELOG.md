@@ -7,6 +7,39 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.229 - 2026-11-29
+
+Inkling 2 Small (thinkingmachines, 594B MoE) runs: `./setup-deepseek.sh --model inkling2small`. Setup fixes for
+gated Hugging Face repos (#67) and for a single GPU chosen with `--gpu`.
+
+### Inkling 2 Small (`--model inkling2small`, NVIDIA)
+
+- peasantsmith's IQ2_XXS-mix GGUF (4 shards, 150.0 GB, pinned at 929dc580). The file uses llama.cpp PR #32187's
+  layout; the pack step rewrites it to llama.cpp master's names and form (every rewritten tensor folds back to the
+  file bit for bit).
+- Correctness against a float64 forward of the model's math on the same weights, 512 positions of EN / JA prose and
+  code: KL mean 0.0074 (median 0.0004), top-1 501 / 512, next-token nll 0.7816 vs 0.7782 (+0.4%).
+- RTX 5090 + 123 GB RAM + SSD (RAM tier 89 = the setup's RAM - 34), 512 tokens, median of 3: decode 31.2 tok/s after
+  a 4K prompt, 30.8 after 8K, 28.8 after 32K; prompts 409 / 636 / 1,539 tok/s (4K / 8K / 32K).
+- Hidden size 4608: the fused token path and its CUDA graph now take n_embd up to 5120 (was 4096): decode 32.4 ->
+  34.2 tok/s (4K + 512, ctx 8K), the same tokens (md5) fused or not. Inkling 2 Mini unchanged (194.3 vs 193.8).
+- Server: the Small's chat template is recognised (tool requests failed with HTTP 400), and with thinking off its
+  answer is no longer repeated or cut by the thinking budget. GLM-5.3-Flash, V4 0731, V4.1 and Qwen3.8 give the same
+  tokens and the same server answers (thinking on and off) as v1.3.228.
+- Not yet: the MTP drafter (Maya's `inkling2-mtp`, a different design from the Mini's DSpark), AMD, images.
+
+### Setup: gated Hugging Face repos (#67)
+
+- The setup sends your Hugging Face token (`HF_TOKEN`, or the one `hf auth login` saved), to huggingface.co only.
+  A 401 / 403 now stops with "the repo is gated" and what to do, not "check your internet connection".
+- A file put into the model folder by hand (a browser download) with the right size is used without asking the
+  server; its SHA-256 is still checked. orcarouter's Inkling 2 Mini abliterated repo is gated since late November.
+
+### Setup: `--gpu` with one GPU
+
+- `--gpu 1` on its own was not written into the config, so the server left the card to CUDA's own order: on a PC
+  with two cards it could run on the other one.
+
 ## v1.3.228 - 2026-11-29
 
 The setup now picks two settings by the GPU's VRAM and the PC's RAM: GLM-5.3-Flash's verify window from 12 GB on PCs
