@@ -897,6 +897,18 @@ struct Glm5Model::FastState {
     // THE LEAN armed (fast_cpu_lane_setup): the split plan is a step on the way to every RAM-tier expert on the CPU -
     // the background moves run as under that plan (fast_boundary's bg_on)
     bool lean_armed = false;
+    // THE DECODE RE-PLAN (STRATA_GLM_PLAN_ADAPT, issue #66): the split re-derived from the decode's own timings - the
+    // lane's routes fitted as a call's overhead + c an expert (ad_*: routes, sum k, sum k^2, sum ns, sum k * ns) and
+    // the link re-timed on adapt_blob every adapt_win boundaries; a new plan is taken when two windows in a row agree
+    bool adapt = false;
+    int adapt_verbose = 0;
+    const uint8_t* adapt_blob = nullptr;   // a RAM-tier blob of the calibration layer (host-mapped, persistent)
+    size_t adapt_bytes = 0;
+    int adapt_win = 128, adapt_n = 0, adapt_agree = 0;
+    unsigned long long adapt_cand = 0;
+    uint64_t adapt_moves = 0, adapt_s[5] = {0, 0, 0, 0, 0};
+    double adapt_lean = 0.0;
+    std::atomic<uint64_t> ad_n{0}, ad_k{0}, ad_kk{0}, ad_t{0}, ad_kt{0};
     int settle_win = 128, settle_n = 0;
     double settle_eps = 0.01, settle_drop = 0.05, settle_prev = -1.0, settle_level = 0.0;
     uint64_t settle_h0 = 0, settle_t0 = 0, settle_moves = 0;

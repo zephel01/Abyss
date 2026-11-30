@@ -660,6 +660,28 @@ static int k_slots(const Glm5Geometry& g) { return std::max(8, g.n_exp_used); }
 // the CPU lane's split table covers f = 0..plan_f(g) RAM-tier experts a route (4 bits each in 64: at most 15)
 static int plan_f(const Glm5Geometry& g) { return std::min(15, k_slots(g)); }
 
+// a route's time with k of its f RAM-tier experts on the host: the slower of the PCIe lane and the CPU lane
+static double split_t(int f, int k, double c_ms, double over_ms, double p_ms) {
+    return k == 0 ? p_ms * f : std::max(p_ms * (f - k), over_ms + c_ms * k);
+}
+
+// the split's k for f: the least time; ties keep the PCIe lane - unless tie_cpu (fast_cpu_lane_setup's NEAR-TIES),
+// then the largest k within 5% of the best
+static int split_k(int f, double c_ms, double over_ms, double p_ms, bool tie_cpu) {
+    int k = 0;
+    double best = p_ms * f;
+    for (int kk = 1; kk <= f; ++kk) {
+        const double t = split_t(f, kk, c_ms, over_ms, p_ms);
+        if (t < best - 1e-9) {
+            best = t;
+            k = kk;
+        }
+    }
+    for (int kk = f; kk > k && tie_cpu; --kk)
+        if (split_t(f, kk, c_ms, over_ms, p_ms) <= best * 1.05) return kk;
+    return k;
+}
+
 static float* fa_take(uint8_t*& at, size_t floats) {
     float* p = (float*) at;
     at += (floats * sizeof(float) + 255u) & ~(size_t) 255u;
@@ -4362,19 +4384,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         } else if (share >= 0.0) {
             k = f - (int) std::lround(share * f);
         } else {
-            double best = pd_ms * f;
-            for (int kk = 1; kk <= f; ++kk) {
-                const double t = std::max(pd_ms * (f - kk), over_ms + c_ms * kk);
-                if (t < best - 1e-9) {
-                    best = t;
-                    k = kk;
-                }
-            }
-            for (int kk = f; kk > k && tie_cpu; --kk)
-                if (std::max(pd_ms * (f - kk), over_ms + c_ms * kk) <= best * 1.05) {
-                    k = kk;
-                    break;
-                }
+            k = split_k(f, c_ms, over_ms, pd_ms, tie_cpu);
         }
         plan |= (unsigned long long) k << (4 * f);
         tab += " " + std::to_string(k);
@@ -4443,6 +4453,26 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
                                  "RAM-tier expert goes to the CPU once the pool settles (windows of %d token steps), the "
                                  "split below until then and when the VRAM hits fall (STRATA_GLM_LANE_LEAN=0 keeps the "
                                  "split)\n", dev_, pd_ms / std::max(1e-6, c_ms), F->settle_win);
+        }
+    }
+    // THE DECODE RE-PLAN (issue #66, STRATA_GLM_PLAN_ADAPT=0 off, 2: print every window): the split above rests on one
+    // timing at the start, and both of its sides move - the CPU's (a start-up timed 0.085 ms an expert where the decode
+    // ran them at ~0.12: 25.0 tok/s, against 29.1 when it timed 0.127) and the link's (RX 9060 XT on Windows: the same
+    // split 29.3 or 22.0 tok/s from one run to the next, share 1.00 26.4 vs 18.9 - the PCIe link's power saving).
+    // fast_replan re-derives it every window from the lane's own routes and the link timed again (zero copy, as here).
+    // Not with a split set by hand (STRATA_GLM_CPU_PLAN / _PCIE_SHARE / _PCIE_SHARE_LATE), the iGPU lane or EXL3's
+    // shared routes (their times are not the CPU's), nor without a RAM-tier blob to time the link on
+    {
+        const char* av = getenv("STRATA_GLM_PLAN_ADAPT");
+        const int a = av != nullptr && av[0] != '\0' ? std::atoi(av) : 1;
+        F->adapt = a > 0 && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
+                   F->igpu_experts == nullptr && F->x3_frac == 0.0f && cal_tmp_id < 0;
+        F->adapt_verbose = a >= 2 ? 1 : 0;
+        if (F->adapt) {
+            F->adapt_blob = cal;
+            F->adapt_bytes = blob;
+            F->adapt_lean = lean;
+            if (const char* wv = getenv("STRATA_GLM_PLAN_ADAPT_WIN")) F->adapt_win = std::max(16, std::atoi(wv));
         }
     }
     F->md.cpu_seq = F->cpu_seq_d;
@@ -5416,6 +5446,89 @@ bool Glm5Model::set_pcie_share(double share) {
     return any;
 }
 
+// THE DECODE RE-PLAN (fast_cpu_lane_setup; fast_boundary every adapt_win boundaries, the service thread idle): the
+// window's lane routes fitted as time = overhead + c x experts (least squares; one route size only: the setup's 0.04 ms
+// overhead), the link timed again by zero copy (median of 5, the decode's way), and each f's k re-derived as the setup
+// does.  A k changes only when its route time is 3% better on these timings, and a plan is taken when two windows in a
+// row give the same one (a window's timings alone must not move it).  Fewer than 256 lane routes: the window goes on
+void Glm5Model::fast_replan() {
+    FastState* F = fast_;
+    F->adapt_n = 0;
+    const uint64_t cur[5] = {F->ad_n.load(std::memory_order_relaxed), F->ad_k.load(std::memory_order_relaxed),
+                             F->ad_kk.load(std::memory_order_relaxed), F->ad_t.load(std::memory_order_relaxed),
+                             F->ad_kt.load(std::memory_order_relaxed)};
+    const double n = (double) (cur[0] - F->adapt_s[0]);
+    if (n < 256.0) return;
+    const double sk = (double) (cur[1] - F->adapt_s[1]), skk = (double) (cur[2] - F->adapt_s[2]);
+    const double st = (double) (cur[3] - F->adapt_s[3]) * 1e-6, skt = (double) (cur[4] - F->adapt_s[4]) * 1e-6;   // (ms)
+    for (int i = 0; i < 5; ++i) F->adapt_s[i] = cur[i];
+    const double mk = sk / n, mt = st / n, var = skk / n - mk * mk;
+    if (mk <= 0.0) return;
+    double over = 0.04, c = (mt - over) / mk;
+    if (var > 0.05) {
+        const double cf = (skt / n - mk * mt) / var, of = mt - cf * mk;
+        if (std::isfinite(cf) && cf > 0.0 && of >= 0.0 && of < 2.0) {
+            c = cf;
+            over = of;
+        }
+    }
+    c = std::max(c, 1e-4);
+    // the link: one blob by zero copy (the decode's path), 5 times on the compute stream, between tokens
+    double p = 0.0;
+    {
+        cudaEvent_t e0 = nullptr, e1 = nullptr;
+        cudaEventCreate(&e0);
+        cudaEventCreate(&e1);
+        std::vector<float> runs;
+        for (int rep = 0; rep < 5; ++rep) {
+            cudaEventRecord(e0, F->cs);
+            gf::zero_copy(F->adapt_blob, F->scratch, F->adapt_bytes, F->cs);
+            cudaEventRecord(e1, F->cs);
+            float ms = 0.0f;
+            if (cudaEventSynchronize(e1) == cudaSuccess && cudaEventElapsedTime(&ms, e0, e1) == cudaSuccess && ms > 0.0f)
+                runs.push_back(ms);
+        }
+        cudaEventDestroy(e0);
+        cudaEventDestroy(e1);
+        cudaGetLastError();
+        if (runs.size() < 3) return;
+        std::sort(runs.begin(), runs.end());
+        p = runs[runs.size() / 2];
+    }
+    const bool tie_cpu = F->adapt_lean > 0.0 && c * F->adapt_lean <= p;
+    const unsigned long long old = F->cpu_plan_start;
+    unsigned long long cand = 0;
+    std::string tab, was;
+    for (int f = 0; f <= plan_f(g_); ++f) {
+        const int k0 = (int) ((old >> (4 * f)) & 15ull);
+        const int k1 = split_k(f, c, over, p, tie_cpu);
+        const int k = split_t(f, k1, c, over, p) < split_t(f, k0, c, over, p) * 0.97 ? k1 : k0;
+        cand |= (unsigned long long) k << (4 * f);
+        tab += " " + std::to_string(k);
+        was += " " + std::to_string(k0);
+    }
+    if (F->adapt_verbose)
+        std::fprintf(stderr, "glm fast: CUDA%d CPU lane, decode timings: %.0f routes, an expert %.3f ms on the CPU + %.3f a "
+                             "call, %.3f ms over PCIe - split%s\n", dev_, n, c, over, p, tab.c_str());
+    if (cand == old) {
+        F->adapt_agree = 0;
+        return;
+    }
+    if (cand != F->adapt_cand) {
+        F->adapt_cand = cand;
+        F->adapt_agree = 1;
+        return;
+    }
+    if (++F->adapt_agree < 2) return;
+    F->adapt_agree = 0;
+    F->cpu_plan_start = cand;
+    if (F->cpu_plan == old) F->cpu_plan = cand;   // (a request's own share, or the late plan in force, stays)
+    ++F->adapt_moves;
+    std::fprintf(stderr, "glm fast: CUDA%d CPU lane: decode timings - an expert %.3f ms on the CPU (+ %.3f a call), %.3f "
+                         "ms over PCIe: split%s (was%s, change %llu) (STRATA_GLM_PLAN_ADAPT=0 keeps the start's)\n",
+                 dev_, c, over, p, tab.c_str(), was.c_str(), (unsigned long long) F->adapt_moves);
+}
+
 int Glm5Model::cpu_lane_threads() const {
     return fast_ != nullptr && fast_->cpu_pool != nullptr ? fast_->cpu_pool->active() : 0;
 }
@@ -5726,6 +5839,24 @@ void Glm5Model::fast_service() {
         F->cpu_routes.fetch_add((uint64_t) wq_n, std::memory_order_relaxed);
         F->cpu_us.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count(),
                             std::memory_order_relaxed);
+        // (the decode re-plan's fit: a window as one call of its distinct experts - the CPU threads' own windows)
+        if (F->adapt && !done && F->igpu_experts == nullptr) {
+            int nd = 0;
+            for (int t = 0; t < wq_n; ++t)
+                for (int i = 0; i < ne[t]; ++i) {
+                    const uint8_t* b = blob[gf::kMaxK * t + i];
+                    bool seen = false;
+                    for (int u = 0; u < t && !seen; ++u)
+                        for (int j = 0; j < ne[u] && !seen; ++j) seen = blob[gf::kMaxK * u + j] == b;
+                    nd += seen ? 0 : 1;
+                }
+            const uint64_t ns = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+            F->ad_n.fetch_add(1, std::memory_order_relaxed);
+            F->ad_k.fetch_add((uint64_t) nd, std::memory_order_relaxed);
+            F->ad_kk.fetch_add((uint64_t) (nd * nd), std::memory_order_relaxed);
+            F->ad_t.fetch_add(ns, std::memory_order_relaxed);
+            F->ad_kt.fetch_add((uint64_t) nd * ns, std::memory_order_relaxed);
+        }
         if (wstat) {
             ws_q += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(t0 - wq_first).count();
             ws_f += (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
@@ -6366,6 +6497,15 @@ void Glm5Model::fast_service() {
             F->cpu_routes.fetch_add(1, std::memory_order_relaxed);
             F->cpu_us.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count(),
                                 std::memory_order_relaxed);
+            // (the decode re-plan's fit: the CPU threads' own routes - not the iGPU's, nor the expert helper's)
+            if (F->adapt && !lane_started && (!F->expert_helper || !F->expert_helper->active)) {
+                const uint64_t ns = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+                F->ad_n.fetch_add(1, std::memory_order_relaxed);
+                F->ad_k.fetch_add((uint64_t) ne, std::memory_order_relaxed);
+                F->ad_kk.fetch_add((uint64_t) (ne * ne), std::memory_order_relaxed);
+                F->ad_t.fetch_add(ns, std::memory_order_relaxed);
+                F->ad_kt.fetch_add((uint64_t) ne * ns, std::memory_order_relaxed);
+            }
             if (svc_stat) {
                 const auto t2 = std::chrono::steady_clock::now();
                 const uint64_t pre = us_since(t_seen, t0), lane = us_since(t0, t1), post = us_since(t1, t2);
@@ -6650,6 +6790,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             F->settle_prev = r;
         }
     }
+    if (F->adapt && ++F->adapt_n >= F->adapt_win) fast_replan();   // (STRATA_GLM_PLAN_ADAPT)
     struct GapScan {   // the table scan's time, whichever way the function leaves
         FastState* F;
         std::chrono::steady_clock::time_point t;

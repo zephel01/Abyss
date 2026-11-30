@@ -1351,6 +1351,7 @@ public:
     void fast_ahead_route(int il, const int* ids, unsigned int miss, const short (*ahead)[16]);   // [glmf::kMaxK]   // LOOKAHEAD
     void fast_ahead_reader();
     bool fast_boundary(std::string& err, bool early = false);   // between tokens: apply finished promotions
+    void fast_replan();   // (fast_boundary, every STRATA_GLM_PLAN_ADAPT window: the CPU / PCIe split from decode timings)
     int fast_sample(strata::kernels::SamplerParams& sp, std::string& err);   // this half's logits, sampled on its stream
     int64_t ram_budget_ = -1;                              // bytes of pinned RAM tier for this half (-1: derive)
     float* snap_ = nullptr;                                // the saved KDA states + conv histories (this half)
