@@ -190,6 +190,7 @@ struct Hy4Layer {
     const float *q_a_norm = nullptr, *kv_a_norm = nullptr, *sinks = nullptr;
     const void *k_b = nullptr, *v_b = nullptr;
     bool kb_f32 = false, vb_f32 = false;   // decoded to float rows at load (a GGUF with other k_b / v_b types)
+    int vb_type = 14;                      // v_b as stored: Q6_K (Maya) or Q8_0 (our own GGUFs, read as stored)
     // the indexer (the non-window layers)
     WSlot ik, iqb, iproj;
     const float *ik_norm = nullptr, *cv = nullptr, *cg = nullptr, *ape = nullptr, *cnorm = nullptr;
@@ -409,7 +410,17 @@ bool Glm5Model::hy4_setup(std::string& err) {
         Y.out = q(P + "attn_output.weight", (int64_t) nh * g.v_head, D);
         Y.sinks = f32(P + "attn_sinks.weight");
         Y.k_b = raw(P + "attn_k_b.weight", 8, g.qk_nope, (int64_t) g.kv_lora * nh, Y.kb_f32);      // Q8_0
-        Y.v_b = raw(P + "attn_v_b.weight", 14, g.kv_lora, (int64_t) g.v_head * nh, Y.vb_f32);      // Q6_K
+        // v_b: Q6_K as stored; Q8_0 as stored too (STRATA_HY4_VB_Q8=0 widens it to float rows at load as before:
+        // the same values, 1.1 GB more VRAM for the 42 layers)
+        {
+            static const bool vb_q8 = [] {
+                const char* v = getenv("STRATA_HY4_VB_Q8");
+                return v == nullptr || std::atoi(v) != 0;
+            }();
+            auto vt = ws_map_.find(P + "attn_v_b.weight");
+            Y.vb_type = (vb_q8 && vt != ws_map_.end() && vt->second.type == 8) ? 8 : 14;
+        }
+        Y.v_b = raw(P + "attn_v_b.weight", Y.vb_type, g.kv_lora, (int64_t) g.v_head * nh, Y.vb_f32);  // Q6_K / Q8_0
         if (!Y.swa) {
             Y.ik = q(P + "indexer.attn_k.weight", D, g.idx_key);         // F32 (Maya) or quantized (nace-ai: Q8_0)
             Y.ik_norm = f32(P + "indexer.k_norm.weight");
@@ -982,7 +993,7 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
                 if (pm) F->mark("attn_sel");
             }
         }
-        hk::mla_out(H->ctx, Y.v_b, H->gate, nh, H->o, s, Y.vb_f32);
+        hk::mla_out(H->ctx, Y.v_b, H->gate, nh, H->o, s, Y.vb_f32, Y.vb_type);
         gf::quantize_q8_1(H->o, H->oq, nh * g.v_head, s);
         {
             const gf::MvJob oj = {Y.out.q, H->oq, H->o, H->a, nullptr, 1.0f, Y.out.type, nh * g.v_head, D};
@@ -1348,7 +1359,7 @@ bool Glm5Model::hy4_prompt_ok(std::string& why) const {
         ck(Y.gate, il, "attn_gate");
         ck(Y.out, il, "attn_output");
         if (!Y.kb_f32 && !strata::kernels::dequant_bf16_supported(8)) bad += "attn_k_b (Q8_0) ";
-        if (!Y.vb_f32 && !strata::kernels::dequant_bf16_supported(14)) bad += "attn_v_b (Q6_K) ";
+        if (!Y.vb_f32 && !strata::kernels::dequant_bf16_supported(Y.vb_type)) bad += "attn_v_b (Q6_K / Q8_0) ";
         if (Y.eng >= 0) ck(Y.ekv, il, "engram_kv");
         if (Y.moe) {
             ck(Y.rdown, il, "ffn_routed_down");
@@ -1663,7 +1674,7 @@ bool Glm5Model::hy4_prompt_layer(int il, int64_t p0, int T, bool skip_output, co
             hk::ring_copy(A.kbuf, kb0, kLinear, Y.cache, 0, Y.ring, std::max(kb0, pt0 + tn - Y.ring),
                           (int) (pt0 + tn - std::max(kb0, pt0 + tn - Y.ring)), s);
         gb::f32_to_f16(A.ctx, A.ctx16, (int64_t) tn * nh * hk::kLat, s);
-        if (!head_gemm(io, Y.v_b, Y.vb_f32, 14, nh, hk::kV, hk::kLat, A.ctx16, A.o, tn, s, err)) return false;
+        if (!head_gemm(io, Y.v_b, Y.vb_f32, Y.vb_type, nh, hk::kV, hk::kLat, A.ctx16, A.o, tn, s, err)) return false;
         hk::gate_rows(A.o, A.gate, (int64_t) tn * nh * hk::kV, A.o16, s);
         if (!gemm16(io, Y.out, D, nh * hk::kV, A.o16, nh * hk::kV, A.a, D, tn, 0.0f, s, err)) return false;
         hk::hc_add_rows(K.R + (size_t) t0 * HC * D, K.post + (size_t) t0 * HC, A.a, Y.post_attn, g.norm_eps, HC, D, tn, s);
