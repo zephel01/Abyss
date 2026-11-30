@@ -54,9 +54,10 @@ void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaSt
 /// position j lives in cache row j % ring.
 void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
                 int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* ctx, cudaStream_t s);
-/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: Q6_K rows of 512, row h * 256 + v; f32: float rows)
+/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: Q6_K rows of 512, row h * 256 + v; type 8: Q8_0 rows;
+/// f32: float rows)
 void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s,
-             bool f32 = false);
+             bool f32 = false, int type = 14);
 /// The indexer's token key into its slot: tk = rms(raw) * norm (128)
 /// The group pool once 4 token keys are in (tk4: 4 x 128 rows): vals = Wv tk, gates = Wg tk + ape[slot], a softmax
 /// over the slots per channel, pooled = rms(sum) * norm, its last 64 dims roped at pos0 (the group's first token)

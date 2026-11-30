@@ -333,6 +333,22 @@ __global__ void __launch_bounds__(256) mla_out_kernel(const float* __restrict__ 
     if (lane == 0) o[row] = acc * sigm(gate[row]);
 }
 
+// the same over Q8_0 rows (our own GGUFs keep v_b in Q8_0): each value d * q, the float the load-time widening made,
+// summed in the same order as mla_out_f32_kernel
+__global__ void __launch_bounds__(256) mla_out_q8_kernel(const float* __restrict__ ctx, const uint8_t* __restrict__ vb,
+                                                         const float* __restrict__ gate, int n_head, float* __restrict__ o) {
+    const int lane = threadIdx.x & 31;
+    const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+    if (row >= n_head * kV) return;
+    const int h = row / kV;
+    const uint8_t* w = vb + (size_t) row * (kLat / 32) * 34;
+    const float* c = ctx + (size_t) h * kLat;
+    float acc = 0.0f;
+    for (int e = lane; e < kLat; e += 32) acc += q8_0_val(w + (e >> 5) * 34, e & 31) * c[e];
+    acc = warp_sum(acc);
+    if (lane == 0) o[row] = acc * sigm(gate[row]);
+}
+
 __global__ void __launch_bounds__(256) mla_out_f32_kernel(const float* __restrict__ ctx, const float* __restrict__ vb,
                                                           const float* __restrict__ gate, int n_head,
                                                           float* __restrict__ o) {
@@ -985,10 +1001,13 @@ void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ri
     mla_attend_kernel<<<n_head, kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, n, lo, sinks, scale, ctx);
     check("mla_attend");
 }
-void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s, bool f32) {
+void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s, bool f32,
+             int type) {
     const int rows = n_head * kV;
     if (f32)
         mla_out_f32_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const float*) v_b, gate, n_head, o);
+    else if (type == 8)
+        mla_out_q8_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
     else
         mla_out_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
     check("mla_out");
