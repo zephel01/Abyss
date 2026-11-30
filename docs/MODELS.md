@@ -130,8 +130,8 @@ the config, [MANUAL](MANUAL.md#hy4-flash-beta)).
 
 ### Inkling 2 Mini (v1.3.183)
 
-Thinking Machines' Inkling-2-Mini (Apache-2.0, 26B, depth-attention mixes and a 3-pass loop over layers 6-17), text
-only. Both GGUF layouts load: the mainline `inkling2_loop` files and unsloth's root `inkling2` files. Quality: KL
+Thinking Machines' Inkling-2-Mini (Apache-2.0, 26B, depth-attention mixes and a 3-pass loop over layers 6-17); it
+reads images (below). Both GGUF layouts load: the mainline `inkling2_loop` files and unsloth's root `inkling2` files. Quality: KL
 against llama.cpp mainline (690b87d881 or later, GPU experts) on a 3,072-token EN / JA / code set, and on positions
 8,960-9,471 of a 9.5K text. Speeds: RTX 5090 (PCIe Gen4 x4), iGPU lane off, a 4K prompt, then 512 tokens, median of
 3; the speeds in the table are v1.3.225 with 123 GB RAM. llama.cpp is `llama-bench -fa 1 -d 4096 -n 512` on the same Q4_K_XL file. Prompts (the batched prompt path, a 4K prompt, v1.3.225): Q4_K_XL
@@ -162,6 +162,21 @@ Each count matches a float64 forward of the transformers math with the same coun
 0.0059 / 0.0035). Unsloth's Mini DSpark drafter works at 3 passes (the same tokens; code +21%, edits +47%); at 1-2 it
 is not loaded and the target runs alone.
 
+
+Images (ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`, 0.64 GB, run by `abyss-vision`'s Inkling encoder; RTX 5090, five
+test pictures - three lines of text, three coloured shapes, six colour bars, a transparent picture, a 1280 x 160 strip
+with a number - and a 1920 x 1080 one):
+
+| check | result |
+| --- | --- |
+| encoder rows against a float64 numpy encoder written from the HF code (`tools/vision/inkling2v_ref.py`) | cosine min 0.99995-0.999996 a picture; relative error 6.7e-4 to 2.4e-3 (max abs 1.0e-3 to 5.1e-3 against rows up to ~2) |
+| encode time (median of 5) | 64-150 image tokens 4-9 ms; 1,296 tokens (1920 x 1080) 227 ms; 4,096 tokens 2.5 s |
+| the text model with the image rows (Q8_0, 150 image rows + 63 tokens) against a float64 forward with the same rows | the 52 positions after the picture: KL 0.0024 (token path) / 0.0034 (prompt path), the same top token 98.1% / 100%; without the image rows 1.13; with the rows put through `token_embd_norm` like a token (HF does not) 0.43 |
+| answers through the server (UD-Q4_K_XL, greedy, thinking off) | all right: the text word for word, the shapes left to right (also asked in Japanese), the six colours, the number in the strip; also from an Anthropic `image` block |
+
+The picture goes in at its own size as HF's processor takes it (no resize; padded to 40-pixel blocks, transparency over
+its checkerboard). Abyss differs only past the token cap: such a picture is scaled down first, where HF would take it
+whole.
 
 AtomicChat's `Inkling-2-Mini-AD-Q4_K.gguf` ([AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF),
 16.5 GB; Q4_K gate-up and Q5_0 down experts) packs from v1.3.203: its 144 loop-controller tensors are Q8_0 (F32 in the
