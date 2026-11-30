@@ -867,6 +867,80 @@ class InklingThinkingOff(unittest.TestCase):
         self.assertEqual(self.answer("<|message_model|><|content_text|>Tokyo.<|end_message|>"
                                      "<|content_model_end_sampling|>"), ("", "Tokyo."))
 
+    # Small at effort 0 opens with <|content_text|>: a short note as one text message, then the answer as another
+    NOTE = ("<|message_model|><|content_text|>The user wants the capital of France. It is Paris.<|end_message|>"
+            "<|message_model|><|content_text|>Paris<|end_message|><|content_model_end_sampling|>")
+
+    def test_note_before_the_answer_is_reasoning(self):
+        self.assertEqual(self.answer(self.NOTE), ("The user wants the capital of France. It is Paris.", "Paris"))
+        # (after a thinking message too: Mini writes one at effort 0)
+        self.assertEqual(self.answer("<|message_model|><|content_thinking|>plan<|end_message|>" + self.NOTE),
+                         ("planThe user wants the capital of France. It is Paris.", "Paris"))
+
+    def test_single_message_unchanged(self):
+        from unittest import mock
+        for text in ("Tokyo.", "Line one.\nLine two.\n\n- a\n- b", "x" * 150, "日本の首都は東京です。",
+                     "```py\nprint(1)\n```"):
+            with mock.patch("serve.server.INK_NOTE_MAX", 64):   # (the answer helper's 200 tokens: a smaller limit)
+                self.assertEqual(self.answer("<|message_model|><|content_text|>" + text + "<|end_message|>"
+                                             "<|content_model_end_sampling|>"), ("", text))
+            self.assertEqual(self.answer("<|message_model|><|content_text|>" + text + "<|end_message|>"
+                                         "<|content_model_end_sampling|>"), ("", text))
+            self.assertEqual(self.answer("<|message_model|><|content_text|>" + text), ("", text))   # (max tokens)
+
+    def test_first_message_let_out_stays_the_answer(self):
+        # a first message with a line break (or past INK_NOTE_MAX characters) went out as it came: joined as before
+        from unittest import mock
+        for first in ("Step one.\nStep two.", "y" * 70):
+            with mock.patch("serve.server.INK_NOTE_MAX", 64):   # (the answer helper's 200 tokens: a smaller limit)
+                got = self.answer("<|message_model|><|content_text|>" + first + "<|end_message|>"
+                                  "<|message_model|><|content_text|>Done.<|end_message|>"
+                                  "<|content_model_end_sampling|>")
+            self.assertEqual(got, ("", first + "Done."))
+
+    def test_note_through_the_apis(self):
+        """OpenAI chat and Anthropic messages, streamed and not: the note is reasoning_content / a thinking block."""
+        tok = self.InkTok()
+        svc = Service(MockEngine(tok, self.NOTE, max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        httpd = serve(svc, port=0)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        note = "The user wants the capital of France. It is Paris."
+
+        def post(path, stream):
+            body = {"model": "m", "max_tokens": 200, "stream": stream, "reasoning_effort": "none",
+                    "messages": [{"role": "user", "content": "Capital of France?"}]}
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json",
+                                                  "anthropic-version": "2023-06-01"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read().decode()
+            if not stream:
+                return json.loads(raw)
+            return [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")]
+        try:
+            b = post("/v1/chat/completions", False)
+            m = b["choices"][0]["message"]
+            self.assertEqual((m.get("reasoning_content"), m["content"]), (note, "Paris"))
+            chunks = post("/v1/chat/completions", True)
+            deltas = [c["choices"][0]["delta"] for c in chunks if c.get("choices")]
+            self.assertEqual("".join(d.get("reasoning_content") or "" for d in deltas), note)
+            self.assertEqual("".join(d.get("content") or "" for d in deltas), "Paris")
+            b = post("/v1/messages", False)
+            self.assertEqual([(x["type"], x.get("thinking", x.get("text"))) for x in b["content"]],
+                             [("thinking", note), ("text", "Paris")])
+            evs = post("/v1/messages", True)
+            got = {"thinking": "", "text": ""}
+            for e in evs:
+                d = e.get("delta") or {}
+                if d.get("type") == "thinking_delta":
+                    got["thinking"] += d["thinking"]
+                elif d.get("type") == "text_delta":
+                    got["text"] += d["text"]
+            self.assertEqual(got, {"thinking": note, "text": "Paris"})
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 class InklingToolCalls(unittest.TestCase):
     """Inkling 2's call messages (<|message_model|>NAME<|content_invoke_tool_json|>{"name","args"}<|end_message|>)
@@ -957,13 +1031,40 @@ class InklingToolCalls(unittest.TestCase):
         self.assertNotIn("name", msgs[2])                                                          # (a copy)
 
     def test_thinking_after_text_or_call_is_reasoning(self):
-        # the messages come in any order: a thinking message after the answer's text or a call is reasoning too
+        # the messages come in any order: a thinking message after the answer's text or a call is reasoning too.  The
+        # first text has a thinking message and a call after it, so it is the answer's (not a note), as before
         out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>"
                           "<|message_model|><|content_thinking|>now the call<|end_message|>" + self.CALL +
                           "<|message_model|><|content_thinking|>and done<|end_message|>"
                           "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
         self.assertEqual(out, {"reasoning": "now the calland done", "content": "Checking.Sunny.",
                                "calls": [("get_weather", {"city": "Tokyo"})]})
+
+    def test_two_text_messages(self):
+        # a second text message with nothing but text before it: the first was a note (reasoning) ...
+        out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>"
+                          "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
+        self.assertEqual(out, {"reasoning": "Checking.", "content": "Sunny.", "calls": []})
+        # ... a call in between keeps both as the answer's text, in order
+        out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>" + self.CALL +
+                          "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
+        self.assertEqual(out, {"reasoning": "", "content": "Checking.Sunny.",
+                               "calls": [("get_weather", {"city": "Tokyo"})]})
+        # ... and the note before a call message is the answer's text (the call is what it led to)
+        out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>" + self.CALL +
+                          "<|content_model_end_sampling|>")
+        self.assertEqual(out, {"reasoning": "", "content": "Checking.", "calls": [("get_weather", {"city": "Tokyo"})]})
+
+    def test_held_text_goes_out_before_the_call_streamed(self):
+        # the order of the events: the first text, then the call's (never the call ahead of the text it follows)
+        tok = self.InkTok()
+        svc = Service(MockEngine(tok, "<|message_model|><|content_text|>Checking.<|end_message|>" + self.CALL +
+                                 "<|content_model_end_sampling|>", max_context=CTX), tok,
+                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        kinds = [v.kind for kind, v in svc.run(tok.encode("hi"), True, self.TOOLS, 200, {}, threading.Event())
+                 if kind == "event" and (v.text or v.kind != "content")]
+        self.assertEqual(kinds[0], "content")
+        self.assertIn("tool_call", kinds)
 
     def test_other_argument_keys(self):
         for key in ("arguments", "parameters"):
