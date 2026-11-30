@@ -9,8 +9,7 @@
 // constant (native_expert.cpp checks this against ggml on every start; the verify windows rely on it).
 //
 // Formats: IQ2_XXS (16), IQ2_XS (17), IQ3_XXS (18), IQ3_S (21), IQ2_S (22), IQ4_XS (23), and the K-quants Q4_K (12)
-// and Q5_K (13) (with ggml's min terms from the activations' block sums).  IQ1_M stays on ggml-cpu (no shipped model
-// has IQ1_M expert rows: the 'Coder IQ1_M' pack's gate/up are IQ2_S / IQ3_XXS / IQ3_S).
+// and Q5_K (13) (with ggml's min terms from the activations' block sums).  IQ1_S and IQ1_M: iq_avx512_vbmi.cpp.
 #include "strata/kernels/cpu/iq_avx512.hpp"
 
 #define GGML_COMMON_DECL_CPP

@@ -179,7 +179,9 @@ RowsFn pick_rows1(int type) {
     // Decode without the iGPU lane (AI PRO R9700): DeepSeek V4 UD-Q2_K_XL 42.3-42.9 -> 44.8-45.6 tok/s, huihui Q2
     // +3-5%, GLM-5.3-Flash Maya-S-v2 +6-9%.  STRATA_NO_IQ512_VBMI=1 keeps the rows below.  Not IQ2_S and IQ1_S: for
     // one token ggml's dot is faster (L2-resident rows, a Zen 5 core: IQ2_S 9.3 against 16.6 ns a block - its 1024
-    // codes take 32 registers' worth of lookups -, IQ1_S 9.4 against 12.2 - its 2048 qwords gathered)
+    // codes take 32 registers' worth of lookups -, IQ1_S 9.4 against 12.2 - its 2048 qwords gathered; its newer
+    // loaded-grid rows tie the AVX-2 ones at one token, 10.4 ns on a Ryzen AI Max+ 395 core).  IQ1_M takes them: 22.3
+    // -> 11.1 ns a block (its AVX-2 dot has no one-token form here)
     if (iq512v_supported(type) && type != qt::IQ2_S && type != qt::IQ1_S && cpu_avx512_ok() &&
         std::getenv("STRATA_NO_IQ512_VBMI") == nullptr && iq512v_ready()) {
         if (iq512v_match(type, {1}, 306)) return iq512v_rows;

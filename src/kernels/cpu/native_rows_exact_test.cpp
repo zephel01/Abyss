@@ -34,6 +34,13 @@ std::vector<uint8_t> rand_rows(int type, int n, int rows, std::mt19937& rng) {
     std::uniform_real_distribution<float> ds(0.0005f, 0.02f);
     for (size_t o = 0; o < w.size(); o += bb) {
         const ggml_fp16_t d = ggml_fp32_to_fp16(ds(rng));
+        if (t == GGML_TYPE_IQ1_M) {   // (its FP16 scale: the top nibbles of the four scale words, bytes 48-55)
+            uint16_t sc[4];
+            std::memcpy(sc, &w[o + 48], 8);
+            for (int j = 0; j < 4; ++j) sc[j] = (uint16_t) ((sc[j] & 0x0FFF) | (((uint16_t) d >> (4 * j)) & 0xF) << 12);
+            std::memcpy(&w[o + 48], sc, 8);
+            continue;
+        }
         std::memcpy(&w[o], &d, sizeof d);
         if (t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q5_K) {
             const ggml_fp16_t m = ggml_fp32_to_fp16(ds(rng));
@@ -155,10 +162,10 @@ int main() {
     ggml_cpu_init();
     std::mt19937 rng(20261013);
     const int types[] = {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ3_XXS,
-                         GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ1_S};
+                         GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M};
     const bool avx512 = cpu::cpu_avx512bw_ok(), avx2 = cpu::cpu_avx2_ok();
     std::printf("native_rows_exact_test: AVX-512BW %s, AVX2 %s\n", avx512 ? "yes" : "no", avx2 ? "yes" : "no");
-    for (int t : types) {   // (IQ1_S: the VBMI rows and the one-token AVX-2 rows)
+    for (int t : types) {   // (IQ1_S: the VBMI rows and the one-token AVX-2 rows; IQ1_M: the VBMI rows)
         if (avx512 && cpu::iq512_supported(t)) check_kernel("avx512", cpu::iq512_rows, cpu::iq512_set_q5k_fused, t, rng);
         if (avx2 && cpu::iq256_supported(t)) check_kernel("avx2", cpu::iq256_rows, cpu::iq256_set_q5k_fused, t, rng);
         if (avx2 && cpu::iq256_rows1_supported(t))

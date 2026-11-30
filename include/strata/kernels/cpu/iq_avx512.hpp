@@ -20,7 +20,7 @@ void iq512_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const 
 void iq512_set_q5k_fused(bool fused) noexcept;
 
 /// iq_avx512_vbmi.cpp: IQ2_XXS (16) / IQ2_XS (17) / IQ3_XXS (18) / IQ2_S (22) rows for 1+ tokens with the grid looked
-/// up in registers, IQ1_S (19) with its grid gathered, each token bit-identical to ggml-cpu's dot; needs
+/// up in registers, IQ1_S (19) / IQ1_M (29) with their grid entries loaded, each token bit-identical to ggml-cpu's dot; needs
 /// cpu_avx512_ok() (VNNI, VBMI).  iq512v_ready() builds its tables on the first call.
 bool iq512v_supported(int ggml_type) noexcept;
 bool iq512v_ready() noexcept;
