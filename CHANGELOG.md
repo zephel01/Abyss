@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.233 - 2026-12-01
+
+Setup adds Inkling 2 Mini 3D-Coder, ccore's Three.js scene fine-tune of Inkling 2 Mini. The engine is the same as
+v1.3.232.
+
+### Inkling 2 Mini 3D-Coder (`--model inkling2mini-3d`)
+
+- ccore's LoRA fine-tune for Three.js scenes (a scene description in, one standalone HTML out), merged into the same
+  layout: its stock Q4_K_M (default, 17.5 GB) / Q8_0 (`--quant Q8_0`, 27.8 GB) from the repo's `gguf/`, pinned at the
+  commit checked (sizes and SHA-256). Images (the repo's mmproj is ggml-org's file) and unsloth's drafter work as with
+  `--model inkling2mini`.
+- Use the model card's system prompt (Three.js core 0.160.0 from cdnjs, no addons; docs/MANUAL.md) and a 64K context
+  (scenes take 15-60K tokens).
+- RTX 5090 (all in VRAM), Q4_K_M: decode 216 tok/s (the base model's UD-Q4_K_XL 221-234 in the same runs). A voxel
+  sakura bonsai through the server: 16,777 tokens in 83 s, a complete page that renders.
+
 ## v1.3.232 - 2026-12-01
 
 The CPU / PCIe split of the decode's RAM-tier experts is corrected during decode (issue #66). Text output is the same
