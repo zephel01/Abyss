@@ -507,8 +507,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_custom_command(TARGET strata POST_BUILD
                      COMMAND ${CMAKE_COMMAND} -DENGINE=$<TARGET_FILE:strata> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine_alias.cmake
                      VERBATIM)
-  # abyss-vision: Abyss's own image encoder for Ling-3.x's mmproj (ling3vl) - strata-vision's protocol, cuBLAS, no
-  # llama.cpp (src/vision/abyss_vision.cu; the server prepares the pictures)
+  # abyss-vision: Abyss's own image encoders for Ling-3.x's (ling3vl) and Inkling 2's (inkling2v) mmproj -
+  # strata-vision's protocol, cuBLAS, no llama.cpp (src/vision/abyss_vision.cu; the server prepares the pictures)
   # (CUDA only for now: on AMD the pictures are refused)
   if(STRATA_ENABLE_CUDA)
     add_executable(abyss_vision src/vision/abyss_vision.cu)

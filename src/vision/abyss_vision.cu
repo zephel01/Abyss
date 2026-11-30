@@ -1,5 +1,6 @@
-// src/vision/abyss_vision.cu - abyss-vision: Abyss's own image encoder for Ling-3.2-air (inclusionAI's BailingMoeV3VL,
-// the mmproj's clip.projector_type "ling3vl"), on the GPU with cuBLAS - no llama.cpp, no ggml.
+// src/vision/abyss_vision.cu - abyss-vision: Abyss's own image encoders, on the GPU with cuBLAS - no llama.cpp, no
+// ggml.  The mmproj's projector type picks one: "ling3vl" (Ling-3.2-air, inclusionAI's BailingMoeV3VL) or "inkling2v"
+// (Inkling 2 Mini, Thinking Machines' Inkling2VisionModel; ggml-org's mmproj-Inkling-2-Mini-BF16.gguf).
 //
 // It speaks strata-vision's protocol (serve/server.py's Vision class starts either), so the server, the engine's
 // GENI requests and the embeddings file stay the same:
@@ -10,12 +11,13 @@
 //      QUIT
 //
 // <picture> is the server's prepared picture (Vision.prepare, serve/server.py): int32 {'LVI1', width, height} then
-// width x height x 3 bytes RGB, already resized the HF processor's way (smart_resize to multiples of 32 within the
-// token cap, PIL bicubic) - the resize stays in Python with Pillow, where the reference does it too.  The output is
+// width x height x 3 bytes RGB, already resized the HF processor's way (ling3vl: smart_resize to multiples of 32 within
+// the token cap, PIL bicubic; inkling2v: as it is, scaled down only past the cap) - the resize stays in Python with
+// Pillow, where the reference does it too.  The output is
 // strata-vision's record: int32 {'SVE1', n_tokens, nx, ny, n_embd} then float32 [n_tokens][n_embd], row i at the
 // merged grid's (x = i % nx, y = i / nx).
 //
-// The math (tools/vision/ling3vl_ref.py is its float64 numpy reference, written from the HF code):
+// ling3vl (tools/vision/ling3vl_ref.py is its float64 numpy reference, written from the HF code):
 //   (x / 255 - mean) / std -> 16x16 patches; the 3-D patch conv on one frame repeated twice = the two time slices'
 //   kernels both applied (two GEMMs into one sum) + bias + the 48 x 48 learned position grid resampled bilinearly,
 //   corners aligned -> 27 blocks: LayerNorm (eps from the file), qkv + bias, 2-D rotary (head_dim 72, NEOX halves of
@@ -25,6 +27,19 @@
 //   2560 + bias.
 // The projections run as FP16 x FP16 GEMMs with F32 accumulation (the weights are the file's FP16; the activations
 // are rounded to FP16 for the GEMM only); the residual stream, LayerNorms, rotary and attention stay in F32.
+//
+// inkling2v (tools/vision/inkling2v_ref.py is its float64 reference, written from the HF code): the picture comes as
+// it is and is padded here at the right and bottom to multiples of 40 with -1 on the 0-255 scale; (x / 255 - 0.5) /
+// 0.5 -> 20x20 patches in merge-block order (each image token's 2x2 patches row-major, the tokens in raster order) ->
+// Linear 1200 -> 1024 without bias (the file keeps it as a conv kernel) + the learned 32 x 32 position table resampled
+// bilinearly with half-pixel centres (the border clamped) -> a class token in front (class_embd +
+// class_position_embd) -> pre LayerNorm -> 23 blocks: x += ls1 * out(attn(LN1 x)), x += ls2 * fc2(GELU-erf(fc1(LN2
+// x))), the projections with biases, full attention over the class token and the patches (16 heads of 64, scale
+// 1/8), q and k rotated in interleaved pairs - pairs 0..15 by the patch's column, 16..31 by its row (1-based; the
+// class token at (0, 0)), theta 10000^(-2j/32) -> the class token dropped, a token's four patch rows side by side ->
+// mm.1 (4096 -> 4096), GELU-erf, mm.2 (4096 -> 2304), neither with a bias.  The file's BF16 weights are held as FP16
+// (their magnitudes are checked: FP16 holds every BF16 value of that range to within its own rounding), the GEMMs as
+// ling3vl's.
 //
 // --measure: allocate everything for the largest picture (the token cap), encode one, print
 // "MEM <bytes> <base> <total>" (this process's GPU memory, what the device had in use before, the device total), end.
@@ -51,6 +66,7 @@ namespace {
 
 constexpr int kPatch = 16, kMerge = 2, kSide = 48;   // patch, spatial merge, the learned position grid's side
 constexpr int kHeadDim = 72;
+constexpr int kInkPatch = 20, kInkToken = 40, kInkGrid = 32, kInkHeadDim = 64;   // inkling2v
 __constant__ float kMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};   // the processor's CLIP mean / std
 __constant__ float kStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
 
@@ -188,7 +204,7 @@ __global__ void bias_gelu_kernel(const float* __restrict__ x, const float* __res
                                  __half* __restrict__ y) {
     const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    const float v = x[i] + b[i % C];
+    const float v = x[i] + (b ? b[i % C] : 0.0f);
     float g;
     if (erf_form) g = 0.5f * v * (1.0f + erff(v * 0.70710678118654752f));
     else g = 0.5f * v * (1.0f + tanhf(0.79788456080286536f * (v + 0.044715f * v * v * v)));
@@ -203,6 +219,102 @@ __global__ void merge_kernel(const float* __restrict__ x, int gw, int C, __half*
         const int p = (by * kMerge + dy) * gw + bx * kMerge + dx;
         y[(size_t) r * 4 * C + i] = __float2half(x[(size_t) p * C + c]);
     }
+}
+
+// ---- inkling2v
+// patch p (merge-block order: token t = p / 4 in raster order over nx tokens a row, (p % 4) row-major inside) -> its
+// row and column on the patch grid
+__device__ __forceinline__ void ink_patch_rc(int p, int nx, int& r, int& c) {
+    const int t = p >> 2, in = p & 3;
+    r = (t / nx) * 2 + (in >> 1);
+    c = (t % nx) * 2 + (in & 1);
+}
+
+// rgb [h][w][3] -> P [p][c * 400 + ky * 20 + kx] F32, normalized; pixels past the picture are the padding (-1)
+__global__ void ink_patchify_kernel(const uint8_t* __restrict__ rgb, int w, int h, int nx, float* __restrict__ P) {
+    const int p = blockIdx.x;
+    int r, c;
+    ink_patch_rc(p, nx, r, c);
+    constexpr int K = 3 * kInkPatch * kInkPatch;
+    for (int i = threadIdx.x; i < K; i += blockDim.x) {
+        const int ch = i / (kInkPatch * kInkPatch), ky = (i / kInkPatch) % kInkPatch, kx = i % kInkPatch;
+        const int y = r * kInkPatch + ky, x = c * kInkPatch + kx;
+        const float v = (y < h && x < w) ? (float) rgb[((size_t) y * w + x) * 3 + ch] : -1.0f;
+        P[(size_t) p * K + i] = (v / 255.0f - 0.5f) / 0.5f;
+    }
+}
+
+// one axis' bilinear taps (half-pixel centres, the border clamped), as F.interpolate(align_corners=False)
+__device__ __forceinline__ void ink_taps(int i, int n, int& t0, int& t1, float& w0, float& w1) {
+    const float src = ((float) i + 0.5f) * (float) kInkGrid / (float) n - 0.5f;
+    const float f = floorf(src);
+    t0 = min(max((int) f, 0), kInkGrid - 1);
+    t1 = min(max((int) f + 1, 0), kInkGrid - 1);
+    w0 = fmaxf(0.0f, 1.0f - fabsf(src - f));
+    w1 = fmaxf(0.0f, 1.0f - fabsf(src - f - 1.0f));
+}
+
+// h [1 + n][C]: row 0 = the class token (class_embd + class_position_embd); row 1 + p += the position table resampled
+// to the gh x gw patch grid
+__global__ void ink_embed_kernel(float* __restrict__ h, const float* __restrict__ cls, const float* __restrict__ cls_pos,
+                                 const float* __restrict__ pe, int nx, int gh, int gw, int C) {
+    const int row = blockIdx.x;
+    if (row == 0) {
+        for (int c = threadIdx.x; c < C; c += blockDim.x) h[c] = cls[c] + cls_pos[c];
+        return;
+    }
+    int r, cc;
+    ink_patch_rc(row - 1, nx, r, cc);
+    int y0, y1, x0, x1;
+    float wy0, wy1, wx0, wx1;
+    ink_taps(r, gh, y0, y1, wy0, wy1);
+    ink_taps(cc, gw, x0, x1, wx0, wx1);
+    const float* r00 = pe + (size_t) (y0 * kInkGrid + x0) * C;
+    const float* r01 = pe + (size_t) (y0 * kInkGrid + x1) * C;
+    const float* r10 = pe + (size_t) (y1 * kInkGrid + x0) * C;
+    const float* r11 = pe + (size_t) (y1 * kInkGrid + x1) * C;
+    const float w00 = wy0 * wx0, w01 = wy0 * wx1, w10 = wy1 * wx0, w11 = wy1 * wx1;
+    float* o = h + (size_t) row * C;
+    for (int c = threadIdx.x; c < C; c += blockDim.x)
+        o[c] += r00[c] * w00 + r01[c] * w01 + r10[c] * w10 + r11[c] * w11;
+}
+
+// qkv [S][3C] += the three biases, then q and k rotated: pair j (dims 2j, 2j + 1) of each head by the column (j < 16)
+// or the row (j >= 16), frequency f = j % 16, 10000^(-2f/32); the class token (row 0) at (0, 0), patches 1-based
+__global__ void ink_qkv_rope_kernel(float* __restrict__ qkv, const float* __restrict__ bq, const float* __restrict__ bk,
+                                    const float* __restrict__ bv, int nx, int C, int n_head) {
+    const int row = blockIdx.x;
+    float* r = qkv + (size_t) row * 3 * C;
+    for (int c = threadIdx.x; c < C; c += blockDim.x) {
+        r[c] += bq[c];
+        r[C + c] += bk[c];
+        r[2 * C + c] += bv[c];
+    }
+    __syncthreads();
+    int py = 0, px = 0;
+    if (row > 0) {
+        ink_patch_rc(row - 1, nx, py, px);
+        ++py;
+        ++px;
+    }
+    constexpr int pairs = kInkHeadDim / 2, nf = pairs / 2;
+    for (int t = threadIdx.x; t < 2 * n_head * pairs; t += blockDim.x) {
+        const int which = t / (n_head * pairs), hh = (t / pairs) % n_head, j = t % pairs;
+        const int f = j % nf;
+        const double th = (double) (j < nf ? px : py) * pow(10000.0, -2.0 * (double) f / (double) pairs);
+        const float cs = (float) cos(th), sn = (float) sin(th);
+        float* v = r + (size_t) which * C + (size_t) hh * kInkHeadDim + 2 * j;
+        const float a = v[0], b = v[1];
+        v[0] = a * cs - b * sn;
+        v[1] = b * cs + a * sn;
+    }
+}
+
+// h [n][C] += scale * (y + bias): a block's layer-scaled branch into the residual
+__global__ void scaled_residual_kernel(float* __restrict__ h, const float* __restrict__ y, const float* __restrict__ b,
+                                       const float* __restrict__ scale, int C, size_t n) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) h[i] += scale[i % C] * (y[i] + b[i % C]);
 }
 
 unsigned blocks(size_t n, unsigned t = 256) { return (unsigned) ((n + t - 1) / t); }
@@ -224,16 +336,130 @@ struct Dev {
     template <class T> T* as() const { return static_cast<T*>(p); }
 };
 
+// the mmproj's projector type ("clip.projector_type", or "clip.vision.projector_type" as ggml-org's files write it)
+std::string projector_type(const strata::GgufFile& f) {
+    for (const char* k : {"clip.projector_type", "clip.vision.projector_type"})
+        if (const strata::MetaValue* v = f.get(k); v && !v->s.empty()) return v->s;
+    return "";
+}
+
+// what main() needs of an encoder; the shared parts (the file, cuBLAS, the GEMM, the attention) below
+class Encoder {
+public:
+    Encoder(const std::string& mmproj, int cap) : f_(mmproj), cap_(cap) { ckb(cublasCreate(&blas_), "cublasCreate"); }
+    virtual ~Encoder() { if (blas_) cublasDestroy(blas_); }
+    Encoder(const Encoder&) = delete;
+    Encoder& operator=(const Encoder&) = delete;
+    virtual int n_embd() const = 0;
+    virtual int token_px() const = 0;   // an image token's side in pixels (the warm-up's picture)
+    // rgb [h][w][3] -> the rows (host), the merged grid nx x ny
+    virtual const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) = 0;
+
+protected:
+    double num(const char* key) const {
+        const strata::MetaValue* v = f_.get(key);
+        if (!v || !v->is_num()) fail(std::string("the mmproj has no ") + key);
+        return v->num();
+    }
+
+    // a tensor to the GPU: as FP16 (as_half: the file's F16 weights; BF16 and F32 converted, their range checked) or
+    // F32 (F32 vectors / tables, F16 / BF16 widened)
+    void up(Dev& d, const std::string& name, int as_half, size_t want) {
+        const strata::TensorInfo* t = f_.find(name);
+        if (!t) fail("the mmproj has no " + name);
+        if (t->elements() != want) fail(name + ": unexpected size");
+        const uint8_t* src = f_.tensor_data(*t);
+        if (as_half && t->type == 1) {
+            d.alloc(want * 2);
+            ck(cudaMemcpy(d.p, src, want * 2, cudaMemcpyHostToDevice), name.c_str());
+            return;
+        }
+        std::vector<float> v(want);
+        if (t->type == 0) {
+            std::memcpy(v.data(), src, want * 4);
+        } else if (t->type == 1) {
+            const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
+            for (size_t i = 0; i < want; ++i) {
+                __half hv;
+                std::memcpy(&hv, &s[i], 2);
+                v[i] = __half2float(hv);
+            }
+        } else if (t->type == 30) {   // BF16: the high half of an F32
+            const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
+            for (size_t i = 0; i < want; ++i) {
+                const uint32_t u = (uint32_t) s[i] << 16;
+                std::memcpy(&v[i], &u, 4);
+            }
+        } else {
+            fail(name + ": expected F32, F16 or BF16");
+        }
+        if (as_half) {
+            if (!half_ok_) fail(name + ": expected F16 (an F16 mmproj file)");
+            std::vector<__half> hv(want);
+            for (size_t i = 0; i < want; ++i) {
+                if (!(std::fabs(v[i]) < 65504.0f)) fail(name + ": a weight outside FP16's range");
+                hv[i] = __float2half(v[i]);
+            }
+            d.alloc(want * 2);
+            ck(cudaMemcpy(d.p, hv.data(), want * 2, cudaMemcpyHostToDevice), name.c_str());
+            return;
+        }
+        d.alloc(want * 4);
+        ck(cudaMemcpy(d.p, v.data(), want * 4, cudaMemcpyHostToDevice), name.c_str());
+    }
+
+    // y [n][m] (F32, row-major, rows ldy apart) = x [n][k] (FP16) . W^T, W [m][k] (FP16, row-major); beta 1 adds to y
+    void gemm(const Dev& W, const __half* x, float* y, int m, int n, int k, float beta, int ldy = 0) {
+        const float alpha = 1.0f;
+        ckb(cublasGemmEx(blas_, CUBLAS_OP_T, CUBLAS_OP_N, m, n, k, &alpha, W.p, CUDA_R_16F, k, x, CUDA_R_16F, k, &beta, y,
+                         CUDA_R_32F, ldy ? ldy : m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+            "a projection GEMM");
+    }
+
+    // o [n][C] = softmax(q k^T / sqrt(hd)) v per head, F32, from qkv [n][3C], the queries in chunks of qc (s: the
+    // scores, H * n * qc floats)
+    void attention(const float* qkv, float* o, float* s, int n, int C, int H, int hd, int qc) {
+        const int ld = 3 * C;
+        const float* q = qkv;
+        const float* k = q + C;
+        const float* v = q + 2 * C;
+        const float one = 1.0f, zero = 0.0f;
+        for (int q0 = 0; q0 < n; q0 += qc) {
+            const int qn = std::min(qc, n - q0);
+            // S_h (n keys x qn queries, column-major) = K_h^T Q_h
+            ckb(cublasSgemmStridedBatched(blas_, CUBLAS_OP_T, CUBLAS_OP_N, n, qn, hd, &one, k, ld, hd,
+                                          q + (size_t) q0 * ld, ld, hd, &zero, s, n, (long long) n * qn, H),
+                "attention scores");
+            softmax_kernel<<<H * qn, 256>>>(s, n, 1.0f / std::sqrt((float) hd));
+            launched("softmax");
+            // O_h (hd x qn) = V_h P_h
+            ckb(cublasSgemmStridedBatched(blas_, CUBLAS_OP_N, CUBLAS_OP_N, hd, qn, n, &one, v, ld, hd, s, n,
+                                          (long long) n * qn, &zero, o + (size_t) q0 * C, C, hd, H),
+                "attention values");
+        }
+    }
+
+    // the queries a chunk of the scores takes: all heads at once within ~256 MB (and at least 64 queries)
+    static int query_chunk(size_t n, int H) {
+        return (int) std::max<size_t>(64, std::min<size_t>(n, ((size_t) 256 << 20) / ((size_t) H * n * 4)));
+    }
+
+    strata::GgufFile f_;
+    int cap_;
+    bool half_ok_ = false;   // up(as_half) may convert F32 / BF16 weights (inkling2v); ling3vl's must be F16
+    cublasHandle_t blas_ = nullptr;
+};
+
 struct Layer {
     Dev ln1_w, ln1_b, ln2_w, ln2_b, qkv_w, qkv_b, out_w, out_b, up_w, up_b, down_w, down_b;
 };
 
-class Encoder {
+class LingEncoder : public Encoder {
 public:
-    Encoder(const std::string& mmproj, int cap) : f_(mmproj), cap_(cap) {
-        const strata::MetaValue* pt = f_.get("clip.projector_type");
-        if (!pt || pt->s != "ling3vl")
-            fail("this encoder reads Ling-3.x's mmproj (clip.projector_type ling3vl), not '" + (pt ? pt->s : "") + "'");
+    LingEncoder(const std::string& mmproj, int cap) : Encoder(mmproj, cap) {
+        const std::string pt = projector_type(f_);
+        if (pt != "ling3vl")
+            fail("this encoder reads Ling-3.x's mmproj (clip.projector_type ling3vl), not '" + pt + "'");
         C_ = (int) num("clip.vision.embedding_length");
         F_ = (int) num("clip.vision.feed_forward_length");
         L_ = (int) num("clip.vision.block_count");
@@ -244,7 +470,6 @@ public:
             fail("unexpected vision geometry (patch 16, head_dim 72 are what this encoder implements)");
         if (const strata::MetaValue* m = f_.get("clip.vision.spatial_merge_size"); m && (int) m->num() != kMerge)
             fail("unexpected spatial merge size");
-        ckb(cublasCreate(&blas_), "cublasCreate");
         up(patch0_, "v.patch_embd.weight", 1, (size_t) C_ * 3 * kPatch * kPatch);
         up(patch1_, "v.patch_embd.weight.1", 1, (size_t) C_ * 3 * kPatch * kPatch);
         up(patch_b_, "v.patch_embd.bias", 0, C_);
@@ -283,18 +508,18 @@ public:
         o_.alloc(n * Cs * 4);
         mlp_.alloc(n * (size_t) F_ * 4);
         // scores: all heads at once for a chunk of queries, within ~256 MB (and at least 64 queries)
-        qc_ = (int) std::max<size_t>(64, std::min<size_t>(n, ((size_t) 256 << 20) / ((size_t) H_ * n * 4)));
+        qc_ = query_chunk(n, H_);
         sc_.alloc((size_t) H_ * n * (size_t) qc_ * 4);
         mid_.alloc((size_t) cap_ * (size_t) M_ * 4);
         out_.alloc((size_t) cap_ * (size_t) E_ * 4);
         host_out_.resize((size_t) cap_ * (size_t) E_);
     }
-    ~Encoder() { if (blas_) cublasDestroy(blas_); }
 
-    int n_embd() const { return E_; }
+    int n_embd() const override { return E_; }
+    int token_px() const override { return kPatch * kMerge; }
 
     // rgb [h][w][3] (multiples of 32) -> the rows (host), the merged grid nx x ny
-    const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) {
+    const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) override {
         if (w % (kPatch * kMerge) || h % (kPatch * kMerge) || w <= 0 || h <= 0)
             fail("the picture's sides must be multiples of 32 (" + std::to_string(w) + "x" + std::to_string(h) + ")");
         const int gw = w / kPatch, gh = h / kPatch, n = gw * gh;
@@ -319,7 +544,7 @@ public:
             gemm(y.qkv_w, hb, qkv_.as<float>(), 3 * C, n, C, 0.0f);
             qkv_rope_kernel<<<n, 256>>>(qkv_.as<float>(), y.qkv_b.as<float>(), gw, C, H_);
             launched("qkv");
-            attention(n);
+            attention(qkv_.as<float>(), o_.as<float>(), sc_.as<float>(), n, C, H_, kHeadDim, qc_);
             to_half_kernel<<<blocks((size_t) n * C), 256>>>(o_.as<float>(), hb, (size_t) n * C);
             launched("attn to half");
             gemm(y.out_w, hb, hs, C, n, C, 1.0f);
@@ -353,82 +578,174 @@ public:
     }
 
 private:
-    double num(const char* key) const {
-        const strata::MetaValue* v = f_.get(key);
-        if (!v || !v->is_num()) fail(std::string("the mmproj has no ") + key);
-        return v->num();
-    }
-
-    // a tensor to the GPU: as FP16 (as_half, the file's F16 weights) or F32 (F32 vectors / tables)
-    void up(Dev& d, const std::string& name, int as_half, size_t want) {
-        const strata::TensorInfo* t = f_.find(name);
-        if (!t) fail("the mmproj has no " + name);
-        if (t->elements() != want) fail(name + ": unexpected size");
-        const uint8_t* src = f_.tensor_data(*t);
-        if (as_half) {
-            if (t->type != 1) fail(name + ": expected F16 (an F16 mmproj file)");
-            d.alloc(want * 2);
-            ck(cudaMemcpy(d.p, src, want * 2, cudaMemcpyHostToDevice), name.c_str());
-            return;
-        }
-        std::vector<float> v(want);
-        if (t->type == 0) {
-            std::memcpy(v.data(), src, want * 4);
-        } else if (t->type == 1) {
-            const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
-            for (size_t i = 0; i < want; ++i) {
-                __half hv;
-                std::memcpy(&hv, &s[i], 2);
-                v[i] = __half2float(hv);
-            }
-        } else {
-            fail(name + ": expected F32 or F16");
-        }
-        d.alloc(want * 4);
-        ck(cudaMemcpy(d.p, v.data(), want * 4, cudaMemcpyHostToDevice), name.c_str());
-    }
-
-    // y [n][m] (F32, row-major) = x [n][k] (FP16) . W^T, W [m][k] (FP16, row-major); beta 1 adds to y
-    void gemm(const Dev& W, const __half* x, float* y, int m, int n, int k, float beta) {
-        const float alpha = 1.0f;
-        ckb(cublasGemmEx(blas_, CUBLAS_OP_T, CUBLAS_OP_N, m, n, k, &alpha, W.p, CUDA_R_16F, k, x, CUDA_R_16F, k, &beta, y,
-                         CUDA_R_32F, m, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-            "a projection GEMM");
-    }
-
-    // o_ [n][C] = softmax(q k^T / sqrt(72)) v per head, F32, the queries in chunks of qc_
-    void attention(int n) {
-        const int C = C_, ld = 3 * C;
-        const float* q = qkv_.as<float>();
-        const float* k = q + C;
-        const float* v = q + 2 * C;
-        float* s = sc_.as<float>();
-        const float one = 1.0f, zero = 0.0f;
-        for (int q0 = 0; q0 < n; q0 += qc_) {
-            const int qn = std::min(qc_, n - q0);
-            // S_h (n keys x qn queries, column-major) = K_h^T Q_h
-            ckb(cublasSgemmStridedBatched(blas_, CUBLAS_OP_T, CUBLAS_OP_N, n, qn, kHeadDim, &one, k, ld, kHeadDim,
-                                          q + (size_t) q0 * ld, ld, kHeadDim, &zero, s, n, (long long) n * qn, H_),
-                "attention scores");
-            softmax_kernel<<<H_ * qn, 256>>>(s, n, 1.0f / std::sqrt((float) kHeadDim));
-            launched("softmax");
-            // O_h (72 x qn) = V_h P_h
-            ckb(cublasSgemmStridedBatched(blas_, CUBLAS_OP_N, CUBLAS_OP_N, kHeadDim, qn, n, &one, v, ld, kHeadDim, s, n,
-                                          (long long) n * qn, &zero, o_.as<float>() + (size_t) q0 * C, C, kHeadDim, H_),
-                "attention values");
-        }
-    }
-
-    strata::GgufFile f_;
-    int cap_;
     int C_ = 0, F_ = 0, L_ = 0, H_ = 0, E_ = 0, M_ = 0, qc_ = 0;
     float eps_ = 1e-6f;
-    cublasHandle_t blas_ = nullptr;
     Dev patch0_, patch1_, patch_b_, pos_, mnorm_w_, mnorm_b_, mm0_w_, mm0_b_, mm2_w_, mm2_b_;
     std::unique_ptr<Layer[]> layers_;
     Dev rgb_, h_, half_, qkv_, o_, mlp_, sc_, mid_, out_;
     std::vector<float> host_out_;
 };
+
+struct InkLayer {
+    Dev ln1_w, ln1_b, ln2_w, ln2_b, ls1, ls2, q_w, q_b, k_w, k_b, v_w, v_b, out_w, out_b, up_w, up_b, down_w, down_b;
+};
+
+class InkEncoder : public Encoder {
+public:
+    InkEncoder(const std::string& mmproj, int cap) : Encoder(mmproj, cap) {
+        const std::string pt = projector_type(f_);
+        if (pt != "inkling2v")
+            fail("this encoder reads Inkling 2's mmproj (projector type inkling2v), not '" + pt + "'");
+        half_ok_ = true;
+        C_ = (int) num("clip.vision.embedding_length");
+        F_ = (int) num("clip.vision.feed_forward_length");
+        L_ = (int) num("clip.vision.block_count");
+        H_ = (int) num("clip.vision.attention.head_count");
+        E_ = (int) num("clip.vision.projection_dim");
+        eps_ = (float) num("clip.vision.attention.layer_norm_epsilon");
+        if ((int) num("clip.vision.patch_size") != kInkPatch || C_ % H_ != 0 || C_ / H_ != kInkHeadDim)
+            fail("unexpected vision geometry (patch 20, head_dim 64 are what this encoder implements)");
+        if ((int) num("clip.vision.spatial_merge_size") != 2) fail("unexpected spatial merge size");
+        constexpr size_t K = 3 * kInkPatch * kInkPatch;
+        up(patch_, "v.patch_embd.weight", 0, (size_t) C_ * K);
+        up(pos_, "v.position_embd.weight", 0, (size_t) kInkGrid * kInkGrid * C_);
+        up(cls_, "v.class_embd", 0, C_);
+        up(cls_pos_, "v.class_position_embd.weight", 0, C_);
+        up(pre_w_, "v.pre_ln.weight", 0, C_);
+        up(pre_b_, "v.pre_ln.bias", 0, C_);
+        layers_.reset(new InkLayer[(size_t) L_]);
+        for (int l = 0; l < L_; ++l) {
+            InkLayer& y = layers_[(size_t) l];
+            const std::string p = "v.blk." + std::to_string(l) + ".";
+            up(y.ln1_w, p + "ln1.weight", 0, C_);
+            up(y.ln1_b, p + "ln1.bias", 0, C_);
+            up(y.ln2_w, p + "ln2.weight", 0, C_);
+            up(y.ln2_b, p + "ln2.bias", 0, C_);
+            up(y.ls1, p + "ls1.weight", 0, C_);
+            up(y.ls2, p + "ls2.weight", 0, C_);
+            up(y.q_w, p + "attn_q.weight", 1, (size_t) C_ * C_);
+            up(y.q_b, p + "attn_q.bias", 0, C_);
+            up(y.k_w, p + "attn_k.weight", 1, (size_t) C_ * C_);
+            up(y.k_b, p + "attn_k.bias", 0, C_);
+            up(y.v_w, p + "attn_v.weight", 1, (size_t) C_ * C_);
+            up(y.v_b, p + "attn_v.bias", 0, C_);
+            up(y.out_w, p + "attn_out.weight", 1, (size_t) C_ * C_);
+            up(y.out_b, p + "attn_out.bias", 0, C_);
+            up(y.up_w, p + "ffn_up.weight", 1, (size_t) F_ * C_);
+            up(y.up_b, p + "ffn_up.bias", 0, F_);
+            up(y.down_w, p + "ffn_down.weight", 1, (size_t) C_ * F_);
+            up(y.down_b, p + "ffn_down.bias", 0, C_);
+        }
+        const strata::TensorInfo* m1 = f_.find("mm.1.weight");
+        if (!m1 || m1->shape.size() != 2 || (int) m1->shape[0] != 4 * C_) fail("unexpected mm.1.weight");
+        M_ = (int) m1->shape[1];
+        up(mm1_w_, "mm.1.weight", 1, (size_t) M_ * 4 * C_);
+        up(mm2_w_, "mm.2.weight", 1, (size_t) E_ * M_);
+        // the work buffers, for the largest picture: cap tokens = 4 cap patches + the class token
+        const size_t S = (size_t) cap_ * 4 + 1, Cs = (size_t) C_;
+        rgb_.alloc((size_t) cap_ * kInkToken * kInkToken * 3);
+        pf_.alloc((size_t) cap_ * 4 * K * 4);
+        h_.alloc(S * Cs * 4);
+        half_.alloc(S * std::max<size_t>({(size_t) F_, 4 * Cs, (size_t) M_}) * 2);
+        qkv_.alloc(S * 3 * Cs * 4);
+        o_.alloc(S * Cs * 4);
+        t_.alloc(S * Cs * 4);
+        mlp_.alloc(S * std::max<size_t>((size_t) F_, (size_t) M_) * 4);
+        qc_ = query_chunk(S, H_);
+        sc_.alloc((size_t) H_ * S * (size_t) qc_ * 4);
+        out_.alloc((size_t) cap_ * (size_t) E_ * 4);
+        host_out_.resize((size_t) cap_ * (size_t) E_);
+    }
+
+    int n_embd() const override { return E_; }
+    int token_px() const override { return kInkToken; }
+
+    // rgb [h][w][3], any size (padded here to multiples of 40) -> the rows (host), the token grid nx x ny
+    const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) override {
+        if (w <= 0 || h <= 0) fail("an empty picture");
+        nx = (w + kInkToken - 1) / kInkToken;
+        ny = (h + kInkToken - 1) / kInkToken;
+        const int T = nx * ny, n = 4 * T, S = n + 1, C = C_;
+        if (T > cap_)
+            fail("the picture has " + std::to_string(T) + " tokens, more than the cap " + std::to_string(cap_));
+        if ((size_t) w * h * 3 > rgb_.bytes) rgb_.alloc((size_t) w * h * 3);   // (within the cap, never larger: kept safe)
+        ck(cudaMemcpy(rgb_.p, rgb, (size_t) w * h * 3, cudaMemcpyHostToDevice), "the picture to the GPU");
+        constexpr int K = 3 * kInkPatch * kInkPatch;
+        __half* hb = half_.as<__half>();
+        float* hs = h_.as<float>();
+        float* tb = t_.as<float>();
+        ink_patchify_kernel<<<n, 256>>>(rgb_.as<uint8_t>(), w, h, nx, pf_.as<float>());
+        launched("patchify");
+        {   // the patch embedding in F32 (the pixels and the file's F32 kernel): rows 1.. of h
+            const float one = 1.0f, zero = 0.0f;
+            ckb(cublasSgemm(blas_, CUBLAS_OP_T, CUBLAS_OP_N, C, n, K, &one, patch_.as<float>(), K, pf_.as<float>(), K,
+                            &zero, hs + C, C),
+                "the patch embedding");
+        }
+        ink_embed_kernel<<<S, 256>>>(hs, cls_.as<float>(), cls_pos_.as<float>(), pos_.as<float>(), nx, 2 * ny, 2 * nx, C);
+        launched("embed");
+        layer_norm_kernel<<<S, 256>>>(hs, pre_w_.as<float>(), pre_b_.as<float>(), eps_, C, nullptr, tb);
+        launched("pre norm");
+        ck(cudaMemcpyAsync(hs, tb, (size_t) S * C * 4, cudaMemcpyDeviceToDevice), "pre norm");
+        float* qkv = qkv_.as<float>();
+        for (int l = 0; l < L_; ++l) {
+            const InkLayer& y = layers_[(size_t) l];
+            layer_norm_kernel<<<S, 256>>>(hs, y.ln1_w.as<float>(), y.ln1_b.as<float>(), eps_, C, hb, nullptr);
+            launched("ln1");
+            gemm(y.q_w, hb, qkv, C, S, C, 0.0f, 3 * C);
+            gemm(y.k_w, hb, qkv + C, C, S, C, 0.0f, 3 * C);
+            gemm(y.v_w, hb, qkv + 2 * C, C, S, C, 0.0f, 3 * C);
+            ink_qkv_rope_kernel<<<S, 256>>>(qkv, y.q_b.as<float>(), y.k_b.as<float>(), y.v_b.as<float>(), nx, C, H_);
+            launched("qkv");
+            attention(qkv, o_.as<float>(), sc_.as<float>(), S, C, H_, kInkHeadDim, qc_);
+            to_half_kernel<<<blocks((size_t) S * C), 256>>>(o_.as<float>(), hb, (size_t) S * C);
+            launched("attn to half");
+            gemm(y.out_w, hb, tb, C, S, C, 0.0f);
+            scaled_residual_kernel<<<blocks((size_t) S * C), 256>>>(hs, tb, y.out_b.as<float>(), y.ls1.as<float>(), C,
+                                                                    (size_t) S * C);
+            launched("attn residual");
+            layer_norm_kernel<<<S, 256>>>(hs, y.ln2_w.as<float>(), y.ln2_b.as<float>(), eps_, C, hb, nullptr);
+            launched("ln2");
+            gemm(y.up_w, hb, mlp_.as<float>(), F_, S, C, 0.0f);
+            bias_gelu_kernel<<<blocks((size_t) S * F_), 256>>>(mlp_.as<float>(), y.up_b.as<float>(), F_,
+                                                                (size_t) S * F_, 1, hb);
+            launched("fc1");
+            gemm(y.down_w, hb, tb, C, S, F_, 0.0f);
+            scaled_residual_kernel<<<blocks((size_t) S * C), 256>>>(hs, tb, y.down_b.as<float>(), y.ls2.as<float>(), C,
+                                                                    (size_t) S * C);
+            launched("mlp residual");
+        }
+        // the projector: the class token dropped; a token's four patch rows are consecutive (merge-block order)
+        to_half_kernel<<<blocks((size_t) n * C), 256>>>(hs + C, hb, (size_t) n * C);
+        launched("merge");
+        gemm(mm1_w_, hb, mlp_.as<float>(), M_, T, 4 * C, 0.0f);
+        bias_gelu_kernel<<<blocks((size_t) T * M_), 256>>>(mlp_.as<float>(), nullptr, M_, (size_t) T * M_, 1, hb);
+        launched("mm1");
+        gemm(mm2_w_, hb, out_.as<float>(), E_, T, M_, 0.0f);
+        ck(cudaMemcpy(host_out_.data(), out_.p, (size_t) T * E_ * 4, cudaMemcpyDeviceToHost), "the rows back");
+        return host_out_.data();
+    }
+
+private:
+    int C_ = 0, F_ = 0, L_ = 0, H_ = 0, E_ = 0, M_ = 0, qc_ = 0;
+    float eps_ = 1e-5f;
+    Dev patch_, pos_, cls_, cls_pos_, pre_w_, pre_b_, mm1_w_, mm2_w_;
+    std::unique_ptr<InkLayer[]> layers_;
+    Dev rgb_, pf_, h_, half_, qkv_, o_, t_, mlp_, sc_, out_;
+    std::vector<float> host_out_;
+};
+
+// the encoder the mmproj's projector type names
+std::unique_ptr<Encoder> open_encoder(const std::string& mmproj, int cap) {
+    std::string pt;
+    {
+        strata::GgufFile f(mmproj);
+        pt = projector_type(f);
+    }
+    if (pt == "inkling2v") return std::make_unique<InkEncoder>(mmproj, cap);
+    if (pt == "ling3vl") return std::make_unique<LingEncoder>(mmproj, cap);
+    fail("abyss-vision reads Ling-3.x's (ling3vl) and Inkling 2's (inkling2v) mmproj files, not '" + pt + "'");
+}
 
 bool parse_enc(const std::string& line, std::string& img, std::string& out) {
     if (line.rfind("ENC ", 0) != 0) return false;
@@ -491,10 +808,10 @@ int main(int argc, char** argv) {
         ck(cudaSetDevice(0), "the GPU");
         ck(cudaFree(nullptr), "the GPU context");
         ck(cudaMemGetInfo(&free0, &total0), "the GPU's memory");
-        enc = std::make_unique<Encoder>(mmproj, cap);
+        enc = open_encoder(mmproj, cap);
         if (warm || measure) {   // the largest picture once: the work buffers and cuBLAS's workspace in use now
             const int tw = std::max(1, (int) std::sqrt((double) cap)), th = std::max(1, cap / tw);
-            const int side_w = tw * 32, side_h = th * 32;
+            const int side_w = tw * enc->token_px(), side_h = th * enc->token_px();
             std::vector<uint8_t> grey((size_t) side_w * side_h * 3, 128);
             int nx = 0, ny = 0;
             enc->encode(grey.data(), side_w, side_h, nx, ny);
