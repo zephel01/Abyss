@@ -269,9 +269,9 @@ MODELS = {
                "prefix_tmpl": "Laguna-S-2.1-{q}-", "model_name": "laguna-s-2.1", "prefix": "laguna",
                "title": "Laguna-S-2.1", "env": {}, "gb": 58, "pack_args": [],
                "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 20}},
-    # Inkling 2 Mini (Thinking Machines, gguf arch inkling2 - unsloth's own looped layout - or inkling2_loop - its
-    # Mainline_Support copy / ggml-org's; the engine reads both): unsloth's GGUFs, one file a quant at the repo's top
-    # level.  17.6 GB at UD-Q4_K_XL (NVFP4 experts): all in VRAM on a 24-32 GB GPU, a 12-16 GB GPU + 32 GB RAM holds
+    # Inkling 2 Mini (Thinking Machines, gguf arch inkling2_loop - llama.cpp master's layout, which unsloth's top-level
+    # files use since 2026-11-23 (its older inkling2 files moved to Old_Support) and ggml-org's too; the engine reads
+    # both): unsloth's GGUFs, one file a quant at the repo's top level.  17.6 GB at UD-Q4_K_XL (NVFP4 experts): all in VRAM on a 24-32 GB GPU, a 12-16 GB GPU + 32 GB RAM holds
     # the rest in the RAM tier.  Text only; no drafter in the file; the prompt runs token by token for now
     # --quant IQ4_NL (v1.3.230): ggml-org's imatrix IQ4_NL (layers 0-19's experts IQ4_NL, 20-23's and the rest Q8_0,
     # the loop controllers F32), pinned to the commit it was measured with.  2026-11-30, RTX 5090, a 4K prompt + 512,

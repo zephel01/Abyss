@@ -111,6 +111,7 @@ HY4_END = "<\uff5chy_end:opensource\uff5c>"   # Hy4-flash's turn end (its EOS)
 ERNIE_END = "<|ernie:im_end|>"   # ERNIE 5.5's turn end (its EOS)
 GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_id 106)
 GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
+INK_NOTE_MAX = 1024             # (Inkling 2: the longest first text message held as a possible note, characters)
 HY4_IMAGE_START = "<\uff5chy_image\u2581start:opensource\uff5c>"
 HY4_IMAGE_PAD = "<\uff5chy_image\u2581pad:opensource\uff5c>"
 # the thinking budget's bridge (STRATA_GLM_THINK_BRIDGE): said inside the reasoning just before a forced </think>
@@ -3023,6 +3024,37 @@ class Service:
             pre_events = parser.feed(prefill) if prefill else []
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         held = ""                                       # text that may be the start of a stop marker (stop_texts)
+        # Inkling 2's note: with thinking off (Small opens with <|content_text|> at effort 0) the model may write a short
+        # reasoning note as a text message, close it and write the answer as a second text message - joined, the note
+        # leaked into the answer ("...Paris.Paris").  The turn's first text message is held (note_hold) until a newline,
+        # INK_NOTE_MAX characters or the turn's end; a second text message with no call in between makes it reasoning.
+        # Anything else (a call, a thinking message, the end) lets it out as the answer it was - unchanged.
+        note_hold, note_tokens, text_msgs = None, 0, 0   # (the held text pieces, their tokens, text messages opened)
+
+        def note_route(evs: list) -> list:
+            """The events to send now: a held first message keeps its text back; anything but text lets it out."""
+            nonlocal note_hold
+            if note_hold is None:
+                return evs
+            out = []
+            for ev in evs:
+                if note_hold is not None and ev.kind == "content":
+                    note_hold.append(ev.text)
+                    s = "".join(note_hold)
+                    if "\n" in s or len(s) >= INK_NOTE_MAX:
+                        out.append(Event("content", s))
+                        note_hold = None
+                    continue
+                out += note_out()
+                out.append(ev)
+            return out
+
+        def note_out() -> list:
+            """Let the held first message out as the answer's text."""
+            nonlocal note_hold
+            s, note_hold = "".join(note_hold or []), None
+            return [Event("content", s)] if s else []
+
         # the client's own stop strings (OpenAI "stop", Anthropic "stop_sequences"): the answer ends before one.  They
         # apply to the answer, not inside the reasoning; the model's own end-of-turn markers apply everywhere
         client_stops = client_stop_strings(sampling)
@@ -3169,6 +3201,8 @@ class Service:
                                         refused_any = True
                                         print("[abyss] tool_choice none: the model started a tool call - the answer "
                                               "ends before it", flush=True)
+                                    if note_hold is not None and (evs or ink_calls.state not in ("idle", "hdr")):
+                                        evs = note_out() + evs   # (a call after the first text: it was the answer)
                                     self._note(n, evs)
                                     last_print = self._progress(last_print)
                                     if evs:
@@ -3183,6 +3217,29 @@ class Service:
                                 ink_mm, ink_th, ink_tx, ink_em = self.ink_ids[:4]
                                 ink_err = (getattr(self, "ink_more_ids", None) or [None, None])[1]
                                 is_tx = t == ink_tx or (t == ink_err and t is not None)   # (a tool error: text too)
+                                if is_tx:
+                                    text_msgs += 1
+                                    if text_msgs == 1:
+                                        note_hold, note_tokens = [], 0   # (the first text message: maybe a note)
+                                    elif note_hold is not None and parser.state == "content":
+                                        # a second text message, nothing but text before it: the first was a note
+                                        evs = parser.feed(held) if held else []
+                                        held = ""
+                                        evs += parser.finish()
+                                        if parser.state == "content" and all(ev.kind == "content" for ev in evs):
+                                            note = "".join(note_hold) + "".join(ev.text for ev in evs)
+                                            note_hold = None
+                                            reasoning_tokens += note_tokens
+                                            closed_by = closed_by or "model"
+                                            parser.lead = True
+                                            print(f"[abyss] Inkling wrote a note ({note_tokens} tokens) before its "
+                                                  "answer message: sent as reasoning", flush=True)
+                                            if note.strip():
+                                                yield "event", Event("reasoning", note)
+                                        else:
+                                            for ev in note_route(evs) + note_out():
+                                                yield "event", ev
+                                        continue
                                 if is_tx and parser.state == "reasoning":
                                     parser.state, parser.lead, closed_by = "content", True, None
                                     in_think = False   # (no reasoning: the engine's think_skip, the same token)
@@ -3193,7 +3250,7 @@ class Service:
                                     evs = parser.feed(held) if held else []
                                     held = ""
                                     evs += parser.finish()
-                                    for ev in evs:
+                                    for ev in note_route(evs) + note_out():   # (the first text was the answer)
                                         yield "event", ev
                                     parser.state, parser.lead = "reasoning", False
                                     if rewrap_tokens:
@@ -3207,6 +3264,8 @@ class Service:
                                     continue
                                 parser.state, parser.lead, closed_by = "content", True, None   # no reasoning at all
                             in_reasoning = parser.state == "reasoning"
+                            if note_hold is not None and not in_reasoning:
+                                note_tokens += 1
                             text, stopped = detok.push(t), False
                             if getattr(self, "ink_ids", None) is not None and t == self.ink_ids[3]:
                                 text = ""                   # (Inkling: the reasoning's end marker is not text)
@@ -3244,7 +3303,7 @@ class Service:
                             last_print = self._progress(last_print)
                             if evs:
                                 quiet_at = time.monotonic()
-                            for ev in evs:
+                            for ev in note_route(evs):
                                 yield "event", ev
                             if stopped or refused:
                                 finish = "stop"
@@ -3252,7 +3311,7 @@ class Service:
                             if rewrap:
                                 break
                         if held and not rewrap:                    # the run ended on what only looked like a marker's start
-                            for ev in parser.feed(held):
+                            for ev in note_route(parser.feed(held)):
                                 yield "event", ev
                             held = ""
                         if cancel.is_set():
@@ -3292,6 +3351,7 @@ class Service:
                             parser.state, parser.lead = "content", True
                         parser.lead = True
                         forced = bridge + [ink_em, ink_mm, ink_tx]
+                        text_msgs += 1                  # (the answer message the server opened: not held)
                         raw_ids += forced
                         n += len(forced)
                         reasoning_tokens += len(bridge)
@@ -3299,7 +3359,7 @@ class Service:
                         print(f"[abyss] Inkling opened another thinking message past the {closed_by.replace('_', ' ')}"
                               f" ({think_budget} tokens): closed after {rewrap_tokens} more at most, answering",
                               flush=True)
-                        for ev in evs:
+                        for ev in note_route(evs):
                             yield "event", ev
                         if n >= max_new:
                             break
@@ -3376,7 +3436,7 @@ class Service:
                 if memt is not None and memt.get("commit") and finish in ("stop", "length") and not cancel.is_set():
                     memt_done = self._memt_commit(memt, list(memt["replay"]) + raw_ids)
                 self.status["busy"] = self.fifo.active > 1   # (--parallel: the others still run)
-        for ev in (ink_calls.finish() if ink_calls is not None else []) + parser.finish():
+        for ev in note_route((ink_calls.finish() if ink_calls is not None else []) + parser.finish()) + note_out():
             yield "event", ev
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "stop_sequence": matched if finish == "stop" else None}
