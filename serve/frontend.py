@@ -137,6 +137,11 @@ class ChatTemplate:
         # Baidu ERNIE 5.5 (tools/ernie55_chat_template.jinja): reasoning_effort low / medium / high (high when absent) in
         # its <ernie:global_setting>, enable_thinking false closes the think block (<ernie:think></ernie:think>)
         self.ernie = "<|ernie:im_start|>" in self.source and "<ernie:think>" in self.source
+        # Google Gemma 4: <|turn>role ... <turn|> turns; thinking is the template's enable_thinking (OFF when absent): on
+        # puts <|think|> into a system turn and the model writes <|channel>thought\n ... <channel|> before its answer;
+        # off ends the prompt with an empty, closed channel.  Calls: <|tool_call>call:NAME{key:value,..}<tool_call|>
+        # (strings between <|"|> marks), the results <|tool_response>response:NAME{..}<tool_response|> in the same turn
+        self.gemma4 = "<|turn>" in self.source and "<turn|>" in self.source and "<|channel>" in self.source
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
@@ -184,6 +189,16 @@ class ChatTemplate:
             level = kwargs.pop("reasoning_effort", None)
             kwargs["reasoning"] = not (kwargs.pop("enable_thinking", True) is False or level == "none")
             kwargs.setdefault("bos_token", self.bos_token)   # (the template opens with {{ bos_token }}, as HF renders it)
+        elif self.gemma4:   # (Gemma 4: no effort levels - thinking on or off, off when the request names neither)
+            kwargs.pop("effort_raw", None)
+            level = kwargs.pop("reasoning_effort", None)
+            et = kwargs.pop("enable_thinking", None)
+            kwargs["enable_thinking"] = et is not False and level != "none" and (et is True or level is not None)
+            kwargs.setdefault("bos_token", self.bos_token or "<bos>")   # (the template opens with {{ bos_token }})
+            messages = ink_tool_names(messages)   # (a result is headed with its call's name: response:NAME{..})
+            if tools:   # (the template reads OpenAI's form, {"type": "function", "function": {...}})
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
         elif self.ernie:   # (ERNIE 5.5: low / medium / high; the server's max is its high)
             raw = kwargs.pop("effort_raw", None)
             level = kwargs.pop("reasoning_effort", None)
@@ -207,6 +222,10 @@ class ChatTemplate:
                                    **kwargs)
         if off and add_generation_prompt and out.endswith("<think>"):
             out += "</think>"
+        if self.gemma4 and add_generation_prompt and not kwargs.get("enable_thinking") and out.endswith("<tool_response|>"):
+            # (Gemma 4 after a tool's result, thinking off: the template adds nothing there, and the model then opens a
+            # thought channel it does not close - the answer went into it.  The empty, closed channel a fresh turn has)
+            out += "<|channel>thought\n<channel|>"
         return out
 
 
@@ -585,6 +604,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     for k, v in (req.get("chat_template_kwargs") or {}).items():
         if k in ("enable_thinking", "reasoning") and not v:   # (GigaChat4's card: "reasoning": false)
             kwargs = {"enable_thinking": False}
+        elif k == "enable_thinking" and v is True:   # (Gemma 4 thinks only when asked: Service.prepare reads it)
+            kwargs["_think_on"] = True
         elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
     # "required" / a named function: the answer starts with the call (Service.prepare; from Strata #790)
@@ -722,6 +743,7 @@ class Event:
 THINK_END = "</think>"
 THINK_END_HY4 = "</think:opensource>"   # Hy4-flash's end-of-reasoning token
 THINK_END_ERNIE = "</ernie:think>"       # ERNIE 5.5's
+THINK_END_GEMMA = "<channel|>"            # Gemma 4's (the reasoning channel's close)
 CALL_START = "<tool_call>"
 CALL_END = "</tool_call>"
 FUNC_START = "<function="                       # Qwen's form: <function=NAME><parameter=P>V</parameter>...</function>
@@ -740,7 +762,13 @@ DSML_CALLS, DSML_CALLS_END = "<\uff5cDSML\uff5ctool_calls>", "</\uff5cDSML\uff5c
 DSML41_CALLS, DSML41_CALLS_END = "<\uff5cDSML\uff5c calls>", "</\uff5cDSML\uff5c calls>"
 # ai-sage GigaChat4 writes the same form with its own token, ｜GCML｜ (<｜GCML｜tool_calls>, <｜GCML｜invoke ...>)
 GCML_CALLS, GCML_CALLS_END = "<\uff5cGCML\uff5ctool_calls>", "</\uff5cGCML\uff5ctool_calls>"
-DSML_ENDS = {DSML_CALLS: DSML_CALLS_END, DSML41_CALLS: DSML41_CALLS_END, GCML_CALLS: GCML_CALLS_END}
+# Google Gemma 4: one call a block, <|tool_call>call:NAME{key:value,...}<tool_call|> - its own notation (the chat
+# template's format_argument): strings between <|"|> marks, numbers / true / false / null bare, {k:v} and [..] nested,
+# keys bare.  Read with the DSML blocks' machinery (a block, its end tag), parsed by parse_gemma_calls
+GEMMA_CALL, GEMMA_CALL_END = "<|tool_call>", "<tool_call|>"
+GEMMA_STR = '<|"|>'
+DSML_ENDS = {DSML_CALLS: DSML_CALLS_END, DSML41_CALLS: DSML41_CALLS_END, GCML_CALLS: GCML_CALLS_END,
+             GEMMA_CALL: GEMMA_CALL_END}
 
 
 def _dsml41_text(text: str, after_token: bool = False) -> str:
@@ -824,6 +852,97 @@ def parse_dsml_calls(body: str, schemas: dict | None = None) -> list[ToolCall]:
     if not calls:
         raise ValueError("malformed DSML tool calls: " + body[:80])
     return calls
+
+
+def parse_gemma_calls(body: str, schemas: dict | None = None) -> list[ToolCall]:
+    """The body of one Gemma 4 call block (after <|tool_call>, before <tool_call|>): call:NAME{key:value,...} -> its
+    call.  Values in the template's notation (format_argument): <|"|>text<|"|>, bare numbers / true / false / null,
+    {k:v} mappings (keys bare or between <|"|> marks), [..] lists; a bare word that is none of those is a string.  A
+    parameter the schema declares a string keeps its text as written (a bare 007 stays "007")."""
+    import re
+    m = re.match(r"\s*call:([^{\s]+)\s*\{", body)
+    if m is None:
+        raise ValueError("malformed Gemma tool call: " + body[:80])
+    name, pos = m.group(1), m.end()
+    props = (((schemas or {}).get(name) or {}).get("parameters") or {}).get("properties") or {}
+    n = len(body)
+
+    def ws(i):
+        while i < n and body[i] in " \t\r\n":
+            i += 1
+        return i
+
+    def value(i, types=None):
+        i = ws(i)
+        if body.startswith(GEMMA_STR, i):
+            j = body.find(GEMMA_STR, i + len(GEMMA_STR))
+            if j < 0:
+                raise ValueError("an unclosed string in a Gemma tool call")
+            return body[i + len(GEMMA_STR):j], j + len(GEMMA_STR)
+        if i < n and body[i] == "{":
+            return mapping(i + 1)
+        if i < n and body[i] == "[":
+            out, i = [], ws(i + 1)
+            if i < n and body[i] == "]":
+                return out, i + 1
+            while True:
+                v, i = value(i)
+                out.append(v)
+                i = ws(i)
+                if i < n and body[i] == ",":
+                    i += 1
+                    continue
+                if i < n and body[i] == "]":
+                    return out, i + 1
+                raise ValueError("a malformed list in a Gemma tool call")
+        j = i
+        while j < n and body[j] not in ",}]":
+            j += 1
+        raw = body[i:j].strip()
+        if _is_string(types):
+            return raw, j
+        if raw in ("true", "false"):
+            return raw == "true", j
+        if raw in ("null", "None", ""):
+            return None, j
+        try:
+            return json.loads(raw), j
+        except ValueError:
+            return raw, j
+
+    def mapping(i, top=False):
+        out = {}
+        i = ws(i)
+        if i < n and body[i] == "}":
+            return out, i + 1
+        while True:
+            i = ws(i)
+            if body.startswith(GEMMA_STR, i):
+                j = body.find(GEMMA_STR, i + len(GEMMA_STR))
+                if j < 0:
+                    raise ValueError("an unclosed key in a Gemma tool call")
+                key, i = body[i + len(GEMMA_STR):j], ws(j + len(GEMMA_STR))
+            else:
+                j = body.find(":", i)
+                if j < 0:
+                    raise ValueError("a key without a value in a Gemma tool call")
+                key, i = body[i:j].strip(), j
+            if i >= n or body[i] != ":":
+                raise ValueError("a key without a value in a Gemma tool call")
+            v, i = value(i + 1, _declared_types(props.get(key)) if top else None)
+            out[key] = v
+            i = ws(i)
+            if i < n and body[i] == ",":
+                i += 1
+                continue
+            if i < n and body[i] == "}":
+                return out, i + 1
+            raise ValueError("a malformed Gemma tool call")
+
+    args, end = mapping(pos, top=True)
+    if body[end:].strip():
+        raise ValueError("text after a Gemma tool call: " + body[end:end + 40])
+    return [ToolCall(name=name, arguments=args)]
 
 
 # An XML call some models drift into (Inkling 2 among them, its own form being a JSON call message):
@@ -1519,8 +1638,11 @@ class OutputParser:
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  think_token: bool = False, call_ends_think: bool = False, no_calls: bool = False,
-                 xml_calls: bool = False):
+                 xml_calls: bool = False, reason_prefix: str = ""):
         self.state = "reasoning" if thinking else "content"
+        # reason_prefix (Gemma 4: "thought\n" after its <|channel> token): the channel's name at the very start of the
+        # reasoning is not reasoning text - dropped when the reasoning opens with exactly it
+        self.rprefix = reason_prefix if thinking else ""
         # xml_calls (Inkling 2): the answer may write a call in the XML form (<invoke name=..>, bare, in
         # <function_calls> or in <tool_call>) - a call when it names a declared tool, else text (parse_xml_calls)
         self.xml_calls = xml_calls
@@ -1896,6 +2018,15 @@ class OutputParser:
         else:
             self.buf += delta
         out: list[Event] = []
+        if self.rprefix and self.state == "reasoning":
+            if self.buf.startswith(self.rprefix):
+                self.buf, self.rprefix = self.buf[len(self.rprefix):], ""
+            elif self.rprefix.startswith(self.buf) and not think_end:
+                return out                       # (it may still be the channel's name: wait)
+            else:
+                self.rprefix = ""
+        elif self.state != "reasoning":
+            self.rprefix = ""
         while True:
             if self.state == "reasoning" and self.call_ends_think:
                 c, pending = self._think_call()
@@ -1926,7 +2057,7 @@ class OutputParser:
                         self.buf = self.buf[len(self.buf) - keep:]
                     return out
                 # the special token's text ends this delta (Hy4-flash spells it </think:opensource>)
-                tag = next((t for t in (THINK_END_HY4, THINK_END_ERNIE) if t in self.buf), THINK_END)
+                tag = next((t for t in (THINK_END_HY4, THINK_END_ERNIE, THINK_END_GEMMA) if t in self.buf), THINK_END)
                 i = self.buf.rfind(tag)
                 if i < 0:
                     i = len(self.buf)
@@ -1967,7 +2098,8 @@ class OutputParser:
                 if not hits:
                     # Hold a partial tag AND the newlines before it: if a tool call follows, they are dropped,
                     # so emitting them early would make streamed and whole outputs differ.
-                    tags = (CALL_START, DSML_CALLS, DSML41_CALLS, GCML_CALLS) + ((XML_CALLS, XML_INVOKE + " ") if xml else ())
+                    tags = (CALL_START, DSML_CALLS, DSML41_CALLS, GCML_CALLS, GEMMA_CALL) + \
+                        ((XML_CALLS, XML_INVOKE + " ") if xml else ())
                     j = len(self.buf) - self._hold(self.buf, tags)
                     while j > 0 and self.buf[j - 1] == "\n":
                         j -= 1
@@ -2037,10 +2169,14 @@ class OutputParser:
                     return out
                 body, self.buf = self._body_take()
                 try:
-                    calls = parse_dsml_calls(body, self.schemas)
+                    calls = (parse_gemma_calls(body, self.schemas) if self.dsml_tag == GEMMA_CALL
+                             else parse_dsml_calls(body, self.schemas))
+                    if self.dsml_tag == GEMMA_CALL and not all(self._declared(c.name) for c in calls):
+                        raise ValueError("a call to a tool the request did not declare")
                 except ValueError:                  # a malformed block is returned as text, never a failed request
                     calls = None
-                    out.append(Event("content", self._track(self.dsml_tag + body)))
+                    out.append(Event("content", self._track(self.dsml_tag + body + (
+                        GEMMA_CALL_END if self.dsml_tag == GEMMA_CALL else ""))))   # (Gemma: one call a block, kept whole)
                 for call in calls or []:
                     out.append(Event("tool_call", call=call))
                 self.state, self.lead = "content", True
@@ -2178,7 +2314,7 @@ def reasoning_tail_calls(reasoning: str, tools: list[dict] | None, ends: tuple[s
             break
         t = t[:-len(e)].rstrip()
     for opening, close in ((DSML_CALLS, DSML_CALLS_END), (DSML41_CALLS, DSML41_CALLS_END), (GCML_CALLS, GCML_CALLS_END),
-                           (CALL_START, CALL_END)):
+                           (GEMMA_CALL, GEMMA_CALL_END), (CALL_START, CALL_END)):
         if t.endswith(close):
             i = t.rfind(opening)
             if i < 0:

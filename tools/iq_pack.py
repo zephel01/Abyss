@@ -226,9 +226,15 @@ ERNIE5_NATIVE_OK = ("attn_q_a.weight", "attn_q_b.weight", "attn_kv.weight", "att
                     "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
                     "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
                     "token_embd.weight", "output.weight")
+# gemma4 (Google Gemma 4 26B-A4B): every non-expert quantized tensor served as stored (the attention projections, the
+# dense FFN beside the MoE, the embedding); the F32 norms, router (+ its .scale), ffn_down_exps.scale, rope_freqs and
+# the layer output scales into dense.bin.  The head is tied: output.weight is an index row served from token_embd's
+# bytes (the engine's GGUF reader aliases the name for gemma4)
+GEMMA4_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+                    "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "token_embd.weight", "output.weight")
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
-                 "gigachat4", "ernie5_5")   # unsloth spells glm5-next without the hyphen
+                 "gigachat4", "ernie5_5", "gemma4")   # unsloth spells glm5-next without the hyphen
 
 
 def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
@@ -245,7 +251,7 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4"):
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4"):
         return False
     if name in BF16_OUTPUT:
         return True
@@ -495,6 +501,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 print("%s is %s: not on the gigachat4 native set (GIGA_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
                 return 1
+            elif arch == "gemma4" and not name.endswith(GEMMA4_NATIVE_OK):
+                print("%s is %s: not on the gemma4 native set (GEMMA4_NATIVE_OK); refusing to pack it silently"
+                      % (t.name, t.type_name))
+                return 1
             elif arch == "hy_v4_flash" and not name.endswith(HY4_NATIVE_OK):
                 print("%s is %s: not on the hy_v4_flash native set (HY4_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
@@ -506,6 +516,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             else:
                 served += 1
                 rows.append([t.name, "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
+    if arch == "gemma4" and "output.weight" not in model.where and "token_embd.weight" in model.where:
+        # (the tied head: a served row the engine resolves to token_embd's bytes - gguf_reader.hpp's alias)
+        ne0, ne1 = index_shape(model.where["token_embd.weight"][1].shape)
+        served += 1
+        rows.append(["output.weight", "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
+        print("gemma4: output.weight tied to token_embd.weight (served from its bytes)")
     if dropped:
         print("NextN/MTP: dropped %d tensors of blk.%d+ (the runner skips MTP; re-pack when a "
               "GLM5-Next draft graph exists)" % (dropped, block_count))
@@ -1006,6 +1022,10 @@ def main() -> int:
         prefix = "gigachat4."
         print("gigachat4: packing for the Glm5Model runner's qwen35moe path, giga layers (every dense tensor served as "
               "stored; the NextN block dropped)")
+    if arch == "gemma4":
+        prefix = "gemma4."
+        print("gemma4: packing for the Glm5Model runner's qwen35moe path, gemma4 layers (every dense tensor served as "
+              "stored; the fused gate_up experts read in place, the head tied to token_embd)")
     if arch == "ernie5_5":
         prefix = "ernie5_5."
         print("ernie5_5: packing for the Glm5Model runner's deepseek4 path, ernie layers (quantized dense served "
@@ -1020,7 +1040,7 @@ def main() -> int:
     block_count = None
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
-                "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5"):
+                "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None:
             print("%s: %sblock_count is missing; cannot tell the trunk from the NextN block" % (arch, prefix))
@@ -1120,7 +1140,7 @@ def main() -> int:
         n_layers = 1 + max(int(n.split(".")[1]) for n in T if n.startswith("blk.") and n.endswith("_exps.weight"))
     # the MoE layers only: the leading dense blocks ship no router and no experts
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "laguna", "hy_v4_flash", "inkling2_loop",
-                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5"):
+                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4"):
         lead = int(g.metadata.get(prefix + "leading_dense_block_count", 0) or 0)
     elif arch == "hy_v3":   # (no leading_dense_block_count: the layers before the first router are dense)
         lead = 0

@@ -328,6 +328,28 @@ text (across the indexer's 2,176) and the answer part of an English and a Japane
 | --- | ---: | --- | --- | --- |
 | `IQ2_XXS` (Xylolabs'; IQ2_XXS gate / up, IQ2_XS down, the rest Q8_0 / BF16 / F32) | 82.84 GB | KL mean (median) 0.210 (0.056) / 0.165 (0.064; 0.130 past 2,176) / 0.395 (0.023) / 1.01 (0.0004) (raw / text / en answer / ja answer), the same top token at 87.5 / 86.6 / 81.8 / 83.5%; nll on the text 1.756 (MX 1.662). Xylolabs' own (llama.cpp against the original): chat 0.252 / 84.0%. Greedy English and Japanese answers right; a needle in a 4.6K chat found | decode 21.7 tok/s (24 GB: 14.3); after the batched 4K prompt 22.1, after 16K 17.3 (v1.3.224); prompts ~90 tok/s (4K and 16K; a 4K prompt ~45 seconds; a token at a time ~20.7, 24 GB ~13.8); the 4.6K needle chat decoded at 14.4 | a 24-32 GB NVIDIA GPU + 64 GB RAM or more; not measured: smaller GPUs, a 64 GB-RAM PC, AMD |
 
+### Gemma 4 26B-A4B (beta)
+
+Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1,024-position sliding window and 5 with
+full attention (2 KV heads of 512, keys and values unified), 128 experts (top 8) plus a dense FFN in every layer, a
+logit softcap; 256K context. The files are unsloth's [GGUFs](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF),
+pinned to commit `c099eb4` (`./setup-deepseek.sh --model gemma4`, UD-Q4_K_XL by default, `--quant Q8_0` or another UD
+quant; [MANUAL](MANUAL.md#gemma-4-26b-a4b-beta)); license Apache 2.0. Quality: KL to a float64 reference on the same weights (512 positions of English,
+Japanese and code as the model's turn). Speeds: decode / prompt tok/s, median of 3 runs of a prompt then 512 tokens
+(RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off; VRAM held with `STRATA_GLM_VRAM_GB`). Prompts run token by token for
+now (no batched prompt path), so a 32K prompt takes ~3 minutes.
+
+| UD-Q4_K_XL | 4K prompt | 8K prompt | 32K prompt |
+| --- | ---: | ---: | ---: |
+| all in VRAM | 201.7 / 202.3 | 199.6 / 201.4 | 179.8 / 191.6 |
+| VRAM 16 GB | 193.6 / 198.0 | 194.4 / 197.1 | 171.0 / 186.5 |
+| VRAM 12 GB | 172.5 / 189.4 | 174.5 / 188.5 | 155.2 / 177.4 |
+
+| file | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL` (unsloth's) | 17.0 GB | KL 0.0058, top-1 97.7% (KL 0.0142 to Q8_0) | 202 tok/s (4K, all in VRAM); 173 at 12 GB | a 12-24 GB NVIDIA GPU + 32 GB RAM or more (8 GB not measured) |
+| `Q8_0` (unsloth's) | 26.9 GB | KL 0.0040, top-1 98.4% | 185 tok/s (4K, all in VRAM); 139 at 16 GB | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
+
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 
 prism-ml's Ternary-Bonsai-2.5-27B: Qwen3.8-27B with ternary weights in a blockwise Hadamard basis ([MANUAL](MANUAL.md#ternary-bonsai-25-27b-beta)).

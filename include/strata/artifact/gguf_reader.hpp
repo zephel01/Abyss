@@ -449,6 +449,18 @@ private:
             t.offset = c.read<uint64_t>();
             tensors_.push_back(std::move(t));
         }
+        // Gemma 4 ties its head to the embedding (no output.weight in the file): the head's name resolves to
+        // token_embd's bytes - an alias entry, the same offset, type and shape (the engine serves output.weight
+        // as any model's head)
+        if (const MetaValue* ar = get("general.architecture");
+            ar != nullptr && ar->type == MetaType::STRING && ar->s == "gemma4" && names.count("output.weight") == 0)
+            for (size_t i = 0; i < tensors_.size(); ++i)
+                if (tensors_[i].name == "token_embd.weight") {
+                    TensorInfo t = tensors_[i];
+                    t.name = "output.weight";
+                    tensors_.push_back(std::move(t));
+                    break;
+                }
         uint64_t align = 32;
         if (const MetaValue* a = get("general.alignment"))
             if (a->u) align = a->u;

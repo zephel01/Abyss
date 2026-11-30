@@ -157,6 +157,18 @@ ERNIE55_PATTERNS = (
 )
 
 
+# The `gemma4` tokenizer (Google Gemma 4, GGUF tokenizer.ggml.model "gemma4"): SentencePiece-style BPE, not byte-level.
+# HF's GemmaTokenizer: the normalizer replaces every space with U+2581, the pre-tokenizer Split(" ") then finds no space
+# (a no-op), BPE runs over the raw characters with byte_fallback (a character the merges leave outside the vocabulary
+# becomes its UTF-8 bytes as <0xXX> tokens).  llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_GEMMA4, escape_whitespaces) splits
+# the text into lines and newline runs first ([^\n]+|[\n]+); no merge in the vocabulary joins a newline with anything
+# else (checked on the 26B-A4B GGUF: 0 of 514,906), so that split gives the same tokens as one BPE over the whole text.
+# A newline run that is itself a token (ids 107-137: 1-31 newlines) is emitted whole (llama.cpp PR #21343).
+# add_bos: always (<bos> 2; llama.cpp overrides a false add_bos_token for Gemma 4).
+GEMMA4_SPACE = "\u2581"
+GEMMA4_SPLIT = r"[^\n]+|[\n]+"
+
+
 def split_sequential(text: str, pats) -> list[str]:
     pieces = [text]
     for pat in pats:
@@ -189,9 +201,11 @@ class Tokenizer:
         if pre == "hunyuan-dense":   # (Tencent Hy-MT3: llama-vocab.cpp gives it hy_v4's three expressions, no clean_spaces)
             pre = self.pre = "hy_v4"
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
-                       "gigachat4", "ernie55"):
+                       "gigachat4", "ernie55", "gemma4"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
-                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55" % pre)
+                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4" % pre)
+        # gemma4: SentencePiece-style BPE over characters (GEMMA4_SPLIT above), no byte-level alphabet
+        self.spm = pre == "gemma4"
         self.nfc = pre == "raon"   # (its tokenizer.json's NFC normalizer, on the text between special tokens)
         # glm4/glm5 and inkling2 set ignore_merges: an exact vocab hit emits the whole pre-token piece (Inkling 2's
         # tokenizer.json sets it; its o200k vocabulary has entries the merges cannot build - chffff, Aleksandr, VBORw)
@@ -218,7 +232,7 @@ class Tokenizer:
         seq = (JOYAI_PATTERNS if pre in ("joyai-llm", "hy_v4") else LAGUNA_PATTERNS if pre == "laguna"
                else GPT4O_PATTERNS if pre == "inkling2" else BAILINGMOE_PATTERNS if pre == "bailingmoe2"
                else RAON_PATTERNS if pre == "raon" else GIGACHAT4_PATTERNS if pre == "gigachat4"
-               else ERNIE55_PATTERNS if pre == "ernie55" else None)
+               else ERNIE55_PATTERNS if pre == "ernie55" else (GEMMA4_SPLIT,) if pre == "gemma4" else None)
         self._seq = [regex.compile(x) for x in seq] if seq else None
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
@@ -266,7 +280,10 @@ class Tokenizer:
         types = json.loads((t / "token_type.json").read_text()) if (t / "token_type.json").exists() else None
         if types and meta.get("pre") == "joyai-llm":   # DeepSeek V4 / V4.1: a pack exported by v1.3.29 kept the
             types = deepseek_special_types(tokens, types)   # ds4 GGUF's NORMAL chat tokens - fixed on load too
-        return cls(tokens, (t / "merges.txt").read_text(encoding="utf-8").split("\n"), types,
+        # (merges.json: a vocabulary whose merges hold newlines - Gemma 4's newline runs - cannot be one merge a line)
+        merges = (json.loads((t / "merges.json").read_text(encoding="utf-8")) if (t / "merges.json").exists()
+                  else (t / "merges.txt").read_text(encoding="utf-8").split("\n"))
+        return cls(tokens, merges, types,
                    meta.get("pre", "qwen35"), meta.get("special_ids") or None)
 
     @classmethod
@@ -279,8 +296,9 @@ class Tokenizer:
         if missing:
             raise ValueError("GGUF is missing %s; it does not carry a tokenizer" % ", ".join(missing))
         model = md.get("tokenizer.ggml.model")
-        if model != "gpt2":
-            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
+        if model not in ("gpt2", "gemma4"):
+            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2') or Gemma 4's (model 'gemma4'), got %r"
+                             % model)
         special = {k: int(md[k]) for k in md
                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
         tokens = list(md["tokenizer.ggml.tokens"])
@@ -289,6 +307,8 @@ class Tokenizer:
         if types and md.get("general.architecture") in ("deepseek4", "deepseek41") and md.get("tokenizer.ggml.pre") != "ernie55":
             types = deepseek_special_types(tokens, types)
         pre = md.get("tokenizer.ggml.pre", "qwen35")
+        if model == "gemma4":   # (its GGUFs carry no tokenizer.ggml.pre: the model names the scheme)
+            pre = "gemma4"
         if md.get("general.architecture") == "ernie5_5" and pre == "ernie5":
             # (Xylolabs' ERNIE-5.5 GGUFs, llama.cpp PR #31925's name: the same vocabulary and merges as ours, checked
             # token by token - worklog 2026-11-28_ernie55-xylolabs.md)
@@ -303,6 +323,8 @@ class Tokenizer:
         segmentation and a plausible token count.
         """
         parts = list(word)
+        if self.spm and len(parts) > 48:   # (gemma4: a whole line is one word)
+            return self._bpe_heap(parts)
         while len(parts) > 1:
             best, best_rank = None, None
             for i in range(len(parts) - 1):
@@ -314,6 +336,67 @@ class Tokenizer:
             parts[best:best + 2] = [parts[best] + parts[best + 1]]
         return parts
 
+    def _bpe_heap(self, parts: list[str]) -> list[str]:
+        """_bpe for a long word (Gemma 4 runs BPE over a whole line): the same lowest-rank-first merges, leftmost first
+        on a tie, with a heap over the pairs and a linked list of symbols - O(n log n) instead of O(n^2)."""
+        import heapq
+        n = len(parts)
+        sym = parts[:]
+        nxt = list(range(1, n + 1))
+        prv = list(range(-1, n - 1))
+        nxt[-1] = -1
+        heap = []
+        rk = self.ranks
+        for i in range(n - 1):
+            r = rk.get((sym[i], sym[i + 1]))
+            if r is not None:
+                heap.append((r, i, sym[i], sym[i + 1]))
+        heapq.heapify(heap)
+        while heap:
+            r, i, a, b = heapq.heappop(heap)
+            j = nxt[i]
+            if sym[i] != a or j < 0 or sym[j] != b:
+                continue   # (stale: a side merged since)
+            sym[i] = a + b
+            sym[j] = None
+            nxt[i] = nxt[j]
+            if nxt[j] >= 0:
+                prv[nxt[j]] = i
+            p = prv[i]
+            if p >= 0:
+                r2 = rk.get((sym[p], sym[i]))
+                if r2 is not None:
+                    heapq.heappush(heap, (r2, p, sym[p], sym[i]))
+            k = nxt[i]
+            if k >= 0:
+                r2 = rk.get((sym[i], sym[k]))
+                if r2 is not None:
+                    heapq.heappush(heap, (r2, i, sym[i], sym[k]))
+        out = []
+        i = 0
+        while i >= 0:
+            out.append(sym[i])
+            i = nxt[i]
+        return out
+
+    def _encode_spm(self, piece: str) -> tuple:
+        """gemma4: one line or newline run (spaces already U+2581) -> ids; a whole-token newline run as it is, the
+        rest BPE'd over characters, a symbol outside the vocabulary as its UTF-8 bytes (<0xXX>)."""
+        if piece[0] == "\n" and piece in self.ids:
+            return (self.ids[piece],)
+        got = []
+        for tok in self._bpe(piece):
+            i = self.ids.get(tok)
+            if i is not None:
+                got.append(i)
+                continue
+            for b in tok.encode("utf-8"):
+                bi = self.ids.get("<0x%02X>" % b)
+                if bi is None:
+                    raise KeyError("gemma4: no byte token for 0x%02X" % b)
+                got.append(bi)
+        return tuple(got)
+
     def _encode_plain(self, text: str) -> list[int]:
         # a piece always encodes to the same ids, so they are remembered (a prompt repeats most of its words, and an
         # agent re-sends the whole conversation every turn); the memo is dropped whole when it grows past ~300K pieces
@@ -323,6 +406,8 @@ class Tokenizer:
         out: list[int] = []
         if self.nfc:
             text = unicodedata.normalize("NFC", text)
+        if self.spm:
+            text = text.replace(" ", GEMMA4_SPACE)
         for piece in (split_sequential(text, self._seq) if self._seq else self._re.findall(text)):
             hit = memo.get(piece)
             if hit is not None:
@@ -333,6 +418,10 @@ class Tokenizer:
             # reach BPE) must run on the byte-MAPPED piece - for ASCII the mapping is the
             # identity and the raw lookup agrees, for everything else it does not (x=Δy²: the
             # mapped piece 'Â²' is one token, the raw piece '²' is not in the vocab at all).
+            if self.spm:
+                ids = memo[piece] = self._encode_spm(piece)
+                out.extend(ids)
+                continue
             mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
             if self.ignore_merges and mapped in self.ids:
                 ids = (self.ids[mapped],)
@@ -434,6 +523,15 @@ class Tokenizer:
             if i < 0 or i >= len(self.tokens):
                 raise IndexError("token id %d is outside the vocabulary (%d)" % (i, len(self.tokens)))
             raw = bytearray()
+            if self.spm:   # gemma4: <0xXX> byte tokens (type 6) are their byte; U+2581 is a space
+                t = self.tokens[i]
+                if self.token_types and self.token_types[i] == 6 and len(t) == 6 and t.startswith("<0x"):
+                    b = cache[i] = bytes([int(t[3:5], 16)])
+                elif self.token_types and self.token_types[i] in (3, 4):
+                    b = cache[i] = t.encode("utf-8")
+                else:
+                    b = cache[i] = t.replace(GEMMA4_SPACE, " ").encode("utf-8")
+                return b
             if self.token_types and self.token_types[i] in (3, 4) and any(c not in UNICODE_TO_BYTE for c in self.tokens[i]):
                 # a CONTROL / USER_DEFINED token stored as its literal text (DeepSeek's <｜end▁of▁sentence｜>, ...)
                 b = cache[i] = self.tokens[i].encode("utf-8")
@@ -477,7 +575,7 @@ def extract(gguf_path, out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
     cfg = {
-        "model": "gpt2",
+        "model": "gemma4" if tk.pre == "gemma4" else "gpt2",
         "pre": tk.pre,
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
@@ -492,7 +590,8 @@ def extract(gguf_path, out_dir) -> dict:
                         else list(BAILINGMOE_PATTERNS) if tk.pre == "bailingmoe2"
                         else list(RAON_PATTERNS) if tk.pre == "raon"
                         else list(GIGACHAT4_PATTERNS) if tk.pre == "gigachat4"
-                        else list(ERNIE55_PATTERNS) if tk.pre == "ernie55" else QWEN35_PATTERN),
+                        else list(ERNIE55_PATTERNS) if tk.pre == "ernie55"
+                        else [GEMMA4_SPLIT] if tk.pre == "gemma4" else QWEN35_PATTERN),
         "pre_pattern_source": (".ref/llama.cpp src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4; "
                                "glm4/glm5 set ignore_merges)" if tk.pre in ("glm4", "glm5") else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GPT4O (inkling2; its tokenizer.json sets "
@@ -502,11 +601,19 @@ def extract(gguf_path, out_dir) -> dict:
                                "GigaChat4's tokenizer.json Split regex (= GPT-4o's; ignore_merges false)"
                                if tk.pre == "gigachat4" else
                                "ERNIE 5.5 tokenizer.json pre_tokenizer Sequence (ernie55)" if tk.pre == "ernie55" else
+                               "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GEMMA4 (spaces as U+2581, BPE over characters, "
+                               "<0xXX> byte fallback)" if tk.pre == "gemma4" else
                                ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
-    (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
-                                              sorted(tk.ranks.items(), key=lambda kv: kv[1])), encoding="utf-8")
+    merges = ["%s %s" % k for k, _ in sorted(tk.ranks.items(), key=lambda kv: kv[1])]
+    if any("\n" in m for m in merges):
+        # Gemma 4: merges of newline runs - merges.json holds them (from_dir reads it first); merges.txt stays (the
+        # pack's file list names it) but empty, so a reader of the line format fails loudly instead of mis-merging
+        (out / "merges.json").write_text(json.dumps(merges, ensure_ascii=False), encoding="utf-8")
+        (out / "merges.txt").write_text("", encoding="utf-8")
+    else:
+        (out / "merges.txt").write_text("\n".join(merges), encoding="utf-8")
     (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
     (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     # the model's own chat template: fine-tunes change it (Swift 1.5 differs from Qwen3.8-Flash-Next's)

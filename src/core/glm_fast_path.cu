@@ -957,7 +957,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             }
             if (!(g.dsv4() && il < g.hash_layers) && (!g.qwen35() || g.laguna || g.ink || g.ling || g.raon || g.giga))
                 Ly.router_bias = f32(g.hyv3 ? "exp_probs_b" : "exp_probs_b.bias");   // (hy_v3's GGUFs: no .bias)   // (hash layers, qwen35moe: none)
-            if (!g.ink) {   // (inkling: no shared expert)
+            if (!g.ink && !g.gem4) {   // (inkling, gemma4: no shared expert)
             Ly.sh_gate = q("ffn_gate_shexp.weight");
             Ly.sh_up = q("ffn_up_shexp.weight");
             Ly.sh_down = q("ffn_down_shexp.weight");
@@ -1996,7 +1996,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             }
         }
         fast_tail_skip_setup();
-        if (const char* dv = getenv("STRATA_GLM_DEFER"); dv != nullptr && std::atoi(dv) != 0 && !F->abl_full) {
+        if (const char* dv = getenv("STRATA_GLM_DEFER"); dv != nullptr && std::atoi(dv) != 0 && !F->abl_full && !g_.gem4) {   // (gemma4: a post norm on the MoE)
             // (a layer split: each part defers within its own layers - its last layer waits for its own part, as
             // the trunk's last layer does, and the next part's first layer has nothing to add)
             F->defer = true;
@@ -5146,6 +5146,7 @@ void Glm5Model::fast_destroy() {
     prefill_destroy();
     q35d_destroy();
     ink_free();   // (inkling_fast_path.cu: its slots and scratch)
+    gem4_free();  // (gemma4_fast_path.cu: its caches and scratch)
     hy4_destroy();   // (hy4_fast_path.cu: its arena, buffers and the Engram table's file)
     ernie_free();    // (ernie_fast_path.cu: its scratch, caches and folded weights)
     F->quit.store(true);
@@ -7664,7 +7665,9 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
                       (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32);
     const bool late = (sh_late || sh_f) && FFs > 0;
     int nj = late || FFs == 0 ? 1 : 3;   // (no shared expert: the router alone)
-    j[0] = {Ly.router, nullptr, F->x, F->rlog, nullptr, 1.0f, Ly.router_type, g.n_embd, g.n_expert};
+    // (gemma4: the router reads its own input - rms(R) * scale / sqrt(n_embd) - beside the experts' x; null: x)
+    const float* rx = F->moe_rx != nullptr ? F->moe_rx : F->x;
+    j[0] = {Ly.router, nullptr, rx, F->rlog, nullptr, 1.0f, Ly.router_type, g.n_embd, g.n_expert};
     if (nj == 3) {
         j[1] = {Ly.sh_gate.q, F->xq, F->x, F->sh_g, nullptr, 1.0f, Ly.sh_gate.type, g.n_embd, FFs};
         j[2] = {Ly.sh_up.q, F->xq, F->x, F->sh_u, nullptr, 1.0f, Ly.sh_up.type, g.n_embd, FFs};
@@ -7676,14 +7679,14 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     // (only with prefetch on: the prediction costs a router GEMV and a second top-k per layer)
     const bool pred = F->max_pf > 0 && il + 1 < l1_ && F->L[(size_t) il + 1].moe;
     if (pred)
-        j[nj++] = {F->L[(size_t) il + 1].router, nullptr, F->x, F->plog, nullptr, 1.0f, F->L[(size_t) il + 1].router_type, g.n_embd,
+        j[nj++] = {F->L[(size_t) il + 1].router, nullptr, rx, F->plog, nullptr, 1.0f, F->L[(size_t) il + 1].router_type, g.n_embd,
                    g.n_expert};
     // LOOKAHEAD: the next layers' routers on this input too (their disk-only experts are read ahead)
     int n_ah = 0;
     const float* ah_bias[gf::kAhead] = {nullptr, nullptr, nullptr, nullptr};
     for (int d = 0; d < F->n_ahead && il + 1 + d < l1_ && F->L[(size_t) il + 1 + d].moe && nj < gf::kMaxMvJobs; ++d) {
         const auto& La = F->L[(size_t) il + 1 + d];
-        j[nj++] = {La.router, nullptr, F->x, F->alog + (size_t) d * g.n_expert, nullptr, 1.0f, La.router_type, g.n_embd,
+        j[nj++] = {La.router, nullptr, rx, F->alog + (size_t) d * g.n_expert, nullptr, 1.0f, La.router_type, g.n_embd,
                    g.n_expert};
         ah_bias[d] = F->cur_img && La.router_bias_vl ? La.router_bias_vl : La.router_bias;   // (an image row: exp_probs_b_vl)
         ++n_ah;
@@ -8335,7 +8338,7 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;
     }
-    if (g.ink || g.giga) strata::kernels::ink::softcap(tail->sc_ + tail->sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
+    if (g.ink || g.giga || g.gem4) strata::kernels::ink::softcap(tail->sc_ + tail->sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
     if (g.ernie) tail->ernie_multimax(tail->sc_ + tail->sc_logits, FT->cs);   // (ERNIE-5.5: MultiMax on the logits)
     // STRATA_TEST_NAN_AT=<position> (a test): that position's logits all NaN - the token path must stop with one
     // message, not read past the embedding table
@@ -9497,7 +9500,7 @@ bool Glm5Model::part_token_head(int64_t p, std::string& err) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;
     }
-    if (g.ink || g.giga) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
+    if (g.ink || g.giga || g.gem4) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
     if (FT->zero_copy) {
         gf::argmax(sc_ + sc_logits, g.n_vocab, FT->tok_hd, FT->cs);
     } else {

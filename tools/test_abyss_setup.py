@@ -1748,6 +1748,97 @@ class InklingMiniIQ4NL(unittest.TestCase):
         self.assertEqual((got["model_name"], got["sampling"]), ("inkling-2-mini", {"temperature": 1.0, "top_k": 50}))
 
 
+class Gemma4(unittest.TestCase):
+    """--model gemma4 (unsloth's Gemma 4 26B-A4B-it GGUFs, one file a quant at the repo's top level, pinned to a commit):
+    the entry, the pinned file of each quant (no file list asked for), the default UD-Q4_K_XL and --quant Q8_0 through a
+    plain mirror, the config (the context by VRAM, the generic RAM tier, the card's sampling), NVIDIA only, one GPU."""
+    REV = "c099eb48e663fd284577b04978a94ffccb261841"
+
+    def test_the_entry(self):
+        m = A.MODELS["gemma4"]
+        self.assertEqual((m["repo"], m["quant"], m["revision"], m["folder"]),
+                         ("unsloth/gemma-4-26B-A4B-it-GGUF", "UD-Q4_K_XL", self.REV, ""))
+        self.assertEqual(m["quants"][:2], ("UD-Q4_K_XL", "Q8_0"))
+        self.assertNotIn("MXFP4_MOE", m["quants"])
+        self.assertEqual(m["files_by_quant"]["UD-Q4_K_XL"],
+                         (("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", 17010980576,
+                           "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"),))
+        self.assertEqual(m["files_by_quant"]["Q8_0"][0][1:], (26859861728,
+                         "5f7cbd0f4564e84342fc34321a09acb54b1a3da9215124e5bf444baa6dda152c"))
+        for q in m["quants"]:
+            (f, n, h), = m["files_by_quant"][q]
+            self.assertEqual((f, len(h), m["gb_by_quant"][q]), (f"gemma-4-26B-A4B-it-{q}.gguf", 64, -(-n // 10 ** 9)))
+        self.assertEqual((m["model_name"], m["prefix"], m["pack_args"], m["sampling"]),
+                         ("gemma-4-26b-a4b-it", "gemma4", [], {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        self.assertTrue(m["nvidia_only"])
+        self.assertEqual(A.hf_file(m["repo"], "x.gguf"),
+                         f"https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/{self.REV}/x.gguf")
+
+    def test_context_by_vram(self):
+        self.assertEqual([A.gemma4_context(v) for v in (8, 12, 16, 19.4, 20, 24, 32)],
+                         [65536, 65536, 65536, 65536, 131072, 131072, 131072])
+
+    def setup_run(self, argv, vram, ram, quant):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "unsloth" / "gemma-4-26B-A4B-it-GGUF"
+            flat.mkdir(parents=True)
+            name = f"gemma-4-26B-A4B-it-{quant}.gguf"
+            (flat / name).write_bytes(b"gemma")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 4080", "vram_gb": vram, "arch": "89", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "gemma4", "--data-dir", str(data), *argv]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=ram),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / quant / name).samefile(flat / name))
+            got = json.loads((d / f"abyss-gemma4-{quant.lower().removeprefix('ud-')}.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]),
+                         ("gemma-4-26b-a4b-it", {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        return got
+
+    def test_default_on_16gb_64gb(self):
+        got = self.setup_run([], 16.0, 64.0, "UD-Q4_K_XL")
+        self.assertEqual(got["args"][2:4], ["--max-context", "65536"])
+        self.assertEqual(got["env"]["STRATA_GLM_RAM_GB"], "46")   # (64 - 18, as the other small MoE rows)
+
+    def test_q8_on_24gb_32gb(self):
+        got = self.setup_run(["--quant", "Q8_0"], 24.0, 32.0, "Q8_0")
+        self.assertEqual(got["args"][2:4], ["--max-context", "131072"])
+        self.assertEqual(got["env"]["STRATA_GLM_RAM_GB"], "20")   # (32 - 12)
+
+    def test_unknown_quant(self):
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "gemma4", "--quant", "MXFP4_MOE"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            A.main()
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "gemma4", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
 class VenvLayout(unittest.TestCase):
     """The .venv's programs where Windows puts them (issue #39): Scripts/<name>.exe, bin/<name> elsewhere."""
 

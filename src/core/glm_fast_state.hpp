@@ -604,6 +604,10 @@ struct Glm5Model::FastState {
     float* lag_gl = nullptr;
     float2 *lag_cs = nullptr, *lag_cs_swa = nullptr;   // a token's RoPE (cos, sin) for the full / window layers
     int lag_first = -1, lag_first_swa = -1;            // ... written at the token's first layer of each kind
+    // gemma4 (gemma4_fast_path.cu): the router's input when it differs from the experts' x (fast_moe; null: x), and
+    // its scratch
+    const float* moe_rx = nullptr;
+    struct Gem4* gem4 = nullptr;
     // inkling (inkling_fast_path.cu): its weights, slots (KV + conv state of every layer application) and scratch
     struct Ink* ink = nullptr;
     // memt (memt_path.cu): the memory states and scratch
