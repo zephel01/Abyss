@@ -197,6 +197,21 @@ not offered: in the same runs decode 187.5 tok/s, KL 0.0404 (Japanese 0.0456), J
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS (11.7 GB)
 ```
 
+Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
+(0.64 GB, at the commit it was checked with, its SHA-256 checked; one file for every quant, kept in
+`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/`) and runs it with `abyss-vision`'s Inkling encoder (Abyss's own,
+compiled with the engine, no llama.cpp). A picture goes in at its own size, as the HF processor takes it: one image
+token a 40 x 40 pixel block, the last row and column padded, transparency over the processor's grey checkerboard; only
+a picture past the token cap (4,096 on a 24-32 GB card; the server measures it on the card at start) is scaled down
+first. OpenAI `image_url` items and Anthropic `image` blocks reach the model. RTX 5090: 64-150 image tokens encode in
+4-9 ms, a 1920 x 1080 picture (1,296 tokens) in 227 ms, 4,096 tokens in 2.5 s; a whole answer with one picture took
+0.2-2.1 s (the first one starts the encoder). Text-only requests give the same tokens as without images.
+`--no-vision` skips it:
+
+```sh
+./setup-deepseek.sh --model inkling2mini --download-model   # UD-Q4_K_XL (17.6 GB) + the image encoder's weights (0.64 GB, asked)
+```
+
 Ling-3.2-air (inclusionAI, `bailingmoe3`, from v1.3.201; [the numbers](MODELS.md#ling-32-air-v13201)):
 bartowski's public Q4_K_M (3 shards, 80.4 GB), packed as it is, for a 24-32 GB GPU + 64-96 GB RAM. It reads images (NVIDIA; the setup asks, see
 [images](SETTINGS.md#images-on-ling-32-air)); its MTP block can draft (opt-in, `STRATA_LING_MTP`, v1.3.204); conversation slots as on Qwen3.8 (`STRATA_GLM_SLOTS`). The config takes the model's sampling (temperature 1.0, top-p 0.95, top-k

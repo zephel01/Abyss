@@ -4842,7 +4842,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // physical layers (ink_app_phys: the looped core runs ink_passes times); il is the physical layer, il_next the
     // next application's (its experts are the ones to stage next)
     const int n_app = g.ink ? g.ink_slots() : l1_;
-    if (g.ink && !ink_prompt_embed(T, hy4_io(S, (size_t) S->T * E), err)) return false;
+    if (g.ink && !ink_prompt_embed(p0, T, hy4_io(S, (size_t) S->T * E), err)) return false;
     for (int ia = l0_; ia < n_app; ++ia) {
         const int il = g.ink ? g.ink_app_phys(ia) : ia;
         const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : l1_) : il + 1;

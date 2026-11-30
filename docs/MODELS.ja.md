@@ -128,7 +128,7 @@ numpy の参照と、短いプロンプトで top-1 が一致（位置ごとの 
 ### Inkling 2 Mini（v1.3.183）
 
 Thinking Machines の Inkling-2-Mini（Apache-2.0、26B。深さ方向の注意による混ぜ合わせと、層 6〜17 を 3 回まわすループ）。
-今はテキストだけ。GGUF は 2 つの形式とも読める: mainline の `inkling2_loop` と、unsloth の `inkling2`。品質は
+画像も読む（下）。GGUF は 2 つの形式とも読める: mainline の `inkling2_loop` と、unsloth の `inkling2`。品質は
 llama.cpp mainline（690b87d881 以降、エキスパートは GPU）との KL。3,072 トークンの英語・日本語・コードの組と、9.5K
 の文の 8,960〜9,471 番目で測った。速さは RTX 5090（PCIe Gen4 x4）、iGPU レーンなし、4K のプロンプトの後に 512
 トークン生成、3 回の中央値。表の速さは v1.3.225、RAM 123 GB。llama.cpp は同じ Q4_K_XL のファイルで `llama-bench -fa 1 -d 4096 -n 512`。
@@ -159,6 +159,19 @@ RTX 5090、IQ4_NL、4K のプロンプト + 512、3 回の中央値、drafter �
 0.0059 / 0.0035）。unsloth の Mini 用 DSpark drafter は 3 回なら使えます（同じトークン。コード +21%、編集 +47%）。1〜2 回では
 読み込まれず、drafter なしで動きます。
 
+
+画像（ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`、0.64 GB。`abyss-vision` の Inkling 用エンコーダーで動かす。RTX 5090、
+テスト画像 5 枚: 3 行の文字、色の付いた図形 3 つ、6 色の帯、透明な部分のある画像、数字の入った 1280 x 160 の帯。ほかに 1920 x 1080 の 1 枚）:
+
+| 確認 | 結果 |
+| --- | --- |
+| エンコーダーの行と、HF のコードから書いた float64 の numpy エンコーダー（`tools/vision/inkling2v_ref.py`） | 1 枚ごとの cosine 最小 0.99995〜0.999996。相対誤差 6.7e-4〜2.4e-3（最大絶対誤差 1.0e-3〜5.1e-3、行の値は最大約 2） |
+| エンコード時間（5 回の中央値） | 画像トークン 64〜150 で 4〜9 ms、1,296 トークン（1920 x 1080）で 227 ms、4,096 トークンで 2.5 秒 |
+| 画像の行を入れたテキストモデル（Q8_0、画像 150 行 + 63 トークン）と、同じ行での float64 の forward | 画像より後の 52 位置: KL 0.0024（トークン経路）/ 0.0034（プロンプト経路）、トップのトークン一致 98.1% / 100%。画像の行なしでは 1.13、画像の行にトークンと同じ `token_embd_norm` をかけると（HF はかけない）0.43 |
+| サーバー経由の回答（UD-Q4_K_XL、greedy、thinking なし） | すべて正しい: 文字はそのまま、図形を左から（日本語で聞いても）、6 色、帯の数字。Anthropic の `image` ブロックからも |
+
+画像は HF の processor と同じく、そのままの大きさで入る（縮めない。40 ピクセルの区切りまで埋め草、透明な部分は市松模様の上）。
+違うのはトークンの上限を超えたときだけ: Abyss は先に縮める（HF はそのまま全部読む）。
 
 AtomicChat の `Inkling-2-Mini-AD-Q4_K.gguf`（[AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF)、
 16.5 GB。エキスパートは gate-up が Q4_K、down が Q5_0）は v1.3.203 から pack できる。ループのコントローラ 144 テンソルが

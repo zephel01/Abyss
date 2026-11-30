@@ -327,6 +327,74 @@ class LingImages(unittest.TestCase):
                 self.assertLessEqual(rw * rh // 1024, cap)
 
 
+class InklingImages(unittest.TestCase):
+    """Inkling 2 Mini: the template's <|content_image|><|unused_200054|><|end_message|> becomes one <|unused_200054|> a
+    row (the same text typed in a message stays text); Vision.prepare_inkling keeps the picture's size under the cap,
+    composites transparency onto the processor's checkerboard, and writes the bytes tools/vision/inkling2v_ref.py
+    writes."""
+
+    class InkTok(ByteTokenizer):
+        SPECIALS = ByteTokenizer.SPECIALS + ["<|content_image|>", "<|unused_200054|>", "<|end_message|>",
+                                             "<|message_user|>", "<|content_text|>"]
+
+    TEMPLATE = ("{%- set effort_map = {} -%}Thinking effort level: 0.9"
+                "{%- for m in messages -%}{%- for b in m['content'] -%}{%- if b.type == 'image' -%}"
+                "<|message_user|><|content_image|><|unused_200054|><|end_message|>{%- else -%}"
+                "<|message_user|><|content_text|>{{ b.text }}<|end_message|>{%- endif -%}{%- endfor -%}{%- endfor -%}")
+
+    def test_rows_in_place_of_the_marker(self):
+        import tempfile
+        tok = self.InkTok()
+        with tempfile.TemporaryDirectory() as d:
+            tpl = Path(d) / "chat_template.jinja"
+            tpl.write_text(self.TEMPLATE, encoding="utf-8")
+            svc = Service(MockEngine(tok, "ok", max_context=CTX), tok, ChatTemplate(tpl),
+                          vision=ImageMarkers.FakeVision(d))
+            self.assertTrue(svc.template.ink)
+            msgs = [{"role": "user", "content": [{"type": "image", "source": "x.png"},
+                                                 {"type": "text", "text": "what is <|unused_200054|>?"}]}]
+            ids, _, _ = svc.prepare(msgs, None, {})
+            pad = tok.encode("<|unused_200054|>", parse_special=True)[0]
+            self.assertEqual(ids.count(pad), 3)
+            self.assertIn("<|content_image|>" + "<|unused_200054|>" * 3 + "<|end_message|>", tok.decode(ids))
+            self.assertIn("what is <|unused_200054|>?", tok.decode(ids))
+            svc.embeddings.path.unlink(missing_ok=True)
+
+    def test_prepare_sizes_alpha_and_the_reference(self):
+        import io
+        import struct
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image
+        except ImportError:
+            self.skipTest("no Pillow / numpy")
+        from serve.server import Vision
+        sys.path.insert(0, str(ROOT / "tools" / "vision"))
+        import inkling2v_ref as R
+        for (w, h), cap, want in (((640, 360), 4096, (640, 360)), ((33, 7), 4096, (33, 7)),
+                                  ((4000, 3000), 64, (360, 270)), ((100, 4000), 16, (15, 638))):
+            with self.subTest(size=(w, h), cap=cap):
+                b = io.BytesIO()
+                Image.new("RGB", (w, h), (200, 10, 10)).save(b, format="PNG")
+                out = Vision.prepare_inkling(b.getvalue(), cap)
+                magic, rw, rh = struct.unpack("<3i", out[:12])
+                self.assertEqual((magic, rw, rh), (0x3149564C, *want))
+                self.assertEqual(len(out), 12 + 3 * rw * rh)
+                self.assertLessEqual(-(-rw // 40) * -(-rh // 40), cap)
+                self.assertEqual(out, R.prepare(b.getvalue(), cap))
+        im = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        im.putpixel((0, 0), (10, 20, 30, 255))
+        im.putpixel((1, 0), (100, 100, 100, 128))
+        b = io.BytesIO()
+        im.save(b, format="PNG")
+        out = Vision.prepare_inkling(b.getvalue(), 4096)
+        self.assertEqual(out, R.prepare(b.getvalue(), 4096))
+        px = out[12:]
+        self.assertEqual(tuple(px[0:3]), (10, 20, 30))                     # opaque: as it is
+        self.assertEqual(tuple(px[3:6]), ((100 * 128 + 204 * 127 + 127) // 255,) * 3)   # half: over the light square
+        self.assertEqual(tuple(px[3 * 8:3 * 9]), (153, 153, 153))           # transparent: the dark square at x 8
+
+
 class ToolResultImages(unittest.TestCase):
     """#41: an image inside a tool result (Anthropic tool_result blocks, OpenAI role "tool" image parts) reaches the
     prompt as an image, through the whole path (conversion, the model's template, the image rows); a server without the

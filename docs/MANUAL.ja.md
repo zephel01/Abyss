@@ -194,6 +194,20 @@ setup では出さない。同じ測り方で decode 187.5 tok/s、KL 0.0404（�
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS（11.7 GB）
 ```
 
+Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた
+commit に固定し、SHA-256 も確かめる。どの量子化でも同じファイルを使い、`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/` に
+1 つだけ置く）も入れるかを聞き、`abyss-vision` の Inkling 用エンコーダー（Abyss が自前で書いたもの。エンジンと一緒に
+コンパイルされ、llama.cpp は使わない）で動かす。画像は HF の processor と同じく、そのままの大きさで入る: 40 x 40 ピクセルが
+画像トークン 1 つ、最後の行と列は埋め草、透明な部分は processor と同じ灰色の市松模様の上に重ねる。トークンの上限
+（24〜32 GB のカードで 4,096。サーバーが起動時にそのカードで測る）を超える画像だけ、先に縮める。OpenAI の `image_url`、
+Anthropic の `image` ブロックがモデルに届く。RTX 5090 で、画像トークン 64〜150 のエンコードは 4〜9 ms、1920 x 1080 の
+画像（1,296 トークン）は 227 ms、4,096 トークンは 2.5 秒。画像 1 枚つきの回答全体は 0.2〜2.1 秒（最初の 1 回はエンコーダーの
+起動を含む）。文字だけの要求は、画像なしのときと同じトークンになる。`--no-vision` で入れない:
+
+```sh
+./setup-deepseek.sh --model inkling2mini --download-model   # UD-Q4_K_XL（17.6 GB）+ 画像エンコーダーの重み（0.64 GB、聞かれる）
+```
+
 Ling-3.2-air（inclusionAI、`bailingmoe3`。v1.3.201 から。[数字](MODELS.ja.md#ling-32-airv13201)）:
 bartowski が公開している Q4_K_M（3 分割、80.4 GB）をそのまま pack する。GPU 24〜32 GB + RAM 64〜96 GB 向け。
 画像も読める（NVIDIA。セットアップが聞く。[画像](SETTINGS.ja.md#ling-32-air-の画像)）。MTP ブロックで下書きもできる（オプトイン、`STRATA_LING_MTP`、v1.3.204）。会話スロットは Qwen3.8 と同じ（`STRATA_GLM_SLOTS`）。設定にはモデルのサンプリング（temperature 1.0、top-p 0.95、

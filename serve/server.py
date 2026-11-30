@@ -113,6 +113,8 @@ GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_
 GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
 HY4_IMAGE_START = "<\uff5chy_image\u2581start:opensource\uff5c>"
 HY4_IMAGE_PAD = "<\uff5chy_image\u2581pad:opensource\uff5c>"
+INK_IMAGE_START = "<|content_image|>"   # Inkling 2: an image is its own message part, one <|unused_200054|> a row
+INK_IMAGE_PAD = "<|unused_200054|>"
 # the thinking budget's bridge (STRATA_GLM_THINK_BRIDGE): said inside the reasoning just before a forced </think>
 # what an empty turn after reasoning is answered with (Service.run): an agent sends an empty turn again, a line says why
 EMPTY_TURN_NOTE = ("(The model ended its turn after thinking, without an answer or a tool call. "
@@ -1428,7 +1430,8 @@ class Vision:
         if cfg.get("no_flash_attn"):   # GLM-5.3's encoder on a GPU: full-precision attention (cosine 0.9997 vs 0.999)
             args.append("--no-flash-attn")
         self.args, self.log, self.env = args, log, env
-        # "prep": "ling3vl" (abyss-vision, Ling-3.x): the picture goes to the encoder resized here (prepare)
+        # "prep": "ling3vl" (abyss-vision, Ling-3.x): the picture goes to the encoder resized here (prepare);
+        # "inkling2v" (abyss-vision, Inkling 2 Mini): as it is, scaled down only past the cap (prepare_inkling)
         self.prep, self.cap = cfg.get("prep"), int(cfg.get("max_tokens") or 4096)
         self.dir = Path(tempfile.mkdtemp(prefix="strata-vision-"))
         self.proc = None
@@ -1569,9 +1572,61 @@ class Vision:
             im = im.resize((rw, rh), Image.BICUBIC)
         return struct.pack("<3i", 0x3149564C, rw, rh) + im.tobytes()
 
+    @staticmethod
+    def inkling_size(w: int, h: int, cap: int) -> tuple[int, int]:
+        """The size an Inkling 2 picture is scaled to so that it takes at most cap image tokens (40 x 40 pixels a
+        token, the last row and column padded): unchanged when it already does - the HF processor never resizes, the
+        cap only bounds a very large picture (aspect kept)."""
+        t = 40
+        if math.ceil(w / t) * math.ceil(h / t) <= cap:
+            return w, h
+        s = math.sqrt(cap * t * t / (w * h))
+        while True:
+            nw, nh = max(1, int(w * s)), max(1, int(h * s))
+            if math.ceil(nw / t) * math.ceil(nh / t) <= cap:
+                return nw, nh
+            s *= 0.995
+
+    @staticmethod
+    def prepare_inkling(data: bytes, cap: int) -> bytes:
+        """abyss-vision's input (Inkling 2 Mini): int32 {'LVI1', width, height} + RGB bytes, the picture as the HF
+        processor converts it (Inkling2ImageProcessor: RGB; a picture with transparency composited onto an 8-pixel
+        checkerboard of 204 / 153, (rgb * a + bg * (255 - a) + 127) // 255) and as large as it is - the encoder pads it
+        to whole 40-pixel tokens.  Past cap image tokens it is scaled down (PIL bicubic, after the composite).
+        tools/vision/inkling2v_ref.py does the same for its reference."""
+        try:
+            import io
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            raise ValueError("Inkling's images need Pillow and numpy (python -m pip install pillow numpy)") from None
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+        except Exception as e:
+            raise ValueError(f"the image could not be read ({e})") from None
+        alpha = im.has_transparency_data if hasattr(im, "has_transparency_data") else \
+            (im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info)
+        if alpha:
+            a = np.asarray(im.convert("RGBA"), dtype=np.int64)
+            hh, ww = a.shape[:2]
+            bg = np.where(((np.arange(hh)[:, None] // 8) + (np.arange(ww)[None, :] // 8)) % 2 == 0, 204, 153)[..., None]
+            rgb = ((a[..., :3] * a[..., 3:4] + bg * (255 - a[..., 3:4]) + 127) // 255).astype(np.uint8)
+        else:
+            rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        h, w = rgb.shape[:2]
+        if min(w, h) < 1:
+            raise ValueError("the image is empty")
+        nw, nh = Vision.inkling_size(w, h, max(1, int(cap)))
+        if (nw, nh) != (w, h):
+            rgb = np.asarray(Image.fromarray(rgb).resize((nw, nh), Image.BICUBIC), dtype=np.uint8)
+        return struct.pack("<3i", 0x3149564C, rgb.shape[1], rgb.shape[0]) + rgb.tobytes()
+
     def encode(self, source: str) -> tuple[Path, int]:
         """-> (embeddings file, number of image tokens)."""
-        data = self.normalize(self.load(source))
+        data = self.load(source)
+        if self.prep != "inkling2v":   # (Inkling: the alpha is the processor's, prepare_inkling's - not flattened here)
+            data = self.normalize(data)
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
             if key in self.cache:
@@ -1579,7 +1634,8 @@ class Vision:
             if self.proc is None:
                 self._start()
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
-            img.write_bytes(self.prepare(data, self.cap) if self.prep == "ling3vl" else data)
+            img.write_bytes(self.prepare(data, self.cap) if self.prep == "ling3vl" else
+                            self.prepare_inkling(data, self.cap) if self.prep == "inkling2v" else data)
             self.proc.stdin.write(f"ENC {img} {out}\n")
             self.proc.stdin.flush()
             try:   # (an encoder that never answers - a GPU hang - is ended and started again by the next picture)
@@ -2648,6 +2704,8 @@ class Service:
             image_pad, image_start = ("<|image|>", "<|begin_of_image|>") if glm else (IMAGE_PAD, VISION_START)
             if getattr(self.template, "hy4", False):   # Hy4-flash: <｜hy_image▁start｜><｜hy_image▁pad｜><｜hy_image▁end｜>
                 image_pad, image_start = HY4_IMAGE_PAD, HY4_IMAGE_START
+            if getattr(self.template, "ink", False):   # Inkling 2: <|content_image|><|unused_200054|><|end_message|>
+                image_pad, image_start = INK_IMAGE_PAD, INK_IMAGE_START
             if v41_images:   # DeepSeek V4.1: one <｜deepseek_image｜> a row, no start marker (the rows carry their own)
                 image_pad = V41_IMAGE
             pad = self.tok.encode(image_pad, parse_special=True)[0]
