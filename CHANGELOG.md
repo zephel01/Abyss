@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.234 - 2026-12-01
+
+Setup adds two Qwen3.8-27B derivatives from orcarouter for security work. The engine is the same as v1.3.232.
+
+### OrcaCyber-Nano-1.0 (`--model orcacyber-nano`)
+
+- orcarouter's Qwen3.8-27B for defensive security work (reverse engineering, vulnerability analysis, secure code
+  review): Mix-13G (default, 13.0 GB) / Mix-15.7G (`--quant Mix-15.7G`, not measured here), pinned at the commit
+  checked (sizes and SHA-256). A gated repo: accept its terms on Hugging Face and `hf auth login` first.
+- Its own DFlash 2 drafter (2.06 GB) takes z-lab's place where it fits; its own image encoder takes unsloth's (images
+  not checked here yet).
+- RTX 5090, all in VRAM, 32K, 512 tokens, one run each: decode 177.3 tok/s on code, 128.9 on Japanese prose (19.4 GB);
+  with its drafter 193.2 on code (+9%, the same output; 21.8 GB).
+
+### OrcaSAQ-2-Cyber-27B-Uncensored (`--model orcasaq2-cyber-unc`)
+
+- orcarouter's Qwen3.8-27B with refusals removed by its maker, one 15.7 GB file (IQ4_XS / Q5_K / Q6_K), pinned; text
+  only, drafts with the NextN block in the file (Nano's DFlash 2 drafter gave nothing on it: 179.8 vs 181.4 tok/s).
+- RTX 5090, all in VRAM, 32K: decode 181.4 tok/s on code, 123.8 on Japanese prose (20.9 GB).
+
 ## v1.3.233 - 2026-12-01
 
 Setup adds Inkling 2 Mini 3D-Coder, ccore's Three.js scene fine-tune of Inkling 2 Mini. The engine is the same as

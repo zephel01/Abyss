@@ -1584,8 +1584,8 @@ def choose_quant(a, key: str, gpus) -> str:
 def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | None = None) -> Path:
     """A file of the model's repo beside the GGUF (unsloth's MTP/ block, the mmproj): size and SHA-256 from Hugging
     Face's file list (or `known`, a pinned entry's (path, size, sha256) - downloaded at the pinned commit), checked
-    after the download like the model's files.  One already in a plain mirror of the repo (the folder above the quant's)
-    is linked, not fetched again.  Returns where it is."""
+    after the download like the model's files.  A pinned one already in a plain mirror of the repo (the folder above the
+    quant's) is linked, not fetched again.  Returns where it is."""
     if known:
         got = [known]
     else:
@@ -1595,7 +1595,7 @@ def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | Non
         S.fail(f"{repo} has no {path}", "check the repo on https://huggingface.co/" + repo)
     _, size, sha = got[0]
     dst = mdir / path
-    if not dst.exists() and (mdir.parent / path).is_file() and (mdir.parent / path).stat().st_size == size:
+    if known and not dst.exists() and (mdir.parent / path).is_file() and (mdir.parent / path).stat().st_size == size:
         link_file(mdir.parent / path, dst)
     if not dst.exists() or dst.stat().st_size != size:
         S.say(f"  {what}: {path}, {size / 1e9:.2f} GB")
