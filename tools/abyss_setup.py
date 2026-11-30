@@ -12,7 +12,7 @@
     ./setup-deepseek.sh --model laguna       Laguna-S-2.1 (poolside, 118B-A8B), unsloth's UD-IQ4_XS for a 16-32 GB GPU + 64 GB RAM
     ./setup-deepseek.sh --model inkling2mini  Inkling 2 Mini (Thinking Machines, 128x1.8B looped MoE), unsloth's UD-Q4_K_XL
                                              for a 12-32 GB GPU + 32 GB RAM (--quant UD-IQ3_XXS: the 11.7 GB file for an
-                                             8-16 GB GPU; text only)
+                                             8-16 GB GPU; images too: ggml-org's mmproj, asked)
     ./setup-deepseek.sh --model inkling2mini-abl  the same model abliterated, orcarouter's Mix-16G (--quant Mix-12G: the
                                              11.6 GB file) for a 12-24 GB GPU + 32 GB RAM (text only)
     ./setup-deepseek.sh --model inkling2small  Inkling 2 Small (Thinking Machines, 594B MoE; NVIDIA only, text only),
@@ -132,6 +132,12 @@ DENSE27_PICKS = ("UD-IQ2_XXS", "UD-IQ3_XXS", "UD-Q4_K_XL", "UD-Q6_K", "Q8_0")
 DENSE27_MTP = "MTP/mtp-Qwen3.8-27B-Q4_0.gguf"
 DENSE27_MMPROJ = "mmproj-F16.gguf"
 LING32_MMPROJ = "mmproj-Ling-3.2-air-f16.gguf"   # (bartowski's repo, top level: 0.87 GB, the vision tower + projector)
+# Inkling 2 Mini's image encoder: ggml-org's BF16 mmproj (the vision tower + projector, 0.64 GB), pinned to the commit
+# the encoder was checked against (abyss-vision's inkling2v; 2026-11-30, the IQ4_NL's commit); every quant of the Mini
+# (unsloth's, ggml-org's) takes the same file, kept once in the repo's own folder
+INK2M_MMPROJ = {"repo": "ggml-org/Inkling-2-Mini-GGUF", "revision": "0bdc580634ceac4c4d921f452777bf44228de9af",
+                "file": ("mmproj-Inkling-2-Mini-BF16.gguf", 641805984,
+                         "e914997fe07fb2066bfdce855ec7275c15bc2b624e5423149f1027839593d9cb")}
 # Ternary Bonsai 2.5 27B (prism-ml, Apache-2.0; BETA): Qwen3.8-27B with ternary weights (one FP16 scale a 128) in a
 # blockwise Hadamard basis (prism.hadamard.* in the GGUF: the engine rotates the activations, prism_path.cu).  Two files
 # at the repo's top level: PTQ1_0 (6.23 GB, with the MTP block blk.64) and Q2_0 (7.67 GB, the same weights, no MTP).
@@ -1539,6 +1545,48 @@ def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backe
     S.ok(f"images: {M.VEXE} with {mmproj.name} ({cfg.name})")
 
 
+def vision_ink_step(a, data: Path, gguf: Path, cfg: Path, gpus, backend: str) -> None:
+    """Inkling 2 Mini reads images: ggml-org's mmproj-Inkling-2-Mini-BF16.gguf (0.64 GB, at the pinned commit, size and
+    SHA-256 checked) and abyss-vision's inkling2v encoder (compiled with the engine) - asked, default yes.  The file goes
+    to <data>/models/ggml-org/Inkling-2-Mini-GGUF/ once, for every quant.  The encoder starts while a request's pictures
+    are encoded, in GPU memory the model lends it, as Ling-3.2-air's does.  --no-vision, an AMD GPU, more than one GPU
+    or a prebuilt engine without abyss-vision skip it."""
+    S.step(9, "images (the vision encoder)")
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    if getattr(a, "no_vision", False):
+        S.ok("skipped (--no-vision): the model reads text only")
+        return
+    if backend != "cuda" or len(gpus or []) > 1:
+        S.ok("images: one NVIDIA GPU only for now - the model reads text only")
+        return
+    exe = Path(conf["exe"]).with_name("abyss-vision" + (".exe" if WIN else ""))
+    if not exe.exists():
+        S.ok("images: this engine has no abyss-vision (the prebuilt engine does not carry it yet) - the model reads "
+             "text only")
+        return
+    if conf.get("vision") and Path(conf["vision"].get("mmproj", "")).exists():
+        S.ok(f"images: {conf['vision']['mmproj']} (already set up)")
+        return
+    fname, size, sha = INK2M_MMPROJ["file"]
+    dst = data / "models" / INK2M_MMPROJ["repo"] / fname
+    if not (dst.exists() and dst.stat().st_size == size):
+        if S.ask(f"  Set up images (the vision encoder's weights: a {size / 1e9:.2f} GB download, once)?", ["y", "n"],
+                 "y", a.yes) != "y":
+            S.ok("images: not set up - the model reads text only (setup again asks)")
+            return
+        if not a.download_model and S.ask("  Download it now?", ["y", "n"], "y", a.yes) != "y":
+            S.ok("images: not downloaded - the model reads text only (setup again asks)")
+            return
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        S.download(HF_FILE.replace("/main/", "/" + INK2M_MMPROJ["revision"] + "/").format(repo=INK2M_MMPROJ["repo"],
+                                                                                          path=fname), dst, fname)
+    if dst.stat().st_size != size or not verified(dst, sha):
+        S.fail(f"{dst.name} does not match Hugging Face's size / SHA-256", "delete it and run again")
+    conf["vision"] = {"exe": str(exe), "mmproj": str(dst), "model": str(gguf), "gpu": True, "prep": "inkling2v"}
+    cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+    S.ok(f"images: {exe.name} with {dst.name} ({cfg.name})")
+
+
 def vision_ling_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, backend: str) -> None:
     """Ling-3.2-air reads images: bartowski's mmproj-Ling-3.2-air-f16.gguf (0.87 GB) and abyss-vision, Abyss's own
     encoder (src/vision/abyss_vision.cu, compiled with the engine - no llama.cpp) - asked, default yes.  The encoder
@@ -1573,7 +1621,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
                     "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; text only), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time); "
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size)")
     ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
                     "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
@@ -1589,7 +1637,8 @@ def main() -> int:
     ap.add_argument("--gpu", type=int, help="the GPU, as nvidia-smi numbers it (default: the one with the most VRAM)")
     ap.add_argument("--gpus", help="several GPUs for a layer split, as nvidia-smi numbers them (\"0,1\"; the first is "
                                    "the main card), or \"all\": every NVIDIA GPU (default: one GPU, --gpu)")
-    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, ling32air: skip the image encoder (text only)")
+    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, ling32air, inkling2mini: skip the image encoder "
+                    "(text only)")
     ap.add_argument("--arch", help="the CUDA architecture to compile for (default: the GPU's; 120a on RTX 50)")
     ap.add_argument("--nvcc", help="the CUDA compiler to build with (default: nvcc on PATH, else /usr/local/cuda); a V100 "
                                    "needs a CUDA 12 one, e.g. /usr/local/cuda-12.9/bin/nvcc")
@@ -1919,6 +1968,8 @@ def main() -> int:
         dflash27_step(a, data, cfg, gpus, fits)
     if a.model == "ling32air":
         vision_ling_step(a, repo, mdir, mdir / files[0][0], cfg, backend)
+    if a.model == "inkling2mini":
+        vision_ink_step(a, data, mdir / Path(files[0][0]).name, cfg, gpus, backend)
 
     S.step(8, "Abyss-tools")
     make_tools(tools)

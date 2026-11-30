@@ -1748,6 +1748,71 @@ class InklingMiniIQ4NL(unittest.TestCase):
         self.assertEqual((got["model_name"], got["sampling"]), ("inkling-2-mini", {"temperature": 1.0, "top_k": 50}))
 
 
+class InklingMiniVision(unittest.TestCase):
+    """vision_ink_step (Inkling 2 Mini's images): ggml-org's BF16 mmproj at the pinned commit (size and SHA-256 fixed),
+    downloaded once into the repo's folder and named in the config's "vision" (prep inkling2v); nothing on AMD, with two
+    GPUs, --no-vision or an engine without abyss-vision."""
+    REV = "0bdc580634ceac4c4d921f452777bf44228de9af"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.data = d / "data"
+        self.exe = d / "build" / "abyss"
+        self.exe.parent.mkdir()
+        self.exe.write_text("")
+        self.exe.with_name("abyss-vision").write_text("")
+        self.cfg = d / "abyss-inkling2mini-q4_k_xl.json"
+        self.cfg.write_text(json.dumps({"exe": str(self.exe)}), encoding="utf-8")
+        self.gguf = d / "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+        self.fname, self.size, _ = A.INK2M_MMPROJ["file"]
+        self.dst = self.data / "models" / "ggml-org" / "Inkling-2-Mini-GGUF" / self.fname
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fetch(self, url, dst, name):
+        self.urls.append(url)
+        Path(dst).write_bytes(b"\0" * 16)
+
+    def run_step(self, gpus=None, backend="cuda", no_vision=False):
+        self.urls = []
+        a = Namespace(no_vision=no_vision, yes=True, download_model=True)
+        with mock.patch.object(A.S, "download", side_effect=self.fetch), mock.patch.object(A, "verified", return_value=True), \
+                mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit), \
+                mock.patch.object(A, "INK2M_MMPROJ", {**A.INK2M_MMPROJ, "file": (self.fname, 16, "0" * 64)}):
+            A.vision_ink_step(a, self.data, self.gguf, self.cfg, gpus or [{"index": 0}], backend)
+        return json.loads(self.cfg.read_text(encoding="utf-8")).get("vision")
+
+    def test_the_pinned_file(self):
+        m = A.INK2M_MMPROJ
+        self.assertEqual((m["repo"], m["revision"]), ("ggml-org/Inkling-2-Mini-GGUF", self.REV))
+        self.assertEqual(m["file"][:2], ("mmproj-Inkling-2-Mini-BF16.gguf", 641805984))
+        self.assertEqual(len(m["file"][2]), 64)
+
+    def test_downloaded_once_and_named(self):
+        v = self.run_step()
+        self.assertEqual(self.urls, [f"https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/{self.REV}/{self.fname}"])
+        self.assertEqual(v, {"exe": str(self.exe.with_name("abyss-vision")), "mmproj": str(self.dst),
+                             "model": str(self.gguf), "gpu": True, "prep": "inkling2v"})
+        self.run_step()   # (set up already: nothing fetched again)
+        self.assertEqual(self.urls, [])
+        conf = json.loads(self.cfg.read_text(encoding="utf-8"))
+        del conf["vision"]
+        self.cfg.write_text(json.dumps(conf), encoding="utf-8")
+        self.assertEqual(self.run_step()["mmproj"], str(self.dst))   # (a new config: the file on disk, no download)
+        self.assertEqual(self.urls, [])
+
+    def test_skipped(self):
+        self.assertIsNone(self.run_step(no_vision=True))
+        self.assertIsNone(self.run_step(backend="hip"))
+        self.assertIsNone(self.run_step(gpus=[{"index": 0}, {"index": 1}]))
+        self.exe.with_name("abyss-vision").unlink()
+        self.assertIsNone(self.run_step())
+        self.assertEqual(self.urls, [])
+
+
 class VenvLayout(unittest.TestCase):
     """The .venv's programs where Windows puts them (issue #39): Scripts/<name>.exe, bin/<name> elsewhere."""
 
