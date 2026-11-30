@@ -12,6 +12,8 @@
 // folded to ggml's 8, as in iq_avx512.cpp), the floats take ggml's steps (one fmadd a block with d_x * d_y, its
 // hsum_float_8, the format's constant); native_expert.cpp checks it against ggml-cpu at every start.
 //
+// IQ1_S / IQ1_M against Q8_K (iq512v_rows) and IQ1_M against Q81 (the lane): their own rows below (rows_iq1_k8_nt,
+// rows_iq1m_q81_nt).  The older IQ1_S form, kept for the lane's Q81 rows (rows_q81<19>):
 // IQ1_S (DeepSeek V4.1's unsloth quants, GLM's IQ1_S gate/up): 4 gathers a block from iq1s_grid's 2048 qwords, |v|
 // and the negative values' mask from the gathered bytes, ggml's integer steps as above, and its delta term (the bsums
 // against each 32-value group's signed scale, one scalar a block) with ggml's float steps.  A block decoded once
@@ -79,6 +81,7 @@ alignas(64) uint16_t code2s[1024];   // iq2s_grid, the same
 alignas(64) uint16_t code3xxs[256];  // iq3xxs_grid as 3-bit codes, value v at bits 3v: 4, 12, ..., 52, 62
 alignas(64) uint8_t plane3xxs[4][256];   // iq3xxs_grid's byte v of each entry (rows_iq3xxs_q81)
 alignas(64) uint8_t ksigns[128];     // ksigns_iq2xs: a 7-bit sign index with its parity as bit 7
+alignas(64) uint64_t iq1p[2048];     // iq1s_grid + 1 a byte (0 / 1 / 2: unsigned, for maddubs / dpbusd)
 
 // an IQ2 grid's entries as codes (false: a byte that is not 8 / 25 / 43 - never in ggml's grids)
 bool codes2(const uint64_t* grid, int n, uint16_t* code) {
@@ -113,6 +116,11 @@ bool build_codes() {
         for (int v = 0; v < 4; ++v) plane3xxs[v][e] = (uint8_t) (iq3xxs_grid[e] >> (8 * v));
     }
     std::memcpy(ksigns, ksigns_iq2xs, sizeof ksigns);
+    for (int e = 0; e < 2048; ++e) {
+        uint64_t q = 0;
+        for (int v = 0; v < 8; ++v) q |= (uint64_t) (uint8_t) ((int8_t) (iq1s_grid[e] >> (8 * v)) + 1) << (8 * v);
+        iq1p[e] = q;
+    }
     return true;
 }
 
@@ -369,13 +377,16 @@ template <> struct Dec<19> {   // IQ1_S: d, 32 grid index bytes (the low 8 bits)
             _mm512_and_si512(_mm512_srlv_epi16(_mm512_permutexvar_epi16(hpick, _mm512_castsi128_si512(qh)), hshift), m7);
         const __m512i idx = _mm512_or_si512(_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*) (b + 2))),
                                             _mm512_slli_epi16(hi, 8));
-        const __m512i i0 = _mm512_cvtepu16_epi32(_mm512_castsi512_si256(idx));
-        const __m512i i1 = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(idx, 1));
-        const __m256i ix[4] = {_mm512_castsi512_si256(i0), _mm512_extracti64x4_epi64(i0, 1),
-                               _mm512_castsi512_si256(i1), _mm512_extracti64x4_epi64(i1, 1)};
+        // (the entries loaded, not gathered: 12.7 -> 11.9 ns a block a token on a Zen 5 core, the same bytes)
+        alignas(64) uint16_t ix[32];
+        _mm512_store_si512(ix, idx);
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            const __m512i v = _mm512_i32gather_epi64(ix[j], (const void*) iq1s_grid, 8);
+            const uint16_t* k = ix + 8 * j;
+            const __m512i v = _mm512_set_epi64((long long) iq1s_grid[k[7]], (long long) iq1s_grid[k[6]],
+                                               (long long) iq1s_grid[k[5]], (long long) iq1s_grid[k[4]],
+                                               (long long) iq1s_grid[k[3]], (long long) iq1s_grid[k[2]],
+                                               (long long) iq1s_grid[k[1]], (long long) iq1s_grid[k[0]]);
             g[j] = _mm512_abs_epi8(v);
             m[j] = _cvtmask64_u64(_mm512_movepi8_mask(v));
         }
@@ -820,6 +831,311 @@ void rows_iq4nl_q81_nt(int nt, const uint8_t* w, size_t row_bytes, int n, const 
     }
 }
 
+// ---- IQ1_S / IQ1_M rows (the CPU lane's 1-bit experts: Inkling 2 Small's down rows, unsloth's UD-IQ1 quants).
+// A block's 32 grid entries are read from iq1p (iq1s_grid + 1 a byte: 0 / 1 / 2, so maddubs / dpbusd take them as
+// unsigned bytes) by 32 scalar loads into four 64-value vectors (on a Zen 5 core as fast as or faster than gathering
+// them).  Against Q8_K (ggml's dot, iq512v_rows): the pair sums of the codes (maddubs with ones, once a token a call)
+// turn the grid + 1 products back into the grid's own - maddubs(g + 1, y) - (y pairs) is each pair's g . y exactly
+// (|.| <= 508 + 254 in int16) - and vpdpwssd multiplies in the sub-block's (IQ1_S) or 16 values' (IQ1_M) scale: the
+// int32 lanes hold ggml's sums (16 folded to its 8, as above), the floats take its steps (one fmadd a block with
+// d_x * d_y, hsum_float_8; IQ1_S's delta term from the bsums' pair sums, a scalar a block; IQ1_M's delta lanes - the
+// code pairs times the signed scales - their own accumulator).  Against Q81 (lane_q81_vbmi_rows, IQ1_M): each
+// sub-block's first and second 16 values' sums of (g + 1) . codes as rows_q81 takes them, then AVX2 T29's float
+// steps lane by lane (one sub-block a lane: the same operations in the same order) and its sequential sum of the
+// 8 sub-blocks - the bits of lane_q81_avx2.cpp's rows.
+inline void look_iq1(__m512i idx, __m512i* g) {
+    alignas(64) uint16_t ix[32];
+    _mm512_store_si512(ix, idx);
+#pragma unroll
+    for (int c = 0; c < 4; ++c) {
+        const uint16_t* k = ix + 8 * c;
+        g[c] = _mm512_set_epi64((long long) iq1p[k[7]], (long long) iq1p[k[6]], (long long) iq1p[k[5]],
+                                (long long) iq1p[k[4]], (long long) iq1p[k[3]], (long long) iq1p[k[2]],
+                                (long long) iq1p[k[1]], (long long) iq1p[k[0]]);
+    }
+}
+
+// IQ1_S's 32 grid indices (qs | the qh word's 3-bit field << 8) and its 8 scales 2 s + 1 (int16)
+struct Iq1sDec {
+    __m512i hpick, hshift, m7, sp[4];
+    Iq1sDec() {
+        alignas(64) int16_t hp[32], hs[32];
+        for (int e = 0; e < 32; ++e) {
+            hp[e] = (int16_t) (e / 4);
+            hs[e] = (int16_t) (3 * (e % 4));
+        }
+        hpick = _mm512_load_si512(hp);
+        hshift = _mm512_load_si512(hs);
+        m7 = _mm512_set1_epi16(7);
+        const __m512i g16 = lane_groups(16);
+        for (int j = 0; j < 4; ++j) sp[j] = _mm512_add_epi16(g16, _mm512_set1_epi16((short) (2 * j)));
+    }
+    inline void block(const uint8_t* b, __m512i* g, __m512i* sc, __m128i& ls, __m128i& qh) const {
+        qh = _mm_loadu_si128((const __m128i*) (b + 34));
+        const __m512i hi =
+            _mm512_and_si512(_mm512_srlv_epi16(_mm512_permutexvar_epi16(hpick, _mm512_castsi128_si512(qh)), hshift), m7);
+        look_iq1(_mm512_or_si512(_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*) (b + 2))), _mm512_slli_epi16(hi, 8)), g);
+        ls = _mm_add_epi16(_mm_slli_epi16(_mm_and_si128(_mm_srli_epi16(qh, 12), _mm_set1_epi16(7)), 1), _mm_set1_epi16(1));
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sc[j] = _mm512_permutexvar_epi16(sp[j], _mm512_castsi128_si512(ls));
+    }
+};
+
+// IQ1_M's 32 grid indices, its delta signs (bit j: the 8 values of index j take -delta), its 16 scales 2 s + 1 (one
+// a 16 values, int16) and its FP16 block scale
+struct Iq1mDec {
+    __m256i fpick, fshift;
+    inline Iq1mDec() {
+        alignas(32) int16_t fp[16], fs[16];
+        for (int e = 0; e < 16; ++e) {
+            fp[e] = (int16_t) (e / 4);
+            fs[e] = (int16_t) (3 * (e % 4));
+        }
+        fpick = _mm256_load_si256((const __m256i*) fp);
+        fshift = _mm256_load_si256((const __m256i*) fs);
+    }
+    inline void block(const uint8_t* b, __m512i* g, uint32_t& neg, __m256i& S, float& d) const {
+        const __m128i qh = _mm_loadu_si128((const __m128i*) (b + 32));
+        const __m128i m4 = _mm_set1_epi8(0x0F);
+        const __m128i lo = _mm_and_si128(qh, m4), hn = _mm_and_si128(_mm_srli_epi16(qh, 4), m4);
+        const __m256i n32 = _mm256_set_m128i(_mm_unpackhi_epi8(lo, hn), _mm_unpacklo_epi8(lo, hn));   // index j's nibble
+        neg = (uint32_t) _mm256_movemask_epi8(_mm256_slli_epi16(n32, 4));
+        look_iq1(_mm512_or_si512(_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*) b)),
+                                 _mm512_slli_epi16(_mm512_cvtepu8_epi16(_mm256_and_si256(n32, _mm256_set1_epi8(7))), 8)),
+                 g);
+        const __m256i f = _mm256_srlv_epi16(_mm256_permutexvar_epi16(fpick, _mm256_castsi128_si256(_mm_loadl_epi64((const __m128i*) (b + 48)))), fshift);
+        S = _mm256_add_epi16(_mm256_slli_epi16(_mm256_and_si256(f, _mm256_set1_epi16(7)), 1), _mm256_set1_epi16(1));
+        uint16_t sc[4];
+        std::memcpy(sc, b + 48, 8);
+        d = h2f((uint16_t) ((sc[0] >> 12) | ((sc[1] >> 8) & 0x00F0) | ((sc[2] >> 4) & 0x0F00) | (sc[3] & 0xF000)));
+    }
+};
+
+// a Q8_K token's activation-only parts: its codes' pair sums (int16, n / 2) and its bsums' pair sums (8 a block)
+struct K8Tok {
+    const block_q8_K* y;
+    const int16_t* yp;
+    const int16_t* bp;
+};
+void k8_prep(const void* act, int n, std::vector<int16_t>& yp, std::vector<int16_t>& bp) {
+    const block_q8_K* y = (const block_q8_K*) act;
+    const int nb = n / QK_K;
+    yp.resize((size_t) n / 2);
+    bp.resize((size_t) nb * 8);
+    const __m512i ones = _mm512_set1_epi8(1);
+    for (int i = 0; i < nb; ++i) {
+        for (int c = 0; c < 4; ++c)
+            _mm512_storeu_si512(yp.data() + 128 * i + 32 * c, _mm512_maddubs_epi16(ones, _mm512_loadu_si512(y[i].qs + 64 * c)));
+        _mm_storeu_si128((__m128i*) (bp.data() + 8 * i), _mm_hadd_epi16(_mm_loadu_si128((const __m128i*) y[i].bsums),
+                                                                         _mm_loadu_si128((const __m128i*) (y[i].bsums + 8))));
+    }
+}
+
+template <int NT>
+void rows_iq1s_k8(const Iq1sDec& D, const uint8_t* w, size_t row_bytes, int nb, const K8Tok* tk, float* const* out,
+                  int r0, int r1, int ahead) {
+    const bool fused = iq1s_fused.load(std::memory_order_relaxed);
+    const __m128i one16 = _mm_set1_epi16(1);
+    for (int r = r0; r < r1; ++r) {
+        const uint8_t* row = w + (size_t) r * row_bytes;
+        __m256 accf[NT];
+        float acc1[NT];
+        for (int t = 0; t < NT; ++t) {
+            accf[t] = _mm256_setzero_ps();
+            acc1[t] = 0.0f;
+        }
+        for (int i = 0; i < nb; ++i) {
+            const uint8_t* b = row + (size_t) i * 50;
+            if (ahead > 0) _mm_prefetch((const char*) b + ahead, _MM_HINT_T0);
+            __m512i g[4], sc[4];
+            __m128i ls, qh;
+            D.block(b, g, sc, ls, qh);
+            const __m128i lsg = _mm_sign_epi16(ls, _mm_or_si128(qh, one16));   // (qh | 1: never 0, its sign the delta's)
+            const float dx = h2f(u16(b));
+            for (int t = 0; t < NT; ++t) {
+                const int8_t* yq = tk[t].y[i].qs;
+                const int16_t* yp = tk[t].yp + 128 * i;
+                __m512i acc = _mm512_setzero_si512();
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const __m512i v = _mm512_sub_epi16(_mm512_maddubs_epi16(g[j], _mm512_loadu_si512(yq + 64 * j)),
+                                                       _mm512_loadu_si512(yp + 32 * j));
+                    acc = _mm512_dpwssd_epi32(acc, v, sc[j]);
+                }
+                const float d = tk[t].y[i].d * dx;
+                accf[t] = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(fold(acc)), accf[t]);
+                __m128i s1 = _mm_madd_epi16(lsg, _mm_loadu_si128((const __m128i*) (tk[t].bp + 8 * i)));
+                s1 = _mm_add_epi32(s1, _mm_shuffle_epi32(s1, 0x4e));
+                s1 = _mm_add_epi32(s1, _mm_shuffle_epi32(s1, 0xb1));
+                const float s = (float) _mm_cvtsi128_si32(s1);
+                acc1[t] = fused ? std::fma(d, s, acc1[t]) : acc1[t] + d * s;
+            }
+        }
+        for (int t = 0; t < NT; ++t) out[t][r] = hsum_ggml(accf[t]) + IQ1S_DELTA * acc1[t];
+    }
+}
+
+template <int NT>
+void rows_iq1m_k8(const Iq1mDec& D, const uint8_t* w, size_t row_bytes, int nb, const K8Tok* tk, float* const* out,
+                  int r0, int r1, int ahead) {
+    alignas(64) int16_t bs[32];
+    for (int e = 0; e < 32; ++e) bs[e] = (int16_t) (1 << (e / 4));
+    const __m512i bitsel = _mm512_load_si512(bs), zero = _mm512_setzero_si512();
+    const __m512i g8 = lane_groups(8);
+    __m512i spm[4];
+    for (int j = 0; j < 4; ++j) spm[j] = _mm512_add_epi16(g8, _mm512_set1_epi16((short) (4 * j)));
+    for (int r = r0; r < r1; ++r) {
+        const uint8_t* row = w + (size_t) r * row_bytes;
+        __m256 a1[NT], a2[NT];
+        for (int t = 0; t < NT; ++t) a1[t] = a2[t] = _mm256_setzero_ps();
+        for (int i = 0; i < nb; ++i) {
+            const uint8_t* b = row + (size_t) i * 56;
+            if (ahead > 0) _mm_prefetch((const char*) b + ahead, _MM_HINT_T0);
+            __m512i g[4], s16[4], sd16[4];
+            uint32_t neg;
+            __m256i S;
+            float dw;
+            D.block(b, g, neg, S, dw);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {   // (int16 lane l of chunk j: 16 values 4 j + l / 8, index 8 j + l / 4)
+                s16[j] = _mm512_permutexvar_epi16(spm[j], _mm512_castsi256_si512(S));
+                const __mmask32 k = _mm512_test_epi16_mask(_mm512_set1_epi16((short) ((neg >> (8 * j)) & 0xff)), bitsel);
+                sd16[j] = _mm512_mask_sub_epi16(s16[j], k, zero, s16[j]);
+            }
+            for (int t = 0; t < NT; ++t) {
+                const int8_t* yq = tk[t].y[i].qs;
+                const int16_t* yp = tk[t].yp + 128 * i;
+                __m512i c1 = _mm512_setzero_si512(), c2 = _mm512_setzero_si512();
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const __m512i pr = _mm512_loadu_si512(yp + 32 * j);
+                    const __m512i v = _mm512_sub_epi16(_mm512_maddubs_epi16(g[j], _mm512_loadu_si512(yq + 64 * j)), pr);
+                    c1 = _mm512_dpwssd_epi32(c1, v, s16[j]);
+                    c2 = _mm512_dpwssd_epi32(c2, pr, sd16[j]);
+                }
+                const __m256 d = _mm256_set1_ps(tk[t].y[i].d * dw);
+                a1[t] = _mm256_fmadd_ps(d, _mm256_cvtepi32_ps(fold(c1)), a1[t]);
+                a2[t] = _mm256_fmadd_ps(d, _mm256_cvtepi32_ps(fold(c2)), a2[t]);
+            }
+        }
+        for (int t = 0; t < NT; ++t) out[t][r] = hsum_ggml(a1[t]) + IQ1M_DELTA * hsum_ggml(a2[t]);
+    }
+}
+
+template <int TY>
+void rows_iq1_k8_nt(int nt, const uint8_t* w, size_t row_bytes, int n, const void* const* act, float* const* out,
+                    int r0, int r1, int ahead) {
+    static const Iq1sDec Ds;
+    static const Iq1mDec Dm;
+    thread_local std::vector<std::vector<int16_t>> yp, bp;
+    if ((int) yp.size() < nt) {
+        yp.resize((size_t) nt);
+        bp.resize((size_t) nt);
+    }
+    const int nb = n / QK_K;
+    for (int t0 = 0; t0 < nt; t0 += 4) {
+        const int k = nt - t0 < 4 ? nt - t0 : 4;
+        K8Tok tk[4];
+        for (int t = 0; t < k; ++t) {
+            k8_prep(act[t0 + t], n, yp[(size_t) (t0 + t)], bp[(size_t) (t0 + t)]);
+            tk[t] = K8Tok{(const block_q8_K*) act[t0 + t], yp[(size_t) (t0 + t)].data(), bp[(size_t) (t0 + t)].data()};
+        }
+#define IQ1_CASE(K)                                                                            \
+    case K:                                                                                    \
+        if constexpr (TY == 19) rows_iq1s_k8<K>(Ds, w, row_bytes, nb, tk, out + t0, r0, r1, ahead); \
+        else rows_iq1m_k8<K>(Dm, w, row_bytes, nb, tk, out + t0, r0, r1, ahead);               \
+        break;
+        switch (k) { IQ1_CASE(1) IQ1_CASE(2) IQ1_CASE(3) IQ1_CASE(4) }
+#undef IQ1_CASE
+    }
+}
+
+// IQ1_M against Q81: lane_q81_avx2.cpp's T29, the same integers and float steps, 8 sub-blocks a vector
+template <int NT>
+void rows_iq1m_q81(const Iq1mDec& D, const uint8_t* w, size_t row_bytes, int nb, const Q81Tok* tk, float* const* out,
+                   int r0, int r1, int ahead) {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i pab = _mm512_setr_epi32(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15);
+    __m512i pe[4];   // code sum 4 s + e of 32 -> lane s
+    for (int e = 0; e < 4; ++e) pe[e] = _mm512_setr_epi32(e, 4 + e, 8 + e, 12 + e, 16 + e, 20 + e, 24 + e, 28 + e,
+                                                          0, 0, 0, 0, 0, 0, 0, 0);
+    __m256i nb4[4];   // index 4 s + e's delta sign bit -> lane s
+    for (int e = 0; e < 4; ++e)
+        nb4[e] = _mm256_setr_epi32(1 << e, 1 << (4 + e), 1 << (8 + e), 1 << (12 + e), 1 << (16 + e), 1 << (20 + e),
+                                   1 << (24 + e), 1 << (28 + e));
+    const __m512i podd = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+    const __m256 dpos = _mm256_set1_ps(-1.0f + IQ1M_DELTA), dneg = _mm256_set1_ps(-1.0f + IQ1M_DELTA - 2.0f * IQ1M_DELTA);
+    for (int r = r0; r < r1; ++r) {
+        const uint8_t* row = w + (size_t) r * row_bytes;
+        float acc[NT];
+        for (int t = 0; t < NT; ++t) acc[t] = 0.0f;
+        for (int i = 0; i < nb; ++i) {
+            const uint8_t* b = row + (size_t) i * 56;
+            if (ahead > 0) _mm_prefetch((const char*) b + ahead, _MM_HINT_T0);
+            __m512i g[4];
+            uint32_t neg;
+            __m256i S;
+            float dw;
+            D.block(b, g, neg, S, dw);
+            // the 8 sub-blocks' two scales (as floats) and the four deltas of each
+            const __m512i S32 = _mm512_permutexvar_epi32(podd, _mm512_cvtepi16_epi32(S));
+            const __m256 sc0 = _mm256_cvtepi32_ps(_mm512_castsi512_si256(S32));
+            const __m256 sc1 = _mm256_cvtepi32_ps(_mm512_extracti64x4_epi64(S32, 1));
+            __m256 dl[4];
+            const __m256i nv = _mm256_set1_epi32((int) neg);
+            for (int e = 0; e < 4; ++e) dl[e] = _mm256_mask_blend_ps(_mm256_test_epi32_mask(nv, nb4[e]), dpos, dneg);
+            const __m256 pd = _mm256_set1_ps(dw);
+            for (int t = 0; t < NT; ++t) {
+                const int8_t* yq = tk[t].q + 256 * i;
+                __m512i Q[4];
+#pragma unroll
+                for (int j = 0; j < 4; ++j) Q[j] = _mm512_dpbusd_epi32(zero, g[j], _mm512_loadu_si512(yq + 64 * j));
+                const __m512i T0 = _mm512_add_epi32(_mm512_unpacklo_epi32(Q[0], Q[1]), _mm512_unpackhi_epi32(Q[0], Q[1]));
+                const __m512i T1 = _mm512_add_epi32(_mm512_unpacklo_epi32(Q[2], Q[3]), _mm512_unpackhi_epi32(Q[2], Q[3]));
+                const __m512i U = _mm512_add_epi32(_mm512_unpacklo_epi64(T0, T1), _mm512_unpackhi_epi64(T0, T1));
+                const __m512i AB = _mm512_permutexvar_epi32(pab, U);
+                const __m256i A = _mm512_castsi512_si256(AB), B = _mm512_extracti64x4_epi64(AB, 1);
+                const __m512i b32 = _mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i*) (tk[t].b8 + 32 * i)));
+                const __m512i b32h = _mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i*) (tk[t].b8 + 32 * i + 16)));
+                __m256 bf[4];
+                for (int e = 0; e < 4; ++e)
+                    bf[e] = _mm256_cvtepi32_ps(_mm512_castsi512_si256(_mm512_permutex2var_epi32(b32, pe[e], b32h)));
+                const __m256 sumf0 = _mm256_add_ps(_mm256_add_ps(_mm256_setzero_ps(), _mm256_mul_ps(dl[0], bf[0])), _mm256_mul_ps(dl[1], bf[1]));
+                const __m256 sumf1 = _mm256_add_ps(_mm256_add_ps(_mm256_setzero_ps(), _mm256_mul_ps(dl[2], bf[2])), _mm256_mul_ps(dl[3], bf[3]));
+                const __m256 d = _mm256_mul_ps(pd, _mm256_loadu_ps(tk[t].d + 8 * i));
+                const __m256 x0 = _mm256_mul_ps(_mm256_add_ps(_mm256_cvtepi32_ps(A), sumf0), sc0);
+                const __m256 x1 = _mm256_mul_ps(_mm256_add_ps(_mm256_cvtepi32_ps(B), sumf1), sc1);
+                alignas(32) float c[8];
+                _mm256_store_ps(c, _mm256_mul_ps(d, _mm256_add_ps(x0, x1)));
+                float gsum = 0.0f;
+                for (int s = 0; s < 8; ++s) gsum += c[s];
+                acc[t] += gsum;
+            }
+        }
+        for (int t = 0; t < NT; ++t) out[t][r] = ((acc[t] + 0.0f) + 0.0f) + 0.0f;   // (T29's hsum of [acc, 0, ...])
+    }
+}
+
+void rows_iq1m_q81_nt(int nt, const uint8_t* w, size_t row_bytes, int n, const void* const* act, float* const* out,
+                      int r0, int r1, int ahead) {
+    static const Iq1mDec D;
+    const int nb = n / QK_K;
+    for (int t0 = 0; t0 < nt; t0 += 4) {
+        const int k = nt - t0 < 4 ? nt - t0 : 4;
+        Q81Tok tk[4];
+        for (int t = 0; t < k; ++t) {
+            const q81::View v = q81::view(act[t0 + t], n);
+            tk[t] = Q81Tok{v.q, v.d, v.s, v.b8};
+        }
+        switch (k) {
+            case 1: rows_iq1m_q81<1>(D, w, row_bytes, nb, tk, out + t0, r0, r1, ahead); break;
+            case 2: rows_iq1m_q81<2>(D, w, row_bytes, nb, tk, out + t0, r0, r1, ahead); break;
+            case 3: rows_iq1m_q81<3>(D, w, row_bytes, nb, tk, out + t0, r0, r1, ahead); break;
+            default: rows_iq1m_q81<4>(D, w, row_bytes, nb, tk, out + t0, r0, r1, ahead); break;
+        }
+    }
+}
+
 bool iq4nl_512_on() { return iq4nl_512.load(std::memory_order_relaxed); }
 
 }  // namespace
@@ -827,7 +1143,8 @@ bool iq4nl_512_on() { return iq4nl_512.load(std::memory_order_relaxed); }
 bool lane_q81_vbmi_type(int type) noexcept {
     // the CPU is checked here too (not only by the callers): this file's AVX-512 code must never run without it
     return cpu_avx512_ok() &&
-           (type == 16 || type == 17 || type == 18 || type == 19 || type == 22 || (type == 20 && iq4nl_512_on())) &&
+           (type == 16 || type == 17 || type == 18 || type == 19 || type == 22 || type == 29 ||
+            (type == 20 && iq4nl_512_on())) &&
            iq512v_ready();
 }
 
@@ -847,11 +1164,14 @@ void lane_q81_vbmi_rows(int type, const uint8_t* w, size_t row_bytes, int n, con
         case 19: rows_q81_nt<19>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         case 22: rows_q81_nt<22>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         case 20: rows_iq4nl_q81_nt(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
+        case 29: rows_iq1m_q81_nt(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         default: break;
     }
 }
 
-bool iq512v_supported(int type) noexcept { return type == 16 || type == 17 || type == 18 || type == 19 || type == 22; }
+bool iq512v_supported(int type) noexcept {
+    return type == 16 || type == 17 || type == 18 || type == 19 || type == 22 || type == 29;
+}
 
 void iq512v_set_iq1s_fused(bool fused) noexcept { iq1s_fused.store(fused); }
 void iq512v_set_lane_kernels(bool on) noexcept {
@@ -880,8 +1200,9 @@ void iq512v_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void
         case 16: rows_nt<16>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         case 17: rows_nt<17>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         case 18: rows_nt<18>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
-        case 19: rows_nt<19>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
+        case 19: rows_iq1_k8_nt<19>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         case 22: rows_nt<22>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
+        case 29: rows_iq1_k8_nt<29>(nt, w, row_bytes, n, act, out, r0, r1, ahead); break;
         default: break;
     }
 }

@@ -817,8 +817,9 @@ bool lane_q81_dev_order(int t) noexcept {
     static const bool avx512 = cpu_avx512_ok() && std::getenv("STRATA_NO_IQ512") == nullptr &&
                                std::getenv("STRATA_NO_IQ512_VBMI") == nullptr;
     static const bool avx2 = cpu_avx2_ok() && std::getenv("STRATA_NO_IQ256") == nullptr;
-    // (as lane_q81_rows picks: the VBMI rows keep the device's order but IQ1_S's; the AVX2 rows for their fin2 types)
-    if (avx512 && lane_q81_vbmi_type(t)) return t != 19;
+    // (as lane_q81_rows picks: the VBMI rows keep the device's order but IQ1_S's and IQ1_M's (AVX2's sums, bit for
+    // bit); the AVX2 rows for their fin2 types)
+    if (avx512 && lane_q81_vbmi_type(t)) return t != 19 && t != 29;
     if (avx2 && lane_q81_avx2_type(t))
         return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 22 || t == 23 || t == 39 || t == 6 ||
                t == 42;

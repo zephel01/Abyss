@@ -360,10 +360,19 @@ int main(int argc, char** argv) {
             // same bits: the CPU lane's exact combine takes either
             const bool dev_both = T.t == 16 || T.t == 17 || T.t == 18 || T.t == 20 || T.t == 22;
             std::vector<float> first_dev;
+            // IQ1_S / IQ1_M: the AVX-512 rows take AVX2's float steps - the same bits as the AVX2 (and VNNI) rows
+            const bool avx2_bits = T.t == 19 || T.t == 29;
+            std::vector<float> avx2_out;
             for (const Form& F : forms) {
                 if (!F.have) continue;
                 std::vector<float> multi((size_t) nt * rows), single((size_t) nt * rows);
                 run(F.fn, nt, 0, multi);
+                if (avx2_bits && std::strcmp(F.name, "avx2") == 0) avx2_out = multi;
+                if (avx2_bits && !avx2_out.empty() && (std::strcmp(F.name, "vnni") == 0 || std::strcmp(F.name, "vbmi") == 0) &&
+                    std::memcmp(avx2_out.data(), multi.data(), multi.size() * sizeof(float)) != 0) {
+                    line += std::string(" (") + F.name + " != avx2's bits: FAIL)";
+                    ok = false;
+                }
                 if (dev_both && std::strcmp(F.name, "rows") != 0 && std::strcmp(F.name, "scalar") != 0) {
                     if (first_dev.empty()) {
                         first_dev = multi;
