@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.232 - 2026-12-01
+
+The CPU / PCIe split of the decode's RAM-tier experts is corrected during decode (issue #66). Text output is the same
+as v1.3.231 under `STRATA_DETERMINISTIC=1` (it turns the CPU lane off).
+
+### CPU lane: the split from decode timings
+
+- The split (of f RAM-tier experts in a route, how many the CPU computes) rested on one timing at start, and both
+  sides move: a start-up disturbed by other work, or a PCIe link in power saving (#66, RX 9060 XT on Windows: the same
+  split 29.3 or 22.0 tok/s from run to run).
+- Every 128 token steps (`STRATA_GLM_PLAN_ADAPT_WIN`) the lane's own calls are fitted as a call's overhead + a time an
+  expert, the link is timed again (zero copy, the decode's path) and each f's split is derived again. A change needs
+  3% on these timings and two windows in a row giving it; it is logged. `STRATA_GLM_PLAN_ADAPT=0` keeps the start's
+  split, `2` prints every window. Off when a share or plan is set by hand, with the iGPU lane and EXL3 shared routes.
+- RTX 5090 (Gen4 x4), 32 busy loops through the start-up: the start split 7 of 8 on the CPU went back to 8 of 8
+  during decode. Quiet start: decode timings matched the start's (0.075-0.084 vs 0.077 ms an expert), no change.
+- Decode not slower, 512 tokens, medians: GLM-5.3 S1 55.0 -> 62.5 tok/s, V4 0731 101.9 -> 102.3, Qwen3.8 16G64G
+  180.7 -> 181.7 (3 runs each); V4.1 LDLQ 132G 75.0 -> 69.7 over 7 runs, 72.8 -> 78.2 over the last 4 (its runs spread
+  60-91 tok/s on both builds; the split never changed).
+
 ## v1.3.231 - 2026-11-30
 
 Images on Inkling 2 Mini; with thinking off Inkling's short note before the answer goes out as reasoning; IQ1_S / IQ1_M
