@@ -178,6 +178,20 @@ RTX 3090（全部 VRAM）: decode 104 / 114 tok/s、同じプロンプト 1,700�
 ./setup-deepseek.sh --model inkling2mini-abl --quant Mix-12G --download-model  # Mix-12G（11.6 GB）
 ```
 
+Inkling 2 Mini 3D-Coder（v1.3.233）: ccore が Inkling 2 Mini を Three.js のシーン用に LoRA で学習し、元に合わせたもの。
+シーンの説明を渡すと、1 つで動く HTML ファイルを書く。同じ形のまま。確かめた時点のコミットに固定した、標準の Q4_K_M / Q8_0。
+モデルカードのシステムプロンプト（"Use only the Three.js core ES module from
+https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js. Do not import addons or legacy examples/js
+paths; implement any camera controls directly inside the HTML."）を付け、シーンはユーザーのメッセージに書く。
+1 シーンで 15K〜60K トークン使うので、コンテキストは 64K にしておく。画像と unsloth の drafter は `--model inkling2mini` と同じように使える。
+RTX 5090（全部 VRAM）、Q4_K_M: decode 216 tok/s（同じ回の元のモデルの UD-Q4_K_XL は 221〜234）。サーバー経由で
+ボクセルの桜の盆栽を頼むと、16,777 トークン・83 秒で、最後まで書けて表示できる HTML が出た:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-3d --download-model                 # Inkling-2-Mini-3D-Coder-Q4_K_M（17.5 GB）
+./setup-deepseek.sh --model inkling2mini-3d --quant Q8_0 --download-model    # Q8_0（27.8 GB）
+```
+
 このリポジトリは gated です（2026 年 11 月下旬から。先に Hugging Face にログインして利用条件に同意してください）。v1.3.229 から、
 setup は Hugging Face のトークンを送ります。一度 `hf auth login` を実行してください（または `HF_TOKEN` を設定）。トークンが無いと、
 HTTP 401 で止まり、その理由を表示します。または、ブラウザでファイルをダウンロードして、setup が示す場所に置いてください（`Mix-16G` なら

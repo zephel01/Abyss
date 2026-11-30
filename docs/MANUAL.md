@@ -181,6 +181,20 @@ tok/s; RTX 3090 (all in VRAM): decode 104 / 114 tok/s, the same prompt 1,700-1,9
 ./setup-deepseek.sh --model inkling2mini-abl --quant Mix-12G --download-model  # Mix-12G (11.6 GB)
 ```
 
+Inkling 2 Mini 3D-Coder (v1.3.233): ccore's LoRA fine-tune of Inkling 2 Mini for Three.js scenes - a scene
+description in, one standalone HTML file out - merged into the same layout; its stock Q4_K_M / Q8_0 at the commit
+checked. Give it the model card's system prompt ("Use only the Three.js core ES module from
+https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js. Do not import addons or legacy examples/js
+paths; implement any camera controls directly inside the HTML.") and the scene in the user message; scenes take 15-60K
+tokens, so keep the context at 64K. Images and unsloth's drafter work as with `--model inkling2mini`. RTX 5090 (all in
+VRAM), Q4_K_M: decode 216 tok/s (the base model's UD-Q4_K_XL 221-234 in the same runs); a voxel sakura bonsai through the
+server, 16,777 tokens in 83 s, a complete page that renders:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-3d --download-model                 # Inkling-2-Mini-3D-Coder-Q4_K_M (17.5 GB)
+./setup-deepseek.sh --model inkling2mini-3d --quant Q8_0 --download-model    # Q8_0 (27.8 GB)
+```
+
 The repo is gated (since late November 2026: log in on Hugging Face and accept its terms first). From v1.3.229 the
 setup sends your Hugging Face token: `hf auth login` once (or set `HF_TOKEN`). Without a token it stops with HTTP 401
 and says so. Or download the file in the browser and put it where the setup says (for `Mix-16G`:

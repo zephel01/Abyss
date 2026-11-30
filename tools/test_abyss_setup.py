@@ -306,6 +306,20 @@ class InkDSparkStep(unittest.TestCase):
         self.assertEqual(m["prefix_tmpl"].format(q=m["quant"]), "Inkling-2-Mini-abliterated-Mix-16G.")
         self.assertIn("Mix-12G", m["quants"])
 
+    def test_the_3d_coder_is_pinned_and_uses_unsloths_drafter(self):
+        # (--model inkling2mini-3d: ccore's files in the repo's gguf/ at a pinned commit; unsloth's drafter beside it)
+        self.put()
+        self.mdir = self.mdir.parents[2] / "ccore" / "Inkling-2-Mini-3D-Coder" / "Q4_K_M"
+        self.mdir.mkdir(parents=True)
+        self.assertEqual(A.ink_dspark_found(self.mdir), self.dst)
+        m = A.MODELS["inkling2mini-3d"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        for q in m["quants"]:
+            (path, size, sha), = m["files_by_quant"][q]
+            self.assertTrue(path.startswith("gguf/") and path.endswith(f"-{q}.gguf"))
+            self.assertEqual(len(sha), 64)
+        self.assertEqual(m["quant"], "Q4_K_M")
+
     def test_an_old_config_naming_the_found_file_loses_the_line(self):
         # (v1.3.195-v1.3.199 setups wrote the path: loaded whatever the VRAM; now the engine's check applies)
         self.put()
