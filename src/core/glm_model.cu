@@ -1301,16 +1301,16 @@ bool Glm5Geometry::from_gguf_inkling(const strata::GgufFile& g, Glm5Geometry& ou
     out.ink_situ_lb = (float) num("activation.situ_linear_beta", 0.0);
     out.ink_softcap = (float) num("final_logit_softcapping", 0.0);
     out.ink_vocab_pad = (int) num("vocab_size", 0);
+    bool varying = false;
     if (p == "inkling2_loop.") {
         out.ink_lo = (int) num("loop.start", 6);
         out.ink_hi = (int) num("loop.end", 18);
         out.ink_passes = (int) num("loop.count", 3);
         out.ink_rank = (int) num("loop.gate_rank", 64);
+        // loop.varying (Thinking Machines' TML-d24-varloop-research): trained for a varying number of passes - the
+        // same layers, controllers and messages, only the count differs (transformers' loop_num_passes)
         const auto* vr = g.get(p + "loop.varying");
-        if (vr != nullptr && vr->is_num() && vr->num() != 0) {
-            err = "inkling: a varying loop (loop.varying) is not supported";
-            return false;
-        }
+        varying = vr != nullptr && vr->is_num() && vr->num() != 0;
     } else if (num("num_loops", 1) > 1) {
         // (unsloth's own looped layout: block_count counts the layer applications - 6 + 3 x 12 + 6 = 48 - over the
         // same 24 layers; tools/iq_pack.py gives its loop tensors the inkling2_loop names)
@@ -1322,6 +1322,25 @@ bool Glm5Geometry::from_gguf_inkling(const strata::GgufFile& g, Glm5Geometry& ou
     } else {   // (inkling2: no loop - one pass)
         out.ink_lo = out.ink_hi = 0;
         out.ink_passes = 1;
+    }
+    // STRATA_INK_PASSES (--ink-passes): run the loop core N times instead of the file's count - a file trained for a
+    // varying count only (loop.varying), 1 .. max(loop.count, 3); unset or the file's count: as stored
+    if (const char* ev = getenv("STRATA_INK_PASSES"); ev != nullptr && *ev != 0) {
+        const int file_n = out.ink_passes, want = std::atoi(ev), top = std::max(file_n, 3);
+        if (want != file_n) {
+            if (!varying) {
+                err = "inkling: STRATA_INK_PASSES=" + std::string(ev) + ": this file is trained for exactly " +
+                      std::to_string(file_n) + " pass(es) (no loop.varying)";
+                return false;
+            }
+            if (want < 1 || want > top) {
+                err = "inkling: STRATA_INK_PASSES=" + std::string(ev) + ": takes 1 .. " + std::to_string(top);
+                return false;
+            }
+            out.ink_passes = want;
+        }
+        std::fprintf(stderr, "inkling: the loop core runs %d time(s) a token (STRATA_INK_PASSES; the file says %d)\n",
+                     out.ink_passes, file_n);
     }
     // no delta-net layers: the GDN scratch at its smallest (qwen35_alloc's shared buffers are sized by it)
     out.ssm_state = 32;

@@ -143,6 +143,25 @@ against llama.cpp mainline (690b87d881 or later, GPU experts) on a 3,072-token E
 | `UD-Q4_K_XL` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF); NVFP4 experts) | 17.6 GB | KL 0.0126 against llama.cpp on the same file, 0.0057 against the llama.cpp Q8_0 (llama.cpp's own run of this file: 0.0133) | all in VRAM 194.1; `STRATA_GLM_VRAM_GB=16` 162.5; `=12` 135.2; `=8` 101.8 tok/s. llama.cpp: all in VRAM 94.9, `--n-cpu-moe 6` (15.3 GB) 71.7, `--n-cpu-moe 12` 48.9 | 12-16 GB GPU + RAM |
 | `UD-IQ3_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 11.7 GB | KL 0.0280 against the llama.cpp Q8_0 (EN 0.0304, JA 0.0291, code 0.0218), same top-1 93.6%; Japanese facts 589/666 (Q4_K_XL 593) | all in VRAM 207.3; `STRATA_GLM_VRAM_GB=12` 186.9; `=8` 134.8 tok/s (139.8 in v1.3.221, -3.6%; the cause not checked); prompts 6,222 / 3,144 / 1,674 | 8-12 GB GPU + RAM |
 | `UD-IQ2_XXS` ([unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 8.5 GB | KL 0.0782 (EN 0.0835, JA 0.0792, code 0.0693), same top-1 89.1%; Japanese facts 552/666, clearly below - prefer UD-IQ3_XXS at an 8 GB cap | all in VRAM 217.7; `=12` 196.0; `=8` 167.2 tok/s | 8 GB GPU, when speed matters more than Japanese |
+| `IQ4_NL` ([ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF), imatrix; `--quant IQ4_NL`, v1.3.230) | 17.6 GB | layers 0-19's experts IQ4_NL, the rest Q8_0 (no FP8 tensors), read as it is. KL 0.0124 against Abyss's run of the ggml-org Q8_0 (EN 0.0116, JA 0.0144, code 0.0107; UD-Q4_K_XL in the same runs 0.0058), same top-1 95.6% (97.5%); Japanese facts 581/666 (UD-Q4_K_XL the same day 591); code 5/5 | a 4K prompt + 512, median of 3, no drafter (2026-11-30): all in VRAM decode 197.9 / prompt 6,545 tok/s (UD-Q4_K_XL 193.6 / 5,123), 16 GB 154.4 / 2,144 (144.7 / 1,687) | faster prompts, a little weaker: opt-in |
+
+Thinking Machines' research checkpoint **TML-d24-varloop-research** ([ggml-org/TML-d24-varloop-research-GGUF](https://huggingface.co/ggml-org/TML-d24-varloop-research-GGUF),
+IQ4_NL 17.6 GB / Q8_0 27.8 GB, Apache-2.0) is Inkling 2 Mini's layout trained for a varying number of loop passes
+(`loop.varying`; other weights than the Mini: KL 0.16-0.18 between the two Q8_0 files, nll 1.4810 vs 1.4791). It loads from
+v1.3.230 (v1.3.229 refused it); pack it by hand (`python tools/iq_pack.py --gguf TML-d24-varloop-research-IQ4_NL.gguf --out pack`)
+and pick the passes with `--ink-passes 1|2|3` (default the file's 3; `STRATA_INK_PASSES`). Fewer passes are faster and
+weaker - a different output, so opt-in only. RTX 5090, the IQ4_NL, a 4K prompt + 512, median of 3, no drafter:
+
+| passes | decode all in VRAM / 16 GB | 4K prompt | KL against 3 passes (Q8_0, 3,071 positions; JA) | same top-1 | nll | Japanese facts (/666) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3 | 198.7 / 146.7 tok/s | 5,709 tok/s | - | - | 1.4810 | 573 (code 5/5) |
+| 2 | 266.1 / 189.2 | 7,174 | 0.053 (0.059) | 90.9% | +2.1% | 569 (5/5) |
+| 1 | 404.1 / 256.7 | 9,567 | 0.119 (0.144) | 85.1% | +5.9% | 563 (4/5: one answer ran out of room) |
+
+Each count matches a float64 forward of the transformers math with the same count (Q8_0 weights, 513 tokens: KL 0.0072 /
+0.0059 / 0.0035). Unsloth's Mini DSpark drafter works at 3 passes (the same tokens; code +21%, edits +47%); at 1-2 it
+is not loaded and the target runs alone.
+
 
 AtomicChat's `Inkling-2-Mini-AD-Q4_K.gguf` ([AtomicChat/Inkling-2-Mini-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF),
 16.5 GB; Q4_K gate-up and Q5_0 down experts) packs from v1.3.203: its 144 loop-controller tensors are Q8_0 (F32 in the

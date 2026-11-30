@@ -166,6 +166,7 @@ struct Options {
     int64_t kv_resident = 0;           ///< KV streaming: resident cells per QSA layer (0: all in VRAM)
     std::string kv_elastic;            ///< --kv-elastic 0|1 (qwen35 family on CUDA): "" = the default (1)
     std::string kv_min;                ///< --kv-min N: the positions always mapped under elastic KV ("" = 32768)
+    std::string ink_passes;            ///< --ink-passes N (STRATA_INK_PASSES): Inkling's loop core run N times ("" = the file's)
     std::string dump_residual;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the 794 MB GEMV does not.
@@ -395,6 +396,9 @@ void usage() {
                  "                       1 (default) maps the KV cache as the conversation grows and lends the\n"
                  "                       unused part of --max-context to the expert pool / FFN; 0 = allocate it whole\n"
                  "  --kv-min N           with --kv-elastic 1: positions always mapped (default 32768)\n"
+                 "  --ink-passes N       --glm-pack, an Inkling GGUF trained for a varying loop (loop.varying, e.g.\n"
+                 "                       TML-d24-varloop-research): run the loop core N times (1-3; default the\n"
+                 "                       file's loop.count). Fewer passes: faster, a different (lower quality) output\n"
                  "  --stream-token       enqueue token work on the session stream (experimental)\n"
                  "  --check-logits       copy and check all logits in the stream-token path\n"
                  "  --gr-fp32-activations  experimental CUDA-oracle GR activation precision\n"
@@ -5176,6 +5180,7 @@ int main(int argc, char** argv) {
         else if (a == "--kv-resident") o.kv_resident = std::atoll(next("--kv-resident"));
         else if (a == "--kv-elastic") o.kv_elastic = next("--kv-elastic");
         else if (a == "--kv-min") o.kv_min = next("--kv-min");
+        else if (a == "--ink-passes") o.ink_passes = next("--ink-passes");
         else if (a == "--stream-token") o.stream_token = true;
         else if (a == "--check-logits") o.check_logits = true;
         else if (a == "--gr-fp32-activations") o.gr_fp32_activations = true;
@@ -5406,6 +5411,14 @@ int main(int argc, char** argv) {
                 return 2;
             }
             set_env("STRATA_GLM_KV_MIN", o.kv_min.c_str());
+        }
+        // --ink-passes: Inkling's loop count (Glm5Geometry::from_gguf_inkling reads STRATA_INK_PASSES)
+        if (!o.ink_passes.empty()) {
+            if (std::atoi(o.ink_passes.c_str()) < 1) {
+                std::fprintf(stderr, "maya generate: --ink-passes takes a number of passes (1-3)\n");
+                return 2;
+            }
+            set_env("STRATA_INK_PASSES", o.ink_passes.c_str());
         }
         // --kv int8 on the GLM path: the INT8 latent cache (Glm5Model::lat_q8_, read at load)
         if (o.kv == "int8" && std::getenv("STRATA_GLM_KV_INT8") == nullptr) set_env("STRATA_GLM_KV_INT8", "1");
