@@ -725,9 +725,11 @@ bool Glm5Model::fast_ink_layers(int64_t p, std::string& err) {
         int nb = 0;                // the next free residual buffer
         int visit = 0;             // (the layer applications in order: the DSpark drafter's taps 5 / 23 / 41)
         const auto fresh = [&]() -> float* { return K.hb[nb++ % Ink::kBufs]; };
-        // the embedding row (fast_token left it in state_), rms-normed with token_embd_norm
+        // the embedding row (fast_token left it in state_), rms-normed with token_embd_norm - an image's row as it is
+        // (HF's Inkling2Model: the normed token embeddings, then the image features scattered over the placeholders)
         float* h = fresh();
-        ik::rms_rows(state_, E, K.tok_norm, g.norm_eps, E, 1, h, E, s);
+        if (F->cur_img) cudaMemcpyAsync(h, state_, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+        else ik::rms_rows(state_, E, K.tok_norm, g.norm_eps, E, 1, h, E, s);
         Blocks blocks;
         const auto states = [&](const Blocks& b, const float* cur) {
             ik::States st;
@@ -1486,6 +1488,7 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
         const auto fresh = [&]() -> float* { return W.hb[nb++ % Ink::kBufs]; };
         float* h = fresh();
         ik::rms_rows(io.emb, E, K.tok_norm, g.norm_eps, E, T, h, E, s);
+        if (!bt) ink_image_rows_raw(p0, T, io.emb, h, s);   // (an image's rows skip the norm)
         int visit = 0;   // (the drafter's taps, as the token path's)
         Blocks blocks;
         const auto states = [&](const Blocks& b, const float* cur) {
@@ -2084,7 +2087,7 @@ const float* Glm5Model::ink_prompt_final() const {
     return fast_ != nullptr && fast_->ink != nullptr ? fast_->ink->pc.fin : nullptr;
 }
 
-bool Glm5Model::ink_prompt_embed(int T, const Hy4PromptIo& io, std::string& err) {
+bool Glm5Model::ink_prompt_embed(int64_t p0, int T, const Hy4PromptIo& io, std::string& err) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     Ink& K = *F->ink;
@@ -2101,10 +2104,28 @@ bool Glm5Model::ink_prompt_embed(int T, const Hy4PromptIo& io, std::string& err)
     C.prelude = nullptr;
     C.h = C.hb[C.nb++ % Ink::kBufs];
     if (pos_ == 0) ink_reset();   // (a new sequence: the conv states start at zero)
-    // the embedding rows (prefill_run's, in io.x), rms-normed with token_embd_norm
+    // the embedding rows (prefill_run's, in io.x), rms-normed with token_embd_norm; an image's rows as they are
     ik::rms_rows(io.x, (int64_t) E, K.tok_norm, g.norm_eps, (int) E, T, C.h, (int64_t) E, F->cs);
+    ink_image_rows_raw(p0, T, io.x, C.h, F->cs);
     (void) err;
     return true;
+}
+
+// images: the rows of [p0, p0 + T) that are an image's (set_image_rows) copied from x over their normed rows in h -
+// the image features take the place of the normed token embeddings (HF's Inkling2Model scatters them after
+// embed_tokens' norm).  Nothing when the request has no image
+void Glm5Model::ink_image_rows_raw(int64_t p0, int T, const float* x, float* h, cudaStream_t s) const {
+    if (!has_image_rows()) return;
+    const size_t E = (size_t) g_.n_embd;
+    for (int t = 0; t < T; ++t) {
+        int n = 0;   // (a run of image rows: one copy)
+        while (t + n < T && is_image_pos(p0 + t + n)) ++n;
+        if (n > 0) {
+            cudaMemcpyAsync(h + (size_t) t * E, x + (size_t) t * E, (size_t) n * E * sizeof(float),
+                            cudaMemcpyDeviceToDevice, s);
+            t += n - 1;
+        }
+    }
 }
 
 bool Glm5Model::ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& io, std::string& err) {

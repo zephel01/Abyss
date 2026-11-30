@@ -2452,9 +2452,14 @@ static void glm_image_rows(strata::core::Glm5Model& model, const std::vector<int
     // own position - t = p, h = p + y - (ny - 1) / 2, w = p + x - (nx - 1) / 2 - and the text after it goes on at
     // p + 1 (the MLA layers' rotary reads the three with ling_fast.cu's pair-to-axis rule)
     constexpr int64_t kLingImageToken = 157157;
+    // inkling (Inkling 2 Mini): <|unused_200054|> a row (config.json image_token_id); the rows take the text's own
+    // positions (no rotary: relative logits and a log-position scale on the 1-D cell) - they only replace the embeddings
+    // (without token_embd_norm: HF scatters the image features after the norm; ink_image_rows_raw)
+    constexpr int64_t kInkImageToken = 200054;
     const bool img_ling = model.geometry().ling;
     const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41) || model.geometry().is_hy4();
     const int64_t image_token = model.geometry().v41 ? kV41ImageToken : model.geometry().is_hy4() ? kHy4ImageToken
+                                : model.geometry().ink ? kInkImageToken
                                 : img_ling ? kLingImageToken : img_mrope ? kQwenImageToken : kGlmImageToken;
     const int64_t E = model.geometry().is_hy4() ? model.geometry().hy_dim : model.geometry().n_embd;
     std::vector<std::array<int32_t, 3>> grids;   // a record's (n, nx, ny)

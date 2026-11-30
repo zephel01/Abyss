@@ -890,7 +890,8 @@ public:
     // and add; the last application also the head's mix rows).  The prompt's KV, conv states, slots are the token path's
     bool ink_prompt_ok(std::string& why) const;
     std::pair<size_t, size_t> ink_prompt_bytes(size_t T) const;
-    bool ink_prompt_embed(int T, const Hy4PromptIo& io, std::string& err);    // io.x (the embedding rows) -> h
+    bool ink_prompt_embed(int64_t p0, int T, const Hy4PromptIo& io, std::string& err);   // io.x (the rows) -> h
+    void ink_image_rows_raw(int64_t p0, int T, const float* x, float* h, cudaStream_t s) const;   // (images: no norm)
     bool ink_prompt_layer(int ia, int64_t p0, int T, const Hy4PromptIo& io, std::string& err);
     bool ink_prompt_ffn_out(int ia, int T, const Hy4PromptIo& io, std::string& err);
     const float* ink_prompt_final() const;                                      // the last chunk's head rows (T x E)
