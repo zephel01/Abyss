@@ -755,6 +755,93 @@ class DenseOtherFiles(unittest.TestCase):
                 A.side_file(a, "unsloth/Qwen3.8-27B-GGUF", A.DENSE27_MTP, Path(d), "block")
 
 
+class OrcaQwen27(unittest.TestCase):
+    """--model orcacyber-nano / orcasaq2-cyber-unc (orcarouter's Qwen3.8-27B derivatives): pinned files with sizes and
+    SHA-256, Qwen3.8-27B's VRAM tables, their own NextN block (no MTP/ side file); OrcaCyber-Nano with its own drafter
+    and image encoder, OrcaSAQ-2 text only and without a drafter."""
+
+    def test_the_files_are_pinned(self):
+        for key, quants in (("orcacyber-nano", ("Mix-13G", "Mix-15.7G")), ("orcasaq2-cyber-unc", ("SAQ2",))):
+            m = A.MODELS[key]
+            self.assertTrue(m["repo"].startswith("orcarouter/"))
+            self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+            self.assertEqual(len(m["revision"]), 40)
+            self.assertEqual(m["quants"], quants)
+            self.assertEqual(m["quant"], quants[0])
+            for q in quants:
+                (path, size, sha), = m["files_by_quant"][q]
+                self.assertNotIn("/", path)
+                self.assertTrue(path.endswith(".gguf") and size > 12e9 and len(sha) == 64)
+            self.assertIs(m["vram_ctx"], A.DENSE27_VRAM)
+            self.assertNotIn("quant_gb", m)   # (no MTP/ side file: each file has its NextN block; the table unshifted)
+            self.assertAlmostEqual(A.dense_need(key, 32768, quants[-1]), A.dense_need("qwen38-27b", 32768))
+            self.assertEqual(m["sampling"], A.MODELS["qwen38-27b"]["sampling"])
+        self.assertEqual(A.hf_file(A.ORCANANO_REPO, "x.gguf"),
+                         f"https://huggingface.co/{A.ORCANANO_REPO}/resolve/{A.ORCANANO_REV}/x.gguf")
+
+    def test_nano_has_its_own_drafter_and_image_encoder(self):
+        m = A.MODELS["orcacyber-nano"]
+        self.assertIs(m["dflash27"], A.ORCANANO_DFLASH)
+        self.assertEqual(m["dflash27"]["file"][0], "OrcaCyber-Nano-1.0-AI-Defense-DFlash2-Q8_0.gguf")
+        self.assertEqual((m["dflash27"]["repo"], m["dflash27"]["rev"]), (m["repo"], m["revision"]))
+        self.assertEqual(m["mmproj"][0], "mmproj-OrcaCyber-Nano-1.0-AI-Defense-F16.gguf")
+        self.assertFalse(m.get("text_only"))
+
+    def test_the_uncensored_one_is_text_only_without_a_drafter(self):
+        m = A.MODELS["orcasaq2-cyber-unc"]
+        self.assertIsNone(m["dflash27"])
+        self.assertTrue(m["text_only"])
+        self.assertNotIn("mmproj", m)
+
+    def test_nanos_drafter_is_downloaded_at_the_pin_and_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            src = d / "src" / "nano-drafter.gguf"
+            src.parent.mkdir()
+            src.write_bytes(b"GGUF dflash" * 100)
+            drafter = {**A.ORCANANO_DFLASH, "file": ("nano-drafter.gguf", src.stat().st_size,
+                                                     hashlib.sha256(src.read_bytes()).hexdigest())}
+            cfg = d / "abyss-orcacyber-nano-mix-13g.json"
+            cfg.write_text(json.dumps({"exe": "abyss", "env": {}}), encoding="utf-8")
+            urls = []
+
+            def fetch(url, dst, what=None):
+                urls.append(url)
+                Path(dst).parent.mkdir(parents=True, exist_ok=True)
+                Path(dst).write_bytes(src.read_bytes())
+            a = Namespace(dflash=False, no_dflash=False, yes=True)
+            with mock.patch.object(A.S, "download", side_effect=fetch), mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "ok"):
+                A.dflash27_step(a, d / "data", cfg, [{"index": 0, "vram_gb": 32.0}], True, drafter)
+            env = json.loads(cfg.read_text(encoding="utf-8"))["env"]
+            self.assertEqual(env["STRATA_Q35_DFLASH"],
+                             str(d / "data" / "models" / A.ORCANANO_REPO / "nano-drafter.gguf"))
+            self.assertIn(f"/{A.ORCANANO_REPO}/resolve/{A.ORCANANO_REV}/nano-drafter.gguf", urls[0])
+
+    def test_nanos_image_encoder_is_pinned_and_a_mirror_copy_is_linked(self):
+        body = b"m" * 100
+        known = ("mmproj-x.gguf", 100, hashlib.sha256(body).hexdigest())
+        a = Namespace(download_model=True, yes=True)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+            mdir = Path(d) / A.ORCANANO_REPO / "Mix-13G"
+            mdir.mkdir(parents=True)
+            (mdir.parent / "mmproj-x.gguf").write_bytes(body)   # (a plain mirror of the repo above the quant folder)
+            with mock.patch.object(A.S, "download") as dl, \
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("no file list for a pinned file")):
+                got = A.side_file(a, A.ORCANANO_REPO, known[0], mdir, "encoder", known)
+            dl.assert_not_called()
+            self.assertEqual(got, mdir / "mmproj-x.gguf")
+            self.assertEqual(got.read_bytes(), body)
+            got.unlink()
+            (mdir.parent / "mmproj-x.gguf").unlink()
+
+            def fetch(url, dst, what=None):
+                Path(dst).write_bytes(body)
+            with mock.patch.object(A.S, "download", side_effect=fetch) as dl:
+                A.side_file(a, A.ORCANANO_REPO, known[0], mdir, "encoder", known)
+            self.assertIn(f"/{A.ORCANANO_REPO}/resolve/{A.ORCANANO_REV}/mmproj-x.gguf", dl.call_args[0][0])
+
+
 class Qwen35NineBQsa(unittest.TestCase):
     """--model qwen35-9b-qsa (zephel01's Qwen3.5-9B QSA, the whole file in one GPU): zephel01's repo, Q4_K_M by default,
     each file with its NextN block (no MTP/ side file), the measured 11 GB for every context up to 128K, a stop under it

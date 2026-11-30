@@ -96,6 +96,30 @@ in one NVIDIA GPU's VRAM (UD-Q4_K_XL: a 24 GB+ GPU), it also fetches z-lab's DFl
 against Hugging Face's SHA-256) and names it in the config (`STRATA_Q35_DFLASH`); `--no-dflash` skips it (or takes it
 out of a config), `--dflash` sets it up on a smaller GPU too ([the drafter](#qwen38-27b-dense)).
 
+OrcaCyber-Nano-1.0 (v1.3.234): orcarouter's Qwen3.8-27B for defensive security work (reverse engineering, vulnerability
+analysis, code review), the same shapes, so the setup treats it as Qwen3.8-27B (the GPU sizes above are UD-Q4_K_XL's,
+on the safe side for these smaller files). Its Mix-13G (default) or Mix-15.7G at the commit checked, each with its own
+NextN block; its own DFlash 2 drafter (2.06 GB) in place of z-lab's, under the same rule (`--no-dflash` / `--dflash`), and
+its own image encoder (`mmproj-OrcaCyber-Nano-1.0-AI-Defense-F16.gguf`, 0.93 GB) in place of unsloth's (`--no-vision`
+skips it). The repo is gated: log in on Hugging Face and accept its terms, then `hf auth login` once (or set
+`HF_TOKEN`); the setup sends the token. RTX 5090 (all in VRAM, 32K, 512 tokens), Mix-13G: decode 177.3 tok/s on code,
+128.9 on Japanese prose, 19.4 GB of VRAM; with its drafter 193.2 on code (+9%, the same output), 21.8 GB. Mix-15.7G is
+not measured here; images with its encoder are not checked here yet:
+
+```sh
+./setup-deepseek.sh --model orcacyber-nano --download-model                    # OrcaCyber-Nano-1.0-AI-Defense-Mix-13G (13.0 GB)
+./setup-deepseek.sh --model orcacyber-nano --quant Mix-15.7G --download-model  # Mix-15.7G (15.7 GB, not measured here)
+```
+
+OrcaSAQ-2-Cyber-27B-Uncensored (v1.3.234): orcarouter's Qwen3.8-27B with refusals removed by its maker, one 15.7 GB file
+(a mixed IQ4_XS / Q5_K / Q6_K quant with its own NextN block), Apache-2.0, gated like the one above. Text only (the repo
+has no image encoder) and no DFlash 2 drafter (OrcaCyber-Nano's gave no gain on it). RTX 5090 (all in VRAM, 32K, 512
+tokens): decode 181.4 tok/s on code, 123.8 on Japanese prose, 20.9 GB of VRAM:
+
+```sh
+./setup-deepseek.sh --model orcasaq2-cyber-unc --download-model                # OrcaSAQ-2-27B-Uncensored (15.7 GB)
+```
+
 Ternary Bonsai 2.5 27B (prism-ml's ternary Qwen3.8-27B, beta): the PTQ1_0 file (6.23 GB, with its MTP block) all in VRAM
 from an 8 GB GPU (8 GB: 8K, 9.5 GB: 32K, 12 GB: 64K, 16 GB: 128K; [Ternary Bonsai](#ternary-bonsai-25-27b-beta)):
 

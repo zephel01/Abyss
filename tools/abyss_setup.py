@@ -23,6 +23,11 @@
     ./setup-deepseek.sh --model ling32air   Ling-3.2-air (inclusionAI, 512 experts, KDA + MLA; BETA, images too), bartowski's
                                              Q4_K_M for a 24-32 GB GPU + 64-96 GB RAM
     ./setup-deepseek.sh --model qwen38-27b   Qwen3.8-27B (dense), unsloth's UD-Q4_K_XL for an 8 GB+ GPU (FFN partly in RAM under ~20 GB)
+    ./setup-deepseek.sh --model orcacyber-nano  OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for defensive security work):
+                                             its Mix-13G (--quant Mix-15.7G: the 15.7 GB file); its own DFlash 2 drafter
+                                             and image encoder
+    ./setup-deepseek.sh --model orcasaq2-cyber-unc  OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals
+                                             removed by its maker): its one 15.7 GB file (text only)
     ./setup-deepseek.sh --model bonsai27b    Ternary Bonsai 2.5 27B (prism-ml, ternary Qwen3.8-27B, BETA): PTQ1_0 6.2 GB for an 8 GB+ GPU
     ./setup-deepseek.sh --model qwen35-9b-qsa  Qwen3.5-9B QSA (dense, zephel01's Q4_K_M with a QSA indexer) for an 11 GB+ GPU
     ./setup-deepseek.sh --model ornith-9b-qsa  Ornith-1.5-9B QSA (dense, zephel01's Q4_K_M with a QSA indexer) for an 11 GB+ GPU
@@ -136,6 +141,21 @@ DENSE27_PICKS = ("UD-IQ2_XXS", "UD-IQ3_XXS", "UD-Q4_K_XL", "UD-Q6_K", "Q8_0")
 # unsloth's separate NextN block for the files without one, and the image encoder's weights (Qwen3.8-27B reads images)
 DENSE27_MTP = "MTP/mtp-Qwen3.8-27B-Q4_0.gguf"
 DENSE27_MMPROJ = "mmproj-F16.gguf"
+# orcarouter's OrcaCyber-Nano-1.0 (Qwen3.8-27B for defensive security work, license "other" (qwen), gated "auto": the
+# setup sends the Hugging Face token): two files with their own NextN block (blk.64), its own DFlash 2 drafter and its
+# own image encoder, all at the repo's top level, pinned to the commit measured (2026-12-01)
+ORCANANO_REPO = "orcarouter/OrcaCyber-Nano-1.0"
+ORCANANO_REV = "eeb942a4ca8d50d6ba4d55f5e952cbf343b5ba69"
+ORCANANO_MMPROJ = ("mmproj-OrcaCyber-Nano-1.0-AI-Defense-F16.gguf", 927606848,
+                   "f854eb8f1e4fdd133a7375b9aa78792548e561f6d8b95da7660e91db56f85382")
+# its DFlash 2 drafter in place of z-lab's (RTX 5090, Mix-13G, 32K, code: 177.3 -> 193.2 tok/s, the same output; VRAM
+# 19.4 -> 21.8 GB)
+ORCANANO_DFLASH = {"repo": ORCANANO_REPO, "rev": ORCANANO_REV, "gb": 2.4,
+                   "file": ("OrcaCyber-Nano-1.0-AI-Defense-DFlash2-Q8_0.gguf", 2056414112,
+                            "1336ac755846f9be77abb9cca4de99f98bed05e98485cfa46affc4b789ab7f52"),
+                   "note": ("orcarouter's DFlash 2 drafter for OrcaCyber-Nano proposes tokens beside the NextN block (the "
+                            "answers are still the model's own): code +9% on an RTX 5090; ~2.4 GB of VRAM (--no-dflash: off)")}
+ORCA27 = ("orcacyber-nano", "orcasaq2-cyber-unc")   # (Qwen3.8-27B derivatives: its tables, steps 7-9 as its own)
 LING32_MMPROJ = "mmproj-Ling-3.2-air-f16.gguf"   # (bartowski's repo, top level: 0.87 GB, the vision tower + projector)
 # Inkling 2 Mini's image encoder: ggml-org's BF16 mmproj (the vision tower + projector, 0.64 GB), pinned to the commit
 # the encoder was checked against (abyss-vision's inkling2v; 2026-11-30, the IQ4_NL's commit); every quant of the Mini
@@ -364,6 +384,40 @@ MODELS = {
                    "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
                    "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
                    "small_gpu": DENSE27_SMALL, "gpu_min": 8},
+    # orcarouter's OrcaCyber-Nano-1.0 (ORCANANO_* above): Qwen3.8-27B's shapes, so Qwen3.8-27B's tables - measured on
+    # the 17.7 GB UD-Q4_K_XL, so on the safe side for these 13.0 / 15.7 GB files.  Mix-13G is the one measured
+    # (2026-12-01, RTX 5090, 32K, 512 tokens greedy: code 177.3 tok/s, Japanese prose 128.9, 19.4 GB; with its drafter
+    # code 193.2, 21.8 GB); Mix-15.7G is not measured here.  Images with its own mmproj; the card's sampling
+    "orcacyber-nano": {"repo": ORCANANO_REPO, "quant": "Mix-13G", "quants": ("Mix-13G", "Mix-15.7G"),
+                       "revision": ORCANANO_REV,
+                       "files_by_quant": {
+                           "Mix-13G": (("OrcaCyber-Nano-1.0-AI-Defense-Mix-13G.gguf", 12993304352,
+                                        "6d383a195b96d5a77c186f9ff8b71ab2356c7ea6e0b446992244371b8c75a21b"),),
+                           "Mix-15.7G": (("OrcaCyber-Nano-1.0-AI-Defense-Mix-15.7G.gguf", 15695148832,
+                                          "4214beb4c3ee2323d97d19a5c6a3327f25d969c7db26956e2fc917cf297dc289"),)},
+                       "folder": "", "prefix_tmpl": "OrcaCyber-Nano-1.0-AI-Defense-{q}.",
+                       "model_name": "orcacyber-nano-1.0", "prefix": "orcacyber-nano", "title": "OrcaCyber-Nano-1.0",
+                       "env": {}, "gb": 13, "gb_by_quant": {"Mix-15.7G": 16}, "pack_args": [],
+                       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                       "mmproj": ORCANANO_MMPROJ, "dflash27": ORCANANO_DFLASH,
+                       "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
+                       "small_gpu": DENSE27_SMALL, "gpu_min": 8},
+    # orcarouter's OrcaSAQ-2-Cyber-27B-Uncensored (Apache-2.0, gated "auto"): Qwen3.8-27B with refusals removed by its
+    # maker, one mixed IQ4_XS / Q5_K / Q6_K file with its own NextN block.  Text only (the card: no vision tower); no
+    # DFlash 2 drafter (OrcaCyber-Nano's gave no gain on it: 181.4 -> 179.8 tok/s).  Qwen3.8-27B's tables as above
+    # (2026-12-01, RTX 5090, 32K, 512 tokens greedy: code 181.4 tok/s, Japanese prose 123.8, 20.9 GB)
+    "orcasaq2-cyber-unc": {"repo": "orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF", "quant": "SAQ2", "quants": ("SAQ2",),
+                           "revision": "06d9f1b87e8fdb5bc041f460b02a4effc7747293",
+                           "files_by_quant": {
+                               "SAQ2": (("OrcaSAQ-2-27B-Uncensored.gguf", 15676553472,
+                                         "4ab6bdf8a9008869abf1630fb92d04b5439805f96b56692962fa240b1d439977"),)},
+                           "folder": "", "prefix_tmpl": "OrcaSAQ-2-27B-Uncensored.",
+                           "model_name": "orcasaq2-cyber-27b-uncensored", "prefix": "orcasaq2-cyber-unc",
+                           "title": "OrcaSAQ-2-Cyber-27B-Uncensored", "env": {}, "gb": 16, "pack_args": [],
+                           "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                           "text_only": True, "dflash27": None,
+                           "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
+                           "small_gpu": DENSE27_SMALL, "gpu_min": 8},
     # Ternary Bonsai 2.5 27B (prism-ml; BETA): a dense qwen35 like qwen38-27b (BONSAI27_VRAM above); text only (no
     # image projector in the repo); the card's sampling.  An 8 GB GPU keeps a part of the FFN on the CPU lane
     "bonsai27b": {"repo": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "quant": "PTQ1_0", "quants": tuple(BONSAI27_QUANTS),
@@ -1227,10 +1281,11 @@ def dflash_step(a, data: Path, cfg: Path, gpus) -> None:
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q4X_DFLASH)")
 
 
-def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool) -> None:
+def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool, drafter: dict | None = None) -> None:
     """Qwen3.8-27B's DFlash 2 drafter, on by default where the whole file and the drafter fit in one GPU's VRAM: the
     file downloaded (SHA-256 checked) and named in the config's env; --no-dflash takes it out (the file stays),
-    --dflash sets it up on a smaller GPU too (the engine drops it there unless STRATA_Q35_DFLASH_KEEP=1)."""
+    --dflash sets it up on a smaller GPU too (the engine drops it there unless STRATA_Q35_DFLASH_KEEP=1).
+    drafter: a derivative's own one in place of z-lab's (OrcaCyber-Nano: {"repo", "rev", "file", "gb", "note"})."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     env = conf.setdefault("env", {})
     have = env.get("STRATA_Q35_DFLASH") or None
@@ -1252,16 +1307,21 @@ def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool) -> None:
     if have and Path(have).exists():
         S.ok(f"DFlash 2 drafter: on ({have})")
         return
+    gb = drafter["gb"] if drafter else DFLASH27_GB
     if not a.dflash and not fits:
-        S.ok(f"DFlash 2 drafter: off - the model and the drafter (~{DFLASH27_GB} GB) do not both fit in this GPU's VRAM "
+        S.ok(f"DFlash 2 drafter: off - the model and the drafter (~{gb} GB) do not both fit in this GPU's VRAM "
              "(--dflash sets it up anyway; the engine then drops it while the model's FFN does not fit beside it)")
         return
-    name, size, sha = DFLASH27_FILE
-    dst = data / "models" / DFLASH27_REPO / name
-    S.say("  z-lab's DFlash 2 drafter proposes up to 7 tokens a step beside the NextN block (the answers are still the")
-    S.say("  model's own): code +15-21%, reasoning +13-16% on an RTX 5090; ~1.4 GB of VRAM (--no-dflash: off)")
+    repo, rev = (drafter["repo"], drafter["rev"]) if drafter else (DFLASH27_REPO, DFLASH27_REV)
+    name, size, sha = drafter["file"] if drafter else DFLASH27_FILE
+    dst = data / "models" / repo / name
+    if drafter:
+        S.say("  " + drafter["note"])
+    else:
+        S.say("  z-lab's DFlash 2 drafter proposes up to 7 tokens a step beside the NextN block (the answers are still the")
+        S.say("  model's own): code +15-21%, reasoning +13-16% on an RTX 5090; ~1.4 GB of VRAM (--no-dflash: off)")
     S.say(f"  {name}, {size / 1e9:.2f} GB -> {dst.parent}")
-    S.download(DSPARK_URL.format(repo=DFLASH27_REPO, rev=DFLASH27_REV, file=name), dst, name)
+    S.download(DSPARK_URL.format(repo=repo, rev=rev, file=name), dst, name)
     if not verified(dst, sha):
         S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
     env["STRATA_Q35_DFLASH"] = str(dst)
@@ -1438,7 +1498,7 @@ def dense_gpu_check(a, key: str, gpus, backend: str, shared: bool, ram: float | 
             S.warn(f"--context {a.context} is longer than this GPU holds: the config gets {sctx} (a larger GPU holds more)")
         return sctx
     if ctx is None:
-        gb = (model.get("quant_gb") or {}).get(quant, (model["gb"],))[0]
+        gb = (model.get("quant_gb") or {}).get(quant, ((model.get("gb_by_quant") or {}).get(quant, model["gb"]),))[0]
         least = model.get("gpu_min", 8)
         S.fail(f"{model['title']} needs a GPU with {least} GB or more: the {quant} file (~{gb:.0f} GB) runs "
                + (f"from VRAM, its FFN partly from RAM, and this GPU has {vram:.0f} GB (the GPU size a context needs "
@@ -1521,15 +1581,22 @@ def choose_quant(a, key: str, gpus) -> str:
     return S.ask(f"  Quant ({', '.join(variants)})", list(variants), default, a.yes)
 
 
-def side_file(a, repo: str, path: str, mdir: Path, what: str) -> Path:
+def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | None = None) -> Path:
     """A file of the model's repo beside the GGUF (unsloth's MTP/ block, the mmproj): size and SHA-256 from Hugging
-    Face's file list, checked after the download like the model's files.  Returns where it is."""
-    folder, _, fname = path.rpartition("/")
-    got = [f for f in quant_files(folder or "", repo, folder, fname) if f[0] == path]
+    Face's file list (or `known`, a pinned entry's (path, size, sha256) - downloaded at the pinned commit), checked
+    after the download like the model's files.  One already in a plain mirror of the repo (the folder above the quant's)
+    is linked, not fetched again.  Returns where it is."""
+    if known:
+        got = [known]
+    else:
+        folder, _, fname = path.rpartition("/")
+        got = [f for f in quant_files(folder or "", repo, folder, fname) if f[0] == path]
     if not got:
         S.fail(f"{repo} has no {path}", "check the repo on https://huggingface.co/" + repo)
     _, size, sha = got[0]
     dst = mdir / path
+    if not dst.exists() and (mdir.parent / path).is_file() and (mdir.parent / path).stat().st_size == size:
+        link_file(mdir.parent / path, dst)
     if not dst.exists() or dst.stat().st_size != size:
         S.say(f"  {what}: {path}, {size / 1e9:.2f} GB")
         if not a.download_model and S.ask("  Download it now?", ["y", "n"], "n", a.yes) != "y":
@@ -1576,10 +1643,12 @@ def borrowed_mtp(a, repo: str, fname: str, mdir: Path, title: str) -> Path | Non
     return dst
 
 
-def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backend: str, resident: bool = False) -> None:
+def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backend: str, resident: bool = False,
+                    mmproj_file: tuple | None = None) -> None:
     """Qwen3.8-27B reads images: unsloth's mmproj-F16.gguf (0.93 GB) and strata-vision (llama.cpp's image library,
     built once like ./abyss.sh's for GLM-5.3-Flash) - asked, default yes; the config's "vision" entry names them (the
-    encoder reads only the vocabulary of the model's GGUF).  --no-vision, or an AMD GPU (text only for now), skips it."""
+    encoder reads only the vocabulary of the model's GGUF).  --no-vision, or an AMD GPU (text only for now), skips it.
+    mmproj_file: a derivative's own encoder file, (path, size, sha256) at the repo's pinned commit (OrcaCyber-Nano)."""
     S.step(9, "images (the vision encoder)")
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     if getattr(a, "no_vision", False):
@@ -1600,7 +1669,8 @@ def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backe
              a.yes) != "y":
         S.ok("images: not set up - the model reads text only (setup again asks)")
         return
-    mmproj = side_file(a, repo, DENSE27_MMPROJ, mdir, "the image encoder's weights")
+    mmproj = side_file(a, repo, mmproj_file[0] if mmproj_file else DENSE27_MMPROJ, mdir, "the image encoder's weights",
+                       mmproj_file)
     nvcc = a.nvcc or shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
     pc = {"archs": cuda_archs(a.arch, gpus).split(";"), "nvcc": nvcc, "backend": backend}
     src = S.source_hash(("tools/vision",))
@@ -1694,10 +1764,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
                     "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size)")
     ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
@@ -1710,8 +1780,8 @@ def main() -> int:
     ap.add_argument("--gpu", type=int, help="the GPU, as nvidia-smi numbers it (default: the one with the most VRAM)")
     ap.add_argument("--gpus", help="several GPUs for a layer split, as nvidia-smi numbers them (\"0,1\"; the first is "
                                    "the main card), or \"all\": every NVIDIA GPU (default: one GPU, --gpu)")
-    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, ling32air, inkling2mini: skip the image encoder "
-                    "(text only)")
+    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, orcacyber-nano, ling32air, inkling2mini: skip the "
+                    "image encoder (text only)")
     ap.add_argument("--arch", help="the CUDA architecture to compile for (default: the GPU's; 120a on RTX 50)")
     ap.add_argument("--nvcc", help="the CUDA compiler to build with (default: nvcc on PATH, else /usr/local/cuda); a V100 "
                                    "needs a CUDA 12 one, e.g. /usr/local/cuda-12.9/bin/nvcc")
@@ -1729,9 +1799,10 @@ def main() -> int:
     ap.add_argument("--dflash", action="store_true", help="(qwen38) download the DFlash 2 drafter (0.65 GB) and turn it on "
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
                     "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
-                    "not fit in VRAM beside the model (it is set up by default where it fits)")
+                    "not fit in VRAM beside the model (it is set up by default where it fits); orcacyber-nano: the same with its own "
+                    "drafter (2.06 GB)")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
-                    "qwen38-27b: do not set it up")
+                    "qwen38-27b / orcacyber-nano: do not set it up")
     ap.add_argument("--tools-only", action="store_true", help="only create / update the Abyss-tools folder")
     a = ap.parse_args()
     if a.dspark and a.no_dspark:
@@ -1747,8 +1818,9 @@ def main() -> int:
         ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
     if a.dspark and a.model != "v4":
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 only (V4.1: docs/deepseek41/README.md)")
-    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b"):
-        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's and Qwen3.8-27B's (--model qwen38 / qwen38-27b)")
+    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano"):
+        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's and OrcaCyber-Nano's (--model "
+                 "qwen38 / qwen38-27b / orcacyber-nano)")
     data = Path(a.data_dir).expanduser().resolve()
 
     S.step(1, "the PC")
@@ -1897,7 +1969,7 @@ def main() -> int:
             S.warn("Hy4-flash 32G96G is measured on a 32 GB GPU + 94 GB RAM only: with less, more experts come from the "
                    "SSD (slower)")
     elif model.get("vram_ctx"):
-        gb = (model.get("quant_gb") or {}).get(quant, (model["gb"],))[0]
+        gb = (model.get("quant_gb") or {}).get(quant, ((model.get("gb_by_quant") or {}).get(quant, model["gb"]),))[0]
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file, ~{gb:.0f} GB, runs in VRAM: RAM holds the server and the "
              "page cache)")
     elif a.model in ("ornith", "qwen35"):
@@ -2022,6 +2094,7 @@ def main() -> int:
              else " (Qwen3.8 drafts with its own MTP block from the shards)" if a.model == "qwen38"
              else (" (Qwen3.8-27B drafts with unsloth's separate NextN block, MTP/)" if mtp else
                    " (Qwen3.8-27B drafts with its own NextN block from the file)") if a.model == "qwen38-27b"
+             else f" ({model['title']} drafts with its own NextN block from the file)" if a.model in ORCA27
              else (" (Ternary Bonsai drafts with the MTP block in its PTQ1_0 file)" if quant == "PTQ1_0" else
                    " (Ternary Bonsai Q2_0: no draft block in the file)") if a.model == "bonsai27b"
              else " (Qwen3.5-9B QSA drafts with its own NextN block from the file)" if a.model == "qwen35-9b-qsa"
@@ -2041,14 +2114,24 @@ def main() -> int:
              else ""))
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
-    if a.model == "qwen38-27b":
+    if a.model == "qwen38-27b" or a.model in ORCA27:
         need = dense_need(a.model, ctx, quant)
         resident = bool(gpus) and need is not None and (gpus[0].get("vram_gb") or 0.0) - need >= 1.5
-        vision_27b_step(a, repo, mdir, mdir / Path(files[0][0]).name, cfg, gpus, backend, resident)
-        # (the drafter: on where the whole file, its context and the drafter fit - an NVIDIA GPU; dflash2.cu is CUDA)
-        fits = (resident and backend == "cuda" and
-                (gpus[0].get("vram_gb") or 0.0) - need >= 1.5 + DFLASH27_GB)
-        dflash27_step(a, data, cfg, gpus, fits)
+        if model.get("text_only"):
+            S.step(9, "images (the vision encoder)")
+            S.ok(f"{model['title']} reads text only (its repo has no image encoder)")
+        else:
+            vision_27b_step(a, repo, mdir, mdir / Path(files[0][0]).name, cfg, gpus, backend, resident,
+                            model.get("mmproj"))
+        # (the drafter: on where the whole file, its context and the drafter fit - an NVIDIA GPU; dflash2.cu is CUDA;
+        # OrcaCyber-Nano its own, OrcaSAQ-2 none)
+        drafter = model.get("dflash27")
+        if drafter is not None or a.model == "qwen38-27b":
+            fits = (resident and backend == "cuda" and
+                    (gpus[0].get("vram_gb") or 0.0) - need >= 1.5 + (drafter["gb"] if drafter else DFLASH27_GB))
+            dflash27_step(a, data, cfg, gpus, fits, drafter)
+        else:
+            S.ok(f"DFlash 2 drafter: none for {model['title']} (OrcaCyber-Nano's gave no gain on it; its NextN block drafts)")
     if a.model == "ling32air":
         vision_ling_step(a, repo, mdir, mdir / files[0][0], cfg, backend)
     if a.model in ("inkling2mini", "inkling2mini-3d"):

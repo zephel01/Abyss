@@ -93,6 +93,30 @@ UD-IQ2_XXS、UD-IQ2_XS、UD-IQ2_S）では、unsloth の別ファイル（`MTP/m
 SHA-256 で確認）も取ってきて、設定に書く（`STRATA_Q35_DFLASH`）。`--no-dflash` で取らない（設定にあれば外す）。
 `--dflash` で小さい GPU でも入れる（[下書き役](#qwen38-27bdense)）。
 
+OrcaCyber-Nano-1.0（v1.3.234）: orcarouter が防御側のセキュリティ作業（リバースエンジニアリング、脆弱性の分析、コードレビュー）
+向けに作った Qwen3.8-27B。形は同じなので、setup は Qwen3.8-27B と同じに扱う（上の GPU の大きさは UD-Q4_K_XL で測った値で、
+これより小さいこのファイルには余裕のある値）。確かめた時点のコミットに固定した Mix-13G（既定）か Mix-15.7G で、どちらも
+NextN ブロックを持つ。DFlash 2 下書き役は z-lab のものではなく専用のもの（2.06 GB）を同じ条件で入れ（`--no-dflash` /
+`--dflash`）、画像エンコーダーも unsloth のものではなく専用のもの（`mmproj-OrcaCyber-Nano-1.0-AI-Defense-F16.gguf`、
+0.93 GB）を使う（`--no-vision` で飛ばす）。リポジトリは gated なので、Hugging Face にログインして利用条件に同意してから、
+一度 `hf auth login` を実行する（または `HF_TOKEN` を設定）。setup がトークンを送る。RTX 5090（全部 VRAM、32K、512
+トークン）、Mix-13G: decode はコード 177.3 tok/s、日本語の文章 128.9、VRAM 19.4 GB。専用の下書き役ありでコード 193.2
+（+9%、出力は同じ）、21.8 GB。Mix-15.7G はここでは測っておらず、専用エンコーダーでの画像もまだ確かめていない:
+
+```sh
+./setup-deepseek.sh --model orcacyber-nano --download-model                    # OrcaCyber-Nano-1.0-AI-Defense-Mix-13G（13.0 GB）
+./setup-deepseek.sh --model orcacyber-nano --quant Mix-15.7G --download-model  # Mix-15.7G（15.7 GB、未測定）
+```
+
+OrcaSAQ-2-Cyber-27B-Uncensored（v1.3.234）: 作者が拒否を取り除いた orcarouter の Qwen3.8-27B。15.7 GB のファイル 1 つ
+（IQ4_XS / Q5_K / Q6_K を混ぜた量子化で、NextN ブロックつき）、Apache-2.0、上と同じく gated。テキストのみ（リポジトリに
+画像エンコーダーがない）で、DFlash 2 下書き役もない（OrcaCyber-Nano のものでは速くならなかった）。RTX 5090（全部 VRAM、
+32K、512 トークン）: decode はコード 181.4 tok/s、日本語の文章 123.8、VRAM 20.9 GB:
+
+```sh
+./setup-deepseek.sh --model orcasaq2-cyber-unc --download-model                # OrcaSAQ-2-27B-Uncensored（15.7 GB）
+```
+
 Ternary Bonsai 2.5 27B（prism-ml の 3 値の Qwen3.8-27B、ベータ）: PTQ1_0 のファイル（6.23 GB、MTP ブロックつき）を 8 GB の
 GPU からすべて VRAM に載せる（8 GB: 8K、9.5 GB: 32K、12 GB: 64K、16 GB: 128K。[Ternary Bonsai](#ternary-bonsai-25-27bベータ)）:
 
