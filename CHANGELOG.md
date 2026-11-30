@@ -7,6 +7,45 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.231 - 2026-11-30
+
+Images on Inkling 2 Mini; with thinking off Inkling's short note before the answer goes out as reasoning; IQ1_S / IQ1_M
+rows in AVX-512 on the CPU lane; Hy4-flash reads v_b as stored Q8_0. Text output of every model is the same as v1.3.230
+(greedy md5, `STRATA_DETERMINISTIC=1`: GLM-5.3-Flash, V4 0731, V4.1, Qwen3.8, Hy4 32G96G).
+
+### Inkling 2 Mini: images (NVIDIA)
+
+- Setup offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf` (pinned revision, 641,805,984 bytes, SHA-256 checked);
+  the server takes OpenAI `image_url` and Anthropic `image` blocks. Images are not shrunk: one image token per 40x40
+  pixels.
+- Encoder against a float64 forward of the same weights, 5 test images: cosine >= 0.99995. The text model with the
+  image rows, against float64 (Q8_0, 52 positions after the image): KL 0.0024 on the token path, 0.0034 on the prompt
+  path (without the image rows 1.13).
+- Encode time, RTX 5090, median of 5: 4-9 ms up to 150 tokens, 227 ms for 1920x1080 (1,296 tokens), 2.5 s for 4,096
+  tokens. Text-only answers unchanged.
+
+### Inkling: the note before the answer with thinking off
+
+- With thinking off Inkling can write a short note as one text message and answer in a second; the two were glued
+  together ("...Paris.Paris"). The server now holds the first text message until a newline, 1,024 characters or the
+  end of the turn; a second text message before that (no tool call between) sends the held text as reasoning (OpenAI
+  `reasoning_content`, Anthropic thinking block), stream and non-stream. A one-message answer is the same bytes; when
+  streaming its first line can arrive later.
+
+### CPU lane: IQ1_S / IQ1_M in AVX-512 (bit-identical)
+
+- IQ1_M had no AVX-512 rows (AVX2 dot a row at a time): Zen 5, one core, IQ1_M 2.0x (1 token) to 4.0x (4 tokens)
+  faster; IQ1_S 1.2x on 2+ tokens, 1 token unchanged. The same bits as before on both lanes.
+- Inkling 2 Small IQ2_XXS-mix, RTX 5090 + 123 GB RAM, iGPU lane off, 4K prompt + 512 tokens, median of 3: prompt
+  437 -> 462 tok/s (+6%), decode 35.95 -> 36.76 (within run-to-run noise).
+
+### Hy4-flash: v_b as stored Q8_0
+
+- Decode reads the attention's v_b as its stored Q8_0 instead of a 1.1 GB F32 copy, which leaves that room to the
+  expert pool. Same tokens (md5 with the pool held equal). `STRATA_HY4_VB_Q8=0` reverts.
+- zephel01's 32G96G, RTX 5090, RAM tier 89, iGPU lane off, median of 3, decode after a 4K / 8K / 32K prompt: 43.2 /
+  43.9 / 44.1 -> 44.7 / 44.7 / 45.6 tok/s. GLM-5.3-Flash, V4 0731, V4.1 and Qwen3.8 decode not slower (medians of 3).
+
 ## v1.3.230 - 2026-11-30
 
 Gemma 4 26B-A4B (Google) runs as a beta: `./setup-deepseek.sh --model gemma4`. Opt-in: `--kv int8` (also `q4_0` /

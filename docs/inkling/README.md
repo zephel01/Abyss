@@ -61,6 +61,12 @@ tokens, so the end guard and the thinking budget leave such an answer alone (bef
 answer" and the answer came twice, and the budget closed a code answer midway). Checked through the server: English,
 Japanese, code and a tool call, thinking on and off; the Mini's answers unchanged.
 
+With thinking off, Inkling can write a short note as one text message and then answer in a second one. Since v1.3.231
+the server holds the turn's first text message until a newline, 1,024 characters or the end of the turn; if a second
+text message starts first (no tool call between), the held text goes out as reasoning (OpenAI `reasoning_content`,
+Anthropic thinking block) instead of being glued to the answer. A one-message answer is the same bytes as before; when
+streaming, its first line can arrive a little later.
+
 ## Not yet
 
 - The drafter: the repo's `Inkling-2-Small-MTP-BF16.gguf` (arch `inkling2-mtp`, 3.4 GB) is a different block from
