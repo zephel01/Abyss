@@ -7,6 +7,71 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.230 - 2026-11-30
+
+Gemma 4 26B-A4B (Google) runs as a beta: `./setup-deepseek.sh --model gemma4`. Opt-in: `--kv int8` (also `q4_0` /
+`k8v4`) on Qwen3.8-Flash-Next and `--kv int8` on Inkling 2 Mini / Small; `--ink-passes` for Thinking Machines' varloop
+research checkpoint; `--quant IQ4_NL` for Inkling 2 Mini. All of these change the output and stay off by default:
+without them every model gives the same tokens as v1.3.229 (greedy md5: GLM-5.3-Flash, V4 0731, V4.1, Qwen3.8,
+Inkling 2 Mini with the drafter off and on).
+
+### Gemma 4 26B-A4B (`--model gemma4`, beta, NVIDIA, one GPU, text only)
+
+- unsloth's GGUFs pinned at c099eb4: UD-Q4_K_XL (17.0 GB) by default, `--quant Q8_0` (26.9 GB) or another UD quant;
+  every file checked against Hugging Face's SHA-256. Context 64K on cards under 20 GB, 128K from 20 GB.
+- Correctness against a float64 forward on the same weights, 512 positions of EN / JA / code as the model's turn:
+  UD-Q4_K_XL KL mean 0.0058 (median 0.0002), top-1 500 / 512, nll 2.3915 vs 2.3914; Q8_0 KL 0.0040, top-1 504 / 512.
+- RTX 5090 (Gen4 x4) + 123 GB RAM, iGPU lane off, RAM tier 60, a 4K prompt + 512 tokens, median of 3, UD-Q4_K_XL:
+  decode 201.7 tok/s all in VRAM, 193.6 held to 16 GB, 172.5 to 12 GB (VRAM hit 87-93%); after a 32K prompt 179.8 /
+  171.0 / 155.2. Q8_0: 185.0 all in VRAM, 138.8 at 16 GB. Prompts run token by token for now (~200 tok/s: a 32K
+  prompt takes ~3 minutes).
+- Server: the chat template (thinking off by default; `chat_template_kwargs: {"enable_thinking": true}` turns it on)
+  and OpenAI tool calls; after a tool result with thinking off the answer no longer starts with an open thought
+  channel.
+- Not yet: the batched prompt path, the MTP drafter, conversation slots, layer split, images, AMD.
+
+### `--kv int8` on Qwen3.8-Flash-Next (opt-in, lossy)
+
+- `--kv int8 / q4_0 / k8v4` now reach the Qwen3.8-Flash-Next (`qwen4exp`) fast path, the QSA rows included. At
+  `--max-context 131072` the cache is 3.00 GB fp16, 1.59 int8, 0.84 q4_0.
+- 16G64G, RTX 5090, RAM tier 50, no drafter, 512 tokens, median of 3: held to 16 GB, after a 130K prompt decode 83.1 ->
+  86.4 tok/s (+4%, the experts' slots 3,539 -> 4,232); slower where the cache is small: 16 GB after 4K 93.8 -> 89.5
+  (-5%), 24 GB after 130K 100.6 -> 98.1 (-2%).
+- KL against fp16 (Abyss's docs, 511 tokens after 65K / 130K): int8 0.018 / 0.007, k8v4 0.035 / 0.012, q4_0 0.041 /
+  0.016 (the 16G64G file's own KL to its NVFP4 teacher is 0.083). A 4-needle test at 60K / 125K: 4 / 4 for all three.
+  Worth it to fit a long context on a 12-16 GB card (256K: 6.0 -> 3.2 GB); int8 is the one to use.
+
+### `--kv int8` on Inkling 2 Mini / Small (opt-in, CUDA)
+
+- The full layers' caches as 8-bit rows (the window layers' rings stay fp16): at `--max-context 131072` 4.47 -> 2.59 GB,
+  at 262144 8.47 -> 4.72 GB. `q4_0` / `k8v4`, and `int8` on HIP, print a line and run fp16.
+- Mini UD-Q4_K_XL, RTX 5090, RAM tier 50, no drafter, 512 tokens, median of 3: 32 GB decode after 4K 193.3 -> 195.8,
+  after 128K 127.5 -> 137.8 (+8%), prompt -16% at 128K; 16 GB after 128K 90.0 -> 103.3 (+15%), prompt +7%; 256K (one
+  run) 16 GB 62.5 -> 80.6. With the drafter at 32 GB / 128K 127.6 -> 156.8 (+23%: fp16 leaves no room for it, int8
+  does).
+- Small (32 GB + RAM tier 89): after 128K 22.8 -> 24.8, after 4K level (29.1 -> 28.8).
+- KL against fp16 (511 tokens after 65K / 130K of Abyss's docs) is at the run-to-run floor of fp16 itself: Mini 130K
+  0.0041 (floor 0.0047), Small 65K 0.0026 (0.0031). A needle test (3 values + a function in real source code) at 60K /
+  120K / 125K: 4 / 4 with both.
+
+### Inkling: varloop GGUFs and `--ink-passes` (opt-in)
+
+- Thinking Machines' TML-d24-varloop-research (ggml-org's IQ4_NL / Q8_0 GGUFs, `loop.varying`) loads (v1.3.229
+  refused it); `--ink-passes N` / `STRATA_INK_PASSES` picks 1-3 passes of its looped layers. Files without
+  `loop.varying` (Inkling 2 Mini / Small) refuse a count other than their own.
+- Against a float64 forward on the Q8_0 weights (513 tokens), KL to the reference of the same count: 0.0072 / 0.0059 /
+  0.0035 (3 / 2 / 1 passes).
+- RTX 5090, IQ4_NL, a 4K prompt + 512 tokens, median of 3, all in VRAM: decode 198.7 / 266.1 / 404.1 tok/s, prompts
+  5,709 / 7,174 / 9,567. Fewer passes is a weaker model, not the same answer sooner: KL against 3 passes 0.053 / 0.119,
+  nll +2.1% / +5.9%, Japanese facts 573 / 569 / 563 of 666. The Mini's DSpark drafter works at 3 passes only.
+
+### Inkling 2 Mini: `--quant IQ4_NL` (opt-in)
+
+- ggml-org's IQ4_NL (17.6 GB, pinned at 0bdc5806) from its own repo; the default stays unsloth's UD-Q4_K_XL.
+- RTX 5090, a 4K prompt + 512, median of 3, no drafter: prompts 6,545 vs 5,123 tok/s (+28%), decode 197.9 vs 193.6
+  all in VRAM, 154.4 vs 144.7 at 16 GB. A little weaker: KL to the Q8_0 0.0124 vs 0.0058 (Japanese 0.0144 vs 0.0070),
+  Japanese facts 581 vs 591 of 666, code 5 / 5 both.
+
 ## v1.3.229 - 2026-11-29
 
 Inkling 2 Small (thinkingmachines, 594B MoE) runs: `./setup-deepseek.sh --model inkling2small`. Setup fixes for
