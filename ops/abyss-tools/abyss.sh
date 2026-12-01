@@ -9,6 +9,8 @@
 #   abyss.sh build             エンジンの再ビルドだけ（変更分のみ）
 #   abyss.sh log [model]       サーバーのログを追いかける (tail -f)
 #   abyss.sh models            使えるモデル (run-abyss-*.sh) とポートの一覧
+#   abyss.sh --calibrate       この PC 用に CPU レーン / PCIe の配分を調整（停止中に 10-15 分）
+#   (その他の本体オプション --gpu-tune / --check / --bench / --terminal は abyss.py にそのまま渡す)
 . "$(dirname "$0")/common.sh"
 cd "$ABYSS" || exit 1
 
@@ -46,16 +48,46 @@ pick_script() {
   log="$TOOLS/logs/server-$model.log"
 }
 
-# エンジンの再ビルド（変更分だけ）。build/ がなければ README の手順で構成してから
-build_engine() {
-  [ -f "$ABYSS/build/build.ninja" ] || { echo "!! $ABYSS/build がありません（Abyss の setup-deepseek.sh を実行）"; return 1; }
-  if [ -z "$(ninja_dry)" ]; then echo "== エンジンは最新"; return 0; fi
-  echo "== エンジンを再ビルド（変更分のみ）"
-  "$CMAKE" --build "$ABYSS/build" --target strata -j "$(nproc)" | grep -E "error|Linking CXX executable" || true
-  [ -z "$(ninja_dry)" ]
+# エンジンのビルドフォルダ: NVIDIA は build/、AMD (HIP) は build-hip/。両方あれば新しいエンジンの方
+engine_dir() {
+  best=""; bestt=0
+  for d in "$ABYSS/build" "$ABYSS/build-hip"; do
+    for e in "$d/abyss" "$d/strata"; do
+      [ -x "$e" ] || continue
+      t=$(stat -c %Y "$e" 2>/dev/null || echo 0)
+      if [ "$t" -gt "$bestt" ]; then bestt=$t; best=$d; fi
+    done
+  done
+  if [ -z "$best" ]; then
+    for d in "$ABYSS/build" "$ABYSS/build-hip"; do
+      [ -f "$d/CMakeCache.txt" ] && { best=$d; break; }
+    done
+  fi
+  [ -n "$best" ] && printf '%s\n' "$best"
 }
-# まだビルドしていない変更があれば、その作業の一覧（なければ空）
-ninja_dry() { "$ABYSS/.venv/bin/ninja" -C "$ABYSS/build" -n strata 2>/dev/null | grep -v "^ninja: no work" | grep -v "^ninja: Entering"; }
+
+# エンジンの再ビルド（変更分だけ）。ビルドフォルダがなければ README の手順で構成してから
+build_engine() {
+  d=$(engine_dir)
+  [ -n "$d" ] || { echo "!! エンジンのビルドフォルダ (build/ か build-hip/) がありません（Abyss の setup-deepseek.sh を実行）"; return 1; }
+  if [ -z "$(pending_build)" ]; then echo "== エンジンは最新"; return 0; fi
+  echo "== エンジンを再ビルド（変更分のみ）: $d"
+  "$CMAKE" --build "$d" --target strata -j "$(nproc)" | grep -E "error|Linking (CXX|HIP) executable" || true
+  [ -z "$(pending_build)" ]
+}
+# まだビルドしていない変更があれば、その手がかり（なければ空）。Ninja は -n の一覧、Makefiles はソースの mtime
+pending_build() {
+  d=$(engine_dir) || return 0
+  eng="$d/abyss"
+  [ -x "$eng" ] || eng="$d/strata"
+  gen=$(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$d/CMakeCache.txt" 2>/dev/null)
+  case "$gen" in
+    Ninja*) "$ABYSS/.venv/bin/ninja" -C "$d" -n strata 2>/dev/null |
+              grep -v -e '^ninja: no work' -e '^ninja: Entering' ;;
+    *)      find "$ABYSS/CMakeLists.txt" "$ABYSS/cmake" "$ABYSS/src" "$ABYSS/include" "$ABYSS/third_party/ggml" \
+              -newer "$eng" -print -quit 2>/dev/null | sed 's|^|ソースが新しい: |' ;;
+  esac
+}
 
 cmd_start() {
   fg=
@@ -121,12 +153,16 @@ cmd_stop() {
 cmd_status() {
   echo "git        : $(git log -1 --format='%h %s' | cut -c1-90)"
   git fetch -q 2>/dev/null && echo "未取得     : $(git rev-list --count HEAD..@{u} 2>/dev/null || echo '?') commits (origin)"
-  eng="$ABYSS/build/abyss"
-  [ -x "$eng" ] || eng="$ABYSS/build/strata"   # (v1.3.163 まではこの名前)
-  if [ -x "$eng" ]; then
-    arch=$(sed -n 's/^CMAKE_CUDA_ARCHITECTURES:[A-Z]*=//p' "$ABYSS/build/CMakeCache.txt" 2>/dev/null)
+  eng=""
+  d=$(engine_dir) || d=""
+  if [ -n "$d" ]; then
+    eng="$d/abyss"
+    [ -x "$eng" ] || eng="$d/strata"   # (v1.3.163 まではこの名前)
+  fi
+  if [ -n "$d" ] && [ -x "$eng" ]; then
+    arch=$(sed -n -e 's/^CMAKE_HIP_ARCHITECTURES:[A-Z]*=//p' -e 's/^CMAKE_CUDA_ARCHITECTURES:[A-Z]*=//p' "$d/CMakeCache.txt" 2>/dev/null | head -n 1)
     echo "engine     : $eng  [arch $arch, $(date -r "$eng" '+%Y-%m-%d %H:%M')]"
-    if [ -z "$(ninja_dry)" ]; then echo "src        : 一致 (最新)"; else echo "src        : ソースの方が新しい -> abyss.sh build"; fi
+    if [ -z "$(pending_build)" ]; then echo "src        : 一致 (最新)"; else echo "src        : ソースの方が新しい -> abyss.sh build"; fi
   else
     echo "engine     : 未ビルド（Abyss の setup-deepseek.sh を実行）"
   fi
@@ -198,5 +234,9 @@ case "$cmd" in
   build)     need_stopped; build_engine ;;
   log)       cmd_log "$@" ;;
   models)    cmd_models ;;
+  --calibrate|--gpu-tune)
+             if running; then echo "!! Abyss は起動中です: 先に $TOOLS/abyss.sh stop"; exit 1; fi
+             exec "$PY" "$ABYSS/abyss.py" "$cmd" "$@" ;;
+  -*)        exec "$PY" "$ABYSS/abyss.py" "$cmd" "$@" ;;   # --check / --bench / --terminal など本体のオプション
   *)         usage ;;
 esac
