@@ -296,17 +296,20 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err) {
     gk::rope_table(p, (const double*) (buf + c.freq), 1.0f, cs, s);
     gk::mla_prep(F->q35_qf, H, lat, F->q35_k + gk::kLat, cs, Ly.kc + (size_t) p * gk::kRow, true, s);
     dk::idx_prep(pick ? iq : nullptr, IH, ikraw, Ly.gi_ikn, Ly.gi_iknb, g.ds32_idx_eps, cs, keys + (size_t) p * gk::kIdxKey, s);
-    lk::mla_absorb(F->q35_qf, Ly.lg_kb, H, F->q35_q, s);
     if (F->prof_on) F->mark("ds32_mla_prep");
+    lk::mla_absorb(F->q35_qf, Ly.lg_kb, H, F->q35_q, s);
+    if (F->prof_on) F->mark("ds32_mla_absorb");
     const float ms = ds32_mscale(g);
     const float scale = ms * ms / std::sqrt((float) gk::kQHead);
     if (pick) {   // the indexer's K best of the p + 1 positions, their cache rows side by side
         int* sel = (int*) (buf + c.sel);
         uint16_t* comp = (uint16_t*) (buf + c.comp);
         gk::idx_score(iq, iw, keys, p + 1, 1.0f, buf + c.score, s);
+        if (F->prof_on) F->mark("ds32_dsa_score");
         gk::idx_topk(buf + c.score, p + 1, K, sel, s);
+        if (F->prof_on) F->mark("ds32_dsa_topk");
         gk::gather_rows(Ly.kc, sel, K, comp, s);
-        if (F->prof_on) F->mark("ds32_dsa");
+        if (F->prof_on) F->mark("ds32_dsa_gather");
         if (dumps) {
             ds32_dump(s, "dsa_score", il, buf + c.score, p + 1);
             ds32_dump(s, "dsa_sel", il, (const float*) sel, K);   // (int32 positions)
@@ -315,8 +318,9 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err) {
     } else {
         lk::mla_attend(F->q35_q, F->q35_qf, Ly.kc, p + 1, scale, H, ds32_sc_, ds32_part_, F->q35_ao, s);
     }
-    dk::mla_out(F->q35_ao, Ly.lg_vb, H, F->q35_o, s);
     if (F->prof_on) F->mark("ds32_mla_attend");
+    dk::mla_out(F->q35_ao, Ly.lg_vb, H, F->q35_o, s);
+    if (F->prof_on) F->mark("ds32_mla_vb");
     gf::quantize_q8_1(F->q35_o, F->q35_aoq, HV, s);
     gf::MvJob o = {Ly.out.q, F->q35_aoq, F->q35_o, F->mixer, nullptr, 1.0f, Ly.out.type, HV, E};
     if (!gf::mv(&o, 1, s)) { err = "deepseek32: the MLA output"; return false; }
