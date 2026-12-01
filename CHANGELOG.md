@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.239 - 2026-12-02
+
+A prompt read that is stopped part way (the client gone, often a timeout it retries) keeps what it read, and a longer
+kept conversation is no longer hidden by a short one; Abyss-tools finds the AMD engine (PR #68). Answers are the same.
+
+- A batched prompt read cancelled between chunks becomes the conversation the next request continues from, so the same
+  prompt sent again reads only the rest. RTX 5090, a 90K prompt stopped at 85,535 tokens and sent again: GLM-5.3-Flash
+  Maya-S-v2 39.7 -> 11.1 s, DeepSeek V4 Flash 0731 UD-Q2_K_XL 33.9 -> 10.4 s, with the answer of an uninterrupted read.
+  The split pipeline (it stops mid-chunk), V4.1's prompt skip and the append window keep the conversation the request
+  started from, as before.
+- A short conversation left in the model that begins the prompt no longer hides a kept one that covers at least
+  `STRATA_GLM_SLOT_MIN` (1024) tokens more: that one is taken back. GLM, a 32K fourth turn after the first turn was sent
+  again: 12.9 -> 9.4 s (30K tokens back from disk in 0.1 s). GLM, Qwen3.8 and Inkling 2 keep conversations.
+- Uninterrupted requests give the same answers as v1.3.238 (GLM and V4, every request of the test sessions, md5).
+- Abyss-tools (`ops/abyss-tools/abyss.sh`): finds the engine in `build-hip/` and rebuilds it (Makefiles too), shows its
+  HIP arch, and passes `--calibrate`, `--gpu-tune`, `--bench`, `--check` and `--terminal` to `abyss.py`, so the
+  `--calibrate` the setup suggests runs instead of printing the usage (NVIDIA too). With `--backend hip` the setup
+  suggests `--bench --deep` (`--calibrate` is the CUDA engine's). Thanks to @dannybastos (#68).
+
 ## v1.3.238 - 2026-12-01
 
 Setup adds Ora Computing's Inkling 2 Mini (Apache-2.0; its own low-bit mixes of the original), its two files pinned to
