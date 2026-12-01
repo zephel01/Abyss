@@ -134,6 +134,15 @@ RAON_PATTERNS = (
 )
 
 
+# The `llama-bpe` pre-tokenizer (LLAMA_VOCAB_PRE_TYPE_LLAMA3; XingChen-AGI Xing4.1-Preview's GGUF names it): the model's
+# tokenizer.json Split regex (behavior Isolated, then ByteLevel without its own regex) - Llama 3's expression: a
+# case-insensitive contraction, letter runs with one optional leading non-letter, digits in runs of up to three,
+# punctuation runs that take trailing newlines, then the usual whitespace rules.  No normalizer, ignore_merges false
+LLAMA3_PATTERNS = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
+
+
 # The `gigachat4` pre-tokenizer (ai-sage GigaChat4): its tokenizer.json's Split regex is GPT-4o's expression character
 # for character (GPT4O_PATTERNS), then ByteLevel without its own regex; no normalizer, ignore_merges false
 GIGACHAT4_PATTERNS = GPT4O_PATTERNS
@@ -201,9 +210,9 @@ class Tokenizer:
         if pre == "hunyuan-dense":   # (Tencent Hy-MT3: llama-vocab.cpp gives it hy_v4's three expressions, no clean_spaces)
             pre = self.pre = "hy_v4"
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
-                       "gigachat4", "ernie55", "gemma4"):
+                       "gigachat4", "ernie55", "gemma4", "llama-bpe"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
-                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4" % pre)
+                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe" % pre)
         # gemma4: SentencePiece-style BPE over characters (GEMMA4_SPLIT above), no byte-level alphabet
         self.spm = pre == "gemma4"
         self.nfc = pre == "raon"   # (its tokenizer.json's NFC normalizer, on the text between special tokens)
@@ -232,7 +241,8 @@ class Tokenizer:
         seq = (JOYAI_PATTERNS if pre in ("joyai-llm", "hy_v4") else LAGUNA_PATTERNS if pre == "laguna"
                else GPT4O_PATTERNS if pre == "inkling2" else BAILINGMOE_PATTERNS if pre == "bailingmoe2"
                else RAON_PATTERNS if pre == "raon" else GIGACHAT4_PATTERNS if pre == "gigachat4"
-               else ERNIE55_PATTERNS if pre == "ernie55" else (GEMMA4_SPLIT,) if pre == "gemma4" else None)
+               else ERNIE55_PATTERNS if pre == "ernie55" else (GEMMA4_SPLIT,) if pre == "gemma4"
+               else LLAMA3_PATTERNS if pre == "llama-bpe" else None)
         self._seq = [regex.compile(x) for x in seq] if seq else None
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
@@ -591,7 +601,8 @@ def extract(gguf_path, out_dir) -> dict:
                         else list(RAON_PATTERNS) if tk.pre == "raon"
                         else list(GIGACHAT4_PATTERNS) if tk.pre == "gigachat4"
                         else list(ERNIE55_PATTERNS) if tk.pre == "ernie55"
-                        else [GEMMA4_SPLIT] if tk.pre == "gemma4" else QWEN35_PATTERN),
+                        else [GEMMA4_SPLIT] if tk.pre == "gemma4"
+                        else list(LLAMA3_PATTERNS) if tk.pre == "llama-bpe" else QWEN35_PATTERN),
         "pre_pattern_source": (".ref/llama.cpp src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4; "
                                "glm4/glm5 set ignore_merges)" if tk.pre in ("glm4", "glm5") else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GPT4O (inkling2; its tokenizer.json sets "
@@ -603,6 +614,8 @@ def extract(gguf_path, out_dir) -> dict:
                                "ERNIE 5.5 tokenizer.json pre_tokenizer Sequence (ernie55)" if tk.pre == "ernie55" else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GEMMA4 (spaces as U+2581, BPE over characters, "
                                "<0xXX> byte fallback)" if tk.pre == "gemma4" else
+                               "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_LLAMA3 (llama-bpe; Xing4.1-Preview's tokenizer.json "
+                               "Split regex)" if tk.pre == "llama-bpe" else
                                ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")

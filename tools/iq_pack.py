@@ -1124,12 +1124,8 @@ def main() -> int:
         if rc:
             return rc
     if not (out / "tokenizer" / "vocab.json").exists() or not (out / "tokenizer" / "chat_template.jinja").exists():
-        # (deepseek32: its pre-tokenizer - the file says llama-bpe, Xing4.1's own Split - is not transcribed yet; the pack
-        # serves token ids without it)
-        r = subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
-                           check=arch != "deepseek32")   # writes <out>/tokenizer/
-        if r.returncode != 0:
-            print("%s: no tokenizer written (strata_tokenizer.py failed) - the pack takes token ids only" % arch)
+        subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
+                       check=True)   # writes <out>/tokenizer/
     if arch == "ernie5_5" and not (out / "tokenizer" / "chat_template.jinja").exists():
         # (Xylolabs' GGUFs carry no template - theirs is a separate file whose BOS the runtime adds): ours, which writes
         # <|ERNIE_MASK|> itself (the pack's tokenizer adds no BOS)
