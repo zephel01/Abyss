@@ -1,5 +1,7 @@
 # Laguna-S-2.1 on Abyss
 
+[日本語](README.ja.md)
+
 [Laguna-S-2.1](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF) (poolside; llama.cpp's `laguna`) is a MoE model of
 118B parameters, about 8B of them active a token. The engine runs it on the Qwen3.5-MoE layer path with its own
 attention:

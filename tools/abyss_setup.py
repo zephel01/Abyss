@@ -796,7 +796,7 @@ DFLASH27_FILE = ("Qwen3.8-27B-DFlash2-Q4_K_M.gguf", 1143006816,
 DFLASH27_GB = 1.4   # (its VRAM: weights, context ring, the draft's buffers - 1.33 GB + the pending rows, measured)
 TOOL_TEMPLATES = ROOT / "ops" / "abyss-tools"
 MANAGED = ("abyss.sh", "common.sh")        # replaced when the template changes (the old one kept as .bak)
-ONCE = ("README.md",)                      # written only when missing: the user's own notes go there
+ONCE = ("README.md", "README.ja.md")       # written only when missing: the user's own notes go there
 
 
 def quant_files(quant: str, repo: str = REPO, folder: str | None = None, prefix: str = "") -> list[tuple[str, int, str]]:
@@ -1449,7 +1449,7 @@ def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool, drafter: dict | No
 
 def make_tools(tools: Path) -> None:
     """The Abyss-tools folder from ops/abyss-tools: abyss.sh and common.sh follow the template (a changed one is kept
-    as .bak), README.md is written once."""
+    as .bak), README.md and its Japanese mirror README.ja.md are written once."""
     tools.mkdir(parents=True, exist_ok=True)
     (tools / "logs").mkdir(exist_ok=True)
     for name in MANAGED + ONCE:

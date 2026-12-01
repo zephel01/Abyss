@@ -108,6 +108,10 @@ ROCm 10 のパッケージは GPU のアーキテクチャごとに分かれて�
    セットアップは `/opt/rocm` を探し、そこにコンパイラがなければ一番新しい `/opt/rocm/core-<版>` を使います。
    別の場所にあるときは `ROCM_PATH` を設定します。
 
+**Arch Linux:** ROCm 10 のパッケージは分割されていて（`rocm-hip-sdk`、`rocblas` など）、rocWMMA は別パッケージです。
+`sudo pacman -S rocwmma` を入れないと、ビルドが `src/kernels/cuda/glm_batch.cu: fatal error: 'rocwmma/rocwmma.hpp'
+file not found` で止まります。
+
 ### 古い ROCm（7.0〜7.2）
 
 HIP が 7.14 より古いと（`hipcc --version`）、セットアップは止まります。ROCm 7.0〜7.2（`amdgpu-install` の `rocm`、
