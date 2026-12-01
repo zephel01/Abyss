@@ -351,6 +351,21 @@ iGPU レーンなし。VRAM は `STRATA_GLM_VRAM_GB` で絞る）。プロンプ
 | `UD-Q4_K_XL`（unsloth） | 17.0 GB | KL 0.0058、top-1 一致 97.7%（Q8_0 との KL 0.0142） | 202 tok/s（4K、全部 VRAM）、12 GB で 173 | 12〜24 GB の NVIDIA GPU + RAM 32 GB 以上（8 GB は未計測） |
 | `Q8_0`（unsloth） | 26.9 GB | KL 0.0040、top-1 一致 98.4% | 185 tok/s（4K、全部 VRAM）、16 GB で 139 | 32 GB の NVIDIA GPU、または 16〜24 GB + RAM 32 GB 以上 |
 
+### Xing4.1-Preview（ベータ）
+
+XingChen-AGI の Xing4.1-Preview（Apache-2.0、全体 285B・動くのは 17B。GGUF のアーキテクチャ `deepseek32`）: 形は DeepSeek V3.2 と
+同じで、DSA インデクサ付きの MLA 45 層（2,048 位置を超えると、各クエリは上位 2,048 位置を見る）、最初の 3 層は密な FFN、残りの
+42 層は 256 エキスパート（上位 8）と共有 1、それに MTP 層。Abyss はモデル自身のコードから実装しました。エンジンの確認: 4 層だけの
+Q8_0 のテストファイルで、モデルの計算を float64 で書いた参照に対する KL（英語・日本語・コードのプロンプト）。速度: RTX 5090
+（Gen4 x4）、RAM 段 60 GB、iGPU レーンなし。
+
+| ファイル（出どころ） | サイズ | 品質 | 速度 | 用途 |
+| --- | ---: | --- | --- | --- |
+| `32G96G`（こちらのもの: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)。公式の FP8 のチェックポイントを BF16 に戻して作成。MoE の 42 層すべての routed エキスパートを IQ2_XS（私たちの imatrix: 421,888 トークン。Xing のテンプレートで書いた日本語中心のチャット + 英 / 中 / 日 / コード / 数学）、ほかは Q8_0。MTP 層は入っているが、まだ使わない） | TBD_SIZE GB | 4 層のテストファイルでのエンジン: KL 0.00017（トークン経路もプロンプト経路も） | 生成 TBD_TOKS tok/s、4K のプロンプト TBD_PROMPT tok/s | 32 GB の GPU + 96 GB の RAM。未測定: ほかの GPU、AMD |
+
+こちらの `32G96G` は `./setup-deepseek.sh --model xing41` の 1 行で入ります（ベータ、NVIDIA、GPU 1 枚、テキストだけ、文脈 32K。
+パックと設定も作る。[MANUAL](MANUAL.ja.md#xing41-previewベータ)）。
+
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 
 prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、ブロックごとの Hadamard の基底で持つモデル（[MANUAL](MANUAL.ja.md#ternary-bonsai-25-27bベータ)）。

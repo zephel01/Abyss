@@ -143,6 +143,14 @@ Tencent's Hy4-flash (beta, NVIDIA, one GPU, text only; [Hy4-flash](#hy4-flash-be
 ./setup-deepseek.sh --model hy4 --download-model         # Hy4-flash-32G96G-0000{1,2}-of-00002.gguf (92.9 GB)
 ```
 
+XingChen-AGI's Xing4.1-Preview (beta, NVIDIA, one GPU, text only; [Xing4.1-Preview](#xing41-preview-beta)): our 32G96G
+GGUF for a 32 GB GPU + 96 GB RAM, a 32,768 context, the model card's sampling (temperature 0.8, top_p 0.95) and V4.1's
+RAM tier (RAM - 34 GB: 60 on 94 GB, 89 on 123 GB):
+
+```sh
+./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf (TBD_SIZE GB)
+```
+
 KRAFTON's Raon-1 mini (beta, NVIDIA, one GPU, text only; [Raon-1 mini](#raon-1-mini-beta-v13211)): KRAFTON's own
 Q4_K_M for an 8-32 GB GPU (the experts that do not fit go to RAM), with the model card's chat sampling (temperature 1.0,
 top_p 0.95, top_k 20):
@@ -1724,6 +1732,32 @@ back as OpenAI / Anthropic tool calls; results go back in the same turn as `<|to
 and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM), 173 held to 12 GB; prompts run
 token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). Not yet: the repo's MTP drafter, images, AMD
 (HIP).
+
+## Xing4.1-Preview (beta)
+
+The engine runs XingChen-AGI's [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview) (Apache-2.0,
+285B with 17B active; GGUF architecture `deepseek32`, DeepSeek V3.2's shape: 45 MLA layers with a DSA indexer - past
+2,048 positions each query attends to the indexer's best 2,048 - the first 3 with a dense FFN, the other 42 with 256
+experts top 8 plus a shared one). Token by token and with the batched prompt path; an MLA layer keeps only its latent
+rows (no V cache). Our [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)
+(TBD_SIZE GB, for a 32 GB GPU + 96 GB RAM; made from the official FP8 checkpoint, upcast to BF16: IQ2_XS routed experts
+on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's own template plus English,
+Chinese, Japanese, code and math - and everything else Q8_0) sets up with `./setup-deepseek.sh --model xing41` (the
+files checked against Hugging Face's SHA-256, the pack, and `abyss-xing41-32g96g.json` with a 32,768 context, temperature
+0.8 / top_p 0.95 and `STRATA_GLM_RAM_GB` = RAM - 34 GB (60 on 94 GB, 89 on 123 GB)). The model card's
+`repetition_penalty` 1.05 is not applied (the engine has no penalties on this path). NVIDIA only: the path has not run
+on an AMD GPU. One GPU: no layer split.
+
+**Thinking on / off.** The template's own `enable_thinking`: on unless a request turns it off with
+`reasoning_effort: "none"` or `chat_template_kwargs: {"enable_thinking": false}` (the prompt then ends with
+`<_bot></think>`). The model has no effort levels: low / high / max all think the same way. The turn ends with `<_end>`.
+Speed on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier, iGPU lane off: decode TBD_TOKS tok/s, a 4K prompt TBD_PROMPT
+tok/s. Checked against a float64 reference of the model's math on a 4-layer Q8_0 test file: KL 0.00017 on English,
+Japanese and code prompts (token path and prompt path). The context is 32K because that is what this beta was checked
+at; longer contexts load, but each of the 45 MLA layers keeps its cache in VRAM (128K takes about 6 GB more than 32K,
+which the experts lose). Not yet: the MTP drafter (the MTP layer is in the file - IQ4_XS experts, the rest Q8_0 - but
+the pack leaves it out), tool calls (the model's `<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>`
+form is not read into OpenAI / Anthropic calls yet), conversation slots (one conversation at a time), images, AMD (HIP).
 
 ## EXL3 quants (GLM-5.3-Flash)
 

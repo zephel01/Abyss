@@ -365,6 +365,21 @@ now (no batched prompt path), so a 32K prompt takes ~3 minutes.
 | `UD-Q4_K_XL` (unsloth's) | 17.0 GB | KL 0.0058, top-1 97.7% (KL 0.0142 to Q8_0) | 202 tok/s (4K, all in VRAM); 173 at 12 GB | a 12-24 GB NVIDIA GPU + 32 GB RAM or more (8 GB not measured) |
 | `Q8_0` (unsloth's) | 26.9 GB | KL 0.0040, top-1 98.4% | 185 tok/s (4K, all in VRAM); 139 at 16 GB | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
 
+### Xing4.1-Preview (beta)
+
+XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`): DeepSeek V3.2's
+shape - 45 MLA layers with a DSA indexer (past 2,048 positions a query attends to its best 2,048), 3 dense layers first,
+then 256 experts (top 8) plus a shared one on the other 42, and an MTP layer. Abyss implements it from the model's own
+code. Engine check: KL against a float64 reference of the model's math on a 4-layer Q8_0 test file, English / Japanese /
+code prompts. Speeds: RTX 5090 (Gen4 x4), RAM tier 60 GB, iGPU lane off.
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `32G96G` (ours: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF); from the official FP8 checkpoint upcast to BF16; IQ2_XS routed experts on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's template + en / zh / ja / code / math - the rest Q8_0; the MTP layer kept but not used yet) | TBD_SIZE GB | the engine on the 4-layer test file: KL 0.00017 (token path and prompt path) | decode TBD_TOKS tok/s, a 4K prompt TBD_PROMPT tok/s | 32 GB GPU + 96 GB RAM; not measured: other GPUs, AMD |
+
+Our `32G96G` sets up with one command: `./setup-deepseek.sh --model xing41` (beta, NVIDIA, one GPU, text only, 32K
+context; the pack and the config, [MANUAL](MANUAL.md#xing41-preview-beta)).
+
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 
 prism-ml's Ternary-Bonsai-2.5-27B: Qwen3.8-27B with ternary weights in a blockwise Hadamard basis ([MANUAL](MANUAL.md#ternary-bonsai-25-27b-beta)).

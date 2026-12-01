@@ -140,6 +140,14 @@ Tencent の Hy4-flash（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[H
 ./setup-deepseek.sh --model hy4 --download-model         # Hy4-flash-32G96G-0000{1,2}-of-00002.gguf（92.9 GB）
 ```
 
+XingChen-AGI の Xing4.1-Preview（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Xing4.1-Preview](#xing41-previewベータ)）: GPU 32 GB +
+RAM 96 GB 向けの私たちの 32G96G の GGUF。文脈は 32,768、サンプリングはモデルカードの値（temperature 0.8、top_p 0.95）、RAM 段は
+V4.1 と同じ（RAM − 34 GB。94 GB で 60、123 GB で 89）:
+
+```sh
+./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf（TBD_SIZE GB）
+```
+
 KRAFTON の Raon-1 mini（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Raon-1 mini](#raon-1-miniベータv13211)）: 8〜32 GB の GPU 向けの
 KRAFTON 自身の Q4_K_M（GPU に載らないエキスパートは RAM へ）。サンプリングはモデルカードのチャット向けの値（temperature 1.0、
 top_p 0.95、top_k 20）:
@@ -1641,6 +1649,31 @@ Gemma に思考の段階はありません）。思考（`<|channel>thought ... 
 `<turn|>`。**ツール呼び出し**はモデル自身の書き方（`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`）で、OpenAI /
 Anthropic のツール呼び出しとして返ります。結果は同じターンの `<|tool_response>response:NAME{...}` として戻します。速度と確認:
 RTX 5090 で生成 202 tok/s（UD-Q4_K_XL、4K プロンプト、全部 VRAM）、12 GB に絞って 173。プロンプトはいまは 1 トークンずつです（[docs/MODELS](MODELS.ja.md#gemma-4-26b-a4bベータ)）。まだのもの: リポジトリの MTP ドラフター、画像、AMD（HIP）。
+
+## Xing4.1-Preview（ベータ）
+
+エンジンは XingChen-AGI の [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview)（Apache-2.0、全体 285B・動くのは
+17B。GGUF のアーキテクチャ `deepseek32` で、形は DeepSeek V3.2 と同じ: DSA インデクサ付きの MLA 45 層。2,048 位置を超えると、
+各クエリはインデクサが選んだ上位 2,048 位置を見ます。最初の 3 層は密な FFN、残りの 42 層は 256 エキスパートの上位 8 と共有 1）を
+動かします。1 トークンずつの経路と、一括のプロンプト経路の両方があります。MLA の層は潜在の行だけを持ちます（V のキャッシュなし）。
+私たちの [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)（TBD_SIZE GB、
+GPU 32 GB + RAM 96 GB 向け。公式の FP8 のチェックポイントを BF16 に戻してから作りました。MoE の 42 層すべての routed
+エキスパートを IQ2_XS、ほかはすべて Q8_0。imatrix は私たちのもので 421,888 トークン。Xing 自身のテンプレートで書いた日本語中心の
+チャットに、英語・中国語・日本語・コード・数学を混ぜたもの）は `./setup-deepseek.sh --model xing41` で入ります（ファイルを
+Hugging Face の SHA-256 で確かめ、パックし、`abyss-xing41-32g96g.json` を書きます。文脈 32,768、temperature 0.8 / top_p 0.95、
+`STRATA_GLM_RAM_GB` は RAM − 34 GB（94 GB で 60、123 GB で 89））。モデルカードの `repetition_penalty` 1.05 は効きません（この経路の
+エンジンにペナルティがないため）。NVIDIA だけ: AMD の GPU ではまだ動かしていません。GPU 1 枚: 層の分割はありません。
+
+**思考のオン／オフ。** テンプレート自身の `enable_thinking` です。既定はオンで、`reasoning_effort: "none"` または
+`chat_template_kwargs: {"enable_thinking": false}` でオフ（プロンプトは `<_bot></think>` で終わります）。思考の段階はありません:
+low / high / max はどれも同じように考えます。ターンの終わりは `<_end>`。速度は RTX 5090（PCIe Gen4 x4）+ RAM 段 60 GB、iGPU
+レーンなしで、生成 TBD_TOKS tok/s、4K のプロンプト TBD_PROMPT tok/s。4 層だけの Q8_0 のテストファイルで、モデルの計算を float64 で
+書いた参照と比べて KL 0.00017（英語・日本語・コードのプロンプト。トークン経路もプロンプト経路も）。文脈を 32K にしているのは、
+このベータで確かめたのがそこまでだからです。もっと長くても読み込めますが、MLA の 45 層それぞれがキャッシュを VRAM に持つので、
+128K では 32K より約 6 GB 多く使い、その分エキスパートが VRAM から外れます。まだのもの: MTP ドラフター（MTP 層はファイルに
+入っています。エキスパートは IQ4_XS、ほかは Q8_0。ただしパックには入れません）、ツール呼び出し（モデルの
+`<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>` の形を、まだ OpenAI / Anthropic のツール呼び出しとして
+読めません）、会話のスロット（一度に 1 つの会話）、画像、AMD（HIP）。
 
 ## EXL3 量子化（GLM-5.3-Flash）
 
