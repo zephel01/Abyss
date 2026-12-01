@@ -26,6 +26,10 @@ DeepSeek V3.2's shape: 45 MLA layers with a DSA indexer, 256 experts top 8 plus 
   Japanese proper nouns: 8 of our 12 Japanese facts (the Q8_0 master 11); for Japanese, V4.1 or Qwen3.8 suit better.
 - Not yet: tool calls (the model's `<tool_call>` form is not read into OpenAI / Anthropic calls), the MTP drafter,
   conversation slots (one conversation at a time), images, AMD.
+- Abyss-tools (`abyss.sh`, `common.sh`, its README) is in English, its Japanese README beside it as `README.ja.md`;
+  English is the default for docs, each `*.ja.md` linked both ways, checked by `tools/test_docs_pairs.py` (#70, thanks
+  dannybastos).
+- docs/amd: on Arch Linux rocWMMA is a separate package (`sudo pacman -S rocwmma`) (#69, thanks dannybastos).
 
 ## v1.3.239 - 2026-12-02
 
