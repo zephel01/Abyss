@@ -2984,7 +2984,8 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
     const int q35_kv = getenv("STRATA_GLM_KV_Q35") == nullptr ? 0 : std::max(0, std::min(3, std::atoi(getenv("STRATA_GLM_KV_Q35"))));
     const double q35_attn_state =
         (double) max_ctx * g.attn_head_kv *
-            (g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
+            (g.ds32 ? 2.0 * g.head_dim + 2.0 * g.idx_key   // (ds32: the latent rows alone, the indexer's FP16 keys)
+             : g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
              : q35_kv != 0 ? (double) (strata::kernels::q35::kv_row_bytes(q35_kv, false) + strata::kernels::q35::kv_row_bytes(q35_kv, true)) : 4.0 * g.head_dim) +
         (g.q4x ? 4.0 * 128.0 * ((double) max_ctx / 4.0 + 2.0 + 3.0) : 0.0);
 #if defined(STRATA_USE_HIP)

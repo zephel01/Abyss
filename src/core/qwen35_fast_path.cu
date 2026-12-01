@@ -264,7 +264,8 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
                          g.laguna ? " (--kv int8 is)" : "");
     }
     const size_t row_k = q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, false) : KV * 2;
-    const size_t row_v = q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
+    // (ds32: an MLA layer's one latent cache - kc's rows of 576 FP16 - and no V cache at all)
+    const size_t row_v = g.ds32 ? 0 : q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
     const size_t state_b = al(S * HV * S * 4), conv_b = al(C * (size_t) (g.d_conv - 1) * 4), cache_b = al(ctx * row_k) + al(ctx * row_v);
     int n_rec = 0, n_attn = 0;
     for (int il = l0_; il < lt_; ++il) (F->L[(size_t) il].recr ? n_rec : n_attn) += 1;   // (lt_: the NextN block too)
@@ -303,7 +304,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             erows.push_back(r);
         } else {
             erows.push_back(row_k);
-            erows.push_back(row_v);
+            if (row_v != 0) erows.push_back(row_v);
         }
     }
     std::vector<void*> eptr;
@@ -352,10 +353,10 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             Ly.vc = (uint16_t*) take((size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_));
         } else if (!eptr.empty()) {
             Ly.kc = (uint16_t*) eptr[ei++];
-            Ly.vc = (uint16_t*) eptr[ei++];
+            Ly.vc = row_v != 0 ? (uint16_t*) eptr[ei++] : nullptr;
         } else {
             Ly.kc = (uint16_t*) take(ctx * row_k);
-            Ly.vc = (uint16_t*) take(ctx * row_v);
+            Ly.vc = row_v != 0 ? (uint16_t*) take(ctx * row_v) : nullptr;
         }
     }
     F->q35_qkv = (float*) take(C * 4);
