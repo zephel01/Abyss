@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.235 - 2026-12-01
+
+The decode re-plan of v1.3.232 (#66) keeps a new CPU / GPU split only when the decode is really faster on it.
+
+- Two RTX 3090s with the layers split (#66 report): the re-plan timed the CPU lane slower during decode (0.14-0.19 ms
+  an expert against 0.13 at the start) and moved work off the CPU 5-9 times in 15 runs; GLM-5.3 decoded at 42.5 tok/s
+  against 46.0 on v1.3.167 and 46.4 with `STRATA_GLM_PLAN_ADAPT=0`.
+- Now a new split is tried: the new and the old one run in turn for 8 windows of 128 tokens (new, old, old, new, ...),
+  their token times are compared, and unless the new one is 1% faster the old split comes back and the new one is not
+  tried again for 64 windows. Logged as `the new split gave ... ms a token, the old one ...`. One card of a split tries
+  at a time. `STRATA_GLM_PLAN_ADAPT_TRIAL=0` takes a split without the trial as before.
+- RTX 5090 + RAM, GLM-5.3-Flash Maya-S-v2 IQ2_XXS, a code prompt, 1024 tokens, two runs each, interleaved: v1.3.232
+  50.3 / 48.1 tok/s, this 48.8 / 50.8, `STRATA_GLM_PLAN_ADAPT=0` 48.8 / 47.6 (the split never changes on this box).
+  With a worse split forced as the candidate (a test knob): 64.5 ms a token against 23.0 in the trial, the old split
+  back.
+
 ## v1.3.234 - 2026-12-01
 
 Setup adds two Qwen3.8-27B derivatives from orcarouter for security work. The engine is the same as v1.3.232.

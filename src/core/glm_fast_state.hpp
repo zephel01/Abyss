@@ -909,6 +909,17 @@ struct Glm5Model::FastState {
     uint64_t adapt_moves = 0, adapt_s[5] = {0, 0, 0, 0, 0};
     double adapt_lean = 0.0;
     std::atomic<uint64_t> ad_n{0}, ad_k{0}, ad_kk{0}, ad_t{0}, ad_kt{0};
+    // THE TRIAL (STRATA_GLM_PLAN_ADAPT_TRIAL, issue #66): a re-plan's split is kept only when the decode is faster
+    // on it - the token time (median between boundaries a window) under the new and the old split in the order
+    // N O O N N O O N (a drift in the token time hits both alike); else the old split comes back and the new one is
+    // not taken again for adapt_reject_win windows.  One card of a split at a time (glm_fast_path.cu's trial owner)
+    bool adapt_test = false;
+    int adapt_trial = 8, trial_i = -1, adapt_reject_win = 64, reject_left = 0;
+    unsigned long long trial_new = 0, trial_old = 0, adapt_rejected = 0;
+    double trial_sum[2] = {0.0, 0.0};
+    int trial_cnt[2] = {0, 0};
+    std::vector<float> ad_dt;   // the window's times between boundaries (ms)
+    std::chrono::steady_clock::time_point ad_last{};
     int settle_win = 128, settle_n = 0;
     double settle_eps = 0.01, settle_drop = 0.05, settle_prev = -1.0, settle_level = 0.0;
     uint64_t settle_h0 = 0, settle_t0 = 0, settle_moves = 0;

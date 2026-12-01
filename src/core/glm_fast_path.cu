@@ -80,6 +80,10 @@
 #include <sys/syscall.h>
 #endif
 
+namespace {
+std::atomic<const void*> g_adapt_trial_owner{nullptr};   // (STRATA_GLM_PLAN_ADAPT_TRIAL) one card of a split tries a split at a time
+}
+
 namespace gf = strata::kernels::glmf;
 
 // Keeps the GPU out of its idle P-state for ns nanoseconds.  A consumer card at P8 drops its PCIe link (Gen1 on an
@@ -4473,6 +4477,8 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             F->adapt_bytes = blob;
             F->adapt_lean = lean;
             if (const char* wv = getenv("STRATA_GLM_PLAN_ADAPT_WIN")) F->adapt_win = std::max(16, std::atoi(wv));
+            if (const char* tv = getenv("STRATA_GLM_PLAN_ADAPT_TRIAL")) F->adapt_trial = std::max(0, std::atoi(tv)) & ~1;
+            F->adapt_test = getenv("STRATA_GLM_PLAN_ADAPT_TEST") != nullptr;
         }
     }
     F->md.cpu_seq = F->cpu_seq_d;
@@ -5411,6 +5417,10 @@ void Glm5Model::fast_destroy() {
     if (F->copy) cudaStreamDestroy(F->copy);
     if (F->copy2) cudaStreamDestroy(F->copy2);
     if (F->ps) cudaStreamDestroy(F->ps);
+    {   // (a trial in flight on this card ends with it)
+        const void* me = F;
+        g_adapt_trial_owner.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel);
+    }
     delete F;
     fast_ = nullptr;
 }
@@ -5454,6 +5464,55 @@ bool Glm5Model::set_pcie_share(double share) {
 void Glm5Model::fast_replan() {
     FastState* F = fast_;
     F->adapt_n = 0;
+    // the window's token time: the median time between boundaries (a gap between requests or a prompt's chunks
+    // are a few of them)
+    double tok = -1.0;
+    if (F->ad_dt.size() >= 16) {
+        auto mid = F->ad_dt.begin() + (std::ptrdiff_t) (F->ad_dt.size() / 2);
+        std::nth_element(F->ad_dt.begin(), mid, F->ad_dt.end());
+        tok = *mid;
+    }
+    F->ad_dt.clear();
+    if (F->reject_left > 0 && --F->reject_left == 0) F->adapt_rejected = 0;
+    if (F->trial_i >= 0) {   // THE TRIAL (STRATA_GLM_PLAN_ADAPT_TRIAL): N O O N N O O N
+        auto on_new = [](int i) { return ((i + 1) / 2) % 2 == 0; };
+        if (tok > 0.0) {
+            const int w = on_new(F->trial_i) ? 0 : 1;
+            F->trial_sum[w] += tok;
+            ++F->trial_cnt[w];
+        }
+        ++F->trial_i;
+        auto set_plan = [F](unsigned long long to) {
+            const unsigned long long from = F->cpu_plan_start;
+            F->cpu_plan_start = to;
+            if (F->cpu_plan == from) F->cpu_plan = to;   // (a request's own share, or the late plan in force, stays)
+        };
+        if (F->trial_i < F->adapt_trial) {
+            set_plan(on_new(F->trial_i) ? F->trial_new : F->trial_old);
+            return;
+        }
+        const double tn = F->trial_cnt[0] > 0 ? F->trial_sum[0] / F->trial_cnt[0] : 0.0;
+        const double to = F->trial_cnt[1] > 0 ? F->trial_sum[1] / F->trial_cnt[1] : 0.0;
+        const bool keep = F->trial_cnt[0] * 2 >= F->adapt_trial / 2 && F->trial_cnt[1] * 2 >= F->adapt_trial / 2 &&
+                          tn < to * 0.99;
+        set_plan(keep ? F->trial_new : F->trial_old);
+        if (!keep) {
+            F->adapt_rejected = F->trial_new;
+            F->reject_left = F->adapt_reject_win;
+        }
+        F->trial_i = -1;
+        g_adapt_trial_owner.store(nullptr, std::memory_order_release);
+        std::fprintf(stderr, "glm fast: CUDA%d CPU lane: the new split gave %.2f ms a token, the old one %.2f - %s\n",
+                     dev_, tn, to, keep ? "kept" : "the old split back (STRATA_GLM_PLAN_ADAPT=0 keeps the start's)");
+        // the fit starts again from here
+        F->adapt_s[0] = F->ad_n.load(std::memory_order_relaxed);
+        F->adapt_s[1] = F->ad_k.load(std::memory_order_relaxed);
+        F->adapt_s[2] = F->ad_kk.load(std::memory_order_relaxed);
+        F->adapt_s[3] = F->ad_t.load(std::memory_order_relaxed);
+        F->adapt_s[4] = F->ad_kt.load(std::memory_order_relaxed);
+        F->adapt_agree = 0;
+        return;
+    }
     const uint64_t cur[5] = {F->ad_n.load(std::memory_order_relaxed), F->ad_k.load(std::memory_order_relaxed),
                              F->ad_kk.load(std::memory_order_relaxed), F->ad_t.load(std::memory_order_relaxed),
                              F->ad_kt.load(std::memory_order_relaxed)};
@@ -5502,7 +5561,8 @@ void Glm5Model::fast_replan() {
     for (int f = 0; f <= plan_f(g_); ++f) {
         const int k0 = (int) ((old >> (4 * f)) & 15ull);
         const int k1 = split_k(f, c, over, p, tie_cpu);
-        const int k = split_t(f, k1, c, over, p) < split_t(f, k0, c, over, p) * 0.97 ? k1 : k0;
+        int k = split_t(f, k1, c, over, p) < split_t(f, k0, c, over, p) * 0.97 ? k1 : k0;
+        if (F->adapt_test) k = std::max(0, k0 - 1);   // (STRATA_GLM_PLAN_ADAPT_TEST: a smaller CPU share, to try the trial)
         cand |= (unsigned long long) k << (4 * f);
         tab += " " + std::to_string(k);
         was += " " + std::to_string(k0);
@@ -5521,6 +5581,16 @@ void Glm5Model::fast_replan() {
     }
     if (++F->adapt_agree < 2) return;
     F->adapt_agree = 0;
+    if (F->reject_left > 0 && cand == F->adapt_rejected) return;   // (lost its trial a while ago)
+    if (F->adapt_trial > 0) {
+        const void* none = nullptr;
+        if (!g_adapt_trial_owner.compare_exchange_strong(none, F, std::memory_order_acq_rel)) return;
+        F->trial_new = cand;
+        F->trial_old = old;
+        F->trial_i = 0;
+        F->trial_sum[0] = F->trial_sum[1] = 0.0;
+        F->trial_cnt[0] = F->trial_cnt[1] = 0;
+    }
     F->cpu_plan_start = cand;
     if (F->cpu_plan == old) F->cpu_plan = cand;   // (a request's own share, or the late plan in force, stays)
     ++F->adapt_moves;
@@ -6790,7 +6860,12 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             F->settle_prev = r;
         }
     }
-    if (F->adapt && ++F->adapt_n >= F->adapt_win) fast_replan();   // (STRATA_GLM_PLAN_ADAPT)
+    if (F->adapt) {   // (STRATA_GLM_PLAN_ADAPT; the token time for its trial: tb0 to tb0)
+        if (F->ad_last.time_since_epoch().count() != 0)
+            F->ad_dt.push_back((float) std::chrono::duration<double, std::milli>(tb0 - F->ad_last).count());
+        F->ad_last = tb0;
+        if (++F->adapt_n >= F->adapt_win) fast_replan();
+    }
     struct GapScan {   // the table scan's time, whichever way the function leaves
         FastState* F;
         std::chrono::steady_clock::time_point t;
