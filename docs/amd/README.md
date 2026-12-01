@@ -107,6 +107,10 @@ architecture is missing, rocBLAS and hipBLASLt find no kernels.
    `/opt/rocm` first, then in the newest `/opt/rocm/core-<version>` when `/opt/rocm` has no compiler. Set
    `ROCM_PATH` when ROCm is somewhere else.
 
+**Arch Linux:** its ROCm 10 packages are split (`rocm-hip-sdk`, `rocblas`, ...) and rocWMMA is a separate one - run
+`sudo pacman -S rocwmma`, or the build stops at `src/kernels/cuda/glm_batch.cu: fatal error: 'rocwmma/rocwmma.hpp'
+file not found`.
+
 ### Older ROCm (7.0-7.2)
 
 Setup stops on a HIP older than 7.14 (`hipcc --version`). The ROCm 7.0-7.2 releases (`amdgpu-install`'s `rocm`, AMD's
