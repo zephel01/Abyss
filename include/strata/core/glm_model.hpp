@@ -1047,6 +1047,15 @@ public:
     std::vector<void*> ds32_owned_;     // (ds32_bind's device copies: k_b / v_b as F32 rows; the scratch)
     float *ds32_buf_ = nullptr, *ds32_sc_ = nullptr, *ds32_part_ = nullptr;
     int ds32_top_k_ = 0;                // (the indexer's k: idx_top_k, STRATA_DS32_TOPK=<k> for a check)
+    uint16_t* ds32_keys(int il);        // (layer il's indexer keys: ctx rows of 128 FP16)
+    const double* ds32_freq();          // (the rope's pair frequencies, doubles on the device)
+    // the prompt path (ds32_prefill.cu; prefill_half's ds32 branch): ds32_prompt_ok - every projection has an FP16
+    // decode and the tensor-core kernels run; ds32_prompt_mixer - a layer's MLA over a sub-batch's rows
+    bool ds32_prompt_ok(std::string& why);
+    bool ds32_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
+                           const Hy4PromptIo& io, std::string& err);
+    float* ds32_psc_ = nullptr;         // (the prompt's indexer score rows)
+    size_t ds32_psc_floats_ = 0;
     // ---- inkling (inkling_fast_path.cu): the physical layer's weights (from qwen35_bind), the slots and scratch (from
     // qwen35_alloc, inside qwen35_state_), the token path's 48 layer applications and the head's mix (head_x / head_xq),
     // a new sequence's zeroed conv states, the snapshot's runs (conv states, window rings)
@@ -1680,5 +1689,7 @@ size_t glm_prefill_lend_bytes(const Glm5Geometry& g, size_t T, bool has_kda, boo
                               bool has_moe, bool mtp, int64_t max_ctx, size_t gstride);
 /// gigachat4: the scratch its mixers take for a sub-batch of T rows (src/core/giga_prefill.cu; the chunk's union).
 size_t giga_prompt_bytes(const Glm5Geometry& g, size_t T);
+/// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
+size_t ds32_prompt_bytes(const Glm5Geometry& g, size_t T);
 
 }  // namespace strata::core

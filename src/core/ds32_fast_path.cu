@@ -249,7 +249,18 @@ bool Glm5Model::ds32_alloc(std::string& err) {
 void Glm5Model::ds32_free() {
     for (void* p : ds32_owned_) cudaFree(p);
     ds32_owned_.clear();
-    ds32_buf_ = ds32_sc_ = ds32_part_ = nullptr;
+    ds32_buf_ = ds32_sc_ = ds32_part_ = ds32_psc_ = nullptr;
+    ds32_psc_floats_ = 0;
+}
+
+uint16_t* Glm5Model::ds32_keys(int il) {
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, g_.n_layers);
+    return (uint16_t*) (ds32_buf_ + c.keys + (size_t) (il - l0_) * c.key_layer);
+}
+
+const double* Glm5Model::ds32_freq() {
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, g_.n_layers);
+    return (const double*) (ds32_buf_ + c.freq);
 }
 
 // the MLA layer at position p: F->x / xq -> F->mixer

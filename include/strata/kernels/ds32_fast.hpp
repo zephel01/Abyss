@@ -21,6 +21,13 @@ void mla_out(const float* ctx, const float* v_b, int n_head, float* o, cudaStrea
 /// place.  cs: the token's (cos, sin) for kRot / 2 pairs (giga's rope_table)
 void idx_prep(float* iq, int n_heads, const float* kraw, const float* w, const float* b, float eps, const float2* cs,
               uint16_t* key_row, cudaStream_t s);
+// ---- the prompt path (src/core/ds32_prefill.cu): the same arithmetic over rows (row t = position p0 + t)
+/// idx_prep's key a row, its own rope table (freq: the pairs' frequencies as doubles; no mscale): keys (the first
+/// row's place) from kraw rows of kIdxKey
+void idx_keys_rows(const float* kraw, const float* w, const float* b, float eps, const double* freq, int64_t p0,
+                   int rows, uint16_t* keys, cudaStream_t s);
+/// lat rows [kLat] = rms(kv row's first kLat) * w (kv rows of kv_ld floats)
+void lat_rows(const float* kv, int kv_ld, const float* w, float eps, int rows, float* lat, cudaStream_t s);
 /// launches that failed (all ds32 kernels)
 int launch_errors();
 
