@@ -129,6 +129,22 @@ int main() {
         CHECK(!sl::ram_fits(0, 100, 200, 500, 1000));                     // the machine keeps its reserve
         CHECK(sl::ns_of_name("slot-1-2-k00000000000000ab.bin") == 0xab);
         CHECK(sl::ns_of_name("slot-1-2.bin") == 0);
+        // a kept slot replaces the conversation in the model only when it covers `margin` tokens more
+        CHECK(sl::slot_covers_more(7000, 30000, 1024));
+        CHECK(sl::slot_covers_more(7000, 8024, 1024));
+        CHECK(!sl::slot_covers_more(7000, 8023, 1024));
+        CHECK(!sl::slot_covers_more(7000, 7000, 1024));
+        CHECK(!sl::slot_covers_more(7000, 0, 1024));      // no slot
+        CHECK(!sl::slot_covers_more(30000, 7000, 1024));  // the model's is longer
+        // a cancelled prompt read: the progress before this request's own snapshot, else the snapshot, else nothing
+        using CK = sl::CancelKeep;
+        CHECK(sl::keep_after_cancel(65536, 20000, false) == CK::Progress);   // stopped past the restored conversation
+        CHECK(sl::keep_after_cancel(32768, 0, false) == CK::Progress);       // a fresh prompt's first chunk
+        CHECK(sl::keep_after_cancel(-1, 20000, false) == CK::Previous);      // the pipeline: mid-chunk
+        CHECK(sl::keep_after_cancel(-1, 0, false) == CK::None);
+        CHECK(sl::keep_after_cancel(20000, 20000, false) == CK::Previous);   // no progress past it
+        CHECK(sl::keep_after_cancel(90000, 85000, true) == CK::Previous);    // past this request's own snapshot
+        CHECK(sl::keep_after_cancel(0, 0, false) == CK::None);
     }
 
     {   // the disk tier (GLM's configuration): put, take back, superseded, LRU over the count
@@ -145,6 +161,11 @@ int main() {
         m.live.clear();
         CHECK(st.take(cat(A, seq(9, 4)), 0, 0, t, failed) == A.size() && t == A && m.live == A && !failed);
         CHECK(st.take(cat(B, seq(9, 4)), 3, 0, t, failed) == 0);         // another namespace
+        m.live.clear();
+        CHECK(st.peek(cat(A, seq(9, 4)), 0, 0) == A.size() && m.live.empty());   // peek: the length, nothing loaded
+        CHECK(st.peek(cat(B, seq(9, 4)), 3, 0) == 0);
+        CHECK(st.peek(seq(0, 50), 0, 0) == 0);                                  // a prompt shorter than any slot
+        m.live = A;
         // A continued: its longer state supersedes the slot
         const auto A2 = cat(A, seq(9, 50));
         m.live = A2;

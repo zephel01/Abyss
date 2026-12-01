@@ -3045,11 +3045,30 @@ static int glm_pack_generate(const Options& o) {
             snap_tokens.clear();
         }
         size_t reuse = 0;
-        if (model.fast() && !snap_tokens.empty() && snap_tokens.size() < prompt.size() &&
-            std::equal(snap_tokens.begin(), snap_tokens.end(), prompt.begin()) &&
-            img_hash(snap_tokens.size()) == snap_img_hash && (slot_max <= 0 || snap_ns == req_ns) &&
-            !strata::core::env_on("STRATA_GLM_NO_REUSE") && model.snapshot_restore())
-            reuse = snap_tokens.size();
+        // the tokens of this prompt the conversation in the model covers (0: it does not continue it)
+        const auto in_model = [&]() -> size_t {
+            return model.fast() && !snap_tokens.empty() && snap_tokens.size() < prompt.size() &&
+                           std::equal(snap_tokens.begin(), snap_tokens.end(), prompt.begin()) &&
+                           img_hash(snap_tokens.size()) == snap_img_hash && (slot_max <= 0 || snap_ns == req_ns) &&
+                           !strata::core::env_on("STRATA_GLM_NO_REUSE")
+                       ? snap_tokens.size()
+                       : 0;
+        };
+        size_t cover = in_model();
+        // a kept slot that covers clearly more of the prompt (sl::slot_covers_more: STRATA_GLM_SLOT_MIN tokens more)
+        // is taken back instead - the conversation in the model is set aside first, as for any other switch
+        if (cover > 0 && slot_max > 0 && abl_req == abl_def && cur_img_pos.empty()) {
+            const size_t kept = slot_store.peek(prompt, req_ns, req_sess);
+            if (sl::slot_covers_more(cover, kept, slot_min)) {
+                if (o.serve)
+                    std::printf("NOTE sessions: the conversation in the model covers %zu tokens of this prompt, a "
+                                "kept one %zu - taking that back\n", cover, kept);
+                slot_put("");
+                reuse = slot_take(prompt);
+                cover = reuse > 0 ? 0 : in_model();   // (no slot came back: the model's own, when it is still whole)
+            }
+        }
+        if (reuse == 0 && cover > 0 && model.snapshot_restore()) reuse = cover;
         if (reuse == 0 && slot_max > 0 && abl_req == abl_def) {
             slot_put("");              // the conversation in the model, before this prompt overwrites it
             reuse = slot_take(prompt);
@@ -3063,7 +3082,10 @@ static int glm_pack_generate(const Options& o) {
                 reuse = back;
             }
         }
-        if (reuse == 0) model.reset();
+        if (reuse == 0) {
+            model.reset();
+            snap_tokens.clear();   // (the reset cleared the caches its snapshot reads: no restore of it from here)
+        }
         snap_abl = abl_req;   // (the sequence in the model from here on)
         snap_alpha = model.raon_alpha();
         std::vector<float> lg;
@@ -3144,8 +3166,33 @@ static int glm_pack_generate(const Options& o) {
                 if (rc == 1) i_first = prompt.size() - 1;
             }
             if (rc == -1) {
-                snap_tokens.clear();
-                model.reset();
+                // a cancelled read (the client gone - often a timeout it retries with the same prompt) keeps what is
+                // whole: the read so far when the prompt path stopped between chunks, else the snapshot this request
+                // started from or took; the state past a kept snapshot is overwritten by the next prompt
+                switch (sl::keep_after_cancel(model.prefill_stopped_at(), snap_tokens.size(), snapped)) {
+                case sl::CancelKeep::Progress: {
+                    const size_t at = (size_t) model.prefill_stopped_at();
+                    if (model.snapshot_save()) {
+                        snap_tokens.assign(prompt.begin(), prompt.begin() + (long) at);
+                        snap_img_hash = img_hash(at);
+                        snap_in_slot = false;
+                        snap_ns = req_ns;
+                        snap_sess = req_sess;
+                        if (o.serve)
+                            std::printf("NOTE sessions: the prompt was cancelled at %zu of %zu tokens - kept there\n", at,
+                                        prompt.size());
+                    } else {
+                        snap_tokens.clear();
+                    }
+                    break;
+                }
+                case sl::CancelKeep::Previous:
+                    break;
+                case sl::CancelKeep::None:
+                    snap_tokens.clear();
+                    break;
+                }
+                if (snap_tokens.empty()) model.reset();
                 finish = "cancel";
                 i_first = prompt.size();
             } else if (rc == -2) {

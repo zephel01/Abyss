@@ -1647,6 +1647,7 @@ public:
     bool prefill_half(int64_t p0, int T, std::string& err,
                       const int32_t* next_ids = nullptr);   // this half's layers over a chunk (rows in pf_->R)
     int32_t prefill_next_ = -1;                            // the token after the prompt's last prefilled position
+    int64_t pf_stop_pos_ = -1;                             // prefill_stopped_at()
     /// The prompt path: `tokens` at positions [position(), position() + n) through every layer in chunks, layer by
     /// layer (GEMMs for the projections, MMQ for the routed experts), leaving the state the token path would have
     /// left; no logits.  false with `err` empty when the fast path has no prompt path (feed them to forward()).
@@ -1659,8 +1660,13 @@ public:
     int prefill_chunk() const;                             // tokens per chunk (0: no prompt path)
     const char* prefill_off_reason() const;                // why prefill_chunk() is 0 (the line glm prefill printed)
     /// Called (from any thread) when a chunk has gone through every layer: (positions done, total); false cancels
-    /// the prompt (prefill then returns false with err "cancelled" and the sequence must be reset).
+    /// the prompt (prefill then returns false with err "cancelled").  The sequence must then be reset, or - when
+    /// prefill_stopped_at() is set - snapshot there (snapshot_save) or restored to an earlier snapshot.
     std::function<bool(int64_t, int64_t)> prefill_progress;
+    /// After a cancelled prefill: the position its state is whole at (every layer of every chunk before it read, the
+    /// streams drained - what a prefill of the prompt up to there would have left), or -1 when there is none (a split
+    /// pipeline stops mid-chunk, V4.1's prompt skip leaves the rows before its end partial, the verify window's append).
+    int64_t prefill_stopped_at() const { return pf_stop_pos_; }
     /// Inkling --parallel: called on the host before each layer application past the first (its index); the caller
     /// may run other lanes' decode steps there (same stream: they run between two of the prompt's layers, which then
     /// go on unchanged) and must leave this lane in use.  false: the prompt fails (err from the hook's own message)
