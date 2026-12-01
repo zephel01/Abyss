@@ -7,6 +7,21 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.238 - 2026-12-01
+
+Setup adds Ora Computing's Inkling 2 Mini (Apache-2.0; its own low-bit mixes of the original), its two files pinned to
+the commit checked (sizes and SHA-256). Images through the pinned ggml-org encoder, unsloth's DSpark drafter where it
+fits. The engine is the same as v1.3.235.
+
+- `--model inkling2mini-ora`: its 2.6bpw (8.4 GB); `--quant 2.4bpw`: 7.8 GB. For an 8-12 GB GPU.
+- RTX 5090, all in VRAM, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: 2.6bpw 217.1 / 216.6,
+  2.4bpw 222.2 / 221.9; the VRAM capped at 8 GB 158.0 / 178.7 and 168.2 / 191.9.
+- KL against Abyss's run of the ggml-org Q8_0: 0.100 / 0.134 (unsloth's UD-IQ2_XXS, 8.5 GB, 0.078 in the same runs).
+  Unmodified llama.cpp against the same Q8_0: 0.094 / 0.124, with ISTA-DASLab's GSQ-RCO IQ3_S at 0.043 (Abyss 0.040),
+  so the gap is the files'.
+  With the setup's sampling the 2.4bpw answered the Japanese prompt in Japanese with both seeds, the 2.6bpw with one
+  (the other was still in its English thinking at 2,048 tokens).
+
 ## v1.3.237 - 2026-12-01
 
 Setup adds huihui-ai's abliterated Inkling 2 Mini (Apache-2.0; refusals removed by its maker in layers 8-12's

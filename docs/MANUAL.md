@@ -267,6 +267,25 @@ Japanese after an English thinking part:
 ./setup-deepseek.sh --model inkling2mini-huihui-gsq --download-model   # Huihui-...-GSQ-RCO-IQ3_S (11.4 GB)
 ```
 
+Ora Computing's Inkling 2 Mini (v1.3.238, Apache-2.0): its own low-bit mixes of the original (IQ1_M / IQ1_S .. IQ2_S
+experts' gate_up over Q2_0 / NVFP4 down, IQ4_XS embeddings and head), two files at the repo's top level pinned to the
+commit checked: `inkling2mini-ora` is its 2.6bpw (8.4 GB), `--quant 2.4bpw` the 7.8 GB one, for an 8-12 GB GPU; images
+and unsloth's drafter as with `--model inkling2mini` (the repo's own mmproj and drafter are not used). Measured as
+above: decode 217.1 / 216.6 and 222.2 / 221.9 tok/s (code / Japanese); with the VRAM capped at 8 GB
+(`STRATA_GLM_VRAM_GB=8`, the rest in the RAM tier) 158.0 / 178.7 and 168.2 / 191.9. KL against Abyss's run of the
+ggml-org Q8_0 (3,071 positions, as for UD-IQ3_XXS above): 0.100 (Japanese 0.104) and 0.134 (0.140); unsloth's
+UD-IQ2_XXS (8.5 GB, not set up) 0.078 in the same runs, so on this measure the 2.6bpw is behind a file of its size (its
+maker reports the opposite against the original model, on its own set). Unmodified llama.cpp agrees that this is the
+files: `llama-perplexity --kl-divergence` against the same Q8_0 on the same three sources (about 7,200 tokens scored)
+gives 0.094 and 0.124, 2.2x and 2.9x ISTA-DASLab's GSQ-RCO IQ3_S in the same runs (0.043; Abyss 2.5x and 3.3x). With the setup's sampling (temperature 1.0,
+top_k 50, two seeds each, 2,048 tokens) the 2.4bpw answered the Japanese question in Japanese both times, the 2.6bpw
+once (the other seed was still planning in its English thinking at 2,048 tokens, not looping):
+
+```sh
+./setup-deepseek.sh --model inkling2mini-ora --download-model                   # Inkling-2-Mini-Ora-2.6bpw (8.4 GB)
+./setup-deepseek.sh --model inkling2mini-ora --quant 2.4bpw --download-model    # Inkling-2-Mini-Ora-2.4bpw (7.8 GB)
+```
+
 Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
 (0.64 GB, at the commit it was checked with, its SHA-256 checked; one file for every quant, kept in
 `Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/`) and runs it with `abyss-vision`'s Inkling encoder (Abyss's own,

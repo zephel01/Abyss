@@ -262,6 +262,25 @@ top_k 50、seed 2 つずつ、2,048 トークン）では、どちらも英語�
 ./setup-deepseek.sh --model inkling2mini-huihui-gsq --download-model   # Huihui-...-GSQ-RCO-IQ3_S（11.4 GB）
 ```
 
+Ora Computing の Inkling 2 Mini（v1.3.238、Apache-2.0）: 元のモデルを作者独自の低ビットで混合したもの（専門家の gate_up は
+IQ1_M / IQ1_S〜IQ2_S、down は Q2_0 / NVFP4、埋め込みと出力は IQ4_XS）。リポジトリの最上位のファイル 2 つを、確かめた時点の
+コミットに固定。`inkling2mini-ora` は 2.6bpw（8.4 GB）、`--quant 2.4bpw` は 7.8 GB のもので、8〜12 GB の GPU 向け。画像と
+unsloth の drafter は `--model inkling2mini` と同じ（リポジトリの mmproj と drafter は使わない）。上と同じ測り方で decode
+217.1 / 216.6、222.2 / 221.9 tok/s（コード / 日本語）。VRAM を 8 GB に制限すると（`STRATA_GLM_VRAM_GB=8`、残りは RAM 層）
+158.0 / 178.7、168.2 / 191.9。ggml-org の Q8_0 を Abyss で動かした値との KL（3,071 位置、上の UD-IQ3_XXS と同じ）は 0.100
+（日本語 0.104）と 0.134（0.140）。同じ計測で unsloth の UD-IQ2_XXS（8.5 GB、setup にはない）は 0.078 で、この物差しでは
+2.6bpw は同じ大きさのファイルに及ばない（作者は、元のモデルに対する自分のセットでは逆の結果を出している）。手を加えていない
+llama.cpp でも同じで、ファイルによる差: 同じ Q8_0 に対する `llama-perplexity --kl-divergence`（同じ 3 つの文章、採点した
+トークン約 7,200）で 0.094 と 0.124、同じ計測の ISTA-DASLab の GSQ-RCO IQ3_S（0.043）の 2.2 倍と 2.9 倍（Abyss では 2.5 倍と
+3.3 倍）。setup の
+サンプリング（temperature 1.0、top_k 50、seed 2 つずつ、2,048 トークン）では、2.4bpw は 2 回とも日本語の質問に日本語で
+答え、2.6bpw は 1 回（もう 1 回は 2,048 トークンの時点でまだ英語の思考で構成を考えていた。ループではない）:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-ora --download-model                   # Inkling-2-Mini-Ora-2.6bpw（8.4 GB）
+./setup-deepseek.sh --model inkling2mini-ora --quant 2.4bpw --download-model    # Inkling-2-Mini-Ora-2.4bpw（7.8 GB）
+```
+
 Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた
 commit に固定し、SHA-256 も確かめる。どの量子化でも同じファイルを使い、`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/` に
 1 つだけ置く）も入れるかを聞き、`abyss-vision` の Inkling 用エンコーダー（Abyss が自前で書いたもの。エンジンと一緒に

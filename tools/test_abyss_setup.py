@@ -364,6 +364,25 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
         self.assertEqual(A.MODELS["inkling2mini-huihui"]["revision"], A.MODELS["inkling2mini-huihui-gsq"]["revision"])
 
+    def test_oras_two_sizes_are_pinned_at_the_top_level(self):
+        # (--model inkling2mini-ora [--quant 2.4bpw]: one repo, a file a size at its top level, at one commit; set up in
+        # their own quant folders, images and unsloth's drafter as inkling2mini)
+        self.put()
+        repo = "oracomputing/Inkling-2-Mini-Ora-GGUF"
+        models = self.mdir.parents[2]
+        m = A.MODELS["inkling2mini-ora"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["folder"]), (repo, "2.6bpw", ("2.6bpw", "2.4bpw"), ""))
+        self.assertEqual(A.REVISIONS[repo], m["revision"])
+        for quant in m["quants"]:
+            (path, size, sha), = m["files_by_quant"][quant]
+            self.assertEqual(path, f"Inkling-2-Mini-Ora-{quant}.gguf")
+            self.assertTrue(7e9 < size < 9e9 and len(sha) == 64)
+            self.assertEqual(m["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
+            self.assertEqual(m.get("gb_by_quant", {}).get(quant, m["gb"]), -(-size // 10 ** 9))
+            self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
+            self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
+        self.assertIn("inkling2mini-ora", A.INK2M_IMAGES)
+
     def test_an_old_config_naming_the_found_file_loses_the_line(self):
         # (v1.3.195-v1.3.199 setups wrote the path: loaded whatever the VRAM; now the engine's check applies)
         self.put()
