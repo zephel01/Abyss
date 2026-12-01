@@ -1,5 +1,7 @@
 # Inkling 2 Small (beta)
 
+[日本語](README.ja.md)
+
 Thinking Machines' [Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) (Apache-2.0): 594B
 parameters, ~17B active a token - 48 layers (40 sliding-window, 8 full), hidden 4,608, GQA 48 / 8 heads, 384 experts
 top 8 a layer. Abyss runs [peasantsmith's IQ2_XXS-mix GGUF](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF)

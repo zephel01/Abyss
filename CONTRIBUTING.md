@@ -79,4 +79,13 @@ too - its quality check tells a broken kernel on your GPU from a prompt problem.
   - consumer GPUs from 12 to 32 GB;
   - docs.
 
+## Docs language
+
+English is the default: pages, comments and the messages a script prints. A page's Japanese mirror is `<name>.ja.md`
+next to it (`docs/amd/README.md` and `docs/amd/README.ja.md`), and the two link each other - the English page's first
+lines to `[日本語](<name>.ja.md)`, the mirror to `[English](<name>.md)`. Change both in the same pull request: a mirror
+that no longer matches the English page is worse than none. That includes the tools' own docs: `ops/abyss-tools/` has
+`README.md` and `README.ja.md`, and the setup writes both into the user's `Abyss-tools` folder.
+`tools/test_docs_pairs.py` fails on a `.ja.md` without its base, or on either page missing its link.
+
 Every merged change ships in a release (`CHANGELOG.md`), with credit.
