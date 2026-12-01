@@ -629,7 +629,7 @@ MODELS = {
     # the beta was checked at (the MLA caches cost VRAM on all 45 layers - 128K takes ~6 GB more than 32K).  The RAM
     # tier as V4.1's / Hy4's (RAM - 34 GB, 60 on 94): the SSD experts keep the page cache full.  Sampling the model
     # card's / generation_config's (temperature 0.8, top_p 0.95); its repetition_penalty 1.05 is left out: the engine's
-    # --glm-pack path does not apply penalties.  "gb": TBD_SIZE (about 92 GB until the files are up)
+    # --glm-pack path does not apply penalties.  "gb": 92 (91.9 GB: 2 shards of 47.5 + 44.4 GB)
     "xing41": {"repo": "zephel01/Xing4.1-Preview-32G96G-GGUF", "quant": "32G96G", "quants": ("32G96G",), "folder": "",
                "prefix_file": "Xing4.1-Preview-32G96G-", "model_name": "xing4.1-preview", "prefix": "xing41",
                "title": "Xing4.1-Preview", "env": {}, "gb": 92, "pack_args": [],
@@ -2090,9 +2090,9 @@ def main() -> int:
     elif a.model == "xing41":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB, made for a 32 GB GPU + 96 GB RAM: the experts "
              "that do not fit there are read from the SSD - keep the model on a fast NVMe)")
-        # TBD_TOKS / TBD_PROMPT: the measured decode / prompt tok/s go here
-        S.say("  Xing4.1-Preview 32G96G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier: decode TBD_TOKS tok/s, a 4K")
-        S.say("  prompt TBD_PROMPT tok/s; no conversation slots yet (a conversation set aside is not kept)")
+        S.say("  Xing4.1-Preview 32G96G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier: decode 30.8 tok/s, a 4K")
+        S.say("  prompt 590 tok/s; no conversation slots yet (a conversation set aside is not kept); weak at Japanese proper")
+        S.say("  nouns - for Japanese, --model v41 or a Qwen3.8 suits better")
         if (gpus[0].get("vram_gb") or 0) < 30 or S.ram_gb() < 90:
             S.warn("Xing4.1-Preview 32G96G is measured on a 32 GB GPU + 94 GB RAM only: with less, more experts come "
                    "from the SSD (slower)")

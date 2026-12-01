@@ -375,10 +375,13 @@ code prompts. Speeds: RTX 5090 (Gen4 x4), RAM tier 60 GB, iGPU lane off.
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| `32G96G` (ours: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF); from the official FP8 checkpoint upcast to BF16; IQ2_XS routed experts on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's template + en / zh / ja / code / math - the rest Q8_0; the MTP layer kept but not used yet) | TBD_SIZE GB | the engine on the 4-layer test file: KL 0.00017 (token path and prompt path) | decode TBD_TOKS tok/s, a 4K prompt TBD_PROMPT tok/s | 32 GB GPU + 96 GB RAM; not measured: other GPUs, AMD |
+| `32G96G` (ours: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF); from the official FP8 checkpoint upcast to BF16; IQ2_XS routed experts on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's template + en / zh / ja / code / math - the rest Q8_0; the MTP layer kept but not used yet) | 91.9 GB | the engine on the 4-layer test file: KL 0.00017 (token path and prompt path); our 12 Japanese facts 8 (the Q8_0 master 11); 5 / 5 small code tasks | decode 30.8 tok/s, a 4K prompt 590 tok/s | 32 GB GPU + 96 GB RAM; not measured: other GPUs, AMD |
 
 Our `32G96G` sets up with one command: `./setup-deepseek.sh --model xing41` (beta, NVIDIA, one GPU, text only, 32K
-context; the pack and the config, [MANUAL](MANUAL.md#xing41-preview-beta)).
+context; the pack and the config, [MANUAL](MANUAL.md#xing41-preview-beta)). It is built for coding and agents (the maker's
+SWE-Bench Pro V2 Hard51 74.5, Terminal-Bench 2.1 80.8); it is weak at Japanese proper nouns (garbled names: 8 of our 12
+Japanese facts) and its card lists Chinese and English only - for Japanese, DeepSeek V4.1 or Qwen3.8 suit better. Tool
+calls are not read yet.
 
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 

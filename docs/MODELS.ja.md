@@ -361,10 +361,13 @@ Q8_0 のテストファイルで、モデルの計算を float64 で書いた参
 
 | ファイル（出どころ） | サイズ | 品質 | 速度 | 用途 |
 | --- | ---: | --- | --- | --- |
-| `32G96G`（こちらのもの: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)。公式の FP8 のチェックポイントを BF16 に戻して作成。MoE の 42 層すべての routed エキスパートを IQ2_XS（私たちの imatrix: 421,888 トークン。Xing のテンプレートで書いた日本語中心のチャット + 英 / 中 / 日 / コード / 数学）、ほかは Q8_0。MTP 層は入っているが、まだ使わない） | TBD_SIZE GB | 4 層のテストファイルでのエンジン: KL 0.00017（トークン経路もプロンプト経路も） | 生成 TBD_TOKS tok/s、4K のプロンプト TBD_PROMPT tok/s | 32 GB の GPU + 96 GB の RAM。未測定: ほかの GPU、AMD |
+| `32G96G`（こちらのもの: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)。公式の FP8 のチェックポイントを BF16 に戻して作成。MoE の 42 層すべての routed エキスパートを IQ2_XS（私たちの imatrix: 421,888 トークン。Xing のテンプレートで書いた日本語中心のチャット + 英 / 中 / 日 / コード / 数学）、ほかは Q8_0。MTP 層は入っているが、まだ使わない） | 91.9 GB | 4 層のテストファイルでのエンジン: KL 0.00017（トークン経路もプロンプト経路も）。私たちの日本語の事実 12 問で 8 問（Q8_0 の元ファイルは 11 問）。小さなコードの課題 5 問すべて正しい | 生成 30.8 tok/s、4K のプロンプト 590 tok/s | 32 GB の GPU + 96 GB の RAM。未測定: ほかの GPU、AMD |
 
 こちらの `32G96G` は `./setup-deepseek.sh --model xing41` の 1 行で入ります（ベータ、NVIDIA、GPU 1 枚、テキストだけ、文脈 32K。
-パックと設定も作る。[MANUAL](MANUAL.ja.md#xing41-previewベータ)）。
+パックと設定も作る。[MANUAL](MANUAL.ja.md#xing41-previewベータ)）。コーディングとエージェント向けのモデルです（作り手の
+SWE-Bench Pro V2 Hard51 で 74.5、Terminal-Bench 2.1 で 80.8）。日本語の固有名詞に弱く（名前が崩れる。私たちの日本語の事実 12 問で
+8 問）、モデルカードの対応言語も中国語と英語だけなので、日本語には DeepSeek V4.1 か Qwen3.8 のほうが向いています。ツール呼び出しは
+まだ読めません。
 
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 

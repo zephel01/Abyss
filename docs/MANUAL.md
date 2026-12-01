@@ -148,7 +148,7 @@ GGUF for a 32 GB GPU + 96 GB RAM, a 32,768 context, the model card's sampling (t
 RAM tier (RAM - 34 GB: 60 on 94 GB, 89 on 123 GB):
 
 ```sh
-./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf (TBD_SIZE GB)
+./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf (91.9 GB)
 ```
 
 KRAFTON's Raon-1 mini (beta, NVIDIA, one GPU, text only; [Raon-1 mini](#raon-1-mini-beta-v13211)): KRAFTON's own
@@ -1740,7 +1740,7 @@ The engine runs XingChen-AGI's [Xing4.1-Preview](https://huggingface.co/XingChen
 2,048 positions each query attends to the indexer's best 2,048 - the first 3 with a dense FFN, the other 42 with 256
 experts top 8 plus a shared one). Token by token and with the batched prompt path; an MLA layer keeps only its latent
 rows (no V cache). Our [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)
-(TBD_SIZE GB, for a 32 GB GPU + 96 GB RAM; made from the official FP8 checkpoint, upcast to BF16: IQ2_XS routed experts
+(91.9 GB, for a 32 GB GPU + 96 GB RAM; made from the official FP8 checkpoint, upcast to BF16: IQ2_XS routed experts
 on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's own template plus English,
 Chinese, Japanese, code and math - and everything else Q8_0) sets up with `./setup-deepseek.sh --model xing41` (the
 files checked against Hugging Face's SHA-256, the pack, and `abyss-xing41-32g96g.json` with a 32,768 context, temperature
@@ -1751,13 +1751,22 @@ on an AMD GPU. One GPU: no layer split.
 **Thinking on / off.** The template's own `enable_thinking`: on unless a request turns it off with
 `reasoning_effort: "none"` or `chat_template_kwargs: {"enable_thinking": false}` (the prompt then ends with
 `<_bot></think>`). The model has no effort levels: low / high / max all think the same way. The turn ends with `<_end>`.
-Speed on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier, iGPU lane off: decode TBD_TOKS tok/s, a 4K prompt TBD_PROMPT
-tok/s. Checked against a float64 reference of the model's math on a 4-layer Q8_0 test file: KL 0.00017 on English,
+Speed on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier, iGPU lane off: decode 30.8 tok/s, a 4K prompt 590
+tok/s (3 runs, medians; the experts all fit the VRAM pool and the RAM tier: no SSD reads); with a 32K prompt (one run)
+decode 16.7 tok/s, the prompt 1,226 tok/s. Checked against a float64 reference of the model's math on a 4-layer Q8_0 test file: KL 0.00017 on English,
 Japanese and code prompts (token path and prompt path). The context is 32K because that is what this beta was checked
 at; longer contexts load, but each of the 45 MLA layers keeps its cache in VRAM (128K takes about 6 GB more than 32K,
 which the experts lose). Not yet: the MTP drafter (the MTP layer is in the file - IQ4_XS experts, the rest Q8_0 - but
 the pack leaves it out), tool calls (the model's `<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>`
 form is not read into OpenAI / Anthropic calls yet), conversation slots (one conversation at a time), images, AMD (HIP).
+
+**What it is for.** XingChen-AGI builds Xing4.1-Preview for agentic coding and long agent tasks. Its card (the maker's
+own runs) reports SWE-Bench Pro V2 (Hard51) 74.5 against DeepSeek-V4-Flash-0731's 60.8 and GLM-5.3-Flash's 72.7,
+Terminal-Bench 2.1 80.8 and AutomationBench 52.3. Our 32G96G wrote working code for all 5 of our small tasks (Python x3,
+one of them asked in Japanese, JavaScript, SQL; read by hand). Its weak spot is Japanese proper nouns: on our 12
+Japanese fact questions it gets 8 right (the Q8_0 master 11) - river, mountain and author names come out garbled, e.g.
+信濺川 for 信濃川. The model card lists Chinese and English only. For Japanese, use DeepSeek V4.1 (`--model v41`) or
+Qwen3.8 instead.
 
 ## EXL3 quants (GLM-5.3-Flash)
 

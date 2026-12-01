@@ -145,7 +145,7 @@ RAM 96 GB 向けの私たちの 32G96G の GGUF。文脈は 32,768、サンプ�
 V4.1 と同じ（RAM − 34 GB。94 GB で 60、123 GB で 89）:
 
 ```sh
-./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf（TBD_SIZE GB）
+./setup-deepseek.sh --model xing41 --download-model      # Xing4.1-Preview-32G96G-0000{1,2}-of-00002.gguf（91.9 GB）
 ```
 
 KRAFTON の Raon-1 mini（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Raon-1 mini](#raon-1-miniベータv13211)）: 8〜32 GB の GPU 向けの
@@ -1656,7 +1656,7 @@ RTX 5090 で生成 202 tok/s（UD-Q4_K_XL、4K プロンプト、全部 VRAM）�
 17B。GGUF のアーキテクチャ `deepseek32` で、形は DeepSeek V3.2 と同じ: DSA インデクサ付きの MLA 45 層。2,048 位置を超えると、
 各クエリはインデクサが選んだ上位 2,048 位置を見ます。最初の 3 層は密な FFN、残りの 42 層は 256 エキスパートの上位 8 と共有 1）を
 動かします。1 トークンずつの経路と、一括のプロンプト経路の両方があります。MLA の層は潜在の行だけを持ちます（V のキャッシュなし）。
-私たちの [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)（TBD_SIZE GB、
+私たちの [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF)（91.9 GB、
 GPU 32 GB + RAM 96 GB 向け。公式の FP8 のチェックポイントを BF16 に戻してから作りました。MoE の 42 層すべての routed
 エキスパートを IQ2_XS、ほかはすべて Q8_0。imatrix は私たちのもので 421,888 トークン。Xing 自身のテンプレートで書いた日本語中心の
 チャットに、英語・中国語・日本語・コード・数学を混ぜたもの）は `./setup-deepseek.sh --model xing41` で入ります（ファイルを
@@ -1667,13 +1667,21 @@ Hugging Face の SHA-256 で確かめ、パックし、`abyss-xing41-32g96g.json
 **思考のオン／オフ。** テンプレート自身の `enable_thinking` です。既定はオンで、`reasoning_effort: "none"` または
 `chat_template_kwargs: {"enable_thinking": false}` でオフ（プロンプトは `<_bot></think>` で終わります）。思考の段階はありません:
 low / high / max はどれも同じように考えます。ターンの終わりは `<_end>`。速度は RTX 5090（PCIe Gen4 x4）+ RAM 段 60 GB、iGPU
-レーンなしで、生成 TBD_TOKS tok/s、4K のプロンプト TBD_PROMPT tok/s。4 層だけの Q8_0 のテストファイルで、モデルの計算を float64 で
+レーンなしで、生成 30.8 tok/s、4K のプロンプト 590 tok/s（3 回の中央値。エキスパートは VRAM のプールと RAM 段にすべて収まり、SSD からは読みません）。
+32K のプロンプト（1 回）では、生成 16.7 tok/s、プロンプト 1,226 tok/s。4 層だけの Q8_0 のテストファイルで、モデルの計算を float64 で
 書いた参照と比べて KL 0.00017（英語・日本語・コードのプロンプト。トークン経路もプロンプト経路も）。文脈を 32K にしているのは、
 このベータで確かめたのがそこまでだからです。もっと長くても読み込めますが、MLA の 45 層それぞれがキャッシュを VRAM に持つので、
 128K では 32K より約 6 GB 多く使い、その分エキスパートが VRAM から外れます。まだのもの: MTP ドラフター（MTP 層はファイルに
 入っています。エキスパートは IQ4_XS、ほかは Q8_0。ただしパックには入れません）、ツール呼び出し（モデルの
 `<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>` の形を、まだ OpenAI / Anthropic のツール呼び出しとして
 読めません）、会話のスロット（一度に 1 つの会話）、画像、AMD（HIP）。
+
+**向いている使い方。** XingChen-AGI は Xing4.1-Preview を、エージェントでのコーディングと長いエージェント作業向けに作っています。
+モデルカード（作り手自身の計測）では、SWE-Bench Pro V2（Hard51）が 74.5（DeepSeek-V4-Flash-0731 は 60.8、GLM-5.3-Flash は
+72.7）、Terminal-Bench 2.1 が 80.8、AutomationBench が 52.3 です。私たちの 32G96G は、私たちの小さなコードの課題 5 問（Python 3 問。
+うち 1 問は日本語で依頼、JavaScript、SQL。目で確認）すべてで動くコードを書きました。弱いのは日本語の固有名詞です: 私たちの
+日本語の事実の質問 12 問で正解は 8 問（Q8_0 の元ファイルは 11 問）。川・山・作家の名前が崩れます（例: 信濃川が 信濺川 に）。
+モデルカードの対応言語は中国語と英語だけです。日本語で使うなら、DeepSeek V4.1（`--model v41`）か Qwen3.8 をおすすめします。
 
 ## EXL3 量子化（GLM-5.3-Flash）
 
