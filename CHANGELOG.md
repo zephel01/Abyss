@@ -7,6 +7,23 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.236 - 2026-12-01
+
+Setup adds four Inkling 2 Mini derivatives (all Apache-2.0, the same `inkling2_loop` layout, one file each pinned to the
+commit checked: sizes and SHA-256). Images through the pinned ggml-org encoder, unsloth's DSpark drafter where it fits.
+The engine is the same as v1.3.235.
+
+- `--model inkling2mini-gsq`: ISTA-DASLab's GSQ-RCO IQ3_S (11.4 GB) for a 12-16 GB GPU. Quality from the 2026-11-27 run:
+  KL 0.0404 against the ggml-org Q8_0 (unsloth's UD-IQ3_XXS 0.0270).
+- `--model inkling2mini-unc`: AtomicChat's Uncensored AD-Q4_K (16.5 GB), refusals removed by its maker.
+- `--model inkling2mini-cyber`: sergiogmn's Cyber IQ4_NL (17.6 GB), a security / red-team fine-tune; answers without a
+  thinking part.
+- `--model inkling2mini-unbound`: nokeepai's Unbound v3.1 Q5_K_M (20.1 GB), refusals removed by its maker, less looping.
+- RTX 5090, all in VRAM, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: gsq 197.3 / 198.1, unc
+  201.6 / 201.7, cyber 199.3 / 198.9, unbound 191.1 / 191.4 (unsloth's UD-Q4_K_XL in the same runs 194.8 / 194.8).
+  The uncensored AD-Q4_K loops in its thinking under greedy decoding on the Japanese prompt; with the setup's sampling it
+  answered in Japanese both times.
+
 ## v1.3.235 - 2026-12-01
 
 The decode re-plan of v1.3.232 (#66) keeps a new CPU / GPU split only when the decode is really faster on it.
