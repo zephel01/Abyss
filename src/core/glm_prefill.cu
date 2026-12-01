@@ -7678,6 +7678,7 @@ bool Glm5Model::append_window(const std::vector<int32_t>& tokens, std::string& e
 bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, int32_t next_token) {
     err.clear();
     prefill_next_ = next_token;
+    pf_stop_pos_ = -1;
     if (fast_ == nullptr || tokens.empty()) return false;
     if (!kv_ensure(pos_ + (int64_t) tokens.size(), err)) return false;   // (elastic KV: the prompt's rows mapped first)
     dspark_settle();
@@ -7801,6 +7802,7 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
         if (!dt_restore(dt_err)) {
             if (ok) err = dt_err;
             ok = false;
+            pf_stop_pos_ = -1;
         }
     }
     progress_at("the prompt: returning the expert pool's tail");
@@ -7809,6 +7811,7 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
         if (!m->prefill_return(return_err)) {
             if (ok) err = return_err;
             ok = false;
+            pf_stop_pos_ = -1;   // (a cancelled prompt whose pool did not come back: nothing to continue from)
         }
     }
     cudaSetDevice(dev_);
@@ -8162,6 +8165,18 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
         for (Glm5Model* m : parts) m->pos_ = pos_;
     }
     if (cancelled) {
+        // a one-GPU (or serial split) prompt stops only between chunks, every layer of each part through the last
+        // chunk read: its streams drained and no launch failed, the state is the one a prompt ending there leaves -
+        // the caller may keep it (prefill_stopped_at).  The pipeline stops mid-chunk; V4.1's skip leaves the rows
+        // before its end partial (the layers past yl need its last `keep` rows whole): neither is kept
+        bool whole = !pipelined && cut == 0 && !prefill_logits;
+        for (Glm5Model* m = this; whole && m != nullptr; m = m->split_next_.get()) {
+            cudaSetDevice(m->dev_);
+            whole = cudaStreamSynchronize(m->fast_->cs) == cudaSuccess &&
+                    cudaStreamSynchronize(m->fast_->copy) == cudaSuccess;
+        }
+        cudaSetDevice(dev_);
+        if (whole && gb::launch_errors() == 0 && strata::kernels::glmf::launch_errors() == 0) pf_stop_pos_ = pos_;
         err = "cancelled";
         return false;
     }

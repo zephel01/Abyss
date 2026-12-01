@@ -66,6 +66,29 @@ inline size_t best_match(const Key* keys, size_t n_keys, const int32_t* prompt, 
     }
     return best;
 }
+/// Whether a kept slot that covers `slot_len` tokens of a prompt is taken back in place of the conversation in the
+/// model, which covers `in_model` of them (#1272's hole: a short state in the model - a conversation's first turn sent
+/// again, a client's warm-up - hid a much longer slot of the same conversation, and the difference was read again).
+/// `margin`: how many more tokens the slot must cover.  The switch costs a save of the model's conversation and a
+/// load of the slot (a RAM slot: one host-to-device copy; a disk slot: a file read), so it pays only past a gain about
+/// the size of the smallest conversation worth a slot at all - the caller passes STRATA_GLM_SLOT_MIN (1024): a gain
+/// that small is read at the batched path's speed in about the time a slot's round trip takes.
+inline bool slot_covers_more(size_t in_model, size_t slot_len, size_t margin) {
+    return slot_len > in_model && slot_len - in_model >= margin;
+}
+/// After a prompt read cancelled between its chunks: what the conversation in the model keeps.
+///   Progress  - the state where the read stopped (`stopped_at`, the model's prefill_stopped_at()) becomes the
+///               snapshot: the same prompt sent again (a client's retry after its timeout) reads only the rest.
+///               Only before this request has taken its own snapshot (`snapped`: it marks the end of the last
+///               message, where a next turn continues - a later point would not be a prefix of it).
+///   Previous  - the snapshot the request started from (`snap_len` tokens: the restored conversation, or the one
+///               this request saved) stays; the state past it is overwritten by the next prompt.
+///   None      - nothing whole: the model is reset.
+enum class CancelKeep { None, Previous, Progress };
+inline CancelKeep keep_after_cancel(int64_t stopped_at, size_t snap_len, bool snapped) {
+    if (!snapped && stopped_at > 0 && (size_t) stopped_at > snap_len) return CancelKeep::Progress;
+    return snap_len > 0 ? CancelKeep::Previous : CancelKeep::None;
+}
 /// The least recently used of `used[0..n)` other than `keep` (SIZE_MAX: none).
 inline size_t lru(const uint64_t* used, size_t n, size_t keep) {
     size_t v = SIZE_MAX;
@@ -294,6 +317,16 @@ public:
                       spilled ? ", least recently used moved to disk" : "");
         note(m);
         return true;
+    }
+
+    /// The tokens the slot take() would choose covers (0: none) - nothing is loaded.
+    size_t peek(const std::vector<int32_t>& prompt, uint64_t ns, uint64_t sess) const {
+        if (!on()) return 0;
+        std::vector<Key> keys(slots_.size());
+        for (size_t i = 0; i < slots_.size(); ++i)
+            keys[i] = {slots_[i].tokens.data(), slots_[i].tokens.size(), slots_[i].ns, slots_[i].sess, slots_[i].used};
+        const size_t best = best_match(keys.data(), keys.size(), prompt.data(), prompt.size(), ns, sess);
+        return best == SIZE_MAX ? 0 : slots_[best].tokens.size();
     }
 
     /// The longest slot of namespace `ns` that `prompt` continues, back in the model: the tokens it covers (0: none;
