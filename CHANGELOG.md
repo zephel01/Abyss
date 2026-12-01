@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.237 - 2026-12-01
+
+Setup adds huihui-ai's abliterated Inkling 2 Mini (Apache-2.0; refusals removed by its maker in layers 8-12's
+attention, the experts untouched), two of its files pinned to the commit checked (sizes and SHA-256). Images through
+the pinned ggml-org encoder, unsloth's DSpark drafter where it fits. The engine is the same as v1.3.235.
+
+- `--model inkling2mini-huihui`: its ggml-org IQ4_NL (17.6 GB).
+- `--model inkling2mini-huihui-gsq`: its ISTA-DASLab GSQ-RCO IQ3_S (11.4 GB) for a 12-16 GB GPU.
+- RTX 5090, all in VRAM, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: IQ4_NL 199.7 / 199.5,
+  GSQ-RCO 197.6 / 198.6. With the setup's sampling both answered the Japanese prompt in Japanese (two seeds each).
+
 ## v1.3.236 - 2026-12-01
 
 Setup adds four Inkling 2 Mini derivatives (all Apache-2.0, the same `inkling2_loop` layout, one file each pinned to the

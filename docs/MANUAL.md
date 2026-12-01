@@ -254,6 +254,19 @@ looped in its English thinking under greedy decoding, not with the setup's sampl
 ./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M (20.1 GB)
 ```
 
+huihui-ai's abliterated Inkling 2 Mini (v1.3.237, Apache-2.0): refusals removed by its maker in layers 8-12's attention
+(the experts untouched), written into existing GGUFs; two of its files, each in a folder of the repo, pinned to the
+commit checked. `inkling2mini-huihui` is its ggml-org IQ4_NL (17.6 GB), `inkling2mini-huihui-gsq` its ISTA-DASLab
+GSQ-RCO IQ3_S (11.4 GB, the edited weights at Q8_0) for a 12-16 GB GPU; images and unsloth's drafter as with
+`--model inkling2mini`. Measured as above: decode 199.7 / 199.5 and 197.6 / 198.6 tok/s (code / Japanese); with the
+setup's sampling (temperature 1.0, top_k 50, two seeds each, 2,048 tokens) both answered the Japanese question in
+Japanese after an English thinking part:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-huihui --download-model       # Huihui-Inkling-2-Mini-abliterated-IQ4_NL (17.6 GB)
+./setup-deepseek.sh --model inkling2mini-huihui-gsq --download-model   # Huihui-...-GSQ-RCO-IQ3_S (11.4 GB)
+```
+
 Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
 (0.64 GB, at the commit it was checked with, its SHA-256 checked; one file for every quant, kept in
 `Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/`) and runs it with `abyss-vision`'s Inkling encoder (Abyss's own,

@@ -250,6 +250,18 @@ Uncensored は greedy では英語の思考の中でループしたが、setup �
 ./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M（20.1 GB）
 ```
 
+huihui-ai の abliterated Inkling 2 Mini（v1.3.237、Apache-2.0）: 作者が 8〜12 層の attention で拒否を外したもの（専門家は
+そのまま）で、既存の GGUF を直接書き換えて作られている。リポジトリのフォルダにあるファイルを 2 つ、確かめた時点のコミットに
+固定。`inkling2mini-huihui` は ggml-org の IQ4_NL（17.6 GB）、`inkling2mini-huihui-gsq` は ISTA-DASLab の GSQ-RCO IQ3_S
+（11.4 GB。書き換えた重みは Q8_0）で 12〜16 GB の GPU 向け。画像と unsloth の drafter は `--model inkling2mini` と同じ。
+上と同じ測り方で decode 199.7 / 199.5、197.6 / 198.6 tok/s（コード / 日本語）。setup のサンプリング（temperature 1.0、
+top_k 50、seed 2 つずつ、2,048 トークン）では、どちらも英語の思考のあと日本語の質問に日本語で答えた:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-huihui --download-model       # Huihui-Inkling-2-Mini-abliterated-IQ4_NL（17.6 GB）
+./setup-deepseek.sh --model inkling2mini-huihui-gsq --download-model   # Huihui-...-GSQ-RCO-IQ3_S（11.4 GB）
+```
+
 Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた
 commit に固定し、SHA-256 も確かめる。どの量子化でも同じファイルを使い、`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/` に
 1 つだけ置く）も入れるかを聞き、`abyss-vision` の Inkling 用エンコーダー（Abyss が自前で書いたもの。エンジンと一緒に

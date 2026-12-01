@@ -347,6 +347,23 @@ class InkDSparkStep(unittest.TestCase):
         self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
         self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
 
+    def test_huihuis_two_files_are_pinned_in_their_folders(self):
+        # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
+        # commit; set up in their own quant folders, images and unsloth's drafter as inkling2mini)
+        self.put()
+        repo = "huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF"
+        models = self.mdir.parents[2]
+        for key, quant, folder in (("inkling2mini-huihui", "IQ4_NL", "ggml-org"), ("inkling2mini-huihui-gsq", "IQ3_S", "GSQ-RCO")):
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quant"], m["quants"], m["folder"]), (repo, quant, (quant,), folder))
+            (path, size, sha), = m["files_by_quant"][quant]
+            self.assertTrue(path.startswith(folder + "/") and size > 11e9 and len(sha) == 64)
+            self.assertEqual(m["prefix_tmpl"].format(q=quant), path.split("/")[1][:-len("gguf")])
+            self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
+            self.assertIn(key, A.INK2M_IMAGES)
+            self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
+        self.assertEqual(A.MODELS["inkling2mini-huihui"]["revision"], A.MODELS["inkling2mini-huihui-gsq"]["revision"])
+
     def test_an_old_config_naming_the_found_file_loses_the_line(self):
         # (v1.3.195-v1.3.199 setups wrote the path: loaded whatever the VRAM; now the engine's check applies)
         self.put()
