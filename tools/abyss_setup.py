@@ -2244,8 +2244,12 @@ def main() -> int:
         S.say('The memory: "memory": {"id": "<name>", "commit": true} in a chat request reads that memory and writes the '
               f"turn into it; without it the model answers without one (docs/MANUAL.md#{sec})")
     if not model.get("vram_ctx"):   # (a model all in VRAM has no CPU lane or PCIe split to tune)
-        S.say(f"Once, with it stopped: {tools / 'abyss.sh'} --calibrate  tunes the CPU lane / PCIe split for this PC "
-              "(~10-15 minutes; +12% on an RTX 4090, issue #39)")
+        if backend == "hip":
+            S.say(f"Once, with it stopped: {tools / 'abyss.sh'} --bench --deep  measures where a token's time goes and "
+                  "sweeps the PCIe / CPU-lane share for this PC (--calibrate is the CUDA engine's; docs/BENCH.md)")
+        else:
+            S.say(f"Once, with it stopped: {tools / 'abyss.sh'} --calibrate  tunes the CPU lane / PCIe split for this PC "
+                  "(~10-15 minutes; +12% on an RTX 4090, issue #39)")
     return 0
 
 
