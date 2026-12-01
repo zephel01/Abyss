@@ -225,11 +225,29 @@ HTTP 401 で止まり、その理由を表示します。または、ブラウ�
 8〜16 GB の GPU で Inkling 2 Mini（v1.3.214 から）: `--quant UD-IQ3_XXS` で unsloth の 11.7 GB のファイルを設定する。RTX 5090、
 4K のプロンプトのあと 512 トークン、3 回の中央値、全部 VRAM: decode 206.5 tok/s。Abyss で動かした ggml-org の Q8_0 に対する
 KL 0.0270（日本語 0.0283。UD-Q4_K_XL は 0.0058）、日本語の事実 666 問中 589（UD-Q4_K_XL は 593）。ISTA-DASLab の GSQ-RCO
-IQ3_S（11.4 GB、[repo](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)）も pack できる（`tools/iq_pack.py`）が、
-setup では出さない。同じ測り方で decode 187.5 tok/s、KL 0.0404（日本語 0.0456）、日本語の事実 558:
+IQ3_S（11.4 GB、[repo](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)）は v1.3.236 から
+`--model inkling2mini-gsq` で設定できる（下）。同じ測り方で decode 187.5 tok/s、KL 0.0404（日本語 0.0456）、日本語の事実 558:
 
 ```sh
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS（11.7 GB）
+```
+
+Inkling 2 Mini の派生モデル（v1.3.236。どれも Apache-2.0 で、同じ `inkling2_loop` の形。1 つのファイルを、確かめた時点の
+コミットに大きさと SHA-256 ごと固定）: `inkling2mini-gsq` は ISTA-DASLab の GSQ-RCO IQ3_S（元のモデル、11.4 GB、12〜16 GB の GPU 向け）、
+`inkling2mini-unc` は AtomicChat の Uncensored AD-Q4_K（作者が拒否を外したもの、16.5 GB）、`inkling2mini-cyber` は sergiogmn の
+Cyber IQ4_NL（セキュリティ / レッドチーム向けに、4〜23 層の attention 出力だけを学習して ggml-org の IQ4_NL に入れたもの、17.6 GB）、
+`inkling2mini-unbound` は nokeepai の Unbound v3.1 Q5_K_M（作者が拒否を外し、ループを減らす小さな追加学習をしたもの。20.1 GB、
+カードのとおり temperature 0.6）。画像と unsloth の drafter は `--model inkling2mini` と同じように使える（各リポジトリの mmproj は
+元のモデルのもので、ggml-org のものを使う）。RTX 5090、文脈 32K、87 / 76 トークンのプロンプトのあと 512 トークン、greedy、
+drafter なし、コード / 日本語の decode: GSQ-RCO 197.3 / 198.1 tok/s、Uncensored 201.6 / 201.7、Cyber 199.3 / 198.9、
+Unbound 191.1 / 191.4（同じ回の UD-Q4_K_XL は 194.8 / 194.8）。日本語の質問には 4 つとも日本語で答えた（Cyber は思考なしで）。
+Uncensored は greedy では英語の思考の中でループしたが、setup のサンプリング（temperature 1.0、top_k 50）ではしなかった:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-gsq --download-model       # Inkling-2-Mini-GSQ-RCO-IQ3_S（11.4 GB）
+./setup-deepseek.sh --model inkling2mini-unc --download-model       # Inkling-2-Mini-Uncensored-AD-Q4_K（16.5 GB）
+./setup-deepseek.sh --model inkling2mini-cyber --download-model     # Inkling-2-Mini-Cyber-IQ4_NL（17.6 GB）
+./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M（20.1 GB）
 ```
 
 Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた

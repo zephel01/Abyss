@@ -320,6 +320,33 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(len(sha), 64)
         self.assertEqual(m["quant"], "Q4_K_M")
 
+    def test_the_derivatives_are_pinned_take_images_and_unsloths_drafter(self):
+        # (--model inkling2mini-gsq / -unc / -cyber / -unbound: one file at each repo's top level at a pinned commit;
+        # ggml-org's image encoder and unsloth's drafter as inkling2mini)
+        self.put()
+        want = {"inkling2mini-gsq": ("ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF", "IQ3_S", "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"),
+                "inkling2mini-unc": ("AtomicChat/Inkling-2-Mini-Uncensored-GGUF", "AD-Q4_K",
+                                     "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf"),
+                "inkling2mini-cyber": ("sergiogmn/Inkling-2-Mini-Cyber-GGUF", "IQ4_NL", "Inkling-2-Mini-Cyber-IQ4_NL.gguf"),
+                "inkling2mini-unbound": ("nokeepai/Inkling-2-Mini-Unbound-GGUF", "Q5_K_M",
+                                         "Inkling-2-Mini-Unbound-v3.1-Q5_K_M.gguf")}
+        models = self.mdir.parents[2]
+        for key, (repo, quant, fname) in want.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quant"], m["quants"]), (repo, quant, (quant,)))
+            self.assertEqual(A.REVISIONS[repo], m["revision"])
+            self.assertEqual(len(m["revision"]), 40)
+            (path, size, sha), = m["files_by_quant"][quant]
+            self.assertEqual(path, fname)
+            self.assertTrue(size > 11e9 and len(sha) == 64)
+            self.assertEqual(m["prefix_tmpl"].format(q=quant), fname[:-len("gguf")])
+            self.assertIn(key, A.INK2M_KEYS)
+            self.assertIn(key, A.INK2M_IMAGES)
+            self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
+            self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
+        self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
+        self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
+
     def test_an_old_config_naming_the_found_file_loses_the_line(self):
         # (v1.3.195-v1.3.199 setups wrote the path: loaded whatever the VRAM; now the engine's check applies)
         self.put()

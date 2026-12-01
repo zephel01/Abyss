@@ -228,11 +228,30 @@ of the right size is used without asking the server, and its SHA-256 is still ch
 Inkling 2 Mini on an 8-16 GB GPU (from v1.3.214): `--quant UD-IQ3_XXS` sets up unsloth's 11.7 GB file. RTX 5090, a 4K
 prompt + 512 tokens, median of 3, all in VRAM: decode 206.5 tok/s; KL 0.0270 against Abyss's run of the ggml-org Q8_0
 (Japanese 0.0283; UD-Q4_K_XL 0.0058), Japanese facts 589 of 666 (UD-Q4_K_XL 593). ISTA-DASLab's GSQ-RCO IQ3_S
-(11.4 GB, [repo](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)) packs too (`tools/iq_pack.py`) but is
-not offered: in the same runs decode 187.5 tok/s, KL 0.0404 (Japanese 0.0456), Japanese facts 558:
+(11.4 GB, [repo](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)) is set up by `--model inkling2mini-gsq`
+from v1.3.236 (below); in the same runs decode 187.5 tok/s, KL 0.0404 (Japanese 0.0456), Japanese facts 558:
 
 ```sh
 ./setup-deepseek.sh --model inkling2mini --quant UD-IQ3_XXS --download-model   # Inkling-2-Mini-UD-IQ3_XXS (11.7 GB)
+```
+
+Inkling 2 Mini derivatives (v1.3.236, all Apache-2.0, the same `inkling2_loop` layout; one file each, pinned to the
+commit checked with its size and SHA-256): `inkling2mini-gsq` ISTA-DASLab's GSQ-RCO IQ3_S (the base model, 11.4 GB,
+for a 12-16 GB GPU), `inkling2mini-unc` AtomicChat's Uncensored AD-Q4_K (refusals removed by its maker, 16.5 GB),
+`inkling2mini-cyber` sergiogmn's Cyber IQ4_NL (a security / red-team fine-tune of layers 4-23's attention output over
+ggml-org's IQ4_NL, 17.6 GB) and `inkling2mini-unbound` nokeepai's Unbound v3.1 Q5_K_M (refusals removed by its maker,
+plus a small add-on trained against looping; 20.1 GB, temperature 0.6 as its card says). Images and unsloth's drafter
+work as with `--model inkling2mini` (each repo's own mmproj is the original projector; ggml-org's is used). RTX 5090,
+32K context, an 87 / 76-token prompt + 512 tokens, greedy, the drafter off, decode on code / Japanese: GSQ-RCO
+197.3 / 198.1 tok/s, Uncensored 201.6 / 201.7, Cyber 199.3 / 198.9, Unbound 191.1 / 191.4 (UD-Q4_K_XL in the same runs
+194.8 / 194.8). All four answered the Japanese question in Japanese (Cyber without a thinking part); Uncensored
+looped in its English thinking under greedy decoding, not with the setup's sampling (temperature 1.0, top_k 50):
+
+```sh
+./setup-deepseek.sh --model inkling2mini-gsq --download-model       # Inkling-2-Mini-GSQ-RCO-IQ3_S (11.4 GB)
+./setup-deepseek.sh --model inkling2mini-unc --download-model       # Inkling-2-Mini-Uncensored-AD-Q4_K (16.5 GB)
+./setup-deepseek.sh --model inkling2mini-cyber --download-model     # Inkling-2-Mini-Cyber-IQ4_NL (17.6 GB)
+./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M (20.1 GB)
 ```
 
 Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
