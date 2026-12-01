@@ -1516,6 +1516,110 @@ class Hy4(unittest.TestCase):
         self.assertIn("no layer split for Hy4", fail.call_args.args[0])
 
 
+class Xing41(unittest.TestCase):
+    """--model xing41 (XingChen-AGI's Xing4.1-Preview, zephel01's 32G96G GGUF, BETA): the entry, the two shards by their
+    prefix (the imatrix file beside them skipped), a plain mirror of the repo linked with nothing downloaded, the config
+    (32K, the card's sampling, V4.1's RAM tier), NVIDIA only, one GPU."""
+    SHARDS = ("Xing4.1-Preview-32G96G-00001-of-00002.gguf", "Xing4.1-Preview-32G96G-00002-of-00002.gguf")
+
+    def test_the_entry(self):
+        m = A.MODELS["xing41"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["folder"]),
+                         ("zephel01/Xing4.1-Preview-32G96G-GGUF", "32G96G", ("32G96G",), ""))
+        self.assertEqual((m["model_name"], m["prefix"], m["pack_args"]), ("xing4.1-preview", "xing41", []))
+        self.assertEqual(m["sampling"], {"temperature": 0.8, "top_p": 0.95})
+        self.assertTrue(m["nvidia_only"])
+        self.assertEqual(m["context"], 32768)   # (the beta's checked context)
+        for f in self.SHARDS:
+            self.assertTrue(f.startswith(m["prefix_file"]))
+
+    def test_the_shards_without_the_imatrix(self):
+        items = [{"type": "file", "path": p, "size": 1, "lfs": {"oid": "x"}} for p in (
+            self.SHARDS[1], self.SHARDS[0], "Xing4.1-Preview-32G96G.imatrix.gguf", "README.md", ".gitattributes")]
+        m = A.MODELS["xing41"]
+
+        class R:
+            def read(self):
+                return json.dumps(items).encode()
+        with mock.patch.object(A.urllib.request, "urlopen", return_value=R()):
+            got = A.quant_files(m["quant"], m["repo"], m["folder"], m["prefix_file"])
+        self.assertEqual([g[0] for g in got], list(self.SHARDS))
+
+    def run_setup(self, d: Path, argv, ram=94.0):
+        """main() for --model xing41 on a 32 GB GPU with a plain mirror of the repo under <d>/data: no build, no network."""
+        data = d / "data"
+        flat = data / "models" / "zephel01" / "Xing4.1-Preview-32G96G-GGUF"
+        flat.mkdir(parents=True)
+        files = []
+        for i, name in enumerate(self.SHARDS):
+            body = b"shard %d" % i
+            (flat / name).write_bytes(body)
+            files.append((name, len(body), hashlib.sha256(body).hexdigest()))
+        pack = flat / "32G96G" / "pack"
+        (pack / "tokenizer").mkdir(parents=True)
+        (pack / "native_experts.txt").write_text("x")
+        (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+        gpu = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 1}
+        tune = Namespace(gpu_tune=mock.Mock())
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "xing41", "--data-dir", str(data), *argv]), \
+                mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}), \
+                mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=ram), \
+                mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"), \
+                mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]), \
+                mock.patch.object(A, "quant_files", return_value=files), mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch), \
+                mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")), \
+                mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")), \
+                mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"), \
+                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            self.assertEqual(A.main(), 0)
+        return flat, warn
+
+    def test_the_local_mirror_and_the_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            flat, warn = self.run_setup(Path(d), [])
+            for name in self.SHARDS:
+                link = flat / "32G96G" / name
+                self.assertTrue(link.is_symlink())
+                self.assertTrue(link.samefile(flat / name))
+            got = json.loads((Path(d) / "abyss-xing41-32g96g.json").read_text(encoding="utf-8"))
+            run = (Path(d) / "run-abyss-xing41-32g96g.sh").read_text(encoding="utf-8")
+        warn.assert_not_called()
+        self.assertEqual(got["args"], ["--glm-pack", str(flat / "32G96G" / "pack"), "--max-context", "32768",
+                                       "--prefill", "auto"])
+        self.assertEqual((got["model_name"], got["sampling"]), ("xing4.1-preview", {"temperature": 0.8, "top_p": 0.95}))
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "60"})   # (V4.1's tier on a 94 GB PC)
+        self.assertNotIn("gpu", got)
+        self.assertIn("Xing4.1-Preview", run)
+        self.assertIn("--engine strata", run)
+
+    def test_a_small_pc_is_warned(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, warn = self.run_setup(Path(d), [], ram=64.0)
+            got = json.loads((Path(d) / "abyss-xing41-32g96g.json").read_text(encoding="utf-8"))
+        self.assertIn("32 GB GPU + 94 GB RAM", warn.call_args.args[0])
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "30"})
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "xing41", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Xing4.1-Preview runs on NVIDIA GPUs only", fail.call_args.args[0])
+        self.assertNotIn("memory", fail.call_args.args[1])
+
+    def test_one_gpu(self):
+        gpu = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 2}
+        argv = ["abyss_setup.py", "--model", "xing41", "--gpus", "0,1"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "gpu_info", return_value=gpu), \
+                mock.patch.object(A.S, "gpus", return_value=[gpu, {**gpu, "index": 1}]), \
+                mock.patch.object(A, "use_prebuilt", side_effect=AssertionError("stopped before the engine")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("no layer split for Xing4.1", fail.call_args.args[0])
+
 
 class HyMT3(unittest.TestCase):
     """--model hymt3 (Tencent's Hy-MT3-30B-A3B, its own Q4_K_M / Q8_0, BETA): the entry, and the one file of the quant
