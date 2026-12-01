@@ -110,6 +110,7 @@ ELASTIC_STEP = re.compile(r"glm elastic: ((?:CUDA|HIP)\d+) KV \d+ -> (\d+) token
 HY4_END = "<\uff5chy_end:opensource\uff5c>"   # Hy4-flash's turn end (its EOS)
 ERNIE_END = "<|ernie:im_end|>"   # ERNIE 5.5's turn end (its EOS)
 GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_id 106)
+XING_END = "<_end>"              # Xing4.1-Preview's turn end (its EOS, id 1)
 GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
 INK_NOTE_MAX = 1024             # (Inkling 2: the longest first text message held as a possible note, characters)
 HY4_IMAGE_START = "<\uff5chy_image\u2581start:opensource\uff5c>"
@@ -2163,7 +2164,10 @@ class Service:
                             # (Hy-MT3: a turn ends with its EOS, <eos:6124c78e>)
                             _special_ids(HYMT_END) + _special_ids(GIGA_END) +
                             # (ERNIE 5.5: a turn ends with <|ernie:im_end|>, also its EOS)
-                            _special_ids(ERNIE_END))
+                            _special_ids(ERNIE_END) +
+                            # (Xing4.1-Preview: a turn ends with <_end>, its EOS - without it here the engine still
+                            # stopped on the GGUF's own end token, but the token's text reached the answer)
+                            _special_ids(XING_END))
         if getattr(template, "giga", False):   # (GigaChat4 ends its answer with the EOS, </s>, as the model card's runs do)
             self.stop_ids |= set(_special_ids("</s>"))
         gemma = getattr(template, "gemma4", False)
@@ -2178,7 +2182,7 @@ class Service:
         # (as the engine gets them: the template's turn end first - the answer-loop guard ends a turn with it)
         turn_end = ((_special_ids(GEMMA_END) if gemma else []) + _special_ids(IM_END) + _special_ids("</assistant>") + _special_ids(HY4_END) +
                     _special_ids(LING_END) + _special_ids(HYMT_END) + _special_ids(GIGA_END) +
-                    _special_ids(ERNIE_END))[:1]
+                    _special_ids(ERNIE_END) + _special_ids(XING_END))[:1]
         self.stop_order = turn_end + sorted(self.stop_ids - set(turn_end))
         # the tool call's argument tags as one token each (GLM-5.3), else none: the engine's loop guard closes a looping
         # argument with the second (GEN key arg_ids=)
