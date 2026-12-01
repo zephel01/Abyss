@@ -562,6 +562,7 @@ struct Glm5Model::FastState {
         GatedNorm gn[4], gn_qa, gn_kva;
         WSlot gi_iqb, gi_ik, gi_iproj;
         const float* gi_ikn = nullptr;
+        const float* gi_iknb = nullptr;   // (ds32: the indexer's key LayerNorm bias [idx_key])
         // EXL3 (an exl3.txt pack): the routed experts' blob layout, and the indexer's q_b when it is an EXL3 matrix
         bool exl3 = false;
         strata::kernels::exl3::ExpertLayout xl;

@@ -104,7 +104,7 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         }
     } else {
         Ly.attn_norm = f32("attn_norm.weight");
-        Ly.post_norm = f32(g.laguna || g.ling ? "ffn_norm.weight" : "post_attention_norm.weight");   // (laguna, ling: pre-norms only)
+        Ly.post_norm = f32(g.laguna || g.ling || g.ds32 ? "ffn_norm.weight" : "post_attention_norm.weight");   // (laguna, ling, ds32: pre-norms only)
         if (g.loop && g.kind(il) != 0) {   // SenseNova-Loop: the mHC routers (the first visit's on a second visit)
             Ly.mhc_w[0] = f32("mhc_attn.weight");
             Ly.mhc_b[0] = f32("mhc_attn.bias");
@@ -114,6 +114,10 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
     }
     if (g.ling) {   // (ling: KDA / MLA - ling_fast_path.cu)
         ling_bind(il, missing);
+        return;
+    }
+    if (g.ds32) {   // (ds32: MLA + DSA indexer, no shared-expert gate - ds32_fast_path.cu)
+        ds32_bind(il, missing);
         return;
     }
     if (g.laguna) {   // every layer attention: q (no gate half), k, v, the per-head gate, out; q / k norms
@@ -260,7 +264,8 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
                          g.laguna ? " (--kv int8 is)" : "");
     }
     const size_t row_k = q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, false) : KV * 2;
-    const size_t row_v = q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
+    // (ds32: an MLA layer's one latent cache - kc's rows of 576 FP16 - and no V cache at all)
+    const size_t row_v = g.ds32 ? 0 : q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
     const size_t state_b = al(S * HV * S * 4), conv_b = al(C * (size_t) (g.d_conv - 1) * 4), cache_b = al(ctx * row_k) + al(ctx * row_v);
     int n_rec = 0, n_attn = 0;
     for (int il = l0_; il < lt_; ++il) (F->L[(size_t) il].recr ? n_rec : n_attn) += 1;   // (lt_: the NextN block too)
@@ -299,7 +304,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             erows.push_back(r);
         } else {
             erows.push_back(row_k);
-            erows.push_back(row_v);
+            if (row_v != 0) erows.push_back(row_v);
         }
     }
     std::vector<void*> eptr;
@@ -348,10 +353,10 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             Ly.vc = (uint16_t*) take((size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_));
         } else if (!eptr.empty()) {
             Ly.kc = (uint16_t*) eptr[ei++];
-            Ly.vc = (uint16_t*) eptr[ei++];
+            Ly.vc = row_v != 0 ? (uint16_t*) eptr[ei++] : nullptr;
         } else {
             Ly.kc = (uint16_t*) take(ctx * row_k);
-            Ly.vc = (uint16_t*) take(ctx * row_v);
+            Ly.vc = row_v != 0 ? (uint16_t*) take(ctx * row_v) : nullptr;
         }
     }
     F->q35_qkv = (float*) take(C * 4);
@@ -439,6 +444,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     if (g.ling && !ling_alloc(err)) return false;
     if (g.raon && !raon_alloc(err)) return false;
     if (g.giga && !giga_alloc(err)) return false;
+    if (g.ds32 && !ds32_alloc(err)) return false;
     if (g.memt && !memt_alloc(err)) return false;
     if (prism_on()) {   // (PrismML's Ternary Bonsai: the signs, the scratch, the F32 alpha / beta rows rotated once)
         if (!prism_alloc(err)) return false;
@@ -1017,6 +1023,10 @@ bool Glm5Model::q35_slot_supported(std::string& why) const {
         why = "gigachat4's slots are not covered yet";
         return false;
     }
+    if (g_.ds32) {   // (its indexer keys are not in the snapshot yet)
+        why = "deepseek32's slots are not covered yet";
+        return false;
+    }
     if (g_.gem4) {   // (its caches' rows are not the qwen35 rows)
         why = "gemma4's slots are not covered yet";
         return false;
@@ -1039,7 +1049,7 @@ void Glm5Model::q35_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& 
     for (int il = l0_; il < lt_; ++il) {   // (the NextN block's layer too)
         const auto& Ly = F->L[(size_t) il];
         if (Ly.recr || Ly.kc == nullptr) continue;
-        if (g.ling || g.raon || g.giga) {   // (ling's, raon's, giga's MLA layer: one latent cache, rows of 576 FP16 - its vc is not read)
+        if (g.ling || g.raon || g.giga || g.ds32) {   // (ling's, raon's, giga's, ds32's MLA layer: one latent cache, rows of 576 FP16 - its vc is not read)
             out.push_back({(void*) Ly.kc, N * KV * 2});
             continue;
         }
@@ -2096,6 +2106,8 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
         }
         if (g.ling) {
             if (!(Ly.recr ? fast_ling_kda(il, err) : fast_ling_mla(il, p, err))) return false;
+        } else if (g.ds32) {
+            if (!fast_ds32_mla(il, p, err)) return false;
         } else if (g.laguna) {
             if (!fast_laguna_attn(il, p, err)) return false;
         } else if (Ly.recr) {

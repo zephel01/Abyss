@@ -594,6 +594,7 @@ int mixer_sub(size_t T, const Glm5Geometry& g, bool kda, bool dsa, bool dense, b
             Carve m; carve_ling_mla(m, (size_t) t2, g); need = std::max(need, m.off);
         }
         if (g.giga) need = std::max(need, giga_prompt_bytes(g, (size_t) t2));
+        if (g.ds32) need = std::max(need, ds32_prompt_bytes(g, (size_t) t2));
         if (dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, (size_t) t2, g, max_pools) : (void) carve_dsa(d, (size_t) t2, g, max_pools); need = std::max(need, d.off); }
         if (dense) { Carve d; carve_dense(d, (size_t) t2, g); need = std::max(need, d.off); }
         if (need > room) break;
@@ -1325,6 +1326,17 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
+    // ds32: its MLA mixer is ds32_prefill.cu's (ds32_prompt_ok); the norms, the dense FFNs and the experts here.
+    // STRATA_DS32_PREFILL=0: the token path reads the prompt
+    if (g.ds32) {
+        std::string hw;
+        const char* pe = getenv("STRATA_DS32_PREFILL");
+        if (pe != nullptr && std::atoi(pe) == 0) hw = "STRATA_DS32_PREFILL=0";
+        if (!hw.empty() || !ds32_prompt_ok(hw)) {
+            std::fprintf(stderr, "glm prefill: CUDA%d deepseek32 has no prompt path (%s) - token by token\n", dev_, hw.c_str());
+            return true;
+        }
+    }
     // gemma4: no batched prompt path yet - its prompts run through the token path
     if (g.gem4) {
         std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path yet - token by token\n", dev_);
@@ -1348,8 +1360,8 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     }
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
-        if (g.is_hy4() || g.ink || g.giga) {
-            // (hy4_prompt_ok / ink_prompt_ok / giga_prompt_ok above)
+        if (g.is_hy4() || g.ink || g.giga || g.ds32) {
+            // (hy4_prompt_ok / ink_prompt_ok / giga_prompt_ok / ds32_prompt_ok above)
         } else if (g.ernie) {
             // (the attention: the token path's, a token at a time - no batched projections)
         } else if (g.raon) {   // (raon: the projections batched - prefill_half's raon mixer)
@@ -2093,6 +2105,7 @@ static std::pair<size_t, size_t> chunk_bytes(const Glm5Geometry& g, size_t T, bo
     if (g.ling) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_ling_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.raon) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_raon_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.giga) uni = std::max(uni, giga_prompt_bytes(g, ts));
+    if (g.ds32) uni = std::max(uni, ds32_prompt_bytes(g, ts));
     if (has_dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, ts, g, max_pools) : (void) carve_dsa(d, ts, g, max_pools); uni = std::max(uni, d.off); }
     if (has_dense) { Carve d; carve_dense(d, ts, g); uni = std::max(uni, d.off); }
     if (has_moe) { Carve m; carve_moe(m, T, (size_t) (sub_env > 0 ? sub_env : kSub), g); uni = std::max(uni, m.off); }
@@ -5013,6 +5026,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     gb::f32_to_f16(B.ao, B.ao16, (int64_t) tn * HDq, s);
                     hgemm_q(Ly.out, E, HDq, B.ao16, HDq, mixer, E, tn, 0.0f);
                 }
+            } else if (g.ds32) {
+                // ds32 (ds32_prefill.cu): the MLA layer over the sub-batch's rows, the indexer's choice for the rows
+                // past its k positions
+                if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
+                if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
+                    return false;
             } else if (g.giga) {
                 // giga (giga_prefill.cu): the delta-net / MLA layer over the sub-batch's rows, the indexer's choice
                 // for the rows past idx_top_k positions
@@ -7689,7 +7708,7 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
     int64_t min_n = 32;
     if (const char* mn = getenv("STRATA_GLM_PREFILL_MIN")) min_n = std::max<int64_t>(1, std::atoll(mn));
     if (!prefill_logits && (int64_t) tokens.size() < min_n) return false;
-    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
+    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || g_.ds32 || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
                            l0_ != 0 || l1_ != g_.n_layers)) {
         err = "prefill logits requires single-device DeepSeek V4.1, Inkling, Ling or MemT"; return false;
     }
@@ -7995,7 +8014,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                     else if (g.raon)   // (raon: the mean of the row's 4 streams, output_norm - the token path's head_prep)
                         gf::head_prep(pf_->R + (size_t) t * 4 * E, w_.at("output_norm.weight"), g.norm_eps, E,
                                       fast_->head_x, fast_->head_xq, fast_->cs);
-                    else if (g.ling || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, MemT's qwen35moe, the prism
+                    else if (g.ling || g.ds32 || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, ds32, MemT's qwen35moe, the prism
                         // dense qwen35: R's row takes the last FFN, output_norm - the token path's head input)
                         gf::rms_q8(pf_->R + (size_t) t * 4 * E, pf_->ffn + (size_t) t * E, w_.at("output_norm.weight"),
                                    g.norm_eps, E, fast_->head_x, fast_->head_xq, fast_->cs);

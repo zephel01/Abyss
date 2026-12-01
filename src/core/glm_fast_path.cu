@@ -981,7 +981,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             } else {
                 Ly.router = b16("ffn_gate_inp.weight");
             }
-            if (!(g.dsv4() && il < g.hash_layers) && (!g.qwen35() || g.laguna || g.ink || g.ling || g.raon || g.giga))
+            if (!(g.dsv4() && il < g.hash_layers) && (!g.qwen35() || g.laguna || g.ink || g.ling || g.raon || g.giga || g.ds32))
                 Ly.router_bias = f32(g.hyv3 ? "exp_probs_b" : "exp_probs_b.bias");   // (hy_v3's GGUFs: no .bias)   // (hash layers, qwen35moe: none)
             if (!g.ink && !g.gem4) {   // (inkling, gemma4: no shared expert)
             Ly.sh_gate = q("ffn_gate_shexp.weight");

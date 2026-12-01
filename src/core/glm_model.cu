@@ -607,6 +607,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
     if (g.get("bailingmoe3.block_count")) return from_gguf_ling(g, out, err) && eog_from_gguf(g, out);
     if (g.get("raon1.block_count")) return from_gguf_raon(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gigachat4.block_count")) return from_gguf_giga(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("deepseek32.block_count")) return from_gguf_ds32(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gemma4.block_count")) return from_gguf_gemma4(g, out, err) && eog_from_gguf(g, out);
     // two spellings in the wild: llama.cpp's canonical "glm5-next" and unsloth's "glm5next" -
     // the KV PREFIX follows the file's own arch string, so it is detected once here
@@ -1713,6 +1714,91 @@ bool Glm5Geometry::from_gguf_giga(const strata::GgufFile& g, Glm5Geometry& out, 
     return true;
 }
 
+// deepseek32 (XingChen-AGI Xing4.1-Preview, DeepseekV32ForCausalLM; tools/xing41_convert.py): the GGUF's deepseek32.*
+// keys, Xing4.1-Preview's values as defaults; the qwen35moe path (arch 2) with ds32 set - every layer MLA, the KV rows
+// the MLA cache rows (576 FP16, one KV head), no delta-net layers.  The NextN block (nextn_predict_layers) counts in
+// block_count and is not served
+bool Glm5Geometry::from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "deepseek32.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        if (!v) return def;
+        if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
+        return v->is_num() ? v->num() : def;
+    };
+    const int block_count = (int) num("block_count", 46);
+    const int nextn = (int) num("nextn_predict_layers", 0);
+    out.arch = 2;
+    out.ds32 = true;
+    out.hc = 1;
+    out.n_embd = (int) num("embedding_length", 4096);
+    out.n_layers = block_count - nextn;
+    out.nextn = 0;   // (the NextN block: not served yet - the pack drops it)
+    out.n_head = (int) num("attention.head_count", 128);
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-5);
+    out.kv_lora = (int) num("attention.kv_lora_rank", 512);
+    out.q_lora = (int) num("attention.q_lora_rank", 1536);
+    const int k_mla = (int) num("attention.key_length_mla", 192);
+    out.ling_v = (int) num("attention.value_length_mla", 128);
+    out.ling_rope = (int) num("rope.dimension_count", 64);
+    out.ling_qk_nope = k_mla - out.ling_rope;
+    out.n_rot = out.ling_rope;
+    out.rope_base = (float) num("rope.freq_base", 100000.0);
+    out.yarn_factor = (float) num("rope.scaling.factor", 1.0);
+    out.yarn_orig_ctx = (int) num("rope.scaling.original_context_length", 32768);
+    out.yarn_beta_fast = (float) num("rope.scaling.yarn_beta_fast", 32.0);
+    out.yarn_beta_slow = (float) num("rope.scaling.yarn_beta_slow", 1.0);
+    out.yarn_log_mul = (float) num("rope.scaling.yarn_log_multiplier", 0.1);
+    out.idx_heads = (int) num("attention.indexer.head_count", 64);
+    out.idx_key = (int) num("attention.indexer.key_length", 128);
+    out.idx_top_k = (int) num("attention.indexer.top_k", 2048);
+    out.n_expert = (int) num("expert_count", 256);
+    out.n_exp_used = (int) num("expert_used_count", 8);
+    out.n_ff_exp = (int) num("expert_feed_forward_length", 2048);
+    out.n_ff_shexp = (int) num("expert_shared_feed_forward_length", out.n_ff_exp);
+    out.n_shared = (int) num("expert_shared_count", 1) > 0 && out.n_ff_shexp > 0 ? 1 : 0;
+    out.n_ff_dense = (int) num("feed_forward_length", 18432);
+    out.dense_lead = (int) num("leading_dense_block_count", 3);
+    out.gating = (int) num("expert_gating_func", 2) == 2 ? 0 : -1;   // (llama.cpp's 2 = sigmoid = Abyss's gating 0)
+    out.w_scale = (float) num("expert_weights_scale", 1.0);
+    out.norm_w = (int) num("expert_weights_norm", 1) != 0 ? 1 : 0;
+    const int n_group = (int) num("expert_group_count", 1), n_group_used = (int) num("expert_group_used_count", 1);
+    out.swiglu_exp = out.swiglu_shexp = INFINITY;   // (no SwiGLU limit)
+    // the qwen35 path's shared state (qwen35_alloc): no delta-net layer; its scratch rows sized as one MLA layer's
+    // output (n_head x v), the KV rows the MLA cache (kv_lora + rope, one KV head)
+    out.ssm_state = 128;
+    out.ssm_k_heads = out.ssm_v_heads = out.n_head;
+    out.ssm_inner = out.n_head * out.ling_v;
+    out.kda_head_dim = out.ssm_state;
+    out.attn_head_kv = 1;
+    out.head_dim = out.kv_lora + out.ling_rope;
+    out.n_head_kv.assign((size_t) out.n_layers, 1);
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY)
+        out.n_vocab = (int) v->count;
+    else
+        out.n_vocab = (int) num("vocab_size", 131072);
+    if (out.n_layers < 1 || out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_expert <= 0 || out.n_expert > 512 ||
+        out.n_exp_used < 1 || out.n_exp_used > strata::kernels::glmf::kMaxK || out.gating != 0 || out.n_shared != 1 ||
+        out.dense_lead < 1 || out.dense_lead >= out.n_layers || n_group != 1 || n_group_used != 1) {
+        err = "deepseek32: block_count / embedding_length / expert_* / expert_gating_func / expert_group_count are off "
+              "(the router takes one expert group)";
+        return false;
+    }
+    if (out.n_ff_shexp != out.n_ff_exp) {
+        err = "deepseek32: the shared expert's width differs from the experts' (not supported)";
+        return false;
+    }
+    if (out.kv_lora != 512 || out.ling_rope != 64 || out.ling_qk_nope != 128 || out.ling_v != 128 || out.q_lora % 32 != 0 ||
+        out.q_lora > 4096 || out.idx_key != 128 || out.idx_heads != 64 || out.idx_top_k < 1 || out.n_head % 8 != 0) {
+        err = "deepseek32: the kernels take kv_lora 512, rope 64, qk_nope 128, v 128, q_lora a multiple of 32, a head "
+              "count a multiple of 8, 64 indexer heads of 128";
+        return false;
+    }
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
 // gemma4 (Google Gemma 4 26B-A4B): the GGUF's gemma4.* keys (llama.cpp's convert names; the meaning checked against
 // the HF config / modeling_gemma4.py), Gemma-4-26B-A4B's values as defaults; the qwen35moe path (arch 2) with gem4 set.
 // Every layer is attention: n_head_kv per layer (head_count_kv: an array), the window layers by
@@ -2306,6 +2392,7 @@ Glm5Model::~Glm5Model() {
     ling_free();      // (ling: the k_b / v_b rows and the attention scratch it allocated)
     raon_free();      // (raon: the same, its scratch)
     giga_free();      // (giga: its device copies and scratch)
+    ds32_free();      // (ds32: its device copies and scratch)
     memt_free();      // (memt: the memory states and scratch)
     prism_free();     // (prism: the sign vectors and scratch)
     q35d_destroy();   // (load_pack's record when fast_setup never ran)
@@ -2897,7 +2984,8 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
     const int q35_kv = getenv("STRATA_GLM_KV_Q35") == nullptr ? 0 : std::max(0, std::min(3, std::atoi(getenv("STRATA_GLM_KV_Q35"))));
     const double q35_attn_state =
         (double) max_ctx * g.attn_head_kv *
-            (g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
+            (g.ds32 ? 2.0 * g.head_dim + 2.0 * g.idx_key   // (ds32: the latent rows alone, the indexer's FP16 keys)
+             : g.laguna ? (q35_kv == 2 ? 2.0 * (double) strata::kernels::lag::kv_row_bytes(2) : 4.0 * g.head_dim)   // (laguna: int8 only)
              : q35_kv != 0 ? (double) (strata::kernels::q35::kv_row_bytes(q35_kv, false) + strata::kernels::q35::kv_row_bytes(q35_kv, true)) : 4.0 * g.head_dim) +
         (g.q4x ? 4.0 * 128.0 * ((double) max_ctx / 4.0 + 2.0 + 3.0) : 0.0);
 #if defined(STRATA_USE_HIP)
