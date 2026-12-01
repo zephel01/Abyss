@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.240 - 2026-12-02
+
+The engine runs XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`,
+DeepSeek V3.2's shape: 45 MLA layers with a DSA indexer, 256 experts top 8 plus a shared one), and setup installs our
+32G96G for it (beta, NVIDIA only, one GPU, text only, 32K context). Other models' answers are the same as v1.3.239.
+
+- `--model xing41`: zephel01/Xing4.1-Preview-32G96G-GGUF, 91.9 GB in 2 shards, made from the official FP8 checkpoint
+  upcast to BF16: IQ2_XS routed experts on all 42 MoE layers with our imatrix (421,888 tokens, mostly Japanese chats in
+  Xing's template + en / zh / ja / code / math), the rest Q8_0; the MTP layer is in the file but not used yet.
+- The engine: the token path and a batched prompt path, the indexer's top 2,048 past 2,048 positions, an MLA layer
+  keeps only its latent rows (no V cache). Against a float64 reference of the model's math on a 4-layer Q8_0 test
+  file: KL 0.00017 (English / Japanese / code prompts, both paths).
+- RTX 5090 (PCIe Gen4 x4), RAM tier 60 GB, iGPU lane off, 4K prompt + 512 greedy tokens, 3 runs: decode 30.8 tok/s,
+  the prompt 590 tok/s (medians; every expert fits the VRAM pool and the RAM tier). A 32K prompt, one run: decode
+  16.7 tok/s, the prompt 1,226 tok/s.
+- Built for coding and agents (the maker's SWE-Bench Pro V2 Hard51 74.5; our 5 small code tasks all right). Weak at
+  Japanese proper nouns: 8 of our 12 Japanese facts (the Q8_0 master 11); for Japanese, V4.1 or Qwen3.8 suit better.
+- Not yet: tool calls (the model's `<tool_call>` form is not read into OpenAI / Anthropic calls), the MTP drafter,
+  conversation slots (one conversation at a time), images, AMD.
+
 ## v1.3.239 - 2026-12-02
 
 A prompt read that is stopped part way (the client gone, often a timeout it retries) keeps what it read, and a longer
