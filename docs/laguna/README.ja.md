@@ -1,5 +1,7 @@
 # Abyss で Laguna-S-2.1 を動かす
 
+English: [README.md](README.md)
+
 [Laguna-S-2.1](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF)（poolside。llama.cpp の `laguna`）は、パラメータ
 118B、1 トークンあたり約 8B が動く MoE モデルです。エンジンは Qwen3.5-MoE の層パスの上に、専用のアテンションを載せて
 動かします。

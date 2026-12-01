@@ -26,7 +26,7 @@ class AbyssTools(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             t = Path(d) / "Abyss-tools"
             A.make_tools(t)
-            for name in ("abyss.sh", "common.sh", "README.md"):
+            for name in ("abyss.sh", "common.sh", "README.md", "README.ja.md"):
                 self.assertTrue((t / name).exists(), name)
             self.assertTrue((t / "logs").is_dir())
             common = (t / "common.sh").read_text(encoding="utf-8")

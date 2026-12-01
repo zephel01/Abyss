@@ -1,5 +1,7 @@
 # Inkling 2 Small（ベータ）
 
+English: [README.md](README.md)
+
 Thinking Machines の [Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small)（Apache-2.0）: 594B
 パラメータ、1 トークンで約 17B が動きます。48 層（40 層がスライディング窓、8 層が全文脈）、hidden 4,608、GQA 48 / 8
 ヘッド、1 層 384 専門家のうち 8 個。Abyss は [peasantsmith の IQ2_XXS-mix GGUF](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF)

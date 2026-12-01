@@ -1,33 +1,34 @@
 #!/bin/sh
-# Abyss の起動・停止・更新をまとめたスクリプト
-#   abyss.sh start [model]     必要ならエンジンを再ビルドしてからバックグラウンドで起動（省略時は最後に start したモデル）
-#   abyss.sh start -f [model]  このターミナルで起動（Ctrl+C で停止。systemd などの自動起動はこちら）
-#   abyss.sh stop              起動中の Abyss を止める
-#   abyss.sh restart [model]   stop してから start（省略時は起動中のモデル）
-#   abyss.sh status            git の位置、エンジンがソースと一致しているか、起動中か
-#   abyss.sh update            git pull してエンジンを再ビルド（起動はしない）
-#   abyss.sh build             エンジンの再ビルドだけ（変更分のみ）
-#   abyss.sh log [model]       サーバーのログを追いかける (tail -f)
-#   abyss.sh models            使えるモデル (run-abyss-*.sh) とポートの一覧
-#   abyss.sh --calibrate       この PC 用に CPU レーン / PCIe の配分を調整（停止中に 10-15 分）
-#   (その他の本体オプション --gpu-tune / --check / --bench / --terminal は abyss.py にそのまま渡す)
+# Abyss's start / stop / update wrapper (this file is copied to <Abyss-tools>/abyss.sh by setup-deepseek.sh)
+#   abyss.sh start [model]     rebuild the engine if the sources changed, then start it in the background (no
+#                              name: the model of the last start)
+#   abyss.sh start -f [model]  the same in this terminal (Ctrl+C stops it; this is the one for systemd)
+#   abyss.sh stop              stop the running Abyss
+#   abyss.sh restart [model]   stop, then start (no name: the running model)
+#   abyss.sh status            the git position, whether the engine matches the sources, whether it runs
+#   abyss.sh update            git pull, then rebuild the engine (does not start it)
+#   abyss.sh build             just rebuild the engine (changed files only)
+#   abyss.sh log [model]       follow the server's log (tail -f)
+#   abyss.sh models            the models that can run (run-abyss-*.sh) and their ports
+#   abyss.sh --calibrate       tune the CPU lane / PCIe split for this PC (stopped; 10-15 minutes)
+#   (other Abyss options - --gpu-tune / --check / --bench / --terminal - go straight to abyss.py)
 . "$(dirname "$0")/common.sh"
 cd "$ABYSS" || exit 1
 
-usage() { sed -n '2,11p' "$TOOLS/abyss.sh" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$TOOLS/abyss.sh"; exit 1; }
 
-LAST="$TOOLS/logs/last-model"      # 最後に start したモデル名
+LAST="$TOOLS/logs/last-model"      # the name of the model started last
 
-# 起動中のモデル名（サーバーの --config .../abyss-<model>.json から）。起動していなければ空
+# the running model's name (from the server's --config .../abyss-<model>.json); empty when it is not running
 running_model() {
   pgrep -af "$SERVER_PAT" | sed -n 's/.*--config [^ ]*\/abyss-\([^ ]*\)\.json.*/\1/p' | head -n 1
 }
 
-# run スクリプトの --port
+# the --port of a run script
 port_of() { sed -n 's/.*"--port" "\([0-9]*\)".*/\1/p' "$1"; }
 
-# モデル名 ($1, 省略可) から run スクリプトを決めて $script に入れる
-# 省略時: run-abyss-*.sh が 1 つならそれ。複数なら 起動中のモデル → 最後に start したモデル
+# the run script for model name $1 (optional), into $script
+# no name: the only run-abyss-*.sh when there is one; else the running model, then the one started last
 pick_script() {
   if [ -n "$1" ]; then
     script="$ABYSS/run-abyss-$1.sh"
@@ -38,17 +39,17 @@ pick_script() {
     else
       m=$(running_model)
       [ -z "$m" ] && [ -f "$LAST" ] && m=$(cat "$LAST")
-      [ -n "$m" ] && [ -x "$ABYSS/run-abyss-$m.sh" ] || { echo "run スクリプトが複数あります。モデル名を指定: $(ls run-abyss-*.sh | sed 's/run-abyss-\(.*\)\.sh/\1/' | tr '\n' ' ')"; exit 1; }
+      [ -n "$m" ] && [ -x "$ABYSS/run-abyss-$m.sh" ] || { echo "there is more than one run script: name the model: $(ls run-abyss-*.sh | sed 's/run-abyss-\(.*\)\.sh/\1/' | tr '\n' ' ')"; exit 1; }
       script="$ABYSS/run-abyss-$m.sh"
     fi
   fi
-  [ -x "$script" ] || { echo "$script がありません（Abyss の setup-deepseek.sh で作られる）"; exit 1; }
+  [ -x "$script" ] || { echo "$script is missing (Abyss's setup-deepseek.sh writes it)"; exit 1; }
   model=$(basename "$script" .sh | sed 's/^run-abyss-//')
   cfg="$ABYSS/abyss-$model.json"
   log="$TOOLS/logs/server-$model.log"
 }
 
-# エンジンのビルドフォルダ: NVIDIA は build/、AMD (HIP) は build-hip/。両方あれば新しいエンジンの方
+# the engine's build folder: build/ for NVIDIA, build-hip/ for AMD (HIP); with both, the newer engine's
 engine_dir() {
   best=""; bestt=0
   for d in "$ABYSS/build" "$ABYSS/build-hip"; do
@@ -66,16 +67,16 @@ engine_dir() {
   [ -n "$best" ] && printf '%s\n' "$best"
 }
 
-# エンジンの再ビルド（変更分だけ）。ビルドフォルダがなければ README の手順で構成してから
+# rebuild the engine (changed files only); with no build folder, configure it as the README says first
 build_engine() {
   d=$(engine_dir)
-  [ -n "$d" ] || { echo "!! エンジンのビルドフォルダ (build/ か build-hip/) がありません（Abyss の setup-deepseek.sh を実行）"; return 1; }
-  if [ -z "$(pending_build)" ]; then echo "== エンジンは最新"; return 0; fi
-  echo "== エンジンを再ビルド（変更分のみ）: $d"
+  [ -n "$d" ] || { echo "!! there is no engine build folder ($ABYSS/build or build-hip): run Abyss's setup-deepseek.sh"; return 1; }
+  if [ -z "$(pending_build)" ]; then echo "== the engine is up to date"; return 0; fi
+  echo "== rebuilding the engine (changed files only): $d"
   "$CMAKE" --build "$d" --target strata -j "$(nproc)" | grep -E "error|Linking (CXX|HIP) executable" || true
   [ -z "$(pending_build)" ]
 }
-# まだビルドしていない変更があれば、その手がかり（なければ空）。Ninja は -n の一覧、Makefiles はソースの mtime
+# a clue that something is not built yet (empty when nothing is). Ninja: its -n listing; Makefiles: the sources' mtimes
 pending_build() {
   d=$(engine_dir) || return 0
   eng="$d/abyss"
@@ -85,7 +86,7 @@ pending_build() {
     Ninja*) "$ABYSS/.venv/bin/ninja" -C "$d" -n strata 2>/dev/null |
               grep -v -e '^ninja: no work' -e '^ninja: Entering' ;;
     *)      find "$ABYSS/CMakeLists.txt" "$ABYSS/cmake" "$ABYSS/src" "$ABYSS/include" "$ABYSS/third_party/ggml" \
-              -newer "$eng" -print -quit 2>/dev/null | sed 's|^|ソースが新しい: |' ;;
+              -newer "$eng" -print -quit 2>/dev/null | sed 's|^|newer source: |' ;;
   esac
 }
 
@@ -93,35 +94,35 @@ cmd_start() {
   fg=
   [ "$1" = "-f" ] && { fg=1; shift; }
   pick_script "$1"
-  if running; then echo "Abyss はもう起動しています"; exit 1; fi
+  if running; then echo "Abyss is already running"; exit 1; fi
 
-  build_engine || echo "!! ビルドに失敗。今のエンジンで起動します"
+  build_engine || echo "!! the build failed - starting the current engine"
   mkdir -p "$TOOLS/logs"
   echo "$model" > "$LAST"
-  echo "== モデル: $model  ポート: $(port_of "$script")"
+  echo "== model: $model  port: $(port_of "$script")"
   [ -n "$fg" ] && exec "$script"
 
-  # バックグラウンド: 端末から切り離して起動し、ready が出るまで待つ（Ctrl+C で待つのをやめてもサーバーは動き続ける）
+  # background: detach from the terminal and wait for "ready" (Ctrl+C stops the wait; the server keeps running)
   : > "$log"
   setsid nohup "$script" >"$log" 2>&1 </dev/null &
   pid=$!
-  echo "== 起動中 (pid $pid)  ログ: $log"
-  echo "   エンジンのログ: $ABYSS/abyss-$model.log"
-  echo "   読み込みに 1 分ほどかかる（密な重みを GPU に載せ、全エキスパートを VRAM と RAM に読み込む）"
+  echo "== starting (pid $pid)  log: $log"
+  echo "   engine log: $ABYSS/abyss-$model.log"
+  echo "   loading takes about a minute (the dense weights go to the GPU and every expert into VRAM and RAM)"
   while kill -0 "$pid" 2>/dev/null; do
     if grep -q '^ready:' "$log"; then
       grep -A1 '^ready:' "$log"
-      echo "== 起動しました。止めるときは $TOOLS/abyss.sh stop"
+      echo "== started. Stop it with $TOOLS/abyss.sh stop"
       exit 0
     fi
     sleep 2
   done
-  echo "!! 起動に失敗しました。ログの最後:"
+  echo "!! it did not start. The log's last lines:"
   tail -n 20 "$log"
   exit 1
 }
 
-# $1 秒待って、止まったら 0
+# wait $1 seconds; 0 when it stopped
 wait_stop() {
   i=0
   while running; do
@@ -130,46 +131,46 @@ wait_stop() {
   done
 }
 
-# SIGTERM をサーバーにだけ送る。server.py は SIGTERM を Ctrl+C と同じに扱い、エンジンに QUIT を送って片付けてから終わる
-# （SIGINT は使わない: setsid nohup ... & で起動したサーバーは SIGINT を無視したまま引き継ぐ。Maya-tools と同じ）
-# 処理中のリクエストは最大 40 秒で答えを閉じ (STRATA_ENGINE_WRAP_S)、エンジンの終了を最大 50 秒待つ (STRATA_ENGINE_QUIT_S)
-# ので 100 秒待つ。止まらなければエンジンにも SIGTERM → SIGKILL
+# SIGTERM to the server only. server.py treats SIGTERM like Ctrl+C: it sends QUIT to the engine, tidies up and exits
+# (not SIGINT: a server started by `setsid nohup ... &` inherits it ignored. Same as Maya-tools)
+# a request in flight closes its answer within 40 s (STRATA_ENGINE_WRAP_S) and the engine's exit is waited for up to
+# 50 s (STRATA_ENGINE_QUIT_S), so this waits 100 s; then SIGTERM -> SIGKILL to the engine too
 cmd_stop() {
-  if ! running; then echo "Abyss は起動していません"; return 0; fi
+  if ! running; then echo "Abyss is not running"; return 0; fi
   procs | sed 's/^/  /'
-  echo "== 停止中 (サーバーに SIGTERM)"
+  echo "== stopping (SIGTERM to the server)"
   pkill -TERM -f "$SERVER_PAT"
-  wait_stop 100 && { echo "== 停止しました"; return 0; }
-  echo "== 止まらないのでエンジンにも SIGTERM"
+  wait_stop 100 && { echo "== stopped"; return 0; }
+  echo "== still running: SIGTERM to the engine too"
   pkill -TERM -f "$PAT"
-  wait_stop 10 && { echo "== 停止しました"; return 0; }
-  echo "== 強制終了 (SIGKILL)"
+  wait_stop 10 && { echo "== stopped"; return 0; }
+  echo "== forced (SIGKILL)"
   pkill -KILL -f "$PAT"
-  wait_stop 5 && { echo "== 停止しました"; return 0; }
-  echo "止められませんでした:"; procs | sed 's/^/  /'
+  wait_stop 5 && { echo "== stopped"; return 0; }
+  echo "could not stop it:"; procs | sed 's/^/  /'
   exit 1
 }
 
 cmd_status() {
   echo "git        : $(git log -1 --format='%h %s' | cut -c1-90)"
-  git fetch -q 2>/dev/null && echo "未取得     : $(git rev-list --count HEAD..@{u} 2>/dev/null || echo '?') commits (origin)"
+  git fetch -q 2>/dev/null && echo "behind     : $(git rev-list --count HEAD..@{u} 2>/dev/null || echo '?') commits (origin)"
   eng=""
   d=$(engine_dir) || d=""
   if [ -n "$d" ]; then
     eng="$d/abyss"
-    [ -x "$eng" ] || eng="$d/strata"   # (v1.3.163 まではこの名前)
+    [ -x "$eng" ] || eng="$d/strata"   # (the name up to v1.3.163)
   fi
   if [ -n "$d" ] && [ -x "$eng" ]; then
     arch=$(sed -n -e 's/^CMAKE_HIP_ARCHITECTURES:[A-Z]*=//p' -e 's/^CMAKE_CUDA_ARCHITECTURES:[A-Z]*=//p' "$d/CMakeCache.txt" 2>/dev/null | head -n 1)
     echo "engine     : $eng  [arch $arch, $(date -r "$eng" '+%Y-%m-%d %H:%M')]"
-    if [ -z "$(pending_build)" ]; then echo "src        : 一致 (最新)"; else echo "src        : ソースの方が新しい -> abyss.sh build"; fi
+    if [ -z "$(pending_build)" ]; then echo "src        : matches (up to date)"; else echo "src        : the sources are newer -> abyss.sh build"; fi
   else
-    echo "engine     : 未ビルド（Abyss の setup-deepseek.sh を実行）"
+    echo "engine     : not built (run Abyss's setup-deepseek.sh)"
   fi
-  if running; then echo "server     : 起動中 ($(running_model))"; procs | sed 's/^/             /'; else echo "server     : 停止中"; fi
+  if running; then echo "server     : running ($(running_model))"; procs | sed 's/^/             /'; else echo "server     : stopped"; fi
 }
 
-# run-abyss-*.sh の一覧（* = 起動中、> = 省略時に選ばれるモデル）
+# the run-abyss-*.sh list (* = running, > = the one a missing model name picks)
 cmd_models() {
   cur=$(running_model)
   last=$(cat "$LAST" 2>/dev/null)
@@ -179,14 +180,14 @@ cmd_models() {
     mark=" "
     [ "$m" = "$last" ] && mark=">"
     [ "$m" = "$cur" ] && mark="*"
-    printf '%s %-22s ポート %s\n' "$mark" "$m" "$(port_of "$f")"
+    printf '%s %-22s port %s\n' "$mark" "$m" "$(port_of "$f")"
   done
-  echo "(* 起動中  > 最後に start したモデル。start / restart でモデル名を省くとこれを使う)"
+  echo "(* running  > started last; start / restart without a model name uses it)"
 }
 
 need_stopped() {
   if running; then
-    echo "Abyss が起動中です。止めてから実行してください:"
+    echo "Abyss is running. Stop it first:"
     procs | sed 's/^/  /'
     exit 1
   fi
@@ -195,23 +196,23 @@ need_stopped() {
 cmd_update() {
   need_stopped
   if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    echo "Abyss に未コミットの変更があります。コミットか git stash で退避してから実行してください:"
+    echo "Abyss has uncommitted changes. Commit them or move them aside with git stash first:"
     git status --short --untracked-files=no
     exit 1
   fi
   old=$(git rev-parse HEAD)
-  git pull -q --ff-only || { echo "fast-forward できません。手動で rebase / reset してください"; exit 1; }
+  git pull -q --ff-only || { echo "cannot fast-forward: rebase / reset by hand"; exit 1; }
   new=$(git rev-parse HEAD)
   if [ "$old" = "$new" ]; then
-    echo "== 更新なし"
+    echo "== no new commits"
   else
-    echo "== 取り込んだコミット"
+    echo "== commits taken in"
     git log --oneline "$old..$new" | cut -c1-120
     if git diff "$old" "$new" -- setup.py | grep -q '^[-+]LLAMA_CPP_COMMIT'; then
-      echo "!! llama.cpp の固定コミットが変わった: rm -rf third_party/llama.cpp してから Abyss の setup-deepseek.sh を実行（取り直す）"
+      echo "!! llama.cpp's pinned commit changed: rm -rf third_party/llama.cpp, then run Abyss's setup-deepseek.sh (it fetches it again)"
     fi
     if git diff "$old" "$new" -- tools/iq_pack.py tools/strata_tokenizer.py | grep -q '^[-+]'; then
-      echo "!! pack を作るツールが変わった: 必要なら pack を消して Abyss の setup-deepseek.sh で作り直す"
+      echo "!! the tools that make the pack changed: delete the pack and let Abyss's setup-deepseek.sh make it again if needed"
     fi
   fi
   build_engine
@@ -219,7 +220,7 @@ cmd_update() {
 
 cmd_log() {
   pick_script "$1"
-  [ -f "$log" ] || { echo "$log がありません（start でバックグラウンド起動したときに作られる）"; exit 1; }
+  [ -f "$log" ] || { echo "$log is missing (start writes it when it runs the server in the background)"; exit 1; }
   exec tail -n 50 -f "$log"
 }
 
@@ -235,8 +236,8 @@ case "$cmd" in
   log)       cmd_log "$@" ;;
   models)    cmd_models ;;
   --calibrate|--gpu-tune)
-             if running; then echo "!! Abyss は起動中です: 先に $TOOLS/abyss.sh stop"; exit 1; fi
+             if running; then echo "!! Abyss is running: $TOOLS/abyss.sh stop first"; exit 1; fi
              exec "$PY" "$ABYSS/abyss.py" "$cmd" "$@" ;;
-  -*)        exec "$PY" "$ABYSS/abyss.py" "$cmd" "$@" ;;   # --check / --bench / --terminal など本体のオプション
+  -*)        exec "$PY" "$ABYSS/abyss.py" "$cmd" "$@" ;;   # Abyss's own options: --check / --bench / --terminal ...
   *)         usage ;;
 esac
