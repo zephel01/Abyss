@@ -320,6 +320,18 @@ struct Glm5Geometry {
     float giga_gate_w = 2.0f, giga_gdn_gate = 2.0f, yarn_log_mul = 0.1f;
     static bool from_gguf_giga(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
 
+    // ---- ds32 (XingChen-AGI Xing4.1-Preview, DeepseekV32ForCausalLM, GGUF arch deepseek32; src/core/ds32_fast_path.cu,
+    // kernels/ds32_fast.hpp): arch stays 2 (the qwen35moe path's MoE, pool, tiers and CPU lane) with ds32 set.  Plain
+    // pre-norm residuals (fast_qwen35_layers' loop: attn_norm, ffn_norm at norm_eps); every layer MLA (q through q_a /
+    // q_a_norm / q_b, a 512 latent + a 64-dim interleaved rope key with YaRN, absorbed k_b / v_b, no output gate; the two
+    // latent norms plain RMS at ds32_lat_eps - HF builds them with the RMSNorm default 1e-6, not rms_norm_eps) with a
+    // DSA indexer (a LayerNorm + bias key; idx_heads x idx_key, the top idx_top_k cells past that many); dense_lead
+    // dense layers, then a sigmoid router with exp_probs_b, normalised, x w_scale, an ungated shared expert, no SwiGLU
+    // limits.  The qwen35 fields: no delta-net layers, the KV rows the MLA cache rows (576 FP16, one KV head)
+    bool ds32 = false;
+    float ds32_lat_eps = 1e-6f, ds32_idx_eps = 1e-6f;
+    static bool from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+
     // ---- gem4 (Google Gemma 4 26B-A4B, GGUF arch gemma4; src/core/gemma4_fast_path.cu, kernels/gemma4_fast.hpp): arch
     // stays 2 (the qwen35moe path's MoE, pool, tiers and CPU lane) with gem4 set.  The embedding row times gem_emb_scale
     // (sqrt(n_embd)); every layer attention: the window layers (gem_swa: window n_swa, head_dim gem_hd_swa, gem_kv_swa
@@ -1025,6 +1037,16 @@ public:
     const double* giga_freq() const;        // (the rope pairs' 32 frequencies on the device)
     float* giga_psc_ = nullptr;             // (the prompt's indexer scores: rows x positions, in giga_owned_)
     size_t giga_psc_floats_ = 0;
+    // ---- ds32 (Xing4.1): ds32_fast_path.cu binds a layer's MLA / indexer weights (from qwen35_bind), allocates the
+    // scratch and the indexer's keys (ds32_alloc from qwen35_alloc) and runs a layer's attention (fast_ds32_mla from
+    // fast_qwen35_layers' loop - the norms, residuals, FFN and head are that loop's)
+    void ds32_bind(int il, std::string& missing);
+    bool ds32_alloc(std::string& err);
+    bool fast_ds32_mla(int il, int64_t p, std::string& err);
+    void ds32_free();
+    std::vector<void*> ds32_owned_;     // (ds32_bind's device copies: k_b / v_b as F32 rows; the scratch)
+    float *ds32_buf_ = nullptr, *ds32_sc_ = nullptr, *ds32_part_ = nullptr;
+    int ds32_top_k_ = 0;                // (the indexer's k: idx_top_k, STRATA_DS32_TOPK=<k> for a check)
     // ---- inkling (inkling_fast_path.cu): the physical layer's weights (from qwen35_bind), the slots and scratch (from
     // qwen35_alloc, inside qwen35_state_), the token path's 48 layer applications and the head's mix (head_x / head_xq),
     // a new sequence's zeroed conv states, the snapshot's runs (conv states, window rings)

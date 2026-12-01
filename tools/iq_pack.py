@@ -210,6 +210,15 @@ GIGA_NATIVE_OK = ("attn_qkv.weight", "attn_gate.weight", "ssm_alpha.weight", "ss
                   "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
                   "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
                   "token_embd.weight", "output.weight")
+# deepseek32 (XingChen-AGI Xing4.1-Preview, tools/xing41_convert.py): every non-expert quantized tensor served as stored
+# (the MLA projections, the absorbed k_b / v_b as their 3-D bytes, the DSA indexer's projections, the dense lead FFNs,
+# the shared expert); the F32 norms (the indexer's k_norm weight and bias), routers and exp_probs_b into dense.bin.  The
+# NextN block (blk.{trunk}) is dropped
+DS32_NATIVE_OK = ("attn_q_a.weight", "attn_q_b.weight", "attn_kv_a_mqa.weight", "attn_k_b.weight", "attn_v_b.weight",
+                  "attn_output.weight", "indexer.attn_k.weight", "indexer.attn_q_b.weight", "indexer.proj.weight",
+                  "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+                  "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
+                  "token_embd.weight", "output.weight")
 # ernie5_5 (Xylolabs' ERNIE-5.5-Flash-Preview GGUFs, llama.cpp PR #31925's layout) for the deepseek4 path's ernie
 # layers: the Q8_0 projections served as stored (ours are BF16 - the engine takes either), the mHC fn rounded to BF16 as
 # deepseek4's, and three tensors rewritten into our layout (each checked against our MX GGUF by
@@ -234,7 +243,7 @@ GEMMA4_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_out
                     "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "token_embd.weight", "output.weight")
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
-                 "gigachat4", "ernie5_5", "gemma4")   # unsloth spells glm5-next without the hyphen
+                 "gigachat4", "ernie5_5", "gemma4", "deepseek32")   # unsloth spells glm5-next without the hyphen
 
 
 def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
@@ -251,7 +260,7 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4"):
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32"):
         return False
     if name in BF16_OUTPUT:
         return True
@@ -416,7 +425,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 t.shape = [int(t.shape[0]), int(t.shape[1]) * int(t.shape[2])]
                 dims = 2
             if dims > 2 and not (arch in ("glm5-next", "glm5next", "hy_v4_flash", "bailingmoe3", "raon1",
-                                         "gigachat4") and dims == 3):
+                                         "gigachat4", "deepseek32") and dims == 3):
                 print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
                 return 1
             ne0, ne1 = index_shape(t.shape)
@@ -499,6 +508,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 return 1
             elif arch == "gigachat4" and not name.endswith(GIGA_NATIVE_OK):
                 print("%s is %s: not on the gigachat4 native set (GIGA_NATIVE_OK); refusing to pack it silently"
+                      % (t.name, t.type_name))
+                return 1
+            elif arch == "deepseek32" and not name.endswith(DS32_NATIVE_OK):
+                print("%s is %s: not on the deepseek32 native set (DS32_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
                 return 1
             elif arch == "gemma4" and not name.endswith(GEMMA4_NATIVE_OK):
@@ -1022,6 +1035,10 @@ def main() -> int:
         prefix = "gigachat4."
         print("gigachat4: packing for the Glm5Model runner's qwen35moe path, giga layers (every dense tensor served as "
               "stored; the NextN block dropped)")
+    if arch == "deepseek32":
+        prefix = "deepseek32."
+        print("deepseek32: packing for the Glm5Model runner's qwen35moe path, ds32 layers (every dense tensor served as "
+              "stored; the NextN block dropped)")
     if arch == "gemma4":
         prefix = "gemma4."
         print("gemma4: packing for the Glm5Model runner's qwen35moe path, gemma4 layers (every dense tensor served as "
@@ -1040,7 +1057,8 @@ def main() -> int:
     block_count = None
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
-                "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4"):
+                "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
+                "deepseek32"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None:
             print("%s: %sblock_count is missing; cannot tell the trunk from the NextN block" % (arch, prefix))
@@ -1106,8 +1124,12 @@ def main() -> int:
         if rc:
             return rc
     if not (out / "tokenizer" / "vocab.json").exists() or not (out / "tokenizer" / "chat_template.jinja").exists():
-        subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
-                       check=True)   # writes <out>/tokenizer/
+        # (deepseek32: its pre-tokenizer - the file says llama-bpe, Xing4.1's own Split - is not transcribed yet; the pack
+        # serves token ids without it)
+        r = subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
+                           check=arch != "deepseek32")   # writes <out>/tokenizer/
+        if r.returncode != 0:
+            print("%s: no tokenizer written (strata_tokenizer.py failed) - the pack takes token ids only" % arch)
     if arch == "ernie5_5" and not (out / "tokenizer" / "chat_template.jinja").exists():
         # (Xylolabs' GGUFs carry no template - theirs is a separate file whose BOS the runtime adds): ours, which writes
         # <|ERNIE_MASK|> itself (the pack's tokenizer adds no BOS)
@@ -1140,7 +1162,7 @@ def main() -> int:
         n_layers = 1 + max(int(n.split(".")[1]) for n in T if n.startswith("blk.") and n.endswith("_exps.weight"))
     # the MoE layers only: the leading dense blocks ship no router and no experts
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "laguna", "hy_v4_flash", "inkling2_loop",
-                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4"):
+                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4", "deepseek32"):
         lead = int(g.metadata.get(prefix + "leading_dense_block_count", 0) or 0)
     elif arch == "hy_v3":   # (no leading_dense_block_count: the layers before the first router are dense)
         lead = 0

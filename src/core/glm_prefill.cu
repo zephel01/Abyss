@@ -1325,6 +1325,11 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
+    // ds32: no batched prompt path yet - the token path reads the prompt
+    if (g.ds32) {
+        std::fprintf(stderr, "glm prefill: CUDA%d deepseek32 has no prompt path yet - token by token\n", dev_);
+        return true;
+    }
     // gemma4: no batched prompt path yet - its prompts run through the token path
     if (g.gem4) {
         std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path yet - token by token\n", dev_);
