@@ -7,6 +7,19 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.241 - 2026-12-02
+
+Setup adds Aikimi's Inkling 2 Mini Abliterated JP (Apache-2.0, a test version): huihui-ai's abliterated Inkling 2 Mini
+with the final norm and 1,008 output-vocabulary rows retuned for Japanese by its maker (its card: Japanese PPL -12.1% on
+UD-Q4_K_XL, refusals as huihui-ai's). Two of its files pinned to the commit checked (sizes and SHA-256); images through
+the pinned ggml-org encoder, unsloth's DSpark drafter where it fits. The engine is the same as v1.3.240.
+
+- `--model inkling2mini-jp`: its UD-Q4_K_XL (17.6 GB, the card's reference); `--quant UD-Q3_K_XL` (13.6 GB) for a
+  16 GB GPU.
+- RTX 5090, all in VRAM, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: UD-Q4_K_XL 194.9 / 194.9,
+  UD-Q3_K_XL 201.2 / 201.4. With the setup's sampling (two seeds, 2,048 tokens) UD-Q4_K_XL answered the Japanese prompt
+  in Japanese both times after an English thinking part; UD-Q3_K_XL once (the other was still thinking at 2,048).
+
 ## v1.3.240 - 2026-12-02
 
 The engine runs XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`,

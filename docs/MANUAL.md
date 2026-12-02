@@ -294,6 +294,20 @@ once (the other seed was still planning in its English thinking at 2,048 tokens,
 ./setup-deepseek.sh --model inkling2mini-ora --quant 2.4bpw --download-model    # Inkling-2-Mini-Ora-2.4bpw (7.8 GB)
 ```
 
+Aikimi's Inkling 2 Mini Abliterated JP (v1.3.241, Apache-2.0, a test version): huihui-ai's abliterated one with the
+final norm and 1,008 output-vocabulary rows retuned for Japanese on Aya / OASST1 / JaQuAD by its maker (its card:
+Japanese PPL -12.1% on UD-Q4_K_XL; harmful-output checks not done, refusals as huihui-ai's). Two files of its unsloth
+folder, pinned to the commit checked: `inkling2mini-jp` is UD-Q4_K_XL (17.6 GB, the card's reference), `--quant
+UD-Q3_K_XL` (13.6 GB) for a 16 GB GPU; images and unsloth's drafter as with `--model inkling2mini`. Measured as above:
+decode 194.9 / 194.9 and 201.2 / 201.4 tok/s (code / Japanese); with the setup's sampling (temperature 1.0, top_k 50,
+two seeds, 2,048 tokens) UD-Q4_K_XL answered the Japanese question in Japanese both times after an English thinking
+part, UD-Q3_K_XL once (the other run was still thinking at 2,048 tokens):
+
+```sh
+./setup-deepseek.sh --model inkling2mini-jp --download-model                        # Inkling-2-Mini-JP-test-UD-Q4_K_XL (17.6 GB)
+./setup-deepseek.sh --model inkling2mini-jp --quant UD-Q3_K_XL --download-model     # Inkling-2-Mini-JP-test-UD-Q3_K_XL (13.6 GB)
+```
+
 Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
 (0.64 GB, at the commit it was checked with, its SHA-256 checked; one file for every quant, kept in
 `Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/`) and runs it with `abyss-vision`'s Inkling encoder (Abyss's own,

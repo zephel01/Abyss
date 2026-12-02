@@ -383,6 +383,26 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
         self.assertIn("inkling2mini-ora", A.INK2M_IMAGES)
 
+    def test_the_japanese_tuning_two_files_are_pinned_in_the_unsloth_folder(self):
+        # (--model inkling2mini-jp [--quant UD-Q3_K_XL]: Aikimi's repo, two files of its unsloth folder at one commit; set
+        # up in their own quant folders, images and unsloth's drafter as inkling2mini)
+        self.put()
+        repo = "Aikimi/Inkling-2-Mini-Abliterated-JP-GGUF"
+        models = self.mdir.parents[2]
+        m = A.MODELS["inkling2mini-jp"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["folder"]),
+                         (repo, "UD-Q4_K_XL", ("UD-Q4_K_XL", "UD-Q3_K_XL"), "unsloth"))
+        self.assertEqual(A.REVISIONS[repo], m["revision"])
+        for quant in m["quants"]:
+            (path, size, sha), = m["files_by_quant"][quant]
+            self.assertEqual(path, f"unsloth/Inkling-2-Mini-JP-test-{quant}.gguf")
+            self.assertTrue(13e9 < size < 18e9 and len(sha) == 64)
+            self.assertEqual(m["prefix_tmpl"].format(q=quant), path.split("/")[1][:-len("gguf")])
+            self.assertEqual(m.get("gb_by_quant", {}).get(quant, m["gb"]), -(-size // 10 ** 9))
+            self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
+            self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
+        self.assertIn("inkling2mini-jp", A.INK2M_IMAGES)
+
     def test_an_old_config_naming_the_found_file_loses_the_line(self):
         # (v1.3.195-v1.3.199 setups wrote the path: loaded whatever the VRAM; now the engine's check applies)
         self.put()

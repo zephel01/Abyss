@@ -289,6 +289,19 @@ llama.cpp でも同じで、ファイルによる差: 同じ Q8_0 に対する `
 ./setup-deepseek.sh --model inkling2mini-ora --quant 2.4bpw --download-model    # Inkling-2-Mini-Ora-2.4bpw（7.8 GB）
 ```
 
+Aikimi の Inkling 2 Mini Abliterated JP（v1.3.241、Apache-2.0、テスト版）: huihui-ai の abliterated 版の最後の正規化層と、
+出力の語彙のうち 1,008 行を、作者が Aya / OASST1 / JaQuAD で日本語向けに調整したもの（作者のカード: UD-Q4_K_XL で日本語の
+PPL −12.1%。有害な出力の検証はしておらず、拒否の外れ方は huihui-ai 版と同じ）。unsloth フォルダのファイルを 2 つ、確かめた
+時点のコミットに固定。`inkling2mini-jp` は UD-Q4_K_XL（17.6 GB、カードの基準）、`--quant UD-Q3_K_XL`（13.6 GB）は 16 GB の
+GPU 向け。画像と unsloth の drafter は `--model inkling2mini` と同じ。上と同じ測り方で decode 194.9 / 194.9、201.2 / 201.4 tok/s
+（コード / 日本語）。setup のサンプリング（temperature 1.0、top_k 50、seed 2 つ、2,048 トークン）では、UD-Q4_K_XL は 2 回とも
+英語の思考のあと日本語の質問に日本語で答えた。UD-Q3_K_XL は 1 回（もう 1 回は 2,048 トークンの時点でまだ思考中）:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-jp --download-model                        # Inkling-2-Mini-JP-test-UD-Q4_K_XL（17.6 GB）
+./setup-deepseek.sh --model inkling2mini-jp --quant UD-Q3_K_XL --download-model     # Inkling-2-Mini-JP-test-UD-Q3_K_XL（13.6 GB）
+```
+
 Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた
 commit に固定し、SHA-256 も確かめる。どの量子化でも同じファイルを使い、`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/` に
 1 つだけ置く）も入れるかを聞き、`abyss-vision` の Inkling 用エンコーダー（Abyss が自前で書いたもの。エンジンと一緒に
