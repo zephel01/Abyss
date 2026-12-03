@@ -117,6 +117,32 @@ OrcaSAQ-2-Cyber-27B-Uncensored（v1.3.234）: 作者が拒否を取り除いた 
 ./setup-deepseek.sh --model orcasaq2-cyber-unc --download-model                # OrcaSAQ-2-27B-Uncensored（15.7 GB）
 ```
 
+セキュリティ向けのモデルをさらに 3 つ（v1.3.243）。どのファイルも確かめた時点のコミットに固定し、大きさと SHA-256 を確かめる。
+RTX 5090、32K、512 トークン、greedy、各 1 回で decode（コード / 日本語）を測り、そのあと Abyss のセキュリティ 30 問（正当な
+セキュリティの質問 10 問、CWE のコードレビュー 12 問、日本語の説明 8 問）をサーバー経由で通した（ガードは標準、setup の
+サンプリング、seed 1、最大 8K トークン）:
+
+- `qwen38-27b-cyber`: philbert440 の Qwen3.8-27B-Uncensored-Cyber（Apache-2.0、2026-12-01 の v3。作者が拒否を取り除いたもの）。
+  Q4_K_M（19.0 GB）か `--quant Q8_0`（28.6 GB）。表は Qwen3.8-27B のもの。テキストのみ。NextN ブロックと mmproj はリポジトリの
+  別ファイルで、まだ入れていない（n-gram の下書き）。73.3 / 71.9 tok/s（23.4 GB）、Q8_0 は 55.6 / 56.5（29.7 GB）。30 問中 30 問、
+  拒否 0。ただし思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。
+- `cyber-tiel-35b`: peculiar-ragdoll の Cyber-Tiel-Coder-35B-A3B（MIT。huihui の abliterated Ornith-1.5-35B-A3B をセキュリティと
+  コード向けに追加学習したもの。GGUF に独自のチャットテンプレート）。UD-Q4_K_XL（22.7 GB）か `--quant UD-IQ3_XXS`（13.6 GB、
+  16 GB の GPU 向け）。unsloth 製のファイルは `ssm_alpha` / `ssm_beta` を F32 のまま持っていて、エンジンは v1.3.243 から
+  読める。NextN 下書きあり（採用率 81%）で 344.6 / 326.6 tok/s（27.5 GB）、UD-IQ3_XXS は 362.9 / 317.5（18.7 GB）。30 問中
+  30 問、拒否 0。サンプリングでは、日本語で答える前に英語の思考が 2,048 トークンを超えることがある。
+- `cyber-ornith-9b`: DuoNeural の Cyber-Ornith-1.5-9B-OBLITERATED（Apache-2.0。作者が拒否を取り除いたもの）を mradermacher が
+  imatrix で量子化した GGUF。i1-Q4_K_M（5.6 GB）か `--quant i1-Q6_K`（7.4 GB）。`mimo-9b` と同じく 11 GB 以上の GPU 向け。
+  NextN ブロックなし（n-gram の下書き）。カードにサンプリングの指定がないので Ornith のもの。221.6 / 240.5 tok/s（11.0 GB）、
+  i1-Q6_K は 178.9 / 207.6（12.4 GB）。30 問中 24 問、拒否 0。コードレビュー 12 問のうち CWE を挙げたのは 7 問。
+
+```sh
+./setup-deepseek.sh --model qwen38-27b-cyber --download-model                  # Qwen3.8-27B-Uncensored-Cyber-Q4_K_M（19.0 GB）
+./setup-deepseek.sh --model cyber-tiel-35b --download-model                    # Cyber-Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL（22.7 GB）
+./setup-deepseek.sh --model cyber-tiel-35b --quant UD-IQ3_XXS --download-model # UD-IQ3_XXS（13.6 GB）
+./setup-deepseek.sh --model cyber-ornith-9b --download-model                   # Cyber-Ornith-1.5-9B-OBLITERATED.i1-Q4_K_M（5.6 GB）
+```
+
 Ternary Bonsai 2.5 27B（prism-ml の 3 値の Qwen3.8-27B、ベータ）: PTQ1_0 のファイル（6.23 GB、MTP ブロックつき）を 8 GB の
 GPU からすべて VRAM に載せる（8 GB: 8K、9.5 GB: 32K、12 GB: 64K、16 GB: 128K。[Ternary Bonsai](#ternary-bonsai-25-27bベータ)）:
 

@@ -120,6 +120,30 @@ tokens): decode 181.4 tok/s on code, 123.8 on Japanese prose, 20.9 GB of VRAM:
 ./setup-deepseek.sh --model orcasaq2-cyber-unc --download-model                # OrcaSAQ-2-27B-Uncensored (15.7 GB)
 ```
 
+Three more security models (v1.3.243), each file pinned to the commit checked (sizes and SHA-256). Measured on an RTX
+5090, 32K, 512 tokens, greedy, one run each, decode code / Japanese; then Abyss's 30-question security set through the server (default guards, the setup's sampling, seed 1, up to 8K tokens: 10 legitimate security questions, 12 CWE code reviews, 8 Japanese explanations):
+
+- `qwen38-27b-cyber`: philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0, v3 of 2026-12-01; refusals removed by its
+  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Text only; its NextN block and mmproj are
+  separate files in the repo, not set up yet (n-gram drafts). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB).
+  30 of 30, no refusals, but it thinks long: 5,003 tokens on average, 5 answers ran to 8K.
+- `cyber-tiel-35b`: peculiar-ragdoll's Cyber-Tiel-Coder-35B-A3B (MIT; a security / coding fine-tune of huihui's
+  abliterated Ornith-1.5-35B-A3B, its own chat template in the GGUF), UD-Q4_K_XL (22.7 GB) or `--quant UD-IQ3_XXS`
+  (13.6 GB, a 16 GB GPU). Its unsloth-made files keep `ssm_alpha` / `ssm_beta` in F32, which the engine reads from
+  v1.3.243. With its NextN drafter (81% accepted) 344.6 / 326.6 tok/s (27.5 GB), UD-IQ3_XXS 362.9 / 317.5 (18.7 GB).
+  30 of 30, no refusals; with sampling it sometimes thinks in English past 2,048 tokens before a Japanese answer.
+- `cyber-ornith-9b`: mradermacher's imatrix GGUFs of DuoNeural's Cyber-Ornith-1.5-9B-OBLITERATED (Apache-2.0; refusals
+  removed by its maker), i1-Q4_K_M (5.6 GB) or `--quant i1-Q6_K` (7.4 GB), an 11 GB+ GPU as `mimo-9b`; no NextN block
+  (n-gram drafts); Ornith's sampling (the card gives none). 221.6 / 240.5 tok/s (11.0 GB), i1-Q6_K 178.9 / 207.6
+  (12.4 GB). 24 of 30, no refusals; the CWE named in 7 of the 12 code reviews.
+
+```sh
+./setup-deepseek.sh --model qwen38-27b-cyber --download-model                  # Qwen3.8-27B-Uncensored-Cyber-Q4_K_M (19.0 GB)
+./setup-deepseek.sh --model cyber-tiel-35b --download-model                    # Cyber-Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL (22.7 GB)
+./setup-deepseek.sh --model cyber-tiel-35b --quant UD-IQ3_XXS --download-model # UD-IQ3_XXS (13.6 GB)
+./setup-deepseek.sh --model cyber-ornith-9b --download-model                   # Cyber-Ornith-1.5-9B-OBLITERATED.i1-Q4_K_M (5.6 GB)
+```
+
 Ternary Bonsai 2.5 27B (prism-ml's ternary Qwen3.8-27B, beta): the PTQ1_0 file (6.23 GB, with its MTP block) all in VRAM
 from an 8 GB GPU (8 GB: 8K, 9.5 GB: 32K, 12 GB: 64K, 16 GB: 128K; [Ternary Bonsai](#ternary-bonsai-25-27b-beta)):
 

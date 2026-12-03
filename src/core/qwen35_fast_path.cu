@@ -73,10 +73,11 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
     };
     const auto q = [&](const char* n, int64_t n_in, int64_t n_out) -> WSlot {
         auto it = ws_map_.find(P + n);
-        if ((it == ws_map_.end() || it->second.type == 0) && (g.q4x || (g.qwen35() && g.n_expert == 0 && !g.laguna))) {
+        if ((it == ws_map_.end() || it->second.type == 0) && (g.q4x || (g.qwen35() && !g.laguna))) {
             // ISTA-DASLab's GSQ-RCO Qwen3.8 keeps the hyper-connections and ssm_alpha / beta in BF16 (the pack's BF16
             // arena): the GEMVs take BF16 rows with the float activation every job here passes beside its q8_1.
             // unsloth's Qwen3.8-27B files too: F32 ssm_alpha / beta (Q4_0, Q4_1), BF16 attention rows (UD-Q8_K_XL, BF16)
+            // peculiar-ragdoll's Cyber-Tiel-Coder-35B-A3B (qwen35moe, unsloth UD): F32 ssm_alpha / beta in an MoE file too
             const auto b = w16_.find(P + n);
             if (b != w16_.end()) return WSlot{nullptr, gf::kTypeBF16, b->second, n_in, n_out};
             const auto f = w_.find(P + n);   // (a small BF16 matrix - the injects - is widened to F32 at load)

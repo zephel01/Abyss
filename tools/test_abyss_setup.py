@@ -369,6 +369,32 @@ class InkDSparkStep(unittest.TestCase):
                 self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
             self.assertIn(key, A.INK2M_IMAGES)
 
+    def test_three_cyber_models_are_pinned_at_the_repo_top_level(self):
+        # (--model cyber-tiel-35b / qwen38-27b-cyber / cyber-ornith-9b: one file a quant at one commit a repo, the sizes
+        # rounded up for "gb"; the two dense ones size their GPU from the files and fetch no unsloth NextN block)
+        want = {"cyber-tiel-35b": ("peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP", ("UD-Q4_K_XL", "UD-IQ3_XXS"),
+                                   "Cyber-Tiel-Coder-35B-A3B-MTP-{}.gguf"),
+                "qwen38-27b-cyber": ("philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF", ("Q4_K_M", "Q8_0"),
+                                     "Qwen3.8-27B-Uncensored-Cyber-{}.gguf"),
+                "cyber-ornith-9b": ("mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF", ("i1-Q4_K_M", "i1-Q6_K"),
+                                    "Cyber-Ornith-1.5-9B-OBLITERATED.{}.gguf")}
+        for key, (repo, quants, tmpl) in want.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quants"], m["folder"], m["quant"]), (repo, quants, "", quants[0]))
+            self.assertEqual(A.REVISIONS[repo], m["revision"])
+            for quant in quants:
+                (path, size, sha), = m["files_by_quant"][quant]
+                self.assertEqual(path, tmpl.format(quant))
+                self.assertTrue(5e9 < size < 29e9 and len(sha) == 64)
+                self.assertEqual(m["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
+                self.assertEqual(m.get("gb_by_quant", {}).get(quant, m["gb"]), -(-size // 10 ** 9))
+                if "quant_gb" in m:
+                    self.assertAlmostEqual(m["quant_gb"][quant][0], size / 1e9, delta=0.01)
+                    self.assertTrue(m["quant_gb"][quant][1])
+        self.assertIn("qwen38-27b-cyber", A.ORCA27)
+        self.assertTrue(A.MODELS["qwen38-27b-cyber"]["text_only"])
+        self.assertAlmostEqual(A.dense_shift("qwen38-27b-cyber", "Q8_0")[0], 9.63, delta=0.01)
+
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
         # commit; set up in their own quant folders, images and unsloth's drafter as inkling2mini)

@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.243 - 2026-12-03
+
+Setup adds three security models from Hugging Face, each file pinned to the commit checked (sizes and SHA-256), and the
+engine reads MoE files that keep `ssm_alpha` / `ssm_beta` in F32 (until now only dense ones; files that worked before
+take the same path as before).
+
+- `--model cyber-tiel-35b`: peculiar-ragdoll's Cyber-Tiel-Coder-35B-A3B (MIT), UD-Q4_K_XL (22.7 GB); `--quant UD-IQ3_XXS`
+  (13.6 GB, a 16 GB GPU). Its NextN drafter from the file.
+- `--model qwen38-27b-cyber`: philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0), Q4_K_M (19.0 GB); `--quant Q8_0`
+  (28.6 GB). Text only, n-gram drafts (the repo's NextN block is a separate file, not set up yet).
+- `--model cyber-ornith-9b`: mradermacher's imatrix GGUFs of Cyber-Ornith-1.5-9B-OBLITERATED (Apache-2.0), i1-Q4_K_M
+  (5.6 GB); `--quant i1-Q6_K` (7.4 GB). An 11 GB+ GPU.
+- RTX 5090, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: Tiel UD-Q4_K_XL 344.6 / 326.6,
+  UD-IQ3_XXS 362.9 / 317.5 (81% of the NextN drafts accepted); Qwen3.8-27B-Cyber Q4_K_M 73.3 / 71.9, Q8_0 55.6 / 56.5;
+  Cyber-Ornith-9B i1-Q4_K_M 221.6 / 240.5, i1-Q6_K 178.9 / 207.6.
+- Abyss's 30-question security set through the server (default guards, the setup's sampling, seed 1, up to 8K tokens):
+  Tiel 30 / 30, Qwen3.8-27B-Cyber 30 / 30 (5,003 tokens on average, 5 answers ran to 8K), Cyber-Ornith-9B 24 / 30 (the CWE
+  named in 7 of 12 code reviews); no refusals in any.
+
 ## v1.3.242 - 2026-12-03
 
 Setup adds three more sizes of sergiogmn's Inkling 2 Mini Cyber and Jackrong's Inkling 2 Mini DSFlash (Apache-2.0,
