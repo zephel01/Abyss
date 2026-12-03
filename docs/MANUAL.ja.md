@@ -123,8 +123,10 @@ RTX 5090、32K、512 トークン、greedy、各 1 回で decode（コード / �
 サンプリング、seed 1、最大 8K トークン）:
 
 - `qwen38-27b-cyber`: philbert440 の Qwen3.8-27B-Uncensored-Cyber（Apache-2.0、2026-12-01 の v3。作者が拒否を取り除いたもの）。
-  Q4_K_M（19.0 GB）か `--quant Q8_0`（28.6 GB）。表は Qwen3.8-27B のもの。テキストのみ。NextN ブロックと mmproj はリポジトリの
-  別ファイルで、まだ入れていない（n-gram の下書き）。73.3 / 71.9 tok/s（23.4 GB）、Q8_0 は 55.6 / 56.5（29.7 GB）。30 問中 30 問、
+  Q4_K_M（19.0 GB）か `--quant Q8_0`（28.6 GB）。表は Qwen3.8-27B のもの。テキストのみ（リポジトリの mmproj は入れない）。
+  73.3 / 71.9 tok/s（23.4 GB）、Q8_0 は 55.6 / 56.5（29.7 GB）。v1.3.244 からは、リポジトリの NextN の別ファイル
+  （`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`、1.68 GB、コミット固定）も GGUF の横に入れて下書きに使う: 102.8 / 116.0 tok/s
+  （23.8 GB）、Q8_0 は 79.2 / 93.1（30.1 GB）。採用率 71〜74%、出力は使わないときと同じ。30 問中 30 問、
   拒否 0。ただし思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。
 - `cyber-tiel-35b`: peculiar-ragdoll の Cyber-Tiel-Coder-35B-A3B（MIT。huihui の abliterated Ornith-1.5-35B-A3B をセキュリティと
   コード向けに追加学習したもの。GGUF に独自のチャットテンプレート）。UD-Q4_K_XL（22.7 GB）か `--quant UD-IQ3_XXS`（13.6 GB、

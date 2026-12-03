@@ -124,8 +124,10 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
 5090, 32K, 512 tokens, greedy, one run each, decode code / Japanese; then Abyss's 30-question security set through the server (default guards, the setup's sampling, seed 1, up to 8K tokens: 10 legitimate security questions, 12 CWE code reviews, 8 Japanese explanations):
 
 - `qwen38-27b-cyber`: philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0, v3 of 2026-12-01; refusals removed by its
-  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Text only; its NextN block and mmproj are
-  separate files in the repo, not set up yet (n-gram drafts). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB).
+  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Text only (the repo's mmproj is not set
+  up). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB). From v1.3.244 the setup also fetches the repo's separate
+  NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`, 1.68 GB, pinned) beside the GGUF and drafts with it: 102.8 /
+  116.0 tok/s (23.8 GB), Q8_0 79.2 / 93.1 (30.1 GB), 71-74% of the drafts accepted, the same output as without.
   30 of 30, no refusals, but it thinks long: 5,003 tokens on average, 5 answers ran to 8K.
 - `cyber-tiel-35b`: peculiar-ragdoll's Cyber-Tiel-Coder-35B-A3B (MIT; a security / coding fine-tune of huihui's
   abliterated Ornith-1.5-35B-A3B, its own chat template in the GGUF), UD-Q4_K_XL (22.7 GB) or `--quant UD-IQ3_XXS`

@@ -7,6 +7,13 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.244 - 2026-12-03
+
+`--model qwen38-27b-cyber` also sets up the repo's separate NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`,
+1.68 GB, pinned, size and SHA-256 checked) beside the GGUF and drafts with it. RTX 5090, 32K, 512 tokens, greedy, decode
+code / Japanese: Q4_K_M 73.3 / 71.9 -> 102.8 / 116.0 tok/s, Q8_0 55.6 / 56.5 -> 79.2 / 93.1; 71-74% of the drafts accepted,
+the same output as without; +0.4 GB of VRAM. Rerun the setup to add it (the model is not downloaded again).
+
 ## v1.3.243 - 2026-12-03
 
 Setup adds three security models from Hugging Face, each file pinned to the commit checked (sizes and SHA-256), and the

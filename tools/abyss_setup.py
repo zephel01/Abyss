@@ -48,7 +48,7 @@
     ./setup-deepseek.sh --model orcasaq2-cyber-unc  OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals
                                              removed by its maker): its one 15.7 GB file (text only)
     ./setup-deepseek.sh --model qwen38-27b-cyber  Qwen3.8-27B-Uncensored-Cyber (philbert440's, refusals removed by its
-                                             maker): its Q4_K_M (19.0 GB; --quant Q8_0: 28.6 GB); text only
+                                             maker): its Q4_K_M (19.0 GB; --quant Q8_0: 28.6 GB) + its NextN file; text only
     ./setup-deepseek.sh --model bonsai27b    Ternary Bonsai 2.5 27B (prism-ml, ternary Qwen3.8-27B, BETA): PTQ1_0 6.2 GB for an 8 GB+ GPU
     ./setup-deepseek.sh --model qwen35-9b-qsa  Qwen3.5-9B QSA (dense, zephel01's Q4_K_M with a QSA indexer) for an 11 GB+ GPU
     ./setup-deepseek.sh --model ornith-9b-qsa  Ornith-1.5-9B QSA (dense, zephel01's Q4_K_M with a QSA indexer) for an 11 GB+ GPU
@@ -583,10 +583,12 @@ MODELS = {
                            "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
                            "small_gpu": DENSE27_SMALL, "gpu_min": 8},
     # philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0; v3 of 2026-12-01): Qwen3.8-27B with refusals removed by its
-    # maker and a security fine-tune, one file a quant at the repo's top level, pinned to the commit checked.  The repo's
-    # NextN block and mmproj are separate files, not set up yet: text only, n-gram drafts.  Qwen3.8-27B's tables, the files'
-    # sizes for the shift (2026-12-03, RTX 5090, 32K, 512 tokens greedy, decode code / Japanese: Q4_K_M 73.3 / 71.9 tok/s,
-    # 23.4 GB; Q8_0 55.6 / 56.5, 29.7 GB).  It thinks long: on the 30-question cyber set 5 answers ran to 8K tokens
+    # maker and a security fine-tune, one file a quant at the repo's top level, pinned to the commit checked.  Its NextN
+    # block is a separate file of the repo (mtp-*-Q4_0, 1.68 GB, v1.3.244), set up beside the GGUF; the mmproj is not set up
+    # (text only).  Qwen3.8-27B's tables, the files' sizes for the shift (2026-12-03, RTX 5090, 32K, 512 tokens greedy,
+    # decode code / Japanese: Q4_K_M 73.3 / 71.9 tok/s, with the NextN block 102.8 / 116.0 (71-74% accepted, the same
+    # output), 23.8 GB; Q8_0 55.6 / 56.5 -> 79.2 / 93.1, 30.1 GB).  It thinks long: on the 30-question cyber set 5 answers
+    # ran to 8K tokens
     "qwen38-27b-cyber": {"repo": "philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF", "quant": "Q4_K_M", "quants": ("Q4_K_M", "Q8_0"),
                          "revision": "52bdd5ab4e9ba97ca8238436919764c093c51299",
                          "files_by_quant": {
@@ -600,6 +602,8 @@ MODELS = {
                          "model_name": "qwen3.8-27b-uncensored-cyber", "prefix": "qwen38-27b-cyber",
                          "title": "Qwen3.8-27B-Uncensored-Cyber", "env": {}, "gb": 19, "gb_by_quant": {"Q8_0": 29},
                          "pack_args": [], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+                         "mtp_file": ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000,
+                                      "1bba9e0d2df8dc5e90a5bfdb4b6b4af903ad352a03d4d0295d50de8879dbb56c"),
                          "text_only": True, "dflash27": None,
                          "vram_ctx": DENSE27_VRAM, "ffn_gb": DENSE27_FFN_GB, "ram_min": DENSE27_RAM_GB,
                          "small_gpu": DENSE27_SMALL, "gpu_min": 8},
@@ -2248,6 +2252,9 @@ def main() -> int:
     mtp = None
     if (model.get("quant_gb") or {}).get(quant, (0, True))[1] is False:
         mtp = side_file(a, repo, DENSE27_MTP, mdir, "the NextN draft block (this file has none)")
+    elif model.get("mtp_file"):   # (a repo that keeps its NextN block in a separate file at the top level, pinned)
+        mtp = side_file(a, repo, model["mtp_file"][0], mdir, "the NextN draft block (a separate file in the repo)",
+                        model["mtp_file"])
     if a.model in ("mimo-9b", "mimo-9b-qsa"):
         mtp = borrowed_mtp(a, MIMO9_MTP_REPO, MIMO9_MTP, mdir, model["title"])
 
@@ -2331,7 +2338,7 @@ def main() -> int:
                    " (Qwen3.8-27B drafts with its own NextN block from the file)") if a.model == "qwen38-27b"
              else f" ({model['title']} drafts with its own NextN block from the file)" if a.model in ORCA27 + ("cyber-tiel-35b",)
                   and a.model != "qwen38-27b-cyber"
-             else " (Qwen3.8-27B-Uncensored-Cyber: its NextN block is a separate file, not set up yet - n-gram drafts)"
+             else " (Qwen3.8-27B-Uncensored-Cyber drafts with the repo's separate NextN block, MTP file beside the GGUF)"
                   if a.model == "qwen38-27b-cyber"
              else " (Cyber-Ornith-1.5-9B: no draft block - n-gram drafts)" if a.model == "cyber-ornith-9b"
              else (" (Ternary Bonsai drafts with the MTP block in its PTQ1_0 file)" if quant == "PTQ1_0" else

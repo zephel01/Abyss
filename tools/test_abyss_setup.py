@@ -394,6 +394,8 @@ class InkDSparkStep(unittest.TestCase):
         self.assertIn("qwen38-27b-cyber", A.ORCA27)
         self.assertTrue(A.MODELS["qwen38-27b-cyber"]["text_only"])
         self.assertAlmostEqual(A.dense_shift("qwen38-27b-cyber", "Q8_0")[0], 9.63, delta=0.01)
+        path, size, sha = A.MODELS["qwen38-27b-cyber"]["mtp_file"]
+        self.assertEqual((path, size, len(sha)), ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000, 64))
 
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
