@@ -308,6 +308,25 @@ part, UD-Q3_K_XL once (the other run was still thinking at 2,048 tokens):
 ./setup-deepseek.sh --model inkling2mini-jp --quant UD-Q3_K_XL --download-model     # Inkling-2-Mini-JP-test-UD-Q3_K_XL (13.6 GB)
 ```
 
+sergiogmn's Cyber in three more sizes (v1.3.242), from the same commit: `--quant AP-Q3_K_XL` (13.6 GB, a 16 GB GPU),
+`Q6_K` (24.7 GB) and `Q8_0` (27.8 GB) for a 32 GB GPU. Measured as above: decode 201.3 / 201.4, 171.6 / 174.0 and
+163.9 / 166.4 tok/s (code / Japanese; Q6_K and Q8_0 99.3-99.5% from VRAM on the RTX 5090). With the setup's sampling
+(two seeds, 2,048 tokens) all three answered the Japanese question in Japanese without a thinking part, as IQ4_NL.
+
+Jackrong's Inkling 2 Mini DSFlash (v1.3.242, Apache-2.0, experimental): a LoRA fine-tune on reasoning traces of DeepSeek
+V4.1 Flash 1017 and V4 Pro, merged into BF16 (its card: MMLU-Pro STEM 92.47% against the original's 92.20%; coding,
+images and safety not checked by its maker). Two files at the repo's top level, pinned to the commit checked:
+`inkling2mini-dsflash` is Q4_K_M (17.5 GB), `--quant Q6_K` (23.5 GB) for a 32 GB GPU; its card's sampling (temperature
+1.0, top_k off); images (the original projector, as the other derivatives) and unsloth's drafter as with `--model
+inkling2mini`. Measured as above: decode 215.5 / 215.3 and 181.4 / 183.3 tok/s (code / Japanese); with its card's
+sampling (two seeds, 2,048 tokens) both answered the Japanese question in Japanese after a thinking part, both times:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-cyber --quant Q6_K --download-model     # Inkling-2-Mini-Cyber-Q6_K (24.7 GB)
+./setup-deepseek.sh --model inkling2mini-dsflash --download-model                # Inkling-2-Mini-DSFlash-Q4_K_M (17.5 GB)
+./setup-deepseek.sh --model inkling2mini-dsflash --quant Q6_K --download-model   # Inkling-2-Mini-DSFlash-Q6_K (23.5 GB)
+```
+
 Images on Inkling 2 Mini (NVIDIA, one GPU): the setup also offers ggml-org's `mmproj-Inkling-2-Mini-BF16.gguf`
 (0.64 GB, at the commit it was checked with, its SHA-256 checked; one file for every quant, kept in
 `Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/`) and runs it with `abyss-vision`'s Inkling encoder (Abyss's own,

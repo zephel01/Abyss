@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.242 - 2026-12-03
+
+Setup adds three more sizes of sergiogmn's Inkling 2 Mini Cyber and Jackrong's Inkling 2 Mini DSFlash (Apache-2.0,
+experimental: a LoRA fine-tune on DeepSeek V4.1 Flash 1017 / V4 Pro reasoning traces, merged into BF16; its card:
+MMLU-Pro STEM 92.47% against the original's 92.20%). Every file pinned to the commit checked (sizes and SHA-256); images
+through the pinned ggml-org encoder, unsloth's DSpark drafter where it fits. The engine is the same as v1.3.240.
+
+- `--model inkling2mini-cyber --quant AP-Q3_K_XL` (13.6 GB, a 16 GB GPU), `Q6_K` (24.7 GB) or `Q8_0` (27.8 GB); IQ4_NL
+  stays the default.
+- `--model inkling2mini-dsflash`: its Q4_K_M (17.5 GB); `--quant Q6_K` (23.5 GB). Its card's sampling (temperature 1.0,
+  top_k off).
+- RTX 5090, 32K, 512 tokens, greedy, one run each, decode tok/s code / Japanese: Cyber AP-Q3_K_XL 201.3 / 201.4, Q6_K
+  171.6 / 174.0, Q8_0 163.9 / 166.4 (Q6_K / Q8_0 99.3-99.5% from VRAM); DSFlash Q4_K_M 215.5 / 215.3, Q6_K 181.4 / 183.3.
+  With sampling (two seeds, 2,048 tokens) all five answered the Japanese prompt in Japanese both times (Cyber without a
+  thinking part, DSFlash after one).
+
 ## v1.3.241 - 2026-12-02
 
 Setup adds Aikimi's Inkling 2 Mini Abliterated JP (Apache-2.0, a test version): huihui-ai's abliterated Inkling 2 Mini

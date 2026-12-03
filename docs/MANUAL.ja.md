@@ -302,6 +302,25 @@ GPU 向け。画像と unsloth の drafter は `--model inkling2mini` と同じ�
 ./setup-deepseek.sh --model inkling2mini-jp --quant UD-Q3_K_XL --download-model     # Inkling-2-Mini-JP-test-UD-Q3_K_XL（13.6 GB）
 ```
 
+sergiogmn の Cyber に、同じコミットのほかの 3 つの大きさ（v1.3.242）: `--quant AP-Q3_K_XL`（13.6 GB、16 GB の GPU 向け）、
+`Q6_K`（24.7 GB）と `Q8_0`（27.8 GB）は 32 GB の GPU 向け。上と同じ測り方で decode 201.3 / 201.4、171.6 / 174.0、
+163.9 / 166.4 tok/s（コード / 日本語。Q6_K と Q8_0 は RTX 5090 で 99.3〜99.5% が VRAM から）。setup のサンプリング（seed 2 つ、
+2,048 トークン）で、3 つとも IQ4_NL と同じく思考なしで、日本語の質問に日本語で答えた。
+
+Jackrong の Inkling 2 Mini DSFlash（v1.3.242、Apache-2.0、実験版）: DeepSeek V4.1 Flash 1017 と V4 Pro の思考の過程で LoRA を
+学習し、BF16 に戻したもの（作者のカード: MMLU-Pro の STEM で 92.47%、元のモデルは 92.20%。コード・画像・安全性は作者も
+未確認）。リポジトリ直下のファイルを 2 つ、確かめた時点のコミットに固定。`inkling2mini-dsflash` は Q4_K_M（17.5 GB）、
+`--quant Q6_K`（23.5 GB）は 32 GB の GPU 向け。サンプリングはカードのとおり（temperature 1.0、top_k なし）。画像（ほかの派生版と
+同じく元の projector）と unsloth の drafter は `--model inkling2mini` と同じ。上と同じ測り方で decode 215.5 / 215.3、
+181.4 / 183.3 tok/s（コード / 日本語）。カードのサンプリング（seed 2 つ、2,048 トークン）で、2 つとも 2 回とも思考のあと
+日本語の質問に日本語で答えた:
+
+```sh
+./setup-deepseek.sh --model inkling2mini-cyber --quant Q6_K --download-model     # Inkling-2-Mini-Cyber-Q6_K（24.7 GB）
+./setup-deepseek.sh --model inkling2mini-dsflash --download-model                # Inkling-2-Mini-DSFlash-Q4_K_M（17.5 GB）
+./setup-deepseek.sh --model inkling2mini-dsflash --quant Q6_K --download-model   # Inkling-2-Mini-DSFlash-Q6_K（23.5 GB）
+```
+
 Inkling 2 Mini の画像（NVIDIA、GPU 1 枚）: セットアップは ggml-org の `mmproj-Inkling-2-Mini-BF16.gguf`（0.64 GB。確かめた
 commit に固定し、SHA-256 も確かめる。どの量子化でも同じファイルを使い、`Abyss-data/models/ggml-org/Inkling-2-Mini-GGUF/` に
 1 つだけ置く）も入れるかを聞き、`abyss-vision` の Inkling 用エンコーダー（Abyss が自前で書いたもの。エンジンと一緒に

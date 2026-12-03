@@ -333,7 +333,7 @@ class InkDSparkStep(unittest.TestCase):
         models = self.mdir.parents[2]
         for key, (repo, quant, fname) in want.items():
             m = A.MODELS[key]
-            self.assertEqual((m["repo"], m["quant"], m["quants"]), (repo, quant, (quant,)))
+            self.assertEqual((m["repo"], m["quant"], m["quants"][0]), (repo, quant, quant))
             self.assertEqual(A.REVISIONS[repo], m["revision"])
             self.assertEqual(len(m["revision"]), 40)
             (path, size, sha), = m["files_by_quant"][quant]
@@ -346,6 +346,28 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
         self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
         self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
+
+    def test_cyber_and_dsflash_quants_are_pinned_at_the_repo_top_level(self):
+        # (--model inkling2mini-cyber --quant AP-Q3_K_XL / Q6_K / Q8_0 and --model inkling2mini-dsflash [--quant Q6_K]:
+        # every file at one commit a repo, each quant in its own folder, images and unsloth's drafter as inkling2mini)
+        self.put()
+        models = self.mdir.parents[2]
+        want = {"inkling2mini-cyber": ("sergiogmn/Inkling-2-Mini-Cyber-GGUF", ("IQ4_NL", "AP-Q3_K_XL", "Q6_K", "Q8_0"),
+                                       "Inkling-2-Mini-Cyber-{}.gguf"),
+                "inkling2mini-dsflash": ("Jackrong/Inkling-2-Mini-DSFlash-GGUF", ("Q4_K_M", "Q6_K"),
+                                         "Inkling-2-Mini-DSFlash-{}.gguf")}
+        for key, (repo, quants, tmpl) in want.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quants"], m["folder"]), (repo, quants, ""))
+            self.assertEqual(A.REVISIONS[repo], m["revision"])
+            for quant in quants:
+                (path, size, sha), = m["files_by_quant"][quant]
+                self.assertEqual(path, tmpl.format(quant))
+                self.assertTrue(13e9 < size < 28e9 and len(sha) == 64)
+                self.assertEqual(m["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
+                self.assertEqual(m.get("gb_by_quant", {}).get(quant, m["gb"]), -(-size // 10 ** 9))
+                self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
+            self.assertIn(key, A.INK2M_IMAGES)
 
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
