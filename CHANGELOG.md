@@ -7,6 +7,13 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.247 - 2026-12-04
+
+The HIP (AMD) engine builds again (issue #71). v1.3.245 made the PLE post-ops' `n_embd` a runtime value, and the byte
+counts in `src/kernels/cuda/native_ple_postops.cu` became narrowing `int` -> `size_t` conversions: nvcc warns, hipcc
+(clang) stops with 14 errors. They are computed as `size_t` now. A full HIP build (gfx1201) of v1.3.247 passes; CUDA
+output is unchanged (same arithmetic).
+
 ## v1.3.246 - 2026-12-04
 
 Qwen4-35B-A3B decodes with RadixArk's DFlash 2 block drafter

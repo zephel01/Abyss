@@ -180,11 +180,13 @@ void native_ple_postops(const float* projected_key, const float* hidden,
     if (!stream) throw std::invalid_argument("native PLE postops require an explicit stream");
     if (N <= 0 || N > 4096 || N % 256 != 0) throw std::invalid_argument("native PLE postops take n_embd a multiple of 256 up to 4096");
     const int D = N * H;
-    const Span inputs[] = {{projected_key,D*4,4}, {hidden,D*4,4}, {value,N*4,4},
-        {history,HISTORY*D*4,4}, {w.norm_key,D*4,4}, {w.norm_query,D*4,4},
-        {w.norm_conv,D*4,4}, {w.conv1d_f16,4*D*2,2}};
-    const Span outputs[] = {{b.key,D*4,4}, {b.query,D*4,4}, {b.gate,H*4,4},
-        {b.gated,D*4,4}, {b.normalized,D*4,4}, {b.conv,D*4,4}, {b.result,D*4,4}};
+    // Byte counts as size_t: D is a runtime value since n_embd varies, and hipcc (clang) rejects the narrowing.
+    const size_t d = size_t(D), n = size_t(N), h = size_t(H), hist = size_t(HISTORY);
+    const Span inputs[] = {{projected_key,d*4,4}, {hidden,d*4,4}, {value,n*4,4},
+        {history,hist*d*4,4}, {w.norm_key,d*4,4}, {w.norm_query,d*4,4},
+        {w.norm_conv,d*4,4}, {w.conv1d_f16,4*d*2,2}};
+    const Span outputs[] = {{b.key,d*4,4}, {b.query,d*4,4}, {b.gate,h*4,4},
+        {b.gated,d*4,4}, {b.normalized,d*4,4}, {b.conv,d*4,4}, {b.result,d*4,4}};
     for (const auto& span : inputs) validate(span);
     for (const auto& span : outputs) validate(span);
     for (size_t i = 0; i < 7; ++i) {
