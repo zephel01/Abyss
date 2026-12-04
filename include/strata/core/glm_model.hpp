@@ -1186,6 +1186,7 @@ public:
     // the token path's / a window's columns 0..n-1 (prompt false), or a prompt chunk's last rows (prompt true, R the
     // chunk's T = n rows: its last 2048 kept)
     void dflash_capture(int il, const float* R, int n, size_t rs, bool prompt, cudaStream_t s);
+    void dflash_capture_x(int il, const float* x, int n, bool prompt, cudaStream_t s);
     bool dflash_commit(int64_t p0, int n, bool prompt, cudaStream_t s);
     bool dflash_flush(cudaStream_t s);
     void dflash_settle();
@@ -1520,6 +1521,7 @@ public:
     bool dfl_thin_ = false;   // (the decode: DFlash 2 not drafting for a while - keep its newest context rows, commit none)
     bool dflash_with_mtp() const { return dfl_ != nullptr && q35_mtp_on(); }
     bool dflash_cjk(int32_t t) const;   // (a piece with kana / CJK ideographs, from the drafter's vocab)
+    bool dflash_cut_width() const;   // (the decode cuts the drafts' width by their confidences: Qwen4-35B-A3B's drafter)
     int dflash_max() const;   // (drafts a step at most: the GGUF's block_size - 1, or STRATA_Q35_DFLASH_N)
     bool dspark_draft(int32_t y, int32_t* drafts, float* conf, std::string& err);
     /// Speculative sampling (spec_sampling.hpp; qwen35's NextN drafter on one part): with a request's sampler set,

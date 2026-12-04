@@ -4913,6 +4913,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 q4_mix(il, 0, il == l0_ ? nullptr : S->ffn, S->post, S->pre, false);
             }
             if (dfl_ != nullptr) dflash_capture(il, S->R, T, (size_t) g.hc * E, true, s);   // DFlash 2's features
+            if (dfl_ != nullptr) dflash_capture_x(il, S->x, T, true, s);   // (or the mixed inputs: Qwen4's)
         } else if (g.loop && (g.kind(il) != 0 || (il > l0_ && g.kind(il - 1) != 0))) {
             // sensenova_loop's mHC block: R's first two streams (fast_loop_layers' state_ and mhc_s1), the routers'
             // gates in comb's rows ([0, 8T) the attention's, [8T, 16T) the FFN's)

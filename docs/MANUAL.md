@@ -1157,6 +1157,36 @@ Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode
 | unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
 | ggml-org Q4_K_M | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
 
+**The DFlash 2 drafter** (unreleased; on by default where it fits): RadixArk's
+[Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (BF16 for SGLang, 0.79 GB; its repo
+names no license) proposes up to 7 tokens a step; the target checks them in one window and keeps its own tokens, so the
+answer is the same as without it. `--model qwen4-35b` downloads it (pinned commit, size and SHA-256 checked), converts it
+to a 0.42 GB Q8_0 GGUF (`tools/q4_dflash2_convert.py`) and sets `STRATA_Q4X_DFLASH` in the config where the file and the
+drafter fit in one NVIDIA GPU's VRAM (+~0.5 GB); `--no-dflash` takes it out, `--dflash` sets it up on a smaller GPU.
+Its 5 layers read the target's layers 19-35 (the hyper-connection mix each next layer reads) and attend causally within
+the block. The decode cuts each window's width by the drafts' calibrated confidences against the measured window
+times, as Qwen3.8-27B's, and skips the drafter while drafted steps are slower than plain ones (the gate Inkling's DSpark
+uses, without its early cut; `STRATA_INK_DSPARK_GATE=0` turns it off): Japanese prose keeps ~45% of the drafts against ~80% on code.
+
+Measured on an RTX 5090 (all in VRAM, 512 greedy tokens, decode, median of 3; n-gram drafts alone against the
+drafter on top of them; the tokens are the same):
+
+| file | prompt | n-gram tok/s | DFlash 2 tok/s | | drafts kept a DFlash step |
+| --- | --- | ---: | ---: | ---: | ---: |
+| UD-Q4_K_XL | code (an LRU cache module) | 232.7 | **374.1** | +60.8% | 3.1 |
+| UD-Q4_K_XL | after a 4K English prompt | 218.3 | **260.9** | +19.5% | 1.7 |
+| UD-Q4_K_XL | Japanese (the four seasons) | 222.4 | 216.3 | -2.8% | 0.6 |
+| UD-IQ2_XXS | code | 250.5 | **311.4** | +24.3% | 1.6 |
+| UD-IQ2_XXS | after a 4K English prompt | 241.0 | **258.7** | +7.4% | 1.4 |
+| UD-IQ2_XXS | Japanese | 257.3 | 253.7 | -1.4% | 0.8 |
+
+(The 4K and Japanese UD-Q4_K_XL rows: base and drafter runs interleaved in one round.) Without the gate Japanese was
+-10% (200.2 tok/s). The drafter was trained on the BF16 model, so the 2-bit file keeps about half as many drafts.
+Greedy answers are the same tokens with and without it (`STRATA_DETERMINISTIC=1` on the 4K prompt; the normal mode's
+CPU-lane timing makes even two n-gram runs part there), and seeded sampling too (code, T 1.0 / top_p 0.95 / top_k 20:
+221.6 -> 260.0 tok/s). `STRATA_Q4X_DFLASH_CJK` (0.33): the drafter rests while more than this share of the last 16
+tokens are kana / CJK (0: never).  One GPU only.
+
 Checked against a numpy reference of the model (`ref/qwen4.py`) on UD-Q4_K_XL: layer by layer the two agree to 1-2%.
 Where they part, the cause is an expert choice: two experts near rank 8 with router scores within ~0.01 of each other.
 English and Japanese chat answers are right on all three files.
@@ -2324,7 +2354,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DSPARK_N` | 7 | the drafter's drafts a step (1 .. 7; the window checks the token and up to 7 drafts, its width from the cost table) |
 | `STRATA_INK_DSPARK_CTX` | 32768 | the drafter's global-attention layer keeps this many positions of context K/V (clamped to the context length; the other two layers keep a 1,024-position window) |
 | `STRATA_INK_DSPARK_DEFER` | 1 | the drafter's context rows of single tokens wait in its accumulators (up to 64) and go in one pass before the next draft, verify window or prompt chunk, instead of a commit (~12 small launches) behind every token; the same rows, the same drafts. Where the gate rests the drafter (prose / Japanese) the commits mostly go: RTX 5090, deterministic prose 175.1 -> 176.3 tok/s. `0`: a commit after every token |
-| `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. `0`: draft every step |
+| `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. Also Qwen4-35B-A3B's DFlash 2 drafter (unreleased; without the early rule, `STRATA_INK_DSPARK_GATE_EARLY`). `0`: draft every step |
 | `STRATA_INK_DSPARK_GATE_EARLY` | 4 | the gate's early loss: after this many drafted steps of a measure (fewer than 16), a rate below 0.85 of the single token's ends the measure as a loss, so the drafter rests sooner on prose / Japanese. `0`: always the full 16 |
 | `STRATA_INK_DSPARK_GATE_FIRST` | 0 | the answer's first this many steps go without the drafter (a token at a time) before the gate's first measure (a test knob) |
 | `STRATA_INK_DSPARK_GATE_AFTER0` | 0 | a drafted step that kept no draft rests the drafter for this many steps (a test knob) |

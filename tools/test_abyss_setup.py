@@ -595,6 +595,88 @@ class DFlash27Step(unittest.TestCase):
         self.assertTrue(sha.startswith("1a25c568") and len(sha) == 64)
 
 
+class DFlashQ4Step(unittest.TestCase):
+    """dflash_q4_step (Qwen4-35B-A3B's DFlash 2 drafter) against a config in a temporary folder: the checkpoint
+    'downloaded' from local files, its conversion stubbed (tools/q4_dflash2_convert.py has its own test): on by default
+    where the file and the drafter fit in VRAM, --no-dflash takes it out, --dflash sets it up where they do not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.data = d / "Abyss-data"
+        self.cfg = d / "abyss-qwen4-35b-test.json"
+        self.cfg.write_text(json.dumps({"exe": "abyss", "env": {"STRATA_LANG": "ja-en"}}), encoding="utf-8")
+        srcd = d / "src"
+        srcd.mkdir()
+        files = []
+        for name, body in (("model.safetensors", b"safetensors" * 100), ("config.json", b'{"x": 1}')):
+            (srcd / name).write_bytes(body)
+            files.append((name, len(body), hashlib.sha256(body).hexdigest()))
+        self.converted = []
+
+        def convert(cmd, *args, **kw):
+            self.converted.append(cmd)
+            Path(cmd[-1]).write_bytes(b"GGUF")
+            return mock.Mock(returncode=0)
+
+        self.patches = [mock.patch.object(A, "DSPARK_URL", str(srcd) + "/{file}"),
+                        mock.patch.object(A, "DFLASH_Q4_FILES", tuple(files)),
+                        mock.patch("subprocess.run", side_effect=convert)]
+        for pt in self.patches:
+            pt.start()
+        self.gpu = [{"index": 0, "vram_gb": 32.0}]
+        self.dst = self.data / "models" / A.DFLASH_Q4_REPO / A.DFLASH_Q4_GGUF
+
+    def tearDown(self):
+        for pt in self.patches:
+            pt.stop()
+        self.tmp.cleanup()
+
+    def run_step(self, quant="UD-Q4_K_XL", gpus=None, backend="cuda", **kw):
+        a = Namespace(dflash=kw.get("dflash", False), no_dflash=kw.get("no_dflash", False), yes=True)
+        A.dflash_q4_step(a, self.data, self.cfg, gpus or self.gpu, backend, quant)
+        return json.loads(self.cfg.read_text(encoding="utf-8"))["env"]
+
+    def test_on_by_default_where_it_fits(self):
+        env = self.run_step()
+        self.assertEqual(env["STRATA_Q4X_DFLASH"], str(self.dst))
+        self.assertEqual(env["STRATA_LANG"], "ja-en")
+        self.assertTrue(self.dst.exists())
+        self.assertEqual(len(self.converted), 1)
+        self.assertTrue(self.converted[0][1].endswith("q4_dflash2_convert.py"))
+        self.run_step()   # (set up already: no second conversion)
+        self.assertEqual(len(self.converted), 1)
+
+    def test_off_where_it_does_not_fit_unless_dflash(self):
+        small = [{"index": 0, "vram_gb": 24.0}]
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(gpus=small))
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(quant="Q8_0"))   # (not measured)
+        self.assertFalse(self.dst.exists())
+        self.assertEqual(self.run_step(quant="UD-IQ2_XXS", gpus=[{"index": 0, "vram_gb": 16.0}])["STRATA_Q4X_DFLASH"],
+                         str(self.dst))
+        self.cfg.write_text(json.dumps({"env": {}}), encoding="utf-8")
+        self.assertEqual(self.run_step(gpus=small, dflash=True)["STRATA_Q4X_DFLASH"], str(self.dst))
+
+    def test_nvidia_only_and_one_gpu(self):
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(backend="hip"))
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(gpus=self.gpu * 2))
+        self.assertFalse(self.dst.exists())
+
+    def test_no_dflash_takes_it_out(self):
+        self.run_step()
+        env = self.run_step(no_dflash=True)
+        self.assertNotIn("STRATA_Q4X_DFLASH", env)
+        self.assertTrue(self.dst.exists())   # the file stays
+
+    PINNED = A.DFLASH_Q4_FILES
+
+    def test_the_pinned_files(self):
+        (n1, s1, h1), (n2, s2, h2) = self.PINNED
+        self.assertEqual((n1, s1, n2, s2), ("model.safetensors", 790326352, "config.json", 2072))
+        self.assertTrue(h1.startswith("50dd263e") and h2.startswith("62812584"))
+        self.assertEqual(len(A.DFLASH_Q4_REV), 40)
+
+
 class ToolkitSwitch(unittest.TestCase):
     """Setup again after a switch to another ROCm / CUDA toolkit (issue #1: ROCm 7.0 -> 10)."""
 

@@ -3507,7 +3507,10 @@ static int glm_pack_generate(const Options& o) {
             // all it returned).  Repeats (copy) go first as before
             constexpr int kVerifyMaxDraft = strata::core::Glm5Model::kVerifyMax - 1;
             const bool dfl_both = model.dflash_with_mtp() && model.geometry().q35_dense();
-            const bool dfl_dense = model.dflash_on() && model.geometry().q35_dense();
+            // (and Qwen4-35B-A3B's DFlash 2 on qwen4exp, 2026-12-04: its 7 drafts cut the same way - an MoE window's
+            // columns route more experts each, so the widest one costs ~3x a token: a fixed confidence floor kept
+            // windows too wide or too narrow)
+            const bool dfl_dense = model.dflash_on() && (model.geometry().q35_dense() || model.dflash_cut_width());
             const int dfl_max = dfl_dense ? std::min(model.dflash_max(), strata::core::Glm5Model::kVerifyMax - 1) : 0;
             static const bool dfl_cut = [] {
                 const char* v = std::getenv("STRATA_Q35_DFLASH_CUT");
@@ -3812,7 +3815,21 @@ static int glm_pack_generate(const Options& o) {
                 const char* v = std::getenv("STRATA_INK_DSPARK_PROBE");
                 return v == nullptr ? 256 : std::max(0, std::atoi(v));
             }();
-            const bool ink_gate = ink_dsp && ink_gate_env;
+            // (and Qwen4-35B-A3B's DFlash 2, 2026-12-04: Japanese prose kept ~45% of its drafts against code's ~80%, and
+            // its ~1.1 ms of drafting a step made Japanese 8-15% slower than the n-gram windows alone - the same gate)
+            // its early rule (a measure cut short at 4 steps) off there: on a 4K English prompt it cut drafting that wins
+            // (+7.6% against +20.1% without it, median of 3); and CJK answers skip the drafter outright (q4_cjk below)
+            const bool q4_gate = model.dflash_cut_width();
+            const bool ink_gate = (ink_dsp || q4_gate) && ink_gate_env;
+            // STRATA_Q4X_DFLASH_CJK (default 1): Qwen4's DFlash 2 rests while the answer's last 16 tokens are mostly kana /
+            // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there
+            static const double q4_cjk_min = [] {   // (the share; 0 off)
+                const char* v = std::getenv("STRATA_Q4X_DFLASH_CJK");
+                return v == nullptr ? 0.33 : std::atof(v);
+            }();
+            const bool q4_cjk_env = q4_cjk_min > 0.0;
+            double q4_cjk = 0.0;
+            int64_t q4_cjk_n = 0;
             // STRATA_INK_DSPARK_PROBE_FIRST=<n> (default 6; 0: the first probe after 8 drafted steps, as v1.3.204): the
             // answer starts with n plain steps, so the gate has the plain token's rate before the first drafted step
             // and its early rule can end a losing measure after 4 of them (#58: an answer of ~170 tokens at 250K drafted
@@ -3859,7 +3876,7 @@ static int glm_pack_generate(const Options& o) {
                 // (the plain steps' median once 4 are measured, else the single tokens among the windows)
                 const double one = ink_probe_every > 0 && ink_base_n >= 4 ? ink_base : cw_n[1] > 0 ? cw[1] : 0.0;
                 if (one <= 0.0) return;
-                const bool early = ink_early > 0 && ink_n >= ink_early && ink_n < 16 && ink_tok / ink_ms < 0.85 / one;
+                const bool early = ink_early > 0 && !q4_gate && ink_n >= ink_early && ink_n < 16 && ink_tok / ink_ms < 0.85 / one;
                 if (ink_n < 16 && !early) return;
                 static const bool ink_glog = std::getenv("STRATA_INK_DSPARK_GATE_LOG") != nullptr;   // (a measure's end)
                 if (ink_glog)
@@ -3932,7 +3949,11 @@ static int glm_pack_generate(const Options& o) {
                     if (ink_skip > 0) --ink_skip;
                     else --ink_probe;
                 }
-                if (!rep && !ink_off && model.dspark_ready()) {
+                if (q4_gate && q4_cjk_env) {
+                    ++q4_cjk_n;
+                    q4_cjk += ((model.dflash_cjk(tok) ? 1.0 : 0.0) - q4_cjk) / (double) std::min<int64_t>(q4_cjk_n, 16);
+                }
+                if (!rep && !ink_off && model.dspark_ready() && !(q4_gate && q4_cjk_env && q4_cjk > q4_cjk_min)) {
                     use = dfl_dense ? 2 : 1;
                     if (dfl_both) {
                         if (dfl_force == 1 || dfl_force == 2) {

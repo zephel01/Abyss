@@ -2318,6 +2318,7 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
         q4x_trace(s, p, il, "a_R", state_, (int64_t) g.hc * g.n_embd);
         q4x_trace(s, p, il, "b_x", F->x, g.n_embd);
         if (dfl_ != nullptr) dflash_capture(il, state_, 1, 0, false, s);   // (DFlash 2's features)
+        if (dfl_ != nullptr) dflash_capture_x(il, F->x, 1, false, s);   // (Qwen4-35B-A3B's drafter: the mix)
         if (F->prof_on) F->mark("q4x_hc");
         if (dumps) {
             q35_dump(s, "hc_norm", il, F->q4_xn, (int64_t) g.hc * g.n_embd);

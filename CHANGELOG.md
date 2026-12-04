@@ -7,6 +7,29 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased (draft)
+
+Qwen4-35B-A3B decodes with RadixArk's DFlash 2 block drafter
+([RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2), BF16 for SGLang, 0.79 GB;
+its repo names no license): up to 7 drafts a step, checked in one verify window, the target's own tokens kept.
+
+- `tools/q4_dflash2_convert.py` converts the checkpoint to a 0.42 GB Q8_0 GGUF (no torch / safetensors / gguf-py). The
+  drafter: 16 / 2 heads, causal within its block, its 5 taps the hyper-connection mix entering layers 20 / 24 / 28 / 32 /
+  36 (the checkpoint's ids 19-35 are layer outputs) - the streams' mean kept 1.95 drafts a step, the mix 3.60.
+- The engine (`src/core/dflash2.cu`): the head layout and causal flag from the GGUF; the decode cuts each window's width
+  by the drafts' calibrated confidences against measured window times (Qwen3.8-27B's path), and the drafted-vs-plain
+  gate Inkling's DSpark uses rests the drafter where it loses (without the early cut); `STRATA_Q4X_DFLASH_CJK` (0.33)
+  rests it while the answer is mostly kana / CJK.
+- `--model qwen4-35b` / `qwen4-35b-ggml` download it (pinned commit, size + SHA-256), convert it and set
+  `STRATA_Q4X_DFLASH` where the file + drafter fit in one NVIDIA GPU's VRAM (+~0.5 GB); `--no-dflash` takes it out,
+  `--dflash` sets it up anyway.
+- RTX 5090, all in VRAM, 512 greedy tokens, median of 3, n-gram -> DFlash 2: UD-Q4_K_XL code 232.7 -> 374.1 tok/s
+  (+60.8%), after a 4K English prompt 218.3 -> 260.9 (+19.5%), Japanese 222.4 -> 216.3 (-2.8%); UD-IQ2_XXS code
+  250.5 -> 311.4 (+24.3%), 4K 241.0 -> 258.7 (+7.4%), Japanese 257.3 -> 253.7 (-1.4%). Drafts kept a DFlash step: 3.1
+  on code at UD-Q4_K_XL, 1.6 at UD-IQ2_XXS. The same tokens with and without it (greedy; deterministic mode on the 4K
+  prompt; seeded sampling 221.6 -> 260.0 tok/s on code). Qwen3.8-Flash-Next (plain and with its DFlash 2) and Inkling
+  2 Mini answer byte-identically to v1.3.245.
+
 ## v1.3.245 - 2026-12-04
 
 The engine runs Qwen4-35B-A3B (beta, text only: Qwen3.8-Flash-Next's `qwen4exp` path at n_embd 2048). Its 11.5 GB

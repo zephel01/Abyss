@@ -2393,6 +2393,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                               V->q4_inj[1], V->q4_inj[0], V->x, V->xq, err))
                 return false;
             if (dfl_ != nullptr) dflash_capture(il, V->R, T, (size_t) HE, false, s);   // (DFlash 2's features a column)
+            if (dfl_ != nullptr) dflash_capture_x(il, V->x, T, false, s);   // (or the mixed inputs: Qwen4's)
             for (int t = 0; t < T; ++t) {
                 q4x_trace(s, p0 + t, il, "a_R", V->R + (size_t) t * HE, HE);
                 q4x_trace(s, p0 + t, il, "b_x", V->x + (size_t) t * E, E);

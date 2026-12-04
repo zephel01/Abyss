@@ -60,7 +60,7 @@ constexpr size_t kQ8 = 36;     // bytes of a q8_1 block (32 values)
 constexpr int kL = 5;          // drafter layers = feature layers
 constexpr int kRing = 2048;    // the context window (the GGUF's sliding_window), positions mod kRing
 constexpr int kCh = 256;       // the commit's rows a pass
-constexpr int kHD = 128, kNH = 32, kNKV = 8, kRank = 256, kTopK = 16, kGrp = 16;
+constexpr int kHD = 128, kNH = 32, kNKV = 8, kRank = 256, kTopK = 16, kGrp = 16;   // (kNH / kNKV: Flash-Next's)
 constexpr int kNbMax = 8;      // y + 7 masks (the GGUF's block_size; Flash-Next's default 5 drafts, the 27B's 7)
 constexpr int kTkCh = 64;      // the top-k's chunks a row
 constexpr int kQ8_0 = 8, kF32 = 0;
@@ -86,6 +86,8 @@ struct DflState {
     float *enc_norm = nullptr, *out_norm = nullptr, *emb_mask = nullptr;
     int cap[kL] = {6, 16, 26, 36, 46};
     int n_max = 5, nb = 6, mask = 248077, ff = 7680, sel_type = 8;
+    int nh = kNH, nkv = kNKV, causal = 0;   // (Qwen4-35B-A3B's: 16 / 2, causal - the GGUF's keys)
+    bool feat_x = false;   // the features: the layer's mixed input (dflash_capture_x), not the streams' mean
     bool dense = false;   // the dense qwen35 target (Qwen3.8-27B): one residual stream, not qwen4exp's 4
     // the dense target's drafter: its products (and the head's) on the int8 tensor cores (MMQ) instead of mvn - at 8
     // columns mvn's Q4_K / Q8_0 dot products were compute-bound (the head 1.54 ms for 1.35 GB, gate / up 0.6 TB/s);
@@ -296,11 +298,10 @@ __global__ void k_norm_rope(float* __restrict__ x, int ld, const float* __restri
 // kAttCh through shared memory (16-byte loads of the whole block, the next chunk's in flight while this one is used),
 // read once for the 4 heads; thread (g, d) = (threadIdx.x / 128, threadIdx.x % 128) sums head g's values at dim d
 constexpr int kAttCh = 128, kAttT = 512, kAttPer = kAttCh * kHD / 8 / kAttT;   // (16-byte pieces a thread a chunk)
-constexpr int kHpk = kNH / kNKV;   // q heads a kv head (4)
+constexpr int kHpk = 4;   // q heads a block (a kv head's 4 - Flash-Next's 32 / 8 - or a quarter of Qwen4's 8: 16 / 2)
 static_assert(kHpk == 4 && kAttT == kHpk * kHD, "the attention's layout");
 __device__ __forceinline__ void attn_chunk_load(const __half* __restrict__ ring, int64_t ring0, int ring_n, int kvh,
-                                                int c0, int n_ctx, uint4 (&r)[kAttPer]) {
-    const int KVD = kNKV * kHD;
+                                                int c0, int n_ctx, int KVD, uint4 (&r)[kAttPer]) {
 #pragma unroll
     for (int u = 0; u < kAttPer; ++u) {
         const int piece = u * kAttT + threadIdx.x, row = piece / (kHD / 8), col = piece % (kHD / 8);
@@ -339,33 +340,36 @@ __device__ __forceinline__ float attn_dot4(const float4 (&qv)[kHpk], const float
 __global__ void __launch_bounds__(kAttT) k_attn(const float* __restrict__ q, const __half* __restrict__ rk,
                                                 const __half* __restrict__ rv, const DflPar* __restrict__ par, int ring_n,
                                                 const float* __restrict__ kb, const float* __restrict__ vb, int nb,
-                                                float scale, float* __restrict__ out, Q81* __restrict__ outq) {
+                                                float scale, float* __restrict__ out, Q81* __restrict__ outq, int nh,
+                                                int nkv, int causal) {
     extern __shared__ float sc[];
     __shared__ float sh[32], sh2[32];
     __shared__ float lsum[kHpk], mx[kHpk];
     __shared__ __align__(16) __half cb[kAttCh * kHD];
     constexpr int kW = kAttT / 32;
-    const int kvh = blockIdx.x, t = blockIdx.y;
+    // block blockIdx.x: q heads 4 x .. 4 x + 3 over their kv head; causal: row t reads block rows 0 .. t alone
+    const int h0 = blockIdx.x * kHpk, kvh = h0 / (nh / nkv), t = blockIdx.y;
     const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5;
     const long long lo = par->lo;
     const int n_ctx = par->n_ctx;
-    const int S = n_ctx + nb, KVD = kNKV * kHD;
+    if (causal) nb = t + 1;
+    const int S = n_ctx + nb, KVD = nkv * kHD;
     // which head this lane's dot result is (attn_dot4's layout)
     const int my_g = ((lane >> 4) & 1) | (((lane >> 3) & 1) << 1);
     const bool writer = (lane & 7) == 0;
     float4 qv[kHpk];
 #pragma unroll
     for (int g = 0; g < kHpk; ++g)
-        qv[g] = *reinterpret_cast<const float4*>(q + (size_t) t * kNH * kHD + (size_t) (kvh * kHpk + g) * kHD + lane * 4);
+        qv[g] = *reinterpret_cast<const float4*>(q + (size_t) t * nh * kHD + (size_t) (h0 + g) * kHD + lane * 4);
     const int64_t ring0 = lo % ring_n;   // the context's first ring row; row j at (ring0 + j) mod ring_n
     uint4 pf[kAttPer];
     // ---- the scores over the ring's rows, a chunk at a time; warp wp takes the chunk's rows wp, wp + kW, ..
-    if (n_ctx > 0) attn_chunk_load(rk, ring0, ring_n, kvh, 0, n_ctx, pf);
+    if (n_ctx > 0) attn_chunk_load(rk, ring0, ring_n, kvh, 0, n_ctx, KVD, pf);
     for (int c0 = 0; c0 < n_ctx; c0 += kAttCh) {
         __syncthreads();   // (the last chunk's reads done)
         attn_chunk_store(cb, pf);
         __syncthreads();
-        if (c0 + kAttCh < n_ctx) attn_chunk_load(rk, ring0, ring_n, kvh, c0 + kAttCh, n_ctx, pf);
+        if (c0 + kAttCh < n_ctx) attn_chunk_load(rk, ring0, ring_n, kvh, c0 + kAttCh, n_ctx, KVD, pf);
         const int n = min(kAttCh, n_ctx - c0);
         for (int i = wp; i < n; i += kW) {
             const __half* kp = cb + (size_t) i * kHD + lane * 4;
@@ -382,7 +386,7 @@ __global__ void __launch_bounds__(kAttT) k_attn(const float* __restrict__ q, con
         if (writer) sc[(size_t) my_g * S + j] = dot * scale;
     }
     // (the V chunks' first loads go out before the softmax)
-    if (n_ctx > 0) attn_chunk_load(rv, ring0, ring_n, kvh, 0, n_ctx, pf);
+    if (n_ctx > 0) attn_chunk_load(rv, ring0, ring_n, kvh, 0, n_ctx, KVD, pf);
     __syncthreads();
     // ---- the softmax: head g on threads g * 128 .. + 127, as one 128-thread block
     const int g = threadIdx.x >> 7, tg = threadIdx.x & 127;
@@ -416,7 +420,7 @@ __global__ void __launch_bounds__(kAttT) k_attn(const float* __restrict__ q, con
         __syncthreads();   // (also: the e's and lsum before the reads)
         attn_chunk_store(cb, pf);
         __syncthreads();
-        if (c0 + kAttCh < n_ctx) attn_chunk_load(rv, ring0, ring_n, kvh, c0 + kAttCh, n_ctx, pf);
+        if (c0 + kAttCh < n_ctx) attn_chunk_load(rv, ring0, ring_n, kvh, c0 + kAttCh, n_ctx, KVD, pf);
         const int n = min(kAttCh, n_ctx - c0);
         const float* sp = sr + c0;
         if (n == kAttCh) {
@@ -428,7 +432,7 @@ __global__ void __launch_bounds__(kAttT) k_attn(const float* __restrict__ q, con
     }
     __syncthreads();
     for (int jj = 0; jj < nb; ++jj) acc += sr[n_ctx + jj] * vb[(size_t) jj * KVD + (size_t) kvh * kHD + d];
-    const size_t o = (size_t) t * kNH * kHD + (size_t) (kvh * kHpk + g) * kHD + d;
+    const size_t o = (size_t) t * nh * kHD + (size_t) (h0 + g) * kHD + d;
     const float v = acc / lsum[g];
     out[o] = v;
     q81_store_warp(v, outq + o / 32, lane);
@@ -730,17 +734,31 @@ bool Glm5Model::dflash_load(std::string& err) {
     D->rope_base = (float) num("dflash.rope.freq_base", 10000.0);
     const int E = g.n_embd, V = g.n_vocab;
     D->ff = (int) num("dflash.feed_forward_length", 0);
+    // the heads: Flash-Next's 32 / 8 or Qwen4-35B-A3B's 16 / 2 (the attention's blocks take 4 q heads of one kv head)
+    D->nh = (int) num("dflash.attention.head_count", 0);
+    D->nkv = (int) num("dflash.attention.head_count_kv", 0);
+    const bool heads_ok = D->nkv > 0 && D->nh % D->nkv == 0 && (D->nh / D->nkv) % kHpk == 0 && D->nh <= kNH &&
+                          D->nkv <= kNKV;
+    if (const strata::MetaValue* c = G.get("dflash.attention.causal")) D->causal = c->num() != 0.0 ? 1 : 0;
+    if (const strata::MetaValue* f = G.get("dflash.target_feature")) {
+        if (f->s != "layer_input" && f->s != "stream_mean") return refuse("dflash.target_feature " + f->s);
+        D->feat_x = f->s == "layer_input";
+    }
+    if (D->feat_x && dense) return refuse("a layer-input drafter on the dense qwen35");
     const int kFF = D->ff;
     if (!layers_ok || (int) num("dflash.block_count", 0) != kL || (int) num("dflash.embedding_length", 0) != E ||
-        kFF <= 0 || kFF % 256 != 0 || (int) num("dflash.attention.head_count", 0) != kNH ||
-        (int) num("dflash.attention.head_count_kv", 0) != kNKV || (int) num("dflash.attention.key_length", 0) != kHD ||
+        kFF <= 0 || kFF % 256 != 0 || !heads_ok || (int) num("dflash.attention.key_length", 0) != kHD ||
         (int) num("dflash.attention.value_length", 0) != kHD || (int) num("dflash.conv_kernel_size", 0) != 2 ||
         (int) num("dflash.conv_group_size", 0) != kGrp || (int) num("dflash.selector_rank", 0) != kRank ||
         (int) num("dflash.selector_top_k", 0) != kTopK || (int) num("dflash.attention.sliding_window", 0) != kRing ||
         E % (kGrp * 32) != 0 || E % 256 != 0 || E > 256 * kRmsPer)
-        return refuse("the drafter's layout (5 layers over 5 target layers, the target's width, 32 / 8 heads of 128, "
+        return refuse("the drafter's layout (5 layers over 5 target layers, the target's width, 32 / 8 or 16 / 2 heads of 128, "
                       "an ff of 256s, a 2-tap conv in groups of 16, selector rank 256 top-16, a 2048-row window)");
     if (const int bs = (int) num("dflash.block_size", 0); bs >= 2) D->n_max = std::min(D->n_max, bs - 1);
+    if (D->causal) {   // (Qwen4-35B-A3B's drafter: its whole block, 7 drafts; the decode cuts the width as the 27B's)
+        D->n_max = std::min(kNbMax - 1, std::max(1, (int) num("dflash.block_size", 8) - 1));
+        D->p_min = 0.0f;
+    }
     D->mask = (int) num("tokenizer.ggml.mask_token_id", (double) D->mask);
     if (dense) {   // (the decode cuts the width by the walk's confidences against the measured window times)
         D->n_max = std::min(kNbMax - 1, std::max(1, (int) num("dflash.block_size", 8) - 1));
@@ -831,10 +849,10 @@ bool Glm5Model::dflash_load(std::string& err) {
     for (int l = 0; l < kL && ok; ++l) {
         DflLayer& Ly = D->L[l];
         const std::string P = "blk." + std::to_string(l) + ".";
-        raw(P + "attn_q.weight", E, kNH * kHD, Ly.q);
-        raw(P + "attn_k.weight", E, kNKV * kHD, Ly.k);
-        raw(P + "attn_v.weight", E, kNKV * kHD, Ly.v);
-        raw(P + "attn_output.weight", kNH * kHD, E, Ly.o);
+        raw(P + "attn_q.weight", E, D->nh * kHD, Ly.q);
+        raw(P + "attn_k.weight", E, D->nkv * kHD, Ly.k);
+        raw(P + "attn_v.weight", E, D->nkv * kHD, Ly.v);
+        raw(P + "attn_output.weight", D->nh * kHD, E, Ly.o);
         raw(P + "ffn_gate.weight", E, kFF, Ly.gate);
         raw(P + "ffn_up.weight", E, kFF, Ly.up);
         raw(P + "ffn_down.weight", kFF, E, Ly.down);
@@ -846,8 +864,8 @@ bool Glm5Model::dflash_load(std::string& err) {
         Ly.k_norm = f32(P + "attn_k_norm.weight", {(uint64_t) kHD});
         Ly.acb = f32(P + "attn_conv_base", {uE, 2, 2});
         Ly.fcb = f32(P + "ffn_conv_base", {uE, 2, 2});
-        Ly.rk = (__half*) dev((size_t) kRing * kNKV * kHD * sizeof(__half));
-        Ly.rv = (__half*) dev((size_t) kRing * kNKV * kHD * sizeof(__half));
+        Ly.rk = (__half*) dev((size_t) kRing * D->nkv * kHD * sizeof(__half));
+        Ly.rv = (__half*) dev((size_t) kRing * D->nkv * kHD * sizeof(__half));
     }
     raw("fc.weight", (int64_t) kL * E, E, D->fc);
     raw("selector_hidden.weight", E, kRank, D->sel_h);
@@ -889,19 +907,19 @@ bool Glm5Model::dflash_load(std::string& err) {
     fb(D->gpre, (size_t) kCh * E);
     fb(D->gv, (size_t) kCh * E);
     bb(D->gq, (size_t) kCh * E / 32 * kQ8);
-    fb(D->kk, (size_t) kL * kCh * kNKV * kHD);
-    fb(D->vv, (size_t) kL * kCh * kNKV * kHD);
+    fb(D->kk, (size_t) kL * kCh * D->nkv * kHD);
+    fb(D->vv, (size_t) kL * kCh * D->nkv * kHD);
     fb(D->x, NB * E);
     fb(D->xn, NB * E);
     bb(D->xnq, NB * E / 32 * kQ8);
     fb(D->dyn, NB * G2);
     fb(D->xc, NB * E);
     bb(D->xcq, NB * E / 32 * kQ8);
-    fb(D->q, NB * kNH * kHD);
-    fb(D->kb, NB * kNKV * kHD);
-    fb(D->vb, NB * kNKV * kHD);
-    fb(D->o, NB * kNH * kHD);
-    bb(D->oq, NB * kNH * kHD / 32 * kQ8);
+    fb(D->q, NB * D->nh * kHD);
+    fb(D->kb, NB * D->nkv * kHD);
+    fb(D->vb, NB * D->nkv * kHD);
+    fb(D->o, NB * D->nh * kHD);
+    bb(D->oq, NB * D->nh * kHD / 32 * kQ8);
     fb(D->a, NB * E);
     fb(D->gt, NB * kFF);
     fb(D->up, NB * kFF);
@@ -972,6 +990,11 @@ bool Glm5Model::dflash_load(std::string& err) {
 bool Glm5Model::dflash_cjk(int32_t t) const {
     const auto* D = (const DflState*) dfl_;
     return D != nullptr && t >= 0 && (size_t) t < D->cjk.size() && D->cjk[(size_t) t] != 0;
+}
+
+bool Glm5Model::dflash_cut_width() const {
+    const auto* D = (const DflState*) dfl_;
+    return D != nullptr && D->causal != 0;
 }
 
 int Glm5Model::dflash_max() const {
@@ -1067,6 +1090,7 @@ void Glm5Model::dflash_capture(int il, const float* R, int n, size_t rs, bool pr
                           cudaMemcpyDeviceToDevice, s);
         return;
     }
+    if (D->feat_x) return;   // (Qwen4-35B-A3B's drafter: dflash_capture_x's rows)
     if (prompt) {
         const int m = std::min(n, kRing);
         ds::stream_mean(R + (size_t) (n - m) * rs, m, rs, E, D->feat_p + (size_t) k * E, FE, s);
@@ -1075,10 +1099,25 @@ void Glm5Model::dflash_capture(int il, const float* R, int n, size_t rs, bool pr
     }
 }
 
+// the features of a drafter that reads the layer's input (dflash.target_feature "layer_input": Qwen4-35B-A3B's): the
+// streams' gated mix the layer reads, x [n][E] - not the streams' mean (dflash_capture)
+void Glm5Model::dflash_capture_x(int il, const float* x, int n, bool prompt, cudaStream_t s) {
+    auto* D = (DflState*) dfl_;
+    if (D == nullptr || n <= 0 || !D->feat_x) return;
+    const int k = cap_slot(D, il);
+    if (k < 0) return;
+    const int E = g_.n_embd;
+    const size_t FE = (size_t) kL * E;
+    const int m = prompt ? std::min(n, kRing) : std::min(n, (int) kVerifyMax);
+    const float* src = prompt ? x + (size_t) (n - m) * E : x;
+    cudaMemcpy2DAsync(prompt ? D->feat_p + (size_t) k * E : D->feat + (size_t) k * E, FE * sizeof(float), src,
+                      (size_t) E * sizeof(float), (size_t) E * sizeof(float), (size_t) m, cudaMemcpyDeviceToDevice, s);
+}
+
 bool Glm5Model::dflash_commit(int64_t p0, int n, bool prompt, cudaStream_t s) {
     auto* D = (DflState*) dfl_;
     if (D == nullptr || n <= 0) return true;
-    const int E = g_.n_embd, KVD = kNKV * kHD;
+    const int E = g_.n_embd, KVD = D->nkv * kHD;
     const size_t FE = (size_t) kL * E;
     if (D->pend != nullptr && !D->from_pend) {
         if (prompt) {   // (the rows before the chunk's first)
@@ -1142,11 +1181,11 @@ bool Glm5Model::dflash_commit(int64_t p0, int n, bool prompt, cudaStream_t s) {
         k_rope_tab<<<(m * (kHD / 2) + 127) / 128, 128, 0, s>>>((long long) (p0 + c0), nullptr, m, D->rope_base,
                                                                 D->rope_c);
         for (int l = 0; l < kL; ++l) {
-            k_norm_rope<<<dim3(kNKV, m), kHD, 0, s>>>(D->kk + (size_t) l * kCh * KVD, KVD, D->L[l].k_norm, D->eps,
-                                                       (long long) (p0 + c0), D->rope_c, D->L[l].rk, kRing, KVD, kNKV,
+            k_norm_rope<<<dim3(D->nkv, m), kHD, 0, s>>>(D->kk + (size_t) l * kCh * KVD, KVD, D->L[l].k_norm, D->eps,
+                                                       (long long) (p0 + c0), D->rope_c, D->L[l].rk, kRing, KVD, D->nkv,
                                                        nullptr, 0, nullptr);
-            k_norm_rope<<<dim3(kNKV, m), kHD, 0, s>>>(D->vv + (size_t) l * kCh * KVD, KVD, nullptr, D->eps,
-                                                       (long long) (p0 + c0), nullptr, D->L[l].rv, kRing, KVD, kNKV,
+            k_norm_rope<<<dim3(D->nkv, m), kHD, 0, s>>>(D->vv + (size_t) l * kCh * KVD, KVD, nullptr, D->eps,
+                                                       (long long) (p0 + c0), nullptr, D->L[l].rv, kRing, KVD, D->nkv,
                                                        nullptr, 0, nullptr);
         }
     }
@@ -1207,7 +1246,7 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
     dflash_settle();
     if (!dflash_flush(s)) { err = "dflash: the context commit"; return false; }
     const int64_t pos = pos_;
-    const int E = g.n_embd, V = g.n_vocab, NB = D->nb, KVD = kNKV * kHD, G2 = 4 * (E / kGrp), kFF = D->ff;
+    const int E = g.n_embd, V = g.n_vocab, NB = D->nb, KVD = D->nkv * kHD, G2 = 4 * (E / kGrp), kFF = D->ff;
     const size_t q8e = (size_t) (E / 32) * kQ8;
     int64_t lo = std::max<int64_t>(D->ctx_lo, pos - kRing);
     int n_ctx = D->ctx_end == pos ? (int) (pos - lo) : 0;
@@ -1245,18 +1284,18 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
         rms_rows(D->x, E, Ly.attn_norm, D->eps, E, NB, D->xn, E, D->xnq, s);
         if (!dmm(D, Ly.acp, E, G2, D->xn, D->xnq, D->dyn, NB, s)) { err = "dflash: attn_conv_proj"; return false; }
         k_conv<<<cg, 256, 0, s>>>(D->xn, D->dyn, G2, 0, E / kGrp, kGrp, Ly.acb, E, D->xc, nullptr, (Q81*) D->xcq);
-        gf::MvJob j[3] = {{Ly.q.q, D->xcq, D->xc, D->q, nullptr, 1.0f, Ly.q.type, E, kNH * kHD},
+        gf::MvJob j[3] = {{Ly.q.q, D->xcq, D->xc, D->q, nullptr, 1.0f, Ly.q.type, E, D->nh * kHD},
                           {Ly.k.q, D->xcq, D->xc, D->kb, nullptr, 1.0f, Ly.k.type, E, KVD},
                           {Ly.v.q, D->xcq, D->xc, D->vb, nullptr, 1.0f, Ly.v.type, E, KVD}};
         if (D->mq) {
-            if (!dmm(D, Ly.q, E, kNH * kHD, D->xc, D->xcq, D->q, NB, s) || !dmm(D, Ly.k, E, KVD, D->xc, D->xcq, D->kb, NB, s) ||
+            if (!dmm(D, Ly.q, E, D->nh * kHD, D->xc, D->xcq, D->q, NB, s) || !dmm(D, Ly.k, E, KVD, D->xc, D->xcq, D->kb, NB, s) ||
                 !dmm(D, Ly.v, E, KVD, D->xc, D->xcq, D->vb, NB, s)) { err = "dflash: q / k / v"; return false; }
         } else if (!gf::mvn(j, 3, NB, s)) { err = "dflash: q / k / v"; return false; }
-        k_norm_rope<<<dim3(kNH + kNKV, NB), kHD, 0, s>>>(D->q, kNH * kHD, Ly.q_norm, D->eps, (long long) pos, D->rope_d,
-                                                         nullptr, 0, 0, kNH, D->kb, KVD, Ly.k_norm);
-        k_attn<<<dim3(kNKV, NB), kAttT, D->att_smem, s>>>(D->q, Ly.rk, Ly.rv, D->par_d, kRing, D->kb, D->vb, NB,
-                                                      scale, D->o, (Q81*) D->oq);
-        if (!dmm(D, Ly.o, kNH * kHD, E, D->o, D->oq, D->a, NB, s)) { err = "dflash: attn_output"; return false; }
+        k_norm_rope<<<dim3(D->nh + D->nkv, NB), kHD, 0, s>>>(D->q, D->nh * kHD, Ly.q_norm, D->eps, (long long) pos, D->rope_d,
+                                                         nullptr, 0, 0, D->nh, D->kb, KVD, Ly.k_norm);
+        k_attn<<<dim3(D->nh / kHpk, NB), kAttT, D->att_smem, s>>>(D->q, Ly.rk, Ly.rv, D->par_d, kRing, D->kb, D->vb, NB,
+                                                              scale, D->o, (Q81*) D->oq, D->nh, D->nkv, D->causal);
+        if (!dmm(D, Ly.o, D->nh * kHD, E, D->o, D->oq, D->a, NB, s)) { err = "dflash: attn_output"; return false; }
         k_conv<<<cg, 256, 0, s>>>(D->a, D->dyn, G2, 2 * (E / kGrp), E / kGrp, kGrp, Ly.acb + 2 * (size_t) E, E, nullptr,
                                   D->x, nullptr);
         // ---- the FFN

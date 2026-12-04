@@ -96,6 +96,8 @@
     ./setup-deepseek.sh --model qwen38 --dflash   also the DFlash 2 drafter (0.65 GB): faster code (--no-dflash: off)
     ./setup-deepseek.sh --model qwen38-27b   sets up Qwen3.8-27B's DFlash 2 drafter (1.14 GB) too where it fits in VRAM
                                              (a 24 GB+ GPU at UD-Q4_K_XL): faster code / reasoning (--no-dflash: off)
+    ./setup-deepseek.sh --model qwen4-35b    sets up RadixArk's DFlash 2 drafter (0.79 GB) too where it fits in VRAM
+                                             (NVIDIA): code +24-61%, Japanese about even (--no-dflash: off)
 
 What it does:
 
@@ -942,6 +944,20 @@ DFLASH27_REV = "2d9571f8ce46e151f61c6499c99dee6079e1d610"
 DFLASH27_FILE = ("Qwen3.8-27B-DFlash2-Q4_K_M.gguf", 1143006816,
                  "1a25c56858e1ebe93f2718ac1d49d1151f9323325c1bbfd6209370f4db131ebd")
 DFLASH27_GB = 1.4   # (its VRAM: weights, context ring, the draft's buffers - 1.33 GB + the pending rows, measured)
+# Qwen4-35B-A3B's DFlash 2 block drafter (RadixArk's BF16 checkpoint for SGLang, 5 causal layers over the target's
+# layers 19-35; its repo names no license), pinned to the commit measured.  Setup downloads its model.safetensors and
+# config.json and converts them to a Q8_0 GGUF (tools/q4_dflash2_convert.py, ~0.42 GB); the engine loads it from the
+# config's STRATA_Q4X_DFLASH (src/core/dflash2.cu, ~0.5 GB of VRAM) where the whole model fits in VRAM beside it
+DFLASH_Q4_REPO = "RadixArk/Qwen4-35B-A3B-Dflash2"
+DFLASH_Q4_REV = "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+DFLASH_Q4_FILES = (("model.safetensors", 790326352, "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"),
+                   ("config.json", 2072, "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"))
+DFLASH_Q4_GGUF = "Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
+DFLASH_Q4_NOTE = ("RTX 5090, 512 greedy tokens: code 232.7 -> 374.1 tok/s (UD-Q4_K_XL), 250.5 -> 311.4 (UD-IQ2_XXS); "
+                  "a 4K English prompt +7-20%; Japanese about even (-1 to -3%)")
+DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows' 8 columns)
+# the VRAM each Qwen4-35B-A3B file takes all in VRAM (measured, RTX 5090, 32K context); others: not on by default
+QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0}
 TOOL_TEMPLATES = ROOT / "ops" / "abyss-tools"
 MANAGED = ("abyss.sh", "common.sh")        # replaced when the template changes (the old one kept as .bak)
 ONCE = ("README.md", "README.ja.md")       # written only when missing: the user's own notes go there
@@ -1595,6 +1611,63 @@ def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool, drafter: dict | No
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q35_DFLASH)")
 
 
+def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> None:
+    """Qwen4-35B-A3B's DFlash 2 drafter, on by default where the whole file and the drafter fit in one NVIDIA GPU's
+    VRAM: the checkpoint downloaded (SHA-256 checked), converted to the GGUF the engine reads and named in the config's
+    env; --no-dflash takes it out (the files stay), --dflash sets it up on a smaller GPU too."""
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    env = conf.setdefault("env", {})
+    have = env.get("STRATA_Q4X_DFLASH") or None
+
+    def save(what: str) -> None:
+        cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+        S.ok(what)
+
+    if a.no_dflash or (have and len(gpus) > 1):   # (the engine runs it on one device only)
+        if have:
+            del env["STRATA_Q4X_DFLASH"]
+            save(f"DFlash 2 drafter off in {cfg.name} (the file stays: {have})")
+        else:
+            S.ok("DFlash 2 drafter: off (--no-dflash)")
+        return
+    if len(gpus) > 1:
+        S.ok("DFlash 2 drafter: not with a layer split")
+        return
+    if have and Path(have).exists():
+        S.ok(f"DFlash 2 drafter: on ({have})")
+        return
+    need = QWEN4_VRAM_GB.get(quant)
+    vram = (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0
+    fits = backend == "cuda" and need is not None and vram - need >= 1.5 + DFLASH_Q4_GB
+    if not a.dflash and not fits:
+        S.ok(f"DFlash 2 drafter: off - the {quant} file and the drafter (~{DFLASH_Q4_GB} GB) do not both fit in this "
+             "GPU's VRAM, or not measured there (--dflash sets it up anyway)")
+        return
+    if backend != "cuda":
+        S.ok("DFlash 2 drafter: NVIDIA only")
+        return
+    src = data / "models" / DFLASH_Q4_REPO
+    S.say("  RadixArk's DFlash 2 drafter proposes up to 7 tokens a step (the answers are still the model's own):")
+    S.say("  " + DFLASH_Q4_NOTE + " (--no-dflash: off)")
+    for name, size, sha in DFLASH_Q4_FILES:
+        dst = src / name
+        S.say(f"  {name}, {size / 1e9:.2f} GB -> {src}")
+        S.download(DSPARK_URL.format(repo=DFLASH_Q4_REPO, rev=DFLASH_Q4_REV, file=name), dst, name)
+        if not verified(dst, sha):
+            S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
+    out = src / DFLASH_Q4_GGUF
+    if not out.exists():
+        S.say(f"  converting to {out.name} (tools/q4_dflash2_convert.py) ...")
+        tmp = out.with_name(out.name + ".part")
+        import subprocess
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "q4_dflash2_convert.py"), str(src), str(tmp)])
+        if r.returncode != 0 or not tmp.exists():
+            S.fail("the drafter's conversion failed", "run the setup again, or --no-dflash")
+        tmp.replace(out)
+    env["STRATA_Q4X_DFLASH"] = str(out)
+    save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q4X_DFLASH)")
+
+
 def make_tools(tools: Path) -> None:
     """The Abyss-tools folder from ops/abyss-tools: abyss.sh and common.sh follow the template (a changed one is kept
     as .bak), README.md and its Japanese mirror README.ja.md are written once."""
@@ -2067,9 +2140,9 @@ def main() -> int:
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
                     "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
                     "not fit in VRAM beside the model (it is set up by default where it fits); orcacyber-nano: the same with its own "
-                    "drafter (2.06 GB)")
+                    "drafter (2.06 GB); qwen4-35b: RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
-                    "qwen38-27b / orcacyber-nano: do not set it up")
+                    "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up")
     ap.add_argument("--tools-only", action="store_true", help="only create / update the Abyss-tools folder")
     a = ap.parse_args()
     if a.dspark and a.no_dspark:
@@ -2402,6 +2475,8 @@ def main() -> int:
              else ""))
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
+    if a.model in ("qwen4-35b", "qwen4-35b-ggml"):
+        dflash_q4_step(a, data, cfg, gpus, backend, quant)
     if a.model == "qwen38-27b" or a.model in ORCA27:
         need = dense_need(a.model, ctx, quant)
         resident = bool(gpus) and need is not None and (gpus[0].get("vram_gb") or 0.0) - need >= 1.5
