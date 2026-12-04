@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased (draft) - 2026-12-04
+## v1.3.245 - 2026-12-04
 
 The engine runs Qwen4-35B-A3B (beta, text only: Qwen3.8-Flash-Next's `qwen4exp` path at n_embd 2048). Its 11.5 GB
 n-gram (PLE) table is read from the SSD, never VRAM. Setup adds both published layouts, each file pinned to the commit
