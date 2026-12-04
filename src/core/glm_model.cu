@@ -1954,6 +1954,35 @@ bool Glm5Geometry::from_gguf_qwen4exp(const strata::GgufFile& g, Glm5Geometry& o
         }
         out.q4x_ple = (int) v->items[0].num();
     }
+    if (out.q4x_ple >= 0) {   // the hash's shape is fixed (trigrams, 8 heads an n-gram, 4 taps); its constants are the file's
+        if (num("ple.ngram_size", 3) != 3 || num("ple.heads_per_ngram", 8) != 8 || num("ple.conv_kernel", 4) != 4) {
+            err = "qwen4exp: ple.ngram_size / heads_per_ngram / conv_kernel other than 3 / 8 / 4 (not supported)";
+            return false;
+        }
+        out.ple_eos = (int) num("ple.eos_token_id", 248044);
+        out.ple_hd = (int) num("embedding_length_per_layer_input", 160);
+        const auto arr = [&](const char* k, uint64_t* dst, size_t n) {
+            const auto* a = g.get(p + k);
+            if (a == nullptr || a->type != strata::MetaType::ARRAY || a->items.size() != n) return false;
+            for (size_t i = 0; i < n; ++i) {
+                if (!a->items[i].is_num()) return false;
+                dst[i] = a->items[i].u;
+            }
+            return true;
+        };
+        const int got = (int) arr("ple.layer_multipliers", out.ple_mult, 3) + (int) arr("ple.head_vocab_sizes", out.ple_vocab, 16) +
+                        (int) arr("ple.head_offsets", out.ple_off, 16);
+        if (got != 0 && got != 3) {
+            err = "qwen4exp: the ple.layer_multipliers / head_vocab_sizes / head_offsets keys are incomplete";
+            return false;
+        }
+        out.ple_hash = got == 3;
+        for (int h = 1; out.ple_hash && h < 16; ++h)
+            if (out.ple_off[h] != out.ple_off[h - 1] + out.ple_vocab[h - 1]) {
+                err = "qwen4exp: ple.head_offsets is not the running sum of head_vocab_sizes";
+                return false;
+            }
+    }
     out.d_conv = (int) num("ssm.conv_kernel", 4);
     out.ssm_k_heads = (int) num("ssm.group_count", 16);
     out.ssm_inner = (int) num("ssm.inner_size", 6144);

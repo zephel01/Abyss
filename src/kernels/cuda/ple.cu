@@ -43,9 +43,9 @@ bool overlap(const void* a, size_t a_bytes, const void* b, size_t b_bytes) {
     return aa < bb ? bb - aa < a_bytes : aa - bb < b_bytes;
 }
 
-__global__ void history_advance_kernel(float* __restrict__ history, const float* __restrict__ normalized) {
+__global__ void history_advance_kernel(float* __restrict__ history, const float* __restrict__ normalized, int hc_dim) {
     const int channel = blockIdx.x * blockDim.x + threadIdx.x;
-    if (channel >= NG_HC_DIM) return;
+    if (channel >= hc_dim) return;
     float* column = history + (size_t) channel * NG_HIST;
     for (int row = 0; row + 1 < NG_HIST; ++row) column[row] = column[row + 1];
     column[NG_HIST - 1] = normalized[channel];
@@ -200,13 +200,13 @@ void ple_set_native_bf16(bool enabled) { native_bf16 = enabled; }
 void ple_set_native_postops(bool enabled) { native_postops = enabled; }
 bool ple_native_postops_enabled() { return native_postops; }
 
-void ple_history_advance(float* hist, const float* normalized, void* stream) {
+void ple_history_advance(float* hist, const float* normalized, void* stream, int hc_dim) {
     if (hist == nullptr || normalized == nullptr)
         throw std::invalid_argument("ple_history_advance: null history or normalized input");
-    if (overlap(hist, (size_t) NG_HIST * NG_HC_DIM * sizeof(float),
-                normalized, (size_t) NG_HC_DIM * sizeof(float)))
+    if (overlap(hist, (size_t) NG_HIST * hc_dim * sizeof(float),
+                normalized, (size_t) hc_dim * sizeof(float)))
         throw std::invalid_argument("ple_history_advance: history and normalized input overlap");
-    history_advance_kernel<<<(NG_HC_DIM + THREADS - 1) / THREADS, THREADS, 0, (cudaStream_t) stream>>>(hist, normalized);
+    history_advance_kernel<<<(hc_dim + THREADS - 1) / THREADS, THREADS, 0, (cudaStream_t) stream>>>(hist, normalized, hc_dim);
     ck(cudaGetLastError(), "history advance launch");
 }
 

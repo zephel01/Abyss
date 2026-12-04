@@ -3838,7 +3838,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             prev[(size_t) t * 2] = p >= 2 ? F->ple_toks[(size_t) (p - 2)] : -1;
             prev[(size_t) t * 2 + 1] = p >= 1 ? F->ple_toks[(size_t) (p - 1)] : -1;
         }
-        static const k::PleConsts consts = k::ple_artifact_consts();
+        const k::PleConsts& consts = F->ple_c;
         std::vector<uint32_t> rows((size_t) T * k::PLE_N_HEADS);
         k::ngram_rows(S->toks_h.data(), prev.data(), T, consts, rows.data());
         if (F->ple_pf_n < (size_t) T * E) {
@@ -3858,7 +3858,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             hgemm_q(F->ple_key_w, HE, E, Q.emb16, E, Q.key, HE, tn, 0.0f);
             hgemm_q(F->ple_val_w, E, E, Q.emb16, E, Q.val, E, tn, 0.0f);
             k::native_ple_postops_batch(Q.key, S->R + (size_t) t0 * HE, Q.val, F->ple_hist, F->ple_w, Q.qn, Q.gated,
-                                        Q.gate4, tn, (void*) s);
+                                        Q.gate4, tn, (void*) s, E);
         }
         abl_res(S->R, T * g.hc, E, s);   // (the PLE's rows are a residual write too, as V4.1's Engram)
         S->mark("q4_ple", s);

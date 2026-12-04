@@ -9,8 +9,7 @@ src/models/qwen4exp.cpp), so the engine's loader sees what a llama.cpp conversio
   * --merged: llama.cpp's merged tensors instead of the pairs - hc_{attn,ffn}_down_inject = [down | inject],
     attn_qkv_gate = [qkv | gate] and ssm_beta_alpha = [beta | alpha] on the linear-attention layers (what the converter
     writes by default from an unquantized checkpoint);
-  * --ple: an n-gram PLE layer (ple.* keys, per_layer_token_embd with tiny head tables) - for the reference only (the
-    engine's PLE kernels are Qwen3.8-Flash-Next's shape);
+  * --ple: an n-gram PLE layer (ple.* keys, per_layer_token_embd as Q8_0 with tiny head tables; head_dim n_embd / 16)
   * attention.recurrent_layers is always written (llama.cpp writes it from layer_types); --layout picks the pattern.
 
 Shapes are small but legal for Abyss's kernels: n_embd 512 (the indexer's BF16 rows stay BF16 in a pack from 64K values), head_dim 256 with 24 / 2 heads and n_rot 64 and the QSA
@@ -129,7 +128,7 @@ def build(path: Path, kind: str, merged: bool, ple: bool, attn_layers: list[int]
     add("output_hc_up.weight", w(HE, LR, 2.0), Q8)
     if ple:
         add("per_layer_token_embd.weight",
-            rng.standard_normal((int(offs[-1]) + sizes[-1] + 32, E // heads)).astype(np.float32), F32)
+            rng.standard_normal((int(offs[-1]) + sizes[-1] + 32, E // heads)).astype(np.float32), Q8)   # (as ggml-org's)
     for il in range(n_layers):
         b = "blk.%d." % il
         for h in ("attn", "ffn"):

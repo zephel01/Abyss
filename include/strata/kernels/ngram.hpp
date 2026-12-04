@@ -65,6 +65,8 @@ struct PleConsts {
     uint64_t mult[NGRAM_SIZE];
     uint64_t vocab[PLE_N_HEADS];
     uint64_t offset[PLE_N_HEADS];
+    int32_t eos = PLE_EOS_TOKEN_ID;   ///< qwen4exp.ple.eos_token_id
+    int head_dim = PLE_HEAD_DIM;      ///< embedding_length_per_layer_input (Flash-Next 160, Qwen4-35B-A3B 128)
 };
 PleConsts ple_artifact_consts();
 
@@ -98,14 +100,14 @@ int iq4nl_code(int code);
 ///     y[j + QK4_NL/2] = d * kvalues[qs[j] >> 4];
 /// so byte j carries elements j and j+16 - NOT 2j and 2j+1, which is the natural reading and which produces
 /// a perfectly plausible embedding of the wrong 160 values.
-void iq4nl_dequant_row(const uint8_t* row, float* out160);
+void iq4nl_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One 170-byte Q8_0 row (5 blocks of [f16 scale | 32 int8]) -> 160 floats, as ggml's dequantize_row_q8_0.
-void q8_0_dequant_row(const uint8_t* row, float* out160);
+void q8_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One 120-byte Q5_1 row (5 blocks of [f16 d | f16 m | u32 high bits | 16 bytes of low nibbles]) -> 160 floats, as
 /// ggml's dequantize_row_q5_1: byte j carries elements j and j+16, the fifth bit of element i is bit i of the u32.
-void q5_1_dequant_row(const uint8_t* row, float* out160);
+void q5_1_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One 320-byte BF16 row -> 160 floats.
-void bf16_row(const uint8_t* row, float* out160);
+void bf16_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 
 /// How the table's rows are read (plan v0.3 P2). `Direct` is the default: unbuffered 4 KiB reads from the SSD,
 /// so the table never occupies RAM or the OS file cache. `Mmap` is the earlier memory-mapped path, kept as the
@@ -121,6 +123,7 @@ struct PleIoOptions {
     uint32_t max_inflight = 64;      ///< outstanding SSD reads (decode needs 16; prefill chunks use more)
     uint64_t cache_rows = 1u << 20;  ///< bounded row cache: 1,048,576 rows x 90 B ~ 95 MB; 0 disables
     bool io_thread = true;           ///< reads submitted by a worker thread, not the caller
+    int head_dim = PLE_HEAD_DIM;     ///< the table's row width (its ne0 must match)
 };
 
 /// The PLE table.  Held by pointer-to-impl so this header does not drag `<windows.h>` into every
@@ -165,6 +168,7 @@ public:
     void close();
     bool is_open() const;
     uint64_t rows() const;
+    int head_dim() const;   ///< the row width (16 rows are one n_embd-wide embedding)
 
     /// 16 row indices -> 2560 floats.  The gathered rows are flattened HEAD-SLOWEST: row h's 160 values
     /// occupy `out[h*160, (h+1)*160)`, which is what `ggml_get_rows` does and what makes the result a plain

@@ -2322,7 +2322,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
             prev[2 * t] = p >= 2 ? F->ple_toks[(size_t) (p - 2)] : -1;
             prev[2 * t + 1] = p >= 1 ? F->ple_toks[(size_t) (p - 1)] : -1;
         }
-        static const k::PleConsts consts = k::ple_artifact_consts();
+        const k::PleConsts& consts = F->ple_c;
         uint32_t rows[k::PLE_N_HEADS * Glm5Model::kVerifyMax];
         k::ngram_rows(toks.data(), prev, T, consts, rows);
         if (F->ple_pf_n < (size_t) TM * E) {
@@ -2380,7 +2380,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
             j[1] = {F->ple_val_w.q, V->q4_embq, V->q4_emb, V->q4_val, nullptr, 1.0f, F->ple_val_w.type, E, E};
             if (!q4x_mvn(j, 2, T, s)) { err = "qwen4exp verify: the PLE key / value"; return false; }
             k::native_ple_postops_batch(V->q4_key, V->R, V->q4_val, F->ple_hist, F->ple_w, V->q4_qn, V->q4_gated, V->q4_g4,
-                                        T, (void*) s);
+                                        T, (void*) s, (int) E);
             abl_res(V->R, T * g.hc, (int) E, s);   // (the PLE's rows are a residual write too)
             if (prof) F->mark("q4w_ple");
         }
@@ -2727,7 +2727,7 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
         const size_t HE = (size_t) g.hc * g.n_embd;
         cudaMemcpyAsync(F->ple_hist, V->q4_ple_snap, (size_t) strata::kernels::NG_HIST * HE * sizeof(float),
                         cudaMemcpyDeviceToDevice, s);
-        for (int t = 0; t < kept; ++t) strata::kernels::ple_history_advance(F->ple_hist, V->q4_qn + (size_t) t * HE, (void*) s);
+        for (int t = 0; t < kept; ++t) strata::kernels::ple_history_advance(F->ple_hist, V->q4_qn + (size_t) t * HE, (void*) s, (int) HE);
     }
     const int C = g.ssm_conv_dim(), Sd = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
     const size_t state_n = (size_t) Sd * HV * Sd, conv_n = (size_t) C * (g.d_conv - 1);

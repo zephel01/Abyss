@@ -129,6 +129,14 @@ struct Glm5Geometry {
     bool q4x = false;
     int hc_lr = 320;
     int q4x_ple = 1;
+    // the PLE hash and table geometry (ple.layer_multipliers / head_vocab_sizes / head_offsets / eos_token_id,
+    // embedding_length_per_layer_input); ple_hash false: Flash-Next's constants (kernels::ple_artifact_consts)
+    bool ple_hash = false;
+    uint64_t ple_mult[3] = {};
+    uint64_t ple_vocab[16] = {};
+    uint64_t ple_off[16] = {};
+    int ple_eos = 248044;
+    int ple_hd = 160;
     bool q4x_dense() const { return q4x && n_expert == 0; }
     // ---- Qwen3.8-27B with QSA (higa2515/Qwen3.8-27B-QSA-GGUF: the dense qwen35 plus FP32 indexers on the attention
     // layers, attention.indexer.* and compress_ratios in the GGUF; src/core/qwen35_fast_path.cu, kernels/qsa27.hpp):

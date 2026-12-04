@@ -487,9 +487,11 @@ bool Glm5Model::q4x_qsa_setup(std::string& err) {
     const Glm5Geometry& g = g_;
     namespace k = strata::kernels;
     const k::QsaShapes sh = k::qsa_real_shapes();
-    if (g.n_head != sh.n_head || g.attn_head_kv != sh.n_head_kv || g.head_dim != sh.head_dim || g.n_rot != sh.n_rot ||
+    // (the query heads are the attention kernels' argument: Flash-Next 24 / 2, Qwen4-35B-A3B 16 / 2; the indexer's
+    // geometry and the head width are the kernels' constants)
+    if (g.attn_head_kv != sh.n_head_kv || g.n_head % g.attn_head_kv != 0 || g.head_dim != sh.head_dim || g.n_rot != sh.n_rot ||
         g.idx_heads != sh.idx_n_head || g.idx_key != sh.idx_dim || g.idx_top_k != sh.idx_top_k) {
-        err = "qwen4exp: the QSA kernels take Qwen3.8-Flash-Next's attention geometry";
+        err = "qwen4exp: the QSA kernels take Qwen3.8-Flash-Next's indexer and head geometry";
         return false;
     }
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
@@ -663,10 +665,22 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
     const Glm5Geometry& g = g_;
     namespace k = strata::kernels;
     const int E = g.n_embd, HE = g.hc * E;
-    if (E != k::NG_N_EMBD || HE != k::NG_HC_DIM) {
-        err = "qwen4exp: the PLE kernels take n_embd 2560 and 4 streams";
+    if (g.hc != k::NG_HC || E % 256 != 0 || E > 4096 || E != k::PLE_N_HEADS * g.ple_hd) {
+        err = "qwen4exp: the PLE kernels take 4 streams, n_embd a multiple of 256 up to 4096 and 16 table rows of "
+              "n_embd / 16";
         return false;
     }
+    if (g.ple_hash) {   // the file's hash constants (Qwen4); without the keys, Flash-Next's own
+        for (int i = 0; i < k::NGRAM_SIZE; ++i) F->ple_c.mult[i] = g.ple_mult[i];
+        for (int h = 0; h < k::PLE_N_HEADS; ++h) {
+            F->ple_c.vocab[h] = g.ple_vocab[h];
+            F->ple_c.offset[h] = g.ple_off[h];
+        }
+    } else {
+        F->ple_c = k::ple_artifact_consts();
+    }
+    F->ple_c.eos = g.ple_eos;
+    F->ple_c.head_dim = g.ple_hd;
     const auto wq = [&](const char* n, int64_t n_in, int64_t n_out, WSlot& out) {
         const auto it = ws_map_.find(n);
         if (it == ws_map_.end() || it->second.type == 0) {   // ISTA-DASLab's GSQ-RCO: key / value in BF16
@@ -740,8 +754,14 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
     }
     F->ple.reset(new k::PleTable());
     k::PleIoOptions io;
+    io.head_dim = g.ple_hd;
     if (!F->ple->open(ple_gguf_, err, io)) {
         err = "qwen4exp: the PLE table (" + ple_gguf_ + "): " + err;
+        F->ple.reset();
+        return false;
+    }
+    if (F->ple->rows() < F->ple_c.offset[k::PLE_N_HEADS - 1] + F->ple_c.vocab[k::PLE_N_HEADS - 1]) {
+        err = "qwen4exp: the PLE table (" + ple_gguf_ + ") has fewer rows than the hash reaches";
         F->ple.reset();
         return false;
     }
@@ -768,7 +788,7 @@ void Glm5Model::q4x_ple_spec(int32_t token, int64_t p) {
     if (!ple_spec_on() || F->ple == nullptr || q35_mtp_on() || dfl_ != nullptr || dsp_ != nullptr) return;
     if (F->ple_issued || p < 1 || (size_t) p >= F->ple_toks.size()) return;
     const int32_t prev[2] = {p >= 2 ? F->ple_toks[(size_t) p - 2] : -1, F->ple_toks[(size_t) p - 1]};
-    static const k::PleConsts consts = k::ple_artifact_consts();
+    const k::PleConsts& consts = F->ple_c;
     uint32_t rows[k::PLE_N_HEADS];
     k::ngram_rows(&token, prev, 1, consts, rows);
     F->ple->prefetch(rows, k::PLE_N_HEADS);
@@ -792,7 +812,7 @@ bool Glm5Model::q4x_ple_issue(int32_t token, int64_t p, std::string& err) {
     if (p >= 0 && (size_t) p < n) F->ple_toks[(size_t) p] = token;
     const int32_t prev[2] = {p >= 2 && (size_t) p - 2 < n ? F->ple_toks[(size_t) p - 2] : -1,
                              p >= 1 && (size_t) p - 1 < n ? F->ple_toks[(size_t) p - 1] : -1};
-    static const k::PleConsts consts = k::ple_artifact_consts();
+    const k::PleConsts& consts = F->ple_c;
     uint32_t rows[k::PLE_N_HEADS];
     k::ngram_rows(&token, prev, 1, consts, rows);
     if (spec_hit) {   // (the prefetch is in flight: the rows are issued before layer 1, from the cache)
@@ -852,8 +872,8 @@ bool Glm5Model::q4x_ple_apply(std::string& err) {
     b.normalized = F->ple_norm;
     b.conv = F->ple_conv;
     b.result = state_;       // (may equal hidden)
-    k::native_ple_postops(F->ple_kp, state_, F->ple_val, F->ple_hist, F->ple_w, b, (void*) s);
-    k::ple_history_advance(F->ple_hist, F->ple_norm, (void*) s);
+    k::native_ple_postops(F->ple_kp, state_, F->ple_val, F->ple_hist, F->ple_w, b, (void*) s, E);
+    k::ple_history_advance(F->ple_hist, F->ple_norm, (void*) s, HE);
     return true;
 }
 
@@ -1464,7 +1484,7 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
                          ple_pf && pos_ >= 1 ? F->ple_toks[(size_t) (pos_ - 1)] : -1, y, -1, -1, -1, -1, -1};
     const auto ple_prefetch = [&](int t) {   // column t's rows: its token pf_tok[t + 2] after pf_tok[t], pf_tok[t + 1]
         namespace kn = strata::kernels;
-        static const kn::PleConsts consts = kn::ple_artifact_consts();
+        const kn::PleConsts& consts = F->ple_c;
         uint32_t rows[kn::PLE_N_HEADS];
         kn::ngram_rows(&pf_tok[t + 2], &pf_tok[t], 1, consts, rows);
         F->ple->prefetch(rows, kn::PLE_N_HEADS);

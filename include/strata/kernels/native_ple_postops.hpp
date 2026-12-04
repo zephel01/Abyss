@@ -1,5 +1,6 @@
 #pragma once
 #include "strata/kernels/ple.hpp"
+#include "strata/kernels/ngram.hpp"
 
 namespace strata::kernels {
 
@@ -25,7 +26,7 @@ struct NativePlePostopsBuffers {
 void native_ple_postops(const float* projected_key, const float* hidden,
                         const float* value, const float* history,
                         const PleWeights& weights, const NativePlePostopsBuffers& buffers,
-                        void* stream);
+                        void* stream, int n_embd = NG_N_EMBD);
 
 /// The prompt path: T tokens at once, element for element the arithmetic of T calls of native_ple_postops with
 /// the history advanced after each.  `key` (T x 10240) holds the projected keys and is normalized in place;
@@ -33,6 +34,7 @@ void native_ple_postops(const float* projected_key, const float* hidden,
 /// the normalized gated values), `gated` (T x 10240) and `gate` (T x 4) are scratch; `history` (9 rows per
 /// channel) is advanced past the T tokens.
 void native_ple_postops_batch(float* key, float* hidden, const float* value, float* history, const PleWeights& w,
-                              float* query_norm, float* gated, float* gate, int T, void* stream);
+                              float* query_norm, float* gated, float* gate, int T, void* stream,
+                              int n_embd = NG_N_EMBD);
 
 } // namespace strata::kernels
