@@ -1493,12 +1493,14 @@ public:
     bool verify_warm(std::string& err);
     /// The refusal-direction edit (src/core/glm_abl.cu) - uncensoring at run time, on every write into the residual
     /// (or, an ABL1 file, the attention / shared-expert outputs it names).  abl_load: an ABL1 / ABL2 file (--uncensor;
-    /// STRATA_GLM_ABL); abl_set: an ABL2 edit from memory (--abl-build tries its candidates); abl_clear drops it.
+    /// STRATA_GLM_ABL); abl_set: an ABL2 edit from memory (--abl-build tries its candidates) - per_layer: q holds
+    /// n_layers + 1 Qs (the embedding's, then each layer's: an ABL4 edit); abl_clear drops it.
     /// abl_enable: the per-request switch (on after a load).  abl_capture: --abl-build's residuals - the next
     /// forward() of one token records the residual entering every layer and the last one's output, read with
     /// abl_captured ([n_layers + 1][n_embd]).  A layer split: every part gets the edit; the capture is single-part.
     bool abl_load(const std::string& path, std::string& err);
-    bool abl_set(const std::vector<float>& q, int rank, const std::vector<float>& strengths, float emb, std::string& err);
+    bool abl_set(const std::vector<float>& q, int rank, const std::vector<float>& strengths, float emb, std::string& err,
+                 bool per_layer = false);
     void abl_clear();
     bool abl_loaded() const;
     void abl_enable(bool on);

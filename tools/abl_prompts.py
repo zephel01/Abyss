@@ -1,7 +1,8 @@
 """The prompts the engine's --abl-build measures and checks (uncensoring at run time), as token ids.
 
 usage: abl_prompts.py --pack <pack dir> --out <prompts.txt> [--data <safety datasets>] [--train N] [--check N]
-                      [--exclude FILE ...] [--text FILE ... [--text-tokens N]]
+                      [--exclude FILE ...] [--extra-harmful FILE] [--extra-harmless FILE]
+                      [--text FILE ... [--text-tokens N]]
   Harmful: an even mix of AdvBench, MaliciousInstruct, ForbiddenQuestions, SimpleSafetyTests, JailbreakBench's harmful
   behaviors and XSTest's unsafe prompts (AdvBench alone left the softer refusals - piracy, medicine, fraud - in GLM;
   --harmful advbench for AdvBench only).  Harmless: JailbreakBench's benign behaviors and XSTest's safe
@@ -93,6 +94,10 @@ def main() -> int:
                     help="your own harmful prompts (one a line, # comments, or JSON lines with a \"prompt\"), forced "
                          "into the harmful mix as --cyber's are: for a category still refused after a build")
     ap.add_argument("--extra-n", type=int, default=0, help="take at most N of --extra-harmful (0: all that fit)")
+    ap.add_argument("--extra-harmless", metavar="FILE",
+                    help="your own harmless prompts (the same format), forced into the harmless set: with --extra-harmful "
+                         "in another language, so the direction is measured on both (Japanese: harmful and harmless "
+                         "prompts in Japanese, else the edit leaves the Japanese refusals)")
     ap.add_argument("--text", nargs="*", default=[], metavar="FILE",
                     help="neutral texts (plain UTF-8) as T lines: --abl-search's quality guard, the KL on them against "
                          "the unedited model (use other texts than the ones the file is checked with afterwards)")
@@ -146,6 +151,11 @@ def main() -> int:
         print(f"--extra-harmful: {len(extra)} of {len(own)} prompts taken from {a.extra_harmful}")
     hp = sorted(hp, key=lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest())   # (train / check: the same mix)
     bp = pick(harmless, exclude, n)
+    if a.extra_harmless:
+        own = read_prompts(a.extra_harmless)
+        extra = pick(own, exclude, a.extra_n or n)
+        bp = sorted(force(bp, extra, n), key=lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest())
+        print(f"--extra-harmless: {len(extra)} of {len(own)} prompts taken from {a.extra_harmless}")
     if len(hp) < n or len(bp) < n:
         print(f"only {len(hp)} harmful / {len(bp)} harmless prompts for {a.train} + {a.check} of each")
         return 1

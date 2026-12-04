@@ -1003,6 +1003,9 @@ struct Glm5Model::FastState {
     // device, the strengths [layer][2] on the host - ABL1 (an abliteration's edit): [attention, shared expert]; ABL2
     // (abl_full, --abl-build's): [attention, the whole FFN] and abl_emb on the embedding (every residual write)
     float* abl_q = nullptr;
+    size_t abl_qcap = 0;        // abl_q's floats
+    size_t abl_qstride = 0;     // ABL4 (a direction a layer): the floats from one slot's Q to the next (slot 0 the
+                                // embedding's, slot l + 1 layer l's writes); 0: one Q for every write
     int abl_r = 0;
     std::vector<float> abl_s;
     bool abl_full = false;

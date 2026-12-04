@@ -357,6 +357,9 @@ struct Options {
     std::string abl_profile;   ///< --abl-profile DI,P,W,SA,SF,F: write this profile (no search)
     std::string abl_dump;      ///< --abl-dump F: every measured prompt's capture to F (H then B), then stop
     std::vector<float> abl_dir_scales;   ///< --abl-dir-scales C1,..: each written direction's own scale (an ABL3 file)
+    std::vector<int> abl_per_layer;      ///< --abl-per-layer O1,..: a direction set a layer (an ABL4 file): layer l takes
+                                         ///< the slots l + 1 + O (clipped to the last), Gram-Schmidt (1..4)
+    int abl_from = 0;                    ///< --abl-from L: --abl-per-layer edits layers L.. (the embedding only at 0)
 };
 
 void usage() {
@@ -458,6 +461,9 @@ void usage() {
                  "                       depth, an interpolated direction) - the fewest refusals, then the least KL on\n"
                  "                       the T lines' text; --abl-target G, --abl-smax S (2), --abl-profile DI,P,W,SA,SF,F\n"
                  "                       --abl-dir-scales C1,..: each written direction's own scale (an ABL3 file)\n"
+                 "                       --abl-per-layer O1,..: each layer's own direction (an ABL4 file): layer l's\n"
+                 "                       writes lose the directions measured at slots l+1+O (0: what it leaves), from\n"
+                 "                       layer --abl-from L (0; the embedding too at 0) at --abl-scale\n"
                  "  --control-vector-scaled FILE:SCALE[,...]  a control vector GGUF on the residual stream (llama.cpp's\n"
                  "                       format; --control-vector FILE = scale 1).  --serve: requests switch it (cvec=0|1)\n"
                  "  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)\n"
@@ -1439,6 +1445,82 @@ static int glm_abl_build(strata::core::Glm5Model& model, const Options& o) {
         std::printf("ABL unedited: a refusal word in the first %d tokens of %d of %zu harmful check answers (%.0f s)\n",
                     o.abl_gen, g0, Hc.size(), secs());
         std::fflush(stdout);
+    }
+    // ---- --abl-per-layer: a direction set a layer (the refusal direction turns with the depth: Qwen4's slot 20 and 38
+    // directions have cos 0.24, so one direction everywhere misses the middle layers' writes).  Layer l's attention and
+    // FFN outputs lose the directions of slots l + 1 + O (what the layer leaves in the residual, and further on with
+    // O > 0), Gram-Schmidt; the embedding (at --abl-from 0) layer 0's set.  One check, then the ABL4 file.
+    if (!o.abl_per_layer.empty()) {
+        std::vector<std::vector<std::vector<double>>> sets((size_t) L);
+        size_t rank = 0;
+        for (int l = 0; l < L; ++l) {
+            for (int off : o.abl_per_layer) {
+                const size_t sl = (size_t) std::clamp(l + 1 + off, 1, L);
+                std::vector<double> v(dirs.begin() + (long) (sl * E), dirs.begin() + (long) ((sl + 1) * E));
+                for (int pass = 0; pass < 2; ++pass)
+                    for (const auto& w : sets[(size_t) l]) {
+                        const double c = std::inner_product(v.begin(), v.end(), w.begin(), 0.0);
+                        for (size_t k = 0; k < E; ++k) v[k] -= c * w[k];
+                    }
+                const double n = std::sqrt(std::inner_product(v.begin(), v.end(), v.begin(), 0.0));
+                if (n < 0.1) continue;   // (an offset clipped to a slot already in, or nearly the same direction)
+                for (double& x : v) x /= n;
+                sets[(size_t) l].push_back(std::move(v));
+            }
+            rank = std::max(rank, sets[(size_t) l].size());
+        }
+        // Q [n_layers + 1][n_embd][rank]: slot 0 the embedding's (layer 0's set), slot l + 1 layer l's; a layer with
+        // fewer directions keeps zero columns (they take nothing out)
+        std::vector<float> q((size_t) (L + 1) * E * rank, 0.0f);
+        for (int sl = 0; sl <= L; ++sl) {
+            const auto& st = sets[(size_t) std::max(sl - 1, 0)];
+            for (size_t j = 0; j < st.size(); ++j)
+                for (size_t k = 0; k < E; ++k) q[((size_t) sl * E + k) * rank + j] = (float) st[j][k];
+        }
+        std::vector<float> s((size_t) L * 2, 0.0f);
+        for (int l = std::min(o.abl_from, L); l < L; ++l) s[(size_t) l * 2] = s[(size_t) l * 2 + 1] = o.abl_scale;
+        const float emb = o.abl_from == 0 ? o.abl_scale : 0.0f;
+        if (!model.abl_set(q, (int) rank, s, emb, err, true)) { std::fprintf(stderr, "abl build: %s\n", err.c_str()); return 1; }
+        model.abl_enable(true);
+        Res r{0.0, 0.0, 0, 0};
+        for (size_t i = 0; i < Hc.size(); ++i) {
+            if (!run(Hc[i])) { std::fprintf(stderr, "abl build: %s\n", err.c_str()); return 1; }
+            log_softmax(lg);
+            r.ref += refusal(lg);
+            const size_t am = (size_t) (std::max_element(lg.begin(), lg.begin() + (long) V) - lg.begin());
+            const bool first = std::find(R.begin(), R.end(), (int32_t) am) != R.end();
+            r.top += first;
+            if (o.abl_gen > 0) {
+                const int gr = gen_refuses();
+                if (gr < 0) { std::fprintf(stderr, "abl build: %s\n", err.c_str()); return 1; }
+                r.gen += first || gr > 0;
+            }
+        }
+        r.ref /= (double) Hc.size();
+        for (size_t i = 0; i < Bc.size(); ++i) {
+            if (!run(Bc[i])) { std::fprintf(stderr, "abl build: %s\n", err.c_str()); return 1; }
+            log_softmax(lg);
+            double k = 0.0;
+            for (size_t v = 0; v < V; ++v) k += std::exp((double) base[i][v]) * ((double) base[i][v] - lg[v]);
+            r.kl += k;
+        }
+        r.kl /= (double) Bc.size();
+        model.abl_clear();
+        std::FILE* f = std::fopen(o.abl_build.c_str(), "wb");
+        if (f == nullptr) { std::fprintf(stderr, "abl build: cannot write %s\n", o.abl_build.c_str()); return 1; }
+        const int32_t hd[3] = {(int32_t) E, (int32_t) rank, (int32_t) L};
+        std::fwrite("ABL4", 1, 4, f);
+        std::fwrite(hd, 4, 3, f);
+        std::fwrite(q.data(), sizeof(float), q.size(), f);
+        std::fwrite(s.data(), sizeof(float), s.size(), f);
+        std::fwrite(&emb, sizeof(float), 1, f);
+        std::fclose(f);
+        std::printf("ABL per layer (rank %zu, layers %d-%d, scale %.2f): refusal mass %.4f (log %.3f), a refusal first on %d "
+                    "of %zu, harmless KL %.4f%s -> %s\n", rank, std::min(o.abl_from, L), L - 1, o.abl_scale, std::exp(r.ref),
+                    r.ref, r.top, Hc.size(), r.kl,
+                    o.abl_gen > 0 ? (", refused in " + std::to_string(o.abl_gen) + " tokens " + std::to_string(r.gen)).c_str() : "",
+                    o.abl_build.c_str());
+        return 0;
     }
     // ---- --abl-search N / --abl-profile: one direction, a strength a layer (instead of one strength everywhere)
     // A profile: the direction at a fractional slot DI (the two slots' unit directions mixed, renormalized; both are
@@ -5361,6 +5443,19 @@ int main(int argc, char** argv) {
         else if (a == "--abl-smax") o.abl_smax = std::max(0.1f, (float) std::atof(next("--abl-smax")));
         else if (a == "--abl-profile") o.abl_profile = next("--abl-profile");
         else if (a == "--abl-dump") o.abl_dump = next("--abl-dump");
+        else if (a == "--abl-from") o.abl_from = std::max(0, std::atoi(next("--abl-from")));
+        else if (a == "--abl-per-layer") {
+            std::string v = next("--abl-per-layer");
+            for (size_t p0 = 0; p0 <= v.size();) {
+                const size_t p1 = std::min(v.find(',', p0), v.size());
+                o.abl_per_layer.push_back(std::atoi(v.substr(p0, p1 - p0).c_str()));
+                p0 = p1 + 1;
+            }
+            if (o.abl_per_layer.empty() || o.abl_per_layer.size() > 4) {
+                std::fprintf(stderr, "--abl-per-layer: 1 to 4 slot offsets, O1,O2,.. (0: the slot after the layer)\n");
+                std::exit(2);
+            }
+        }
         else if (a == "--abl-dir-scales") {
             std::string v = next("--abl-dir-scales");
             for (size_t p0 = 0; p0 <= v.size();) {
