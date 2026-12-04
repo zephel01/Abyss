@@ -2,15 +2,17 @@
 
 # Abyss
 
-**Run 50-280 GB mixture-of-experts models — DeepSeek V4 / V4.1 Flash, GLM-5.3-Flash, Qwen3.8-Flash-Next, Ornith-1.5 —
+**Run 50-280 GB mixture-of-experts models — DeepSeek V4 / V4.1 Flash, GLM-5.3-Flash, Qwen3.8-Flash-Next, Qwen4, Ornith-1.5 —
 on one consumer GPU, with the experts spread over VRAM, RAM and the SSD.**
+
+**New in v1.3.245: Qwen4-35B-A3B (beta) - unsloth and ggml-org GGUFs, its n-gram table read from the SSD, 221-241 tok/s on an RTX 5090 ([details](docs/MANUAL.md#qwen4-35b-a3b-beta)).**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)
 ![CUDA](https://img.shields.io/badge/CUDA-13.x-76B900?logo=nvidia&logoColor=white)
 ![ROCm](https://img.shields.io/badge/ROCm-7%20(experimental)-ED1C24?logo=amd&logoColor=white)
 ![GPU](https://img.shields.io/badge/tested-RTX%205090%20%C2%B7%20RTX%203090%20%C2%B7%20AI%20PRO%20R9700%20%C2%B7%20Radeon%208060S%20%C2%B7%20DGX%20Spark%20(GB10)-76B900)
-![Model](https://img.shields.io/badge/models-DeepSeek%20V4%20%2F%20V4.1%20%C2%B7%20GLM--5.3%20%C2%B7%20Qwen3.8%20%C2%B7%20Ornith-4D6BFE)
+![Model](https://img.shields.io/badge/models-DeepSeek%20V4%20%2F%20V4.1%20%C2%B7%20GLM--5.3%20%C2%B7%20Qwen3.8%20%C2%B7%20Qwen4%20%C2%B7%20Ornith-4D6BFE)
 [![Release](https://img.shields.io/github/v/release/zephel01/Abyss?label=release)](https://github.com/zephel01/Abyss/releases)
 
 **English** · [日本語](README.ja.md)
@@ -29,7 +31,7 @@ thinking and tool calls, all on your own machine.
 
 > [!NOTE]
 > Abyss is a fork of [Project Maya](https://github.com/mw00/project-maya), which grew out of
-> [Strata](https://github.com/Niko1221/Strata). It adds DeepSeek V4 / V4.1, Qwen3.8-Flash-Next and Ornith to Maya's
+> [Strata](https://github.com/Niko1221/Strata). It adds DeepSeek V4 / V4.1, Qwen3.8-Flash-Next, Qwen4 and Ornith to Maya's
 > engine. See [Credits](#-credits).
 
 <a id="pick-a-model"></a>

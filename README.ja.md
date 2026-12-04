@@ -2,15 +2,17 @@
 
 # Abyss
 
-**50〜280 GB の MoE モデル — DeepSeek V4 / V4.1 Flash、GLM-5.3-Flash、Qwen3.8-Flash-Next、Ornith-1.5 — を、
+**50〜280 GB の MoE モデル — DeepSeek V4 / V4.1 Flash、GLM-5.3-Flash、Qwen3.8-Flash-Next、Qwen4、Ornith-1.5 — を、
 家庭用の GPU 1 枚で動かす。エキスパートは VRAM・RAM・SSD に分けて置く。**
+
+**v1.3.245 で Qwen4-35B-A3B（ベータ）に対応。unsloth と ggml-org の GGUF が動き、n-gram テーブルは SSD から読む。RTX 5090 で 221〜241 tok/s（[詳細](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)）。**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)
 ![CUDA](https://img.shields.io/badge/CUDA-13.x-76B900?logo=nvidia&logoColor=white)
 ![ROCm](https://img.shields.io/badge/ROCm-7%20(experimental)-ED1C24?logo=amd&logoColor=white)
 ![GPU](https://img.shields.io/badge/tested-RTX%205090%20%C2%B7%20RTX%203090%20%C2%B7%20AI%20PRO%20R9700%20%C2%B7%20Radeon%208060S%20%C2%B7%20DGX%20Spark%20(GB10)-76B900)
-![Model](https://img.shields.io/badge/models-DeepSeek%20V4%20%2F%20V4.1%20%C2%B7%20GLM--5.3%20%C2%B7%20Qwen3.8%20%C2%B7%20Ornith-4D6BFE)
+![Model](https://img.shields.io/badge/models-DeepSeek%20V4%20%2F%20V4.1%20%C2%B7%20GLM--5.3%20%C2%B7%20Qwen3.8%20%C2%B7%20Qwen4%20%C2%B7%20Ornith-4D6BFE)
 [![Release](https://img.shields.io/github/v/release/zephel01/Abyss?label=release)](https://github.com/zephel01/Abyss/releases)
 
 [English](README.md) · **日本語**
@@ -29,7 +31,7 @@ Abyss は、大きな MoE（Mixture of Experts）モデルを PC 1 台で動か�
 > [!NOTE]
 > Abyss は [Project Maya](https://github.com/mw00/project-maya) をコピーして作ったフォークで、Maya は
 > [Strata](https://github.com/Niko1221/Strata) から生まれたプロジェクト。Maya のエンジンに DeepSeek V4 / V4.1、
-> Qwen3.8-Flash-Next、Ornith への対応を足した。[クレジット](#-クレジット)を参照。
+> Qwen3.8-Flash-Next、Qwen4、Ornith への対応を足した。[クレジット](#-クレジット)を参照。
 
 <a id="pick-a-model"></a>
 
