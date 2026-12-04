@@ -108,6 +108,8 @@ inline const char* ggml_type_name(uint32_t t) {
         return "Q1_0";
     case 42:
         return "Q2_0";
+    case 43:
+        return "F8_E4M3";   // plain FP8 E4M3 codes, one byte a value (RadixArk's Qwen4 NVFP4 PLE table, Maya's Hy4 Engram)
     case 143:
         return "PTQ1_0";   // PrismML's dense ternary (Ternary Bonsai): 128 trits, 24 + 2 packed bytes, an fp16 scale
     default:
@@ -207,6 +209,10 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
     case 42:
         elems = 64;
         bytes = 18;
+        return true;
+    case 43:    // F8_E4M3: one byte a value
+        elems = 1;
+        bytes = 1;
         return true;
     case 143:   // PTQ1_0: qs[24] (5 trits a byte), qh[2] (4 a byte), fp16 d
         elems = 128;

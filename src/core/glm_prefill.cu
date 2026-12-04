@@ -516,13 +516,15 @@ static int& hip_experts() {
     return mode;
 }
 // own_type for this model's layers: inkling's NVFP4 experts take the own GEMM too (MMQ's NVFP4 product cost the
-// Q4_K_XL prompt KL 0.015 against the Q8_0, the own one 0.006 - the token path's level); STRATA_INK_NV_OWN=0: MMQ
+// Q4_K_XL prompt KL 0.015 against the Q8_0, the own one 0.006 - the token path's level); STRATA_INK_NV_OWN=0: MMQ.
+// qwen4exp's too (RadixArk's Qwen4-35B-A3B-NVFP4): MMQ's NVFP4 product takes the activations to FP4 on Blackwell, the
+// own GEMM multiplies the FP4 weights by 8-bit activations as the token path does (STRATA_INK_NV_OWN=0: MMQ as well)
 // (HIP, STRATA_HIP_EXPERTS=own or its check chose it: every type the own GEMM reads)
 static bool own_type_l(int type, const Glm5Geometry& g) {
 #if defined(STRATA_MOE_OWN)
     static const bool ink_own = [] { const char* v = getenv("STRATA_INK_NV_OWN"); return v == nullptr || std::atoi(v) != 0; }();
     const int xp = hip_experts();
-    return own_type(type) || (g.ink && type == 40 && ink_own && own::supported(40)) ||
+    return own_type(type) || ((g.ink || g.q4x) && type == 40 && ink_own && own::supported(40)) ||
            ((xp == kXpOwn || (xp == kXpFp16 && hip_xp_alt_own())) && own::supported(type));
 #else
     (void) g;
@@ -6308,8 +6310,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // the own GEMM, a product at a time: gate/up with the SwiGLU, down (each reads activations in its own form)
 #if defined(STRATA_MOE_OWN)
         // (inkling: its SITU in swiglu_rows - the split products, not the fused epilogue)
-        const bool own_gu = own_gate_up(Ly, g) && !g.ink && !g.ling && !g.raon, own_dn = own_down(Ly, g),
-                   own_split = own_gu_split(Ly, g) || (own_gate_up(Ly, g) && (g.ink || g.ling || g.raon));
+        // (qwen4exp with STRATA_Q4X_FP4ACT asked for: its NVFP4 experts take the split products, where the FP4 path is)
+        static const bool q4x_fp4_req = [] {
+            const char* v = getenv("STRATA_Q4X_FP4ACT");
+            return v != nullptr && (std::atoi(v) == 1 || std::atoi(v) == 2);
+        }();
+        const bool q4x_f4 = g.q4x && q4x_fp4_req && Ly.gu_type == 40;
+        const bool own_gu = own_gate_up(Ly, g) && !g.ink && !g.ling && !g.raon && !q4x_f4, own_dn = own_down(Ly, g),
+                   own_split = own_gu_split(Ly, g) || (own_gate_up(Ly, g) && (g.ink || g.ling || g.raon || q4x_f4));
         // STRATA_INK_FP4ACT=1 / 2 (opt-in, lossy; default 0 = the exact int8 path): inkling's NVFP4 experts with FP4
         // activations, one term / two (x ~ q1 + q2, the residual's term), on sm_120a's block-scaled FP4 tensor cores
         // (own::fp4_built: CUDA sm_120 only).  The row scales in Xs / Hs, the codes in Xq / Hq (their bytes fit).
@@ -6328,10 +6336,39 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
           }();
           return on;
         };
-        const int fp4t = g.ink && nvl && own_split && own_dn && Ly.gu_type == 40 && Ly.up_type == 40 && Ly.d_type == 40 &&
-                                 own::fp4_usable(nff, E) && own::fp4_usable(E, nff) &&
+        // STRATA_Q4X_FP4ACT=1 / 2: the same opt-in for qwen4exp's NVFP4 experts (RadixArk's Qwen4-35B-A3B-NVFP4, a W4A4
+        // checkpoint: its activations were calibrated for FP4).  Each 16 values get their own UE4M3 scale and each row a
+        // float scale, on the fly - the checkpoint's static per-tensor input_scale is not used.  Default 0: 8-bit
+        const auto q4x_fp4_terms = [] {
+          static const int on = [] {
+            const char* v = getenv("STRATA_Q4X_FP4ACT");
+            const int t = v != nullptr ? std::atoi(v) : 0;
+            if (t != 1 && t != 2) return 0;
+            if (!own::fp4_built()) {
+                std::fprintf(stderr, "glm prefill: STRATA_Q4X_FP4ACT=%d needs CUDA sm_120 with sm_120a code: the exact path\n", t);
+                return 0;
+            }
+            std::fprintf(stderr, "glm prefill: qwen4exp's NVFP4 experts take FP4 activations (%d term%s, lossy - STRATA_Q4X_FP4ACT)\n",
+                         t, t == 2 ? "s" : "");
+            return t;
+          }();
+          return on;
+        };
+        const int fp4t = (g.ink || g.q4x) && nvl && own_split && own_dn && Ly.gu_type == 40 && Ly.up_type == 40 &&
+                                 Ly.d_type == 40 && own::fp4_usable(nff, E) && own::fp4_usable(E, nff) &&
                                  own::fp4_act_bytes(W, E, 2) <= act_bytes(W, E) && own::fp4_act_bytes(W, nff, 2) <= act_bytes(W, nff)
-                             ? fp4_terms() : 0;
+                             ? (g.ink ? fp4_terms() : q4x_fp4_terms()) : 0;
+        if (q4x_f4 && fp4t == 0) {
+            static bool said = false;
+            if (!said) {
+                said = true;
+                std::fprintf(stderr, "glm prefill: STRATA_Q4X_FP4ACT: not usable here (nvl %d split %d down %d types %d/%d/%d "
+                             "fp4 %d/%d acts %d/%d; n_ff %d n_embd %d W %d): the exact path\n", (int) nvl, (int) own_split,
+                             (int) own_dn, Ly.gu_type, Ly.up_type, Ly.d_type, (int) own::fp4_usable(nff, E),
+                             (int) own::fp4_usable(E, nff), (int) (own::fp4_act_bytes(W, E, 2) <= act_bytes(W, E)),
+                             (int) (own::fp4_act_bytes(W, nff, 2) <= act_bytes(W, nff)), (int) nff, (int) E, (int) W);
+            }
+        }
         static const char* own_dump = getenv("STRATA_PROMPT_OWN_DUMP");
         static const int own_dump_layer = getenv("STRATA_PROMPT_OWN_DUMP_LAYER") ? std::atoi(getenv("STRATA_PROMPT_OWN_DUMP_LAYER")) : -1;
         static bool own_dumped = false;

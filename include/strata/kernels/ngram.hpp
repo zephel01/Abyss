@@ -110,6 +110,8 @@ void q5_1_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One Q5_0 row (blocks of [f16 d | u32 high bits | 16 bytes of nibbles], value (q - 16) * d) - ggml-org's Qwen4 Q4_K_M.
 void q5_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 void bf16_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
+/// One row of FP8 E4M3 codes times the table's scale (RadixArk's Qwen4 NVFP4: ModelOpt's FP8 n-gram table), in float32.
+void fp8_e4m3_row(const uint8_t* row, float* out160, int n, float scale);
 
 /// How the table's rows are read (plan v0.3 P2). `Direct` is the default: unbuffered 4 KiB reads from the SSD,
 /// so the table never occupies RAM or the OS file cache. `Mmap` is the earlier memory-mapped path, kept as the

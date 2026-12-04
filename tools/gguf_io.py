@@ -41,6 +41,7 @@ TYPES = {
     24: ("I8", 1, 1), 25: ("I16", 1, 2), 26: ("I32", 1, 4), 27: ("I64", 1, 8), 28: ("F64", 1, 8),
     29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     39: ("MXFP4", 32, 17), 40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18), 42: ("Q2_0", 64, 18),
+    43: ("F8_E4M3", 1, 1),   # plain FP8 E4M3 codes (Maya's Hy4 Engram, RadixArk's Qwen4 NVFP4 PLE table; its scale apart)
 }
 TYPE_ID = {v[0]: k for k, v in TYPES.items()}
 
