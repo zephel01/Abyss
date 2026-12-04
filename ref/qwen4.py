@@ -171,7 +171,26 @@ class Qwen4Ref:
         return self.lt(il, a + ".weight"), self.lt(il, b + ".weight")
 
     def expert(self, il: int, base: str, e: int) -> np.ndarray:
-        return self.lt(il, base)[e]
+        """One routed expert's (out, in) matrix, read out of the stacked tensor alone (a real model's 256 experts a
+        layer are not dequantized whole, nor kept)."""
+        name = "blk.%d.%s" % (il, base)
+        if name in self._cache:
+            return self._cache[name][e]
+        t = self.r.by_name[name]
+        n_e = int(t.shape[2])
+        if n_e <= 16:                                   # (a synthetic model: whole and cached, as before)
+            return self.lt(il, base)[e]
+        per = t.nbytes // n_e
+        raw = np.asarray(t.data[e * per:(e + 1) * per])
+        return gguf_io.dequantize_any(raw, t.type).astype(F64).reshape(int(t.shape[1]), int(t.shape[0]))
+
+    def row(self, name: str, r: int) -> np.ndarray:
+        """Row r of a 2-D tensor (the token embedding), without dequantizing the rest."""
+        if name in self._cache:
+            return self._cache[name][r]
+        t = self.r.by_name[name]
+        rb = gguf_io.row_bytes(t.type, int(t.shape[0]))
+        return gguf_io.dequantize_any(np.asarray(t.data[r * rb:(r + 1) * rb]), t.type).astype(F64)
 
     # ---- the hyper-connection mixer (GatedResidual): returns x (E), inj (hc) or None
     def mix(self, R, norm, down, up, inject):
@@ -346,8 +365,7 @@ class Qwen4Ref:
     # ---- the whole sequence, teacher-forced, one token at a time (the decode's recurrences and caches)
     def forward(self, toks) -> np.ndarray:
         hc, E = self.hc, self.E
-        emb_w = self.t("token_embd.weight")
-        out_w = self.t("output.weight") if self.has("output.weight") else emb_w
+        out_w = self.t("output.weight") if self.has("output.weight") else self.t("token_embd.weight")
         states = []
         for il in range(self.L):
             if self.recr[il]:
@@ -358,7 +376,7 @@ class Qwen4Ref:
                 states[il]["ple_hist"] = []
         logits = np.empty((len(toks), out_w.shape[0]))
         for p, tok in enumerate(toks):
-            R = np.repeat(emb_w[tok][None, :], hc, axis=0)
+            R = np.repeat(self.row("token_embd.weight", tok)[None, :], hc, axis=0)
             for il in range(self.L):
                 st = states[il]
                 if il in self.ple_layers:
