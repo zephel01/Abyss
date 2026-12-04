@@ -474,7 +474,7 @@ so it can be run again at any time:
 | `--quant UD-IQ3_XXS` | another quant of unsloth/DeepSeek-V4-Flash-0731-GGUF (default `UD-Q2_K_XL`, the tested one) |
 | `--name NAME` | the model's name in `abyss-<name>.json` (default `dsv4-<quant>`, e.g. `dsv4-q2_k_xl`) |
 | `--context N`, `--port N` | the context (default 65536) and the port (default 8082) |
-| `--data-dir DIR`, `--tools-dir DIR` | other places for Abyss-data and Abyss-tools |
+| `--data-dir DIR`, `--tools-dir DIR` | other places for Abyss-data and Abyss-tools: `DIR` is the folder that plays the role of `Abyss-data` (not the model folder); models go under `DIR/models/<author>/<repo>/<quant>/` |
 | `--gpu N`, `--arch A` | the GPU, the CUDA architecture to compile for |
 | `--nvcc PATH` | the CUDA compiler to build with (a CUDA 12 one for a V100) |
 | `--gpus 0,1`, `--gpus all` | split the layers across several GPUs (see "Several GPUs"); builds for every GPU's architecture |

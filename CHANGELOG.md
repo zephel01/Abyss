@@ -24,6 +24,8 @@ Qwen4-35B-A3B's DFlash 2 no longer makes Japanese answers slower than the n-gram
   230.4 / 226.7; UD-IQ2_XXS Japanese 252.1 / 238.2 / 254.6, code 236.0 / 292.5 / 290.4, 4K 236.3 / 254.1 / 250.6. The
   same tokens (greedy md5 on code / Japanese / deterministic 4K, seeded sampling); Qwen3.8-Flash-Next (plain and with
   its DFlash 2) and Inkling 2 Mini answer byte-identically to v1.3.246.
+- MANUAL: `--data-dir` takes the folder that plays the role of `Abyss-data`; models go under `models/<author>/<repo>/<quant>/`
+  inside it (issue #71).
 
 ## v1.3.247 - 2026-12-04
 

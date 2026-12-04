@@ -470,7 +470,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--quant UD-IQ3_XXS` | unsloth/DeepSeek-V4-Flash-0731-GGUF のほかの量子化（既定 `UD-Q2_K_XL`。確認済みはこれだけ） |
 | `--name 名前` | `abyss-<名前>.json` の名前（既定 `dsv4-<量子化>`。例 `dsv4-q2_k_xl`） |
 | `--context N`, `--port N` | コンテキスト長（既定 65536）とポート（既定 8082） |
-| `--data-dir DIR`, `--tools-dir DIR` | Abyss-data と Abyss-tools を別の場所にする |
+| `--data-dir DIR`, `--tools-dir DIR` | Abyss-data と Abyss-tools を別の場所にする。`DIR` は `Abyss-data` にあたるフォルダ（モデルのフォルダではありません）で、モデルは `DIR/models/<作者>/<リポジトリ>/<量子化>/` に置かれます |
 | `--gpu N`, `--arch A` | 使う GPU、コンパイルする CUDA アーキテクチャ |
 | `--nvcc PATH` | ビルドに使う CUDA コンパイラ（V100 には CUDA 12 のもの） |
 | `--gpus 0,1`, `--gpus all` | 複数の GPU に層を分けて載せる（下の「複数の GPU」）。全 GPU のアーキテクチャをまとめてビルドする |
