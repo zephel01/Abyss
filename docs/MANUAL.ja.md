@@ -1146,6 +1146,52 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（36.0 GB）
 ```
 
+**RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
+（NVIDIA ModelOpt。ルーテッドエキスパートが NVFP4、n-gram テーブルが FP8、残りは BF16。SGLang / vLLM 向けの safetensors）を、
+`tools/q4_nvfp4_convert.py` で 2 シャードの GGUF にします。llama.cpp も torch も使わず、エキスパートを量子化し直しもしません。
+FP4 のコードと FP8 のブロックスケールを ggml の NVFP4 ブロックへ並べ替えるだけです（読み戻すと、チェックポイントとビット単位で一致）。
+テーブルも FP8 のままです（SSD 上で 20.5 GB。1 行の読み出しは IQ4_NL と同じく 4 KiB の 1 ページ）。shared expert と出力ヘッドは
+Q8_0 で書きます（エンジンのその部分のカーネルが量子化された重みを取るため。バイト列は ggml-org の Q8_0 ファイルと同じ）。
+`--dense=q8_0` を付けると、attention・delta-net・n-gram の射影も Q8_0 にします（ggml-org の Q8_0 と同じ型）。キーとトークナイザーは
+ggml-org の Q8_0 GGUF（`--meta`）から写します。ビジョンタワーと MTP ブロックは書き出しません。
+
+```sh
+hf download RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7 \
+  --local-dir ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4                    # 46.9 GB、safetensors 11 ファイル
+./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # --meta 用のファイル（59.4 GB）
+.venv/bin/python tools/q4_nvfp4_convert.py ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4 \
+  ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense --dense=q8_0 \
+  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf     # 22.0 GB + テーブル 20.5 GB
+.venv/bin/python tools/iq_pack.py --fast \
+  --gguf ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf \
+  --out ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/pack-fast
+```
+
+`--dense=q8_0` を外すと dense が BF16 のまま（23.2 GB + テーブル。VRAM に置く dense は 2.27 GB に対して 3.80 GB）。
+パックはほかと同じように動かします（`--glm-pack`。DFlash 2 のドラフターもそのまま使えます、`STRATA_Q4X_DFLASH`）。
+プロンプトのエキスパートは MMQ ではなく Abyss の自前の int8 GEMM で計算します（decode と同じく厳密）。
+
+**効くのは 16 GB の GPU。32 GB では効かない。** RTX 5090、iGPU なし、greedy で 512 トークン、decode tok/s、
+n-gram の下書きだけ / DFlash 2。3 つのファイルを 1 つのジョブで交互に測定（4K プロンプトは `STRATA_DETERMINISTIC=1`）:
+
+| ファイル | 日本語 | コード | 4K プロンプトのあと | 4K プロンプト tok/s | Q8_0 比 KL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| *32 GB（5 回の中央値）* | | | | | |
+| unsloth UD-Q4_K_XL | **222.7 / 232.9** | **228.8 / 360.4** | **210.6 / 222.1** | 2,898 | **0.047** |
+| NVFP4、dense BF16 | 179.1 / 182.1 | 176.3 / 245.2 | 182.7 / 230.4 | 3,452 | 0.063 |
+| NVFP4、`--dense=q8_0` | 210.1 / 209.1 | 209.0 / 276.3 | 203.8 / 242.8 | **3,489** | 0.072 |
+| *16 GB に制限、`STRATA_GLM_VRAM_GB=16`（3 回の中央値）* | | | | | |
+| unsloth UD-Q4_K_XL | 206.4 / 210.2 | 192.3 / **273.9** | 101.3 / 87.0 | | |
+| NVFP4、dense BF16 | 177.4 / 179.4 | 176.8 / 232.9 | 103.7 / 96.1 | | |
+| NVFP4、`--dense=q8_0` | **210.5 / 211.7** | **209.2** / 266.6 | **128.4 / 109.5** | | |
+
+KL: ggml-org の Q8_0（llama.cpp のダンプ）が基準。英語・日本語・コード・Markdown の文章各 512 トークンの 4 つの平均。
+同じトップの割合は 92.9% / 90.7% / 90.4%。32 GB のカードでは UD-Q4_K_XL のほうが速く、Q8_0 にも近いので、そちらを使ってください。
+NVFP4 のエキスパートは小さい（1 つ 1.69 MB）ので、16 GB に多く入ります。4K プロンプトのあとの decode は、Q8_0 dense 版が
+128.4 tok/s、UD-Q4_K_XL が 101.3 tok/s（+27%）。DFlash 2 のドラフターは NVFP4 のファイルでは受理が少なめです
+（コードで 1 ステップ 2.6 トークン、UD-Q4_K_XL は 4.0）。参考: 同じ 5090・同じチェックポイント・同じプロンプトで、SGLang は
+ドラフターなしで 184〜187 tok/s（5 回の中央値）。ここでの dense BF16 版とほぼ同じ速さです。ドラフターの有無でトークンは同じです（md5）。
+
 ## Ornith-1.5-122B
 
 v1.3.46 から、同じエンジンが [Ornith-1.5-122B](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF)（Qwen3.5-MoE 系、
@@ -2055,6 +2101,11 @@ v1.3.71 から、動かしながらモデルの拒否の方向を取り除けま
 `--abl-build` で作ります。有効にする方法、ファイルの作り方と確かめ方、実測、以前からある方法は、すべて
 [UNCENSOR.ja.md](UNCENSOR.ja.md) にまとめています。
 
+v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）向けに、層ごとの方向（ABL4 のファイル、
+`--abl-build --abl-per-layer 0 --abl-from L`）を足しました。`tools/abl_prompts.py --ja` で、`data/abl/` に入れた日本語の
+作成用依頼文を足せます。Qwen4 の作り方（そのまま貼れるコマンド）と測った結果は
+[UNCENSOR.ja.md の層ごとの方向](UNCENSOR.ja.md#層ごとの方向)にあります。
+
 ## 設定項目
 
 （設定ファイルそのもの、つまり場所とすべての項目は [SETTINGS.ja.md](SETTINGS.ja.md) にあります。）
@@ -2307,6 +2358,7 @@ v1.3.71 から、動かしながらモデルの拒否の方向を取り除けま
 | `STRATA_PAR_PREFILL_MB` | 2048 | `"parallel"` が 2 以上: プロンプト経路専用の VRAM 領域（MB）を起動時に確保し、expert pool の尾を借りない。借りると尾の expert が RAM へ行って戻り、その間ほかのリクエストが待った（40 トークンのプロンプトで約 150 ms）。0: 1 本のときと同じく借りる |
 | `STRATA_PAR_TRACE` | 未設定 | `1`: プロンプトの chunk ごとに、各段階の時間（lane の切り替え、会話の復元かリセット、読み込み、snapshot）を 1 行出す |
 | `STRATA_INK_FP4ACT` | 0 | Inkling 2 Mini のプロンプト、**丸めが変わる opt-in**（CUDA の sm_120 = RTX 50 シリーズだけ。既定のビルドにある sm_120a のコードを使う）: NVFP4 の専門家（層 0〜19。Q8_0 の層 20〜23 は MMQ のまま）を、活性も FP4 にしてブロックスケールの FP4 テンソルコアで。gate/up は専門家のスケールと SwiGLU まで 1 本の積で。`1`: 値ごとに FP4 1 項（16 値ごとの UE4M3 スケールの下の E2M1、行ごとに float のスケール 1 つ）。`2`: 2 項（1 項目の残差を同じ形で量子化、x ≈ q1 + q2、約 8 bit）。既定の `0` は今までの exact な int8 経路（bit まで同じ）。RTX 5090、UD-Q4_K_XL、server、16K プロンプト、6 回の中央値: prose 9,075 → 13,122 tok/s（`1`、+45%）/ 11,798（`2`、+30%）、code 9,064 → 13,117 / 11,792。プロンプト経路の KL（llama.cpp の Q8_0 参照、3,071 位置。括弧内は日本語の 1/3）: exact 0.0056（0.0059）、`1` 0.0141（0.0144）、`2` 0.0059（0.0077）。top-1 は 96.9% / 95.5% / 96.7%。decode、verify window、DSpark は変わらない。ほか（HIP、ほかの GPU）は stderr に 1 行出して exact な経路 |
+| `STRATA_Q4X_FP4ACT` | 0 | RadixArk の NVFP4 チェックポイントから作った Qwen4-35B-A3B（`tools/q4_nvfp4_convert.py`、v1.3.249）のプロンプト、**丸めが変わる opt-in**、CUDA の sm_120 だけ: NVFP4 のエキスパートを、`STRATA_INK_FP4ACT` と同じく活性も FP4 にして計算（`1` は FP4 1 項、`2` は 2 項）。勧めません: RTX 5090 で 4K プロンプト 3,452 tok/s（5 回の中央値）→ 3,579（3 回の中央値）、+3.7% に対し、厳密な経路と比べたプロンプト経路の KL（4K プロンプトの最後の 512 位置）が 0.493（`1`）/ 0.306（`2`）、同じトップ 84.3% / 87.9%。decode は変わらない。既定の `0` は厳密な int8 経路。使えない形のときは理由を 1 行出して厳密な経路で動く |
 | `STRATA_DS4_SPEC_GROUP` | 窓の半分 | pipelined の窓の 1 グループの列数（v1.3.43）。既定は ceil(T / 2) 列ずつの 2 グループ |
 | `STRATA_DS4_WIN_COLS` | オン | 窓のグループで、VRAM にある expert の gate/up と down を列ごとではなく全列まとめて 1 回ずつ起動する（v1.3.43。ビット一致: `STRATA_DS4_WIN_COLS_CHECK=1` で 16 グループに 1 回、列ごとの起動と照合）。`0`: 列ごと |
 | `STRATA_GLM_CPU_MULTI` | オン | batched の窓で、1 層ぶんの CPU レーンの expert を全列まとめて 1 回で計算し、重みの行は全列で 1 回だけ読む（v1.3.43。ビット一致）。`0`: 列ごと |

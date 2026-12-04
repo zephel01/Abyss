@@ -5,7 +5,7 @@
 **Run 50-280 GB mixture-of-experts models — DeepSeek V4 / V4.1 Flash, GLM-5.3-Flash, Qwen3.8-Flash-Next, Qwen4, Ornith-1.5 —
 on one consumer GPU, with the experts spread over VRAM, RAM and the SSD.**
 
-**New in v1.3.245-248: Qwen4-35B-A3B (beta) - unsloth and ggml-org GGUFs, its n-gram table read from the SSD; with RadixArk's DFlash 2 drafter (v1.3.246, same output) up to 374 tok/s on code on an RTX 5090, and since v1.3.248 Japanese no slower than without it ([details](docs/MANUAL.md#qwen4-35b-a3b-beta)).**
+**New in v1.3.245-249: Qwen4-35B-A3B (beta) - unsloth and ggml-org GGUFs, its n-gram table read from the SSD; with RadixArk's DFlash 2 drafter (v1.3.246, same output) up to 374 tok/s on code on an RTX 5090, and since v1.3.248 Japanese no slower than without it. v1.3.249: RadixArk's NVFP4 checkpoint converts to a GGUF (for a 16 GB GPU; on 32 GB the UD-Q4_K_XL stays faster), and `--uncensor` takes a direction a layer, with Japanese build prompts in the repo ([details](docs/MANUAL.md#qwen4-35b-a3b-beta)).**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)
@@ -322,7 +322,8 @@ instead of 3.6 s.
   V4.1 UD-IQ2_XXS decodes 21% faster even with the second drive on USB4 at half the speed ([SSD2](docs/SSD2.md)).
 - **Uncensoring at run time (opt-in)** — `--uncensor <file>` takes the refusal direction out of every residual write
   while it runs, switchable per request; `--abl-build` makes the 16-82 KB file from public prompt sets. V4.1 / V4 /
-  GLM-5.3-Flash: harmful prompts refused 85-88% → 3-8%, text KL 0.013-0.053 ([UNCENSOR](docs/UNCENSOR.md)).
+  GLM-5.3-Flash: harmful prompts refused 85-88% → 3-8%, text KL 0.013-0.053; Qwen4-35B-A3B with a direction a layer
+  (v1.3.249) 91.4% → 7.4%, text KL 0.032-0.075 ([UNCENSOR](docs/UNCENSOR.md#a-direction-a-layer)).
 - **Checked against llama.cpp** — same next-token accuracy over 3,000 tokens (KL 0.009).
 - **Full DeepSeek V4 / V4.1 attention** — sliding window, CSA/HCA compressed KV (V4.1: four shared slots and candidate
   blocks past 16K), the lightning indexer's top-512, sinks.
@@ -366,6 +367,7 @@ instead of 3.6 s.
 | | mrfakename's abliteration edit (`STRATA_GLM_ABL`, or an overlay with `tools/dense_overlay.py --abl`) | 43 KB | measured: refusals 12 of 16 -> 0, KL +0.002 ([UNCENSOR](docs/UNCENSOR.md)) |
 | Qwen4-35B-A3B (Qwen4-MoE, `qwen4exp`, an n-gram (PLE) table; beta, text only; [MANUAL](docs/MANUAL.md#qwen4-35b-a3b-beta)) | unsloth [UD-Q4_K_XL / UD-IQ2_XXS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) (shard 1 + the 11.5 GB table from its engram/ folder; `--model qwen4-35b`, `--quant UD-IQ2_XXS`) | 24.7 / 11.9 GB + 11.5 GB table | measured on an RTX 5090 (all in VRAM, 4K prompt, 512 tokens, greedy, median of 3): decode 220.9 / 240.5 tok/s, ~25 / ~12 GB of VRAM; the table is read from the SSD, not VRAM. RadixArk's DFlash 2 drafter (v1.3.246), set up by default where it fits (NVIDIA): code 232.7 -> 374.1 / 250.5 -> 311.4 tok/s, a 4K English prompt +19.5% / +7.4%, Japanese -2.8% / -1.4% (v1.3.248: +0.7% / +1.0% against n-gram), the same tokens |
 | | ggml-org [Q4_K_M / Q8_0](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), one file with the table inside (`--model qwen4-35b-ggml`, `--quant Q8_0`) | 36.0 / 59.4 GB | measured the same way: Q4_K_M 222.0 tok/s, ~23 GB of VRAM |
+| | RadixArk's [NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) checkpoint (safetensors for SGLang / vLLM), converted by `tools/q4_nvfp4_convert.py --dense=q8_0` (the experts' FP4 codes moved, not quantized again; v1.3.249) | 22.0 GB + 20.5 GB FP8 table | measured on an RTX 5090 (512 greedy tokens, decode, n-gram drafts): held to 16 GB, after a 4K prompt 128.4 tok/s against UD-Q4_K_XL's 101.3 (median of 3); at 32 GB slower than UD-Q4_K_XL (Japanese 210.1 vs 222.7, median of 5) and further from Q8_0 (KL 0.072 vs 0.047) ([MANUAL](docs/MANUAL.md#qwen4-35b-a3b-beta)) |
 | Ornith-1.5-122B (Qwen3.5-MoE, [docs/ornith](docs/ornith/README.md)) | unsloth [UD-Q4_K_XL](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF) (v1.3.46) | 79.7 GB | measured on an AI PRO R9700: 42 tok/s, KL 0.024 against llama.cpp; on NVIDIA see our files below |
 | | our [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF) for a 16 GB GPU + 64 GB RAM | 51.7 GB | measured (VRAM capped at 16 GB, no iGPU lane): 42.6 tok/s with its NextN drafter, swe-bench 56 of 60 resolved (UD-Q4_K_XL 54); RTX 5090 with the config `--model ornith` writes: decode 116 tok/s, 75% of the NextN drafts accepted (v1.3.100) |
 | | unsloth [UD-IQ3_XXS](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF) | 49.5 GB | measured the same way: the quality of our 16G64G (KL 0.140 vs 0.138), ~3% faster |

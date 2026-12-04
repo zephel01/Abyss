@@ -1208,6 +1208,53 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (36.0 GB)
 ```
 
+**RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
+(NVIDIA ModelOpt: routed experts NVFP4, the n-gram table FP8, the rest BF16; safetensors for SGLang / vLLM) becomes a
+two-shard GGUF with `tools/q4_nvfp4_convert.py`, without llama.cpp or torch and without quantizing the experts again:
+their FP4 codes and FP8 block scales are moved into ggml's NVFP4 blocks (read back, they equal the checkpoint's bit for
+bit), and the table stays FP8 (20.5 GB on the SSD; a row read is still one 4 KiB page, as at IQ4_NL). The shared expert
+and the output head are written Q8_0 (the engine's kernels there take quantized weights; the bytes equal ggml-org's Q8_0
+file's); `--dense=q8_0` also writes the attention, delta-net and n-gram projections Q8_0 (ggml-org's Q8_0 types). The
+keys and the tokenizer come from ggml-org's Q8_0 GGUF (`--meta`). The vision tower and the MTP block are not written.
+
+```sh
+hf download RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7 \
+  --local-dir ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4                    # 46.9 GB, 11 safetensors files
+./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # the --meta file (59.4 GB)
+.venv/bin/python tools/q4_nvfp4_convert.py ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4 \
+  ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense --dense=q8_0 \
+  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf     # 22.0 GB + the 20.5 GB table
+.venv/bin/python tools/iq_pack.py --fast \
+  --gguf ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf \
+  --out ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/pack-fast
+```
+
+Leave out `--dense=q8_0` for the BF16 dense layers (23.2 GB + the table; 3.80 GB of dense weights in VRAM against
+2.27 GB). Run the pack as any other (`--glm-pack`; the DFlash 2 drafter works with it, `STRATA_Q4X_DFLASH`). Prompts
+take the experts on Abyss's own int8 GEMM (exact, as decode), not MMQ.
+
+**Where it pays: a 16 GB GPU, not a 32 GB one.** RTX 5090, iGPU off, 512 greedy tokens, decode tok/s, n-gram drafts /
+DFlash 2, the three files interleaved in one job (the 4K prompt under `STRATA_DETERMINISTIC=1`):
+
+| file | Japanese | code | after a 4K prompt | 4K prompt tok/s | KL vs Q8_0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| *32 GB (median of 5)* | | | | | |
+| unsloth UD-Q4_K_XL | **222.7 / 232.9** | **228.8 / 360.4** | **210.6 / 222.1** | 2,898 | **0.047** |
+| NVFP4, BF16 dense | 179.1 / 182.1 | 176.3 / 245.2 | 182.7 / 230.4 | 3,452 | 0.063 |
+| NVFP4, `--dense=q8_0` | 210.1 / 209.1 | 209.0 / 276.3 | 203.8 / 242.8 | **3,489** | 0.072 |
+| *held to 16 GB, `STRATA_GLM_VRAM_GB=16` (median of 3)* | | | | | |
+| unsloth UD-Q4_K_XL | 206.4 / 210.2 | 192.3 / **273.9** | 101.3 / 87.0 | | |
+| NVFP4, BF16 dense | 177.4 / 179.4 | 176.8 / 232.9 | 103.7 / 96.1 | | |
+| NVFP4, `--dense=q8_0` | **210.5 / 211.7** | **209.2** / 266.6 | **128.4 / 109.5** | | |
+
+KL: against ggml-org's Q8_0 (llama.cpp's dump), English / Japanese / code / Markdown texts of 512 tokens each, the
+mean of the four; the same top token 92.9% / 90.7% / 90.4%. On a 32 GB card UD-Q4_K_XL is both faster and closer to
+Q8_0: keep it there. The NVFP4 experts are smaller (1.69 MB each), so more of them fit in 16 GB: after a 4K prompt the
+Q8_0-dense file decodes 128.4 against 101.3 tok/s (+27%). The DFlash 2 drafter keeps fewer drafts on the NVFP4 files
+(2.6 tokens a step on code against UD-Q4_K_XL's 4.0). For context, SGLang on the same 5090 with the same checkpoint
+and prompts decodes 184-187 tok/s without a drafter (median of 5), about the BF16-dense file's speed here. With and
+without the drafter the tokens are the same (md5).
+
 ## Ornith-1.5-122B
 
 From v1.3.46 the engine also runs [Ornith-1.5-122B](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF), a
@@ -2150,6 +2197,11 @@ From v1.3.71 the engine can take a model's refusal direction out while it runs, 
 16-82 KB file made from the model itself (`--abl-build`). How to turn it on, make and check the file, what it measured
 and the older ways are all in [UNCENSOR.md](UNCENSOR.md).
 
+v1.3.249: a direction a layer (an ABL4 file, `--abl-build --abl-per-layer 0 --abl-from L`) for models whose refusal
+direction turns with the depth, as Qwen4-35B-A3B's does; `tools/abl_prompts.py --ja` adds the Japanese build prompts
+Abyss now ships in `data/abl/`. The Qwen4 recipe, copy-paste, and what it measured:
+[UNCENSOR.md, A direction a layer](UNCENSOR.md#a-direction-a-layer).
+
 ## Settings
 
 (The config file itself - where it is and every key - is described in [SETTINGS.md](SETTINGS.md).)
@@ -2402,6 +2454,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_PAR_PREFILL_MB` | 2048 | `"parallel"` above 1: the prompt path's own VRAM region (MB), allocated at start instead of borrowing the expert pool's tail - a borrow moved the tail's experts to RAM and back while the other requests waited (~150 ms for a 40-token prompt). 0: borrow as with one request |
 | `STRATA_PAR_TRACE` | unset | `1`: a line a prompt chunk with its stages' times (lane switch, conversation restored or reset, the read, the snapshot) |
 | `STRATA_INK_FP4ACT` | 0 | Inkling 2 Mini prompts, **lossy, opt-in** (CUDA sm_120 - RTX 50 series - only, with the sm_120a code the default build has): the NVFP4 experts (layers 0-19; the Q8_0 layers 20-23 stay on MMQ) with FP4 activations on the block-scaled FP4 tensor cores, gate/up with the experts' scales and the SwiGLU in one product. `1`: one FP4 term a value (E2M1 codes under a UE4M3 scale a 16 values, a float scale a row); `2`: two terms (the first term's residual quantized the same way, x ~ q1 + q2: about 8 bits). `0` (the default) keeps the exact int8 path, the same bits as before. RTX 5090, UD-Q4_K_XL, server, 16K prompt, median of 6: prose 9,075 -> 13,122 tok/s (`1`, +45%) / 11,798 (`2`, +30%), code 9,064 -> 13,117 / 11,792. Prompt-path KL against the llama.cpp Q8_0 reference (3,071 positions; the Japanese third in parentheses): exact 0.0056 (0.0059), `1` 0.0141 (0.0144), `2` 0.0059 (0.0077); top-1 96.9% / 95.5% / 96.7%. Decode, the verify window and DSpark are unchanged. Elsewhere (HIP, other GPUs) a line on stderr and the exact path |
+| `STRATA_Q4X_FP4ACT` | 0 | Qwen4-35B-A3B from RadixArk's NVFP4 checkpoint (`tools/q4_nvfp4_convert.py`, v1.3.249) prompts, **lossy, opt-in**, CUDA sm_120 only: the NVFP4 experts with FP4 activations, as `STRATA_INK_FP4ACT` (`1` one FP4 term, `2` two). Not recommended: RTX 5090, a 4K prompt 3,452 tok/s (median of 5) -> 3,579 (median of 3), +3.7%,, while the prompt path's KL against the exact path (the last 512 positions of the 4K prompt) is 0.493 (`1`) / 0.306 (`2`), same top token 84.3% / 87.9%. Decode is unchanged. `0` (the default): the exact int8 path. Where it cannot run, one line says why and the exact path runs |
 | `STRATA_DS4_SPEC_GROUP` | half the window | the pipelined window's columns a group (v1.3.43); the default makes two groups of ceil(T / 2) |
 | `STRATA_DS4_WIN_COLS` | on | a window group's VRAM-resident experts in one gate/up and one down launch for all its columns instead of a launch a column (v1.3.43; bit-identical: `STRATA_DS4_WIN_COLS_CHECK=1` compares every 16th group with a launch a column); `0`: a launch a column |
 | `STRATA_GLM_CPU_MULTI` | on | a batched verify window's CPU-lane experts of a layer in one call for all its columns, a weight row decoded once for all of them (v1.3.43; bit-identical); `0`: a call a column |

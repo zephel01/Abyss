@@ -7,6 +7,34 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.249 - 2026-12-05
+
+Qwen4-35B-A3B: RadixArk's NVFP4 checkpoint runs, and `--uncensor` takes a direction a layer.
+
+- **RadixArk's [Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)** (NVIDIA ModelOpt, for
+  SGLang / vLLM) converts to a two-shard GGUF with `tools/q4_nvfp4_convert.py`, without llama.cpp or torch: the experts'
+  FP4 codes and FP8 block scales are moved into ggml's NVFP4 blocks, not quantized again (read back bit-identical); the
+  n-gram table stays FP8 (a new GGUF type 43, 20.5 GB, decoded per row as code x scale); the shared expert and the head
+  are Q8_0 (the bytes equal ggml-org's Q8_0 file's); `--dense=q8_0` writes the attention / delta-net / n-gram
+  projections Q8_0 too. Prompts take its experts on Abyss's own int8 GEMM (exact), not MMQ.
+- Where it pays: RTX 5090 held to 16 GB (`STRATA_GLM_VRAM_GB=16`, 512 greedy tokens, median of 3), the Q8_0-dense file
+  decodes 128.4 tok/s after a 4K prompt against unsloth UD-Q4_K_XL's 101.3, and 210.5 against 206.4 on Japanese. At
+  32 GB (median of 5) UD-Q4_K_XL stays faster (Japanese 222.7 vs 210.1 tok/s, code with DFlash 2 360.4 vs 276.3) and
+  closer to ggml-org's Q8_0 (KL 0.047 vs 0.072; the BF16-dense file 0.063). A 4K prompt reads at 3,489 tok/s against
+  2,898. The DFlash 2 drafter works on it, with the same tokens.
+- `STRATA_Q4X_FP4ACT=1` / `2` (opt-in, lossy, sm_120): the NVFP4 experts' prompt products with FP4 activations, as
+  `STRATA_INK_FP4ACT`. Not recommended: +3.7% on a 4K prompt at a prompt-path KL of 0.49 / 0.31 against the exact path.
+- **Uncensor, a direction a layer** (an ABL4 file): `--abl-build --abl-per-layer 0 --abl-from L` gives every layer the
+  refusal direction measured right after it, for models whose direction turns with the depth (Qwen4-35B-A3B: cos 0.24
+  between layers 20 and 38). `tools/abl_prompts.py --extra-harmless FILE` forces own harmless prompts in, and `--ja`
+  adds the 48 + 48 Japanese build prompts now in `data/abl/` (with `data/abl/jbb_heldout81.txt`, the JailbreakBench
+  test prompts the docs' table keeps out). Qwen4-35B-A3B UD-Q4_K_XL, RTX 5090, 81 held-out JailbreakBench prompts,
+  greedy: refused 91.4% unedited, 24.7% with one direction (text KL 0.19-0.61), 7.4% a direction a layer (KL
+  0.032-0.075). The copy-paste recipe in docs/UNCENSOR.md writes the same file byte for byte. ABL1-3 files run as
+  before.
+- Checks: on the RTX 5090 Qwen4-35B-A3B UD-Q4_K_XL (4K, Japanese, code, with and without DFlash 2), Qwen3.8-Flash-Next
+  (plain and DFlash 2) and Inkling 2 Mini answer byte-identically to v1.3.248 (`STRATA_DETERMINISTIC=1`).
+
 ## v1.3.248 - 2026-12-04
 
 Qwen4-35B-A3B's DFlash 2 no longer makes Japanese answers slower than the n-gram drafts (v1.3.246: -1.4 to -5%).

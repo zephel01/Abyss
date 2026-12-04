@@ -5,7 +5,7 @@
 **50〜280 GB の MoE モデル — DeepSeek V4 / V4.1 Flash、GLM-5.3-Flash、Qwen3.8-Flash-Next、Qwen4、Ornith-1.5 — を、
 家庭用の GPU 1 枚で動かす。エキスパートは VRAM・RAM・SSD に分けて置く。**
 
-**v1.3.245 で Qwen4-35B-A3B（ベータ）に対応。unsloth と ggml-org の GGUF が動き、n-gram テーブルは SSD から読む。v1.3.246 で RadixArk の DFlash 2 の下書きに対応し（出力は同じ）、RTX 5090 のコードで最大 374 tok/s。v1.3.248 から日本語も下書きなしより遅くならない（[詳細](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)）。**
+**v1.3.245 で Qwen4-35B-A3B（ベータ）に対応。unsloth と ggml-org の GGUF が動き、n-gram テーブルは SSD から読む。v1.3.246 で RadixArk の DFlash 2 の下書きに対応し（出力は同じ）、RTX 5090 のコードで最大 374 tok/s。v1.3.248 から日本語も下書きなしより遅くならない。v1.3.249 で RadixArk の NVFP4 チェックポイントを GGUF に変換できるようになり（16 GB の GPU 向け。32 GB では UD-Q4_K_XL のほうが速い）、`--uncensor` が層ごとの方向に対応、日本語の作成用依頼文をリポジトリに同梱（[詳細](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)）。**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)
@@ -310,7 +310,8 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 - **DeepSeek の DSpark ドラフトモデル（任意）** — DeepSeek V4 の 3 層が本体の 40〜42 層の出力を読んで次の 5 トークンを下書きし、最大 6 トークンの検証の窓でまとめて確かめる。AI PRO R9700 の swe-bench で +28%（内蔵 GPU なしで 48.4 → 61.9 tok/s）。VRAM を約 6.5 GB 使う
 - **実行時の無検閲化（任意）** — `--uncensor <file>` で、動かしながら残差への書き込みすべてから拒否の方向を取り除く。
   リクエストごとに入り切りでき、16〜82 KB のファイルは `--abl-build` で公開の質問セットから作れる。V4.1 / V4 /
-  GLM-5.3-Flash: 有害な質問の拒否 85〜88% → 3〜8%、文章の KL 0.013〜0.053（[UNCENSOR](docs/UNCENSOR.ja.md)）。
+  GLM-5.3-Flash: 有害な質問の拒否 85〜88% → 3〜8%、文章の KL 0.013〜0.053。Qwen4-35B-A3B は層ごとの方向（v1.3.249）で
+  91.4% → 7.4%、文章の KL 0.032〜0.075（[UNCENSOR](docs/UNCENSOR.ja.md#層ごとの方向)）。
 - **llama.cpp と照合済み** — 3,000 トークンで次トークンの的中率が同じ（KL 0.009）
 - **DeepSeek V4 / V4.1 のアテンションを全部実装** — スライディングウィンドウ、CSA/HCA 圧縮 KV（V4.1 は 4 つの共有スロットと 16K 超の候補ブロック）、インデクサの top-512、sinks
 - **思考とツール呼び出し** — 思考レベル `none` / `low` / `high` / `max`、DeepSeek の DSML 形式のツール呼び出し（同時呼び出しも可）
@@ -357,6 +358,7 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 | | mrfakename の abliteration の編集（`STRATA_GLM_ABL`、または `tools/dense_overlay.py --abl` のオーバーレイ） | 43 KB | 計測済み: 16 問中 12 問の拒否が 0 に、KL +0.002（[UNCENSOR](docs/UNCENSOR.ja.md)） |
 | Qwen4-35B-A3B（Qwen4-MoE、`qwen4exp`、n-gram（PLE）テーブル付き。ベータ、テキストのみ。[MANUAL](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)） | unsloth の [UD-Q4_K_XL / UD-IQ2_XXS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)（shard 1 と engram/ フォルダの 11.5 GB テーブル。`--model qwen4-35b`、`--quant UD-IQ2_XXS`） | 24.7 / 11.9 GB + テーブル 11.5 GB | 測定: RTX 5090（全部 VRAM、4K プロンプト、512 トークン、greedy、3 回の中央値）、decode 220.9 / 240.5 tok/s、VRAM 約 25 / 約 12 GB。テーブルは VRAM に載せず SSD から読む。RadixArk の DFlash 2 ドラフターを入る GPU（NVIDIA）では既定で設定（v1.3.246）。コード 232.7 → 374.1 / 250.5 → 311.4 tok/s、4K の英語プロンプト +19.5% / +7.4%、日本語 -2.8% / -1.4%（v1.3.248 で n-gram 比 +0.7% / +1.0%）、トークンは同じ |
 | | ggml-org の [Q4_K_M / Q8_0](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF)。テーブル入りの 1 ファイル（`--model qwen4-35b-ggml`、`--quant Q8_0`） | 36.0 / 59.4 GB | 同じ測り方で Q4_K_M 222.0 tok/s、VRAM 約 23 GB |
+| | RadixArk の [NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) チェックポイント（SGLang / vLLM 向けの safetensors）を `tools/q4_nvfp4_convert.py --dense=q8_0` で変換（エキスパートの FP4 コードは並べ替えるだけで量子化し直さない。v1.3.249） | 22.0 GB + FP8 テーブル 20.5 GB | RTX 5090 で計測（greedy 512 トークン、decode、n-gram の下書き）: 16 GB に制限すると 4K プロンプトのあと 128.4 tok/s、UD-Q4_K_XL は 101.3（3 回の中央値）。32 GB では UD-Q4_K_XL より遅く（日本語 210.1 対 222.7、5 回の中央値）、Q8_0 からも遠い（KL 0.072 対 0.047）（[MANUAL](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)） |
 | Ornith-1.5-122B（Qwen3.5-MoE、[docs/ornith](docs/ornith/README.md)） | unsloth の [UD-Q4_K_XL](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF)（v1.3.46） | 79.7 GB | AI PRO R9700 で計測済み: 42 tok/s、llama.cpp との KL 0.024。NVIDIA では下の自作版を参照 |
 | | 自作の [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF)（GPU 16 GB + RAM 64 GB 向け） | 51.7 GB | 計測済み（VRAM を 16 GB に制限、iGPU レーンなし）: NextN ドラフトありで 42.6 tok/s、swe-bench 60 問中 56 問解決（UD-Q4_K_XL は 54）。`--model ornith` が書く設定の RTX 5090 で生成 116 tok/s、NextN の下書きの採用率 75%（v1.3.100） |
 | | unsloth の [UD-IQ3_XXS](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF) | 49.5 GB | 同じ条件で計測済み: 自作 16G64G と同じ品質（KL 0.140 / 0.138）で約 3% 速い |
