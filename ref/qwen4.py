@@ -90,8 +90,10 @@ def rope_neox(x, pos, n_rot, base):
 
 
 class Qwen4Ref:
-    def __init__(self, path: str, gdn_gate: str = "sigmoid"):
+    def __init__(self, path: str, gdn_gate: str = "sigmoid", table: str | None = None):
         self.r = gguf_io.Reader(path)
+        # the PLE table's GGUF when it is not in this file (unsloth's shard 2 or its engram/*.gguf_file)
+        self.tab_r = gguf_io.Reader(table) if table else self.r
         g = self.r.get
         if g("general.architecture") != "qwen4exp":
             raise ValueError("%s: arch %r, not qwen4exp" % (path, g("general.architecture")))
@@ -336,7 +338,7 @@ class Qwen4Ref:
 
     def ple(self, il, R, toks, p, st):
         hc, E = self.hc, self.E
-        tab = self.r.by_name["per_layer_token_embd.weight"]
+        tab = self.tab_r.by_name["per_layer_token_embd.weight"]
         rd = int(tab.shape[0])
         rb = gguf_io.row_bytes(tab.type, rd)
         emb = np.concatenate([gguf_io.dequantize_any(np.asarray(tab.data[r * rb:(r + 1) * rb]), tab.type).astype(F64)
@@ -417,9 +419,10 @@ def main() -> int:
     ap.add_argument("--score-from", type=int, default=0,
                     help="the first scored row: rows predict tokens c+1.. from positions c..T-2 (STRATA_GLM_SCORE=c)")
     ap.add_argument("--ref-dump", default=None, help="write the scored rows' log-softmax (float32), the engine's layout")
+    ap.add_argument("--table", default=None, help="the GGUF holding per_layer_token_embd when the model file has none")
     ap.add_argument("--compare", default=None, help="an engine STRATA_GLM_SCORE_DUMP file of the same tokens")
     a = ap.parse_args()
-    m = Qwen4Ref(a.gguf, a.gdn_gate)
+    m = Qwen4Ref(a.gguf, a.gdn_gate, a.table)
     toks = [int(v) for v in a.tokens.split(",") if v]
     lg = m.forward(toks)
     if a.logits:

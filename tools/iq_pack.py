@@ -1057,6 +1057,8 @@ def main() -> int:
         prefix = "hy_v4_flash."
         print("hy_v4_flash: packing for the Glm5Model runner's hy4 path (every dense tensor served as stored; the "
               "Engram table stays in shard 2)")
+    if arch == "qwen4exp":
+        prefix = "qwen4exp."
     if arch in ("qwen35moe", "qwen35"):
         prefix = loop_prefix or arch + "."
         print("%s: packing for the Glm5Model runner's qwen35moe path (every dense tensor served as stored)" % arch)
@@ -1064,32 +1066,45 @@ def main() -> int:
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
                 "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
-                "deepseek32"):
+                "deepseek32", "qwen4exp"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
-        if bc is None:
+        if bc is None and arch == "qwen4exp":   # (no NextN block to tell apart: the whole file is the trunk)
+            pass
+        elif bc is None:
             print("%s: %sblock_count is missing; cannot tell the trunk from the NextN block" % (arch, prefix))
             return 1
-        block_count = int(bc)
-        # the NextN/MTP layer counts INTO block_count in the wild (unsloth ships 46 with
-        # nextn_predict_layers 1): the servable trunk is what is left after subtracting it
-        nextn = int(g.metadata.get(prefix + "nextn_predict_layers", 0) or 0)
-        trunk = block_count - nextn
-        if trunk < 1:
-            print("%s: block_count %d - nextn %d leaves no trunk" % (arch, block_count, nextn))
-            return 1
+        if bc is not None:
+            block_count = int(bc)
+            # the NextN/MTP layer counts INTO block_count in the wild (unsloth ships 46 with
+            # nextn_predict_layers 1): the servable trunk is what is left after subtracting it
+            nextn = int(g.metadata.get(prefix + "nextn_predict_layers", 0) or 0)
+            trunk = block_count - nextn
+            if trunk < 1:
+                print("%s: block_count %d - nextn %d leaves no trunk" % (arch, block_count, nextn))
+                return 1
     # deepseek41 with the Engram tables in a GGUF of their own (ISTA-DASLab's GSQ-RCO builds, Strata's layout:
     # deepseek41.engram.file names it, beside shard 1): --engram, else that file - or any GGUF holding the same tables,
     # e.g. unsloth's 1017 shard with per_layer_token_embd (the same IQ4_NL bytes: no second 110 GB download)
     extra = []
     eng_file = a.engram or (str(src.parent / str(g.metadata["deepseek41.engram.file"]))
                             if "deepseek41.engram.file" in g.metadata else None)
+    if eng_file is None and arch == "qwen4exp" and "-of-" in src.name:
+        # Qwen4 from unsloth: shard 2 holds only the PLE table (per_layer_token_embd), which its repo also ships once as
+        # engram/<model>-engram-<type>.gguf_file - taken in place of a missing shard 2 when it is there
+        import re as _re
+        m = _re.search(r"-(\d{5})-of-(\d{5})\.gguf$", src.name)
+        if m and not all(src.with_name(src.name[:m.start()] + "-%05d-of-%05d.gguf" % (i, int(m.group(2)))).is_file()
+                         for i in range(1, int(m.group(2)) + 1)):
+            cands = sorted(src.parent.glob("*engram*.gguf*")) + sorted((src.parent.parent / "engram").glob("*engram*.gguf*"))
+            if cands:
+                eng_file = str(cands[0])
     if eng_file:
         if not pathlib.Path(eng_file).is_file():
             print("deepseek41: the Engram tables' file %s is missing (download it, or pass --engram <a GGUF with "
                   "them>)" % eng_file)
             return 1
         extra.append(eng_file)
-        print("deepseek41: Engram tables from %s" % eng_file)
+        print("%s: the Engram / PLE table from %s" % (arch, eng_file))
     model = Model(src, first_wins=a.first_wins, extra=extra)
     if getattr(model, "shadowed", 0):
         print("first-wins: %d tensors of the later shards shadowed by earlier ones" % model.shadowed)
@@ -1129,6 +1144,17 @@ def main() -> int:
         rc = write_hy4_engram(out, g, model)
         if rc:
             return rc
+    pt = out / "ple_table.txt"
+    if arch == "qwen4exp" and "per_layer_token_embd.weight" in model.where:
+        # the PLE table's GGUF when it is not one of the -NNNNN-of-MMMMM shards (unsloth's engram/*.gguf_file in place of
+        # shard 2): the engine reads its rows from there and does not look for the missing shard
+        tp = pathlib.Path(model.where["per_layer_token_embd.weight"][3])
+        if tp in model.paths[:1] or "-of-" in tp.name:
+            if pt.exists():
+                pt.unlink()
+        else:
+            pt.write_text(os.path.relpath(tp.resolve(), out.resolve()) + "\n", encoding="utf-8")
+            print("qwen4exp: ple_table.txt -> %s (the PLE table's rows are read from there)" % tp)
     if not (out / "tokenizer" / "vocab.json").exists() or not (out / "tokenizer" / "chat_template.jinja").exists():
         subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
                        check=True)   # writes <out>/tokenizer/

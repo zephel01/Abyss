@@ -121,6 +121,24 @@ void q5_1_dequant_row(const uint8_t* row, float* out160, int n) {
     }
 }
 
+void q5_0_dequant_row(const uint8_t* row, float* out160, int n) {
+    for (int b = 0; b < n / 32; ++b) {
+        const uint8_t* blk = row + (size_t) b * 22;   // ggml's block_q5_0: f16 d | u32 high bits | 16 bytes of nibbles
+        uint16_t dbits;
+        uint32_t qh;
+        std::memcpy(&dbits, blk, 2);
+        std::memcpy(&qh, blk + 2, 4);
+        const float d = f32_from_f16(dbits);
+        const uint8_t* qs = blk + 6;
+        for (int j = 0; j < 16; ++j) {
+            const int x0 = ((qs[j] & 0x0F) | (int) (((qh >> j) & 1u) << 4)) - 16;
+            const int x1 = ((qs[j] >> 4) | (int) (((qh >> (j + 16)) & 1u) << 4)) - 16;
+            out160[b * 32 + j] = d * (float) x0;
+            out160[b * 32 + j + 16] = d * (float) x1;
+        }
+    }
+}
+
 void bf16_row(const uint8_t* row, float* out160, int n) {
     for (int i = 0; i < n; ++i) {
         uint16_t b;
@@ -156,13 +174,14 @@ struct PleTable::Impl {
     PleIo mode = PleIo::Mmap;
     // the table's type: IQ4_NL (90-byte rows, the original release), Q8_0 (170, e.g. magnitudedev's NVFP4 GGUF), or
     // unsloth's separate engram files (2026-11-04: Q5_1 120, BF16 320 - and IQ4_NL / Q8_0 again)
-    enum Kind { kIq4Nl, kQ8_0, kQ5_1, kBf16 } kind = kIq4Nl;
+    enum Kind { kIq4Nl, kQ8_0, kQ5_1, kQ5_0, kBf16 } kind = kIq4Nl;
     int rb = PLE_ROW_BYTES;
     int hd = PLE_HEAD_DIM;   // the row width (Flash-Next 160, Qwen4-35B-A3B 128)
     void dq(const uint8_t* row, float* out160) const {
         switch (kind) {
         case kQ8_0: q8_0_dequant_row(row, out160, hd); break;
         case kQ5_1: q5_1_dequant_row(row, out160, hd); break;
+        case kQ5_0: q5_0_dequant_row(row, out160, hd); break;
         case kBf16: bf16_row(row, out160, hd); break;
         default: iq4nl_dequant_row(row, out160, hd);
         }
@@ -219,9 +238,10 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     if (ty == "IQ4_NL") { impl_->kind = Impl::kIq4Nl; impl_->rb = nb * 18; }
     else if (ty == "Q8_0") { impl_->kind = Impl::kQ8_0; impl_->rb = nb * 34; }
     else if (ty == "Q5_1") { impl_->kind = Impl::kQ5_1; impl_->rb = nb * 24; }
+    else if (ty == "Q5_0") { impl_->kind = Impl::kQ5_0; impl_->rb = nb * 22; }   // (ggml-org's Qwen4 Q4_K_M)
     else if (ty == "BF16") { impl_->kind = Impl::kBf16; impl_->rb = io.head_dim * 2; }
     else {
-        err = "per_layer_token_embd.weight is " + ty + ", not IQ4_NL, Q5_1, Q8_0 or BF16";
+        err = "per_layer_token_embd.weight is " + ty + ", not IQ4_NL, Q5_0, Q5_1, Q8_0 or BF16";
         close();
         return false;
     }

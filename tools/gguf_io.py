@@ -417,6 +417,23 @@ def dequantize(raw, t) -> np.ndarray:
         d = np.ldexp(f(1), b[:, 0].astype(np.int32) - 128).astype(f)[:, None]
         q = b[:, 1:]
         return (np.concatenate([kv[q & 0xF], kv[q >> 4]], axis=1) * d).reshape(-1)
+    if t in (20, 23):   # IQ4_NL {d, qs[16]} a 32; IQ4_XS {d, scales_h, scales_l[4], qs[128]} a 256 - kvalues_iq4nl,
+        # byte j of a 32-group carries elements j and j + 16
+        kv = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=f)
+        b = _blocks(raw, t)
+        if t == 20:
+            d = _f16(b[:, 0:2]).reshape(-1, 1)
+            q = b[:, 2:18]
+            return (np.concatenate([kv[q & 0xF], kv[q >> 4]], axis=1) * d).reshape(-1)
+        d = _f16(b[:, 0:2]).reshape(-1, 1)
+        sh = np.ascontiguousarray(b[:, 2:4]).view("<u2").astype(np.int32).reshape(-1, 1)
+        sl = b[:, 4:8].astype(np.int32)
+        ib = np.arange(8)
+        ls = ((sl[:, ib // 2] >> (4 * (ib % 2))) & 0xF) | (((sh >> (2 * ib)) & 3) << 4)    # (n, 8)
+        dl = d * (ls - 32).astype(f)                                                       # (n, 8)
+        q = b[:, 8:136].reshape(-1, 8, 16)
+        v = np.concatenate([kv[q & 0xF], kv[q >> 4]], axis=2)                              # (n, 8, 32)
+        return (v * dl[:, :, None]).reshape(-1)
     raise NeedsLlamaCpp("dequantizing %s needs llama.cpp's gguf-py (STRATA_GGUF_PY)" % type_name(t))
 
 

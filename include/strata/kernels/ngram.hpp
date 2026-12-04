@@ -107,6 +107,8 @@ void q8_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// ggml's dequantize_row_q5_1: byte j carries elements j and j+16, the fifth bit of element i is bit i of the u32.
 void q5_1_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One 320-byte BF16 row -> 160 floats.
+/// One Q5_0 row (blocks of [f16 d | u32 high bits | 16 bytes of nibbles], value (q - 16) * d) - ggml-org's Qwen4 Q4_K_M.
+void q5_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 void bf16_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 
 /// How the table's rows are read (plan v0.3 P2). `Direct` is the default: unbuffered 4 KiB reads from the SSD,

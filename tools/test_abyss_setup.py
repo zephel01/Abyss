@@ -397,6 +397,29 @@ class InkDSparkStep(unittest.TestCase):
         path, size, sha = A.MODELS["qwen38-27b-cyber"]["mtp_file"]
         self.assertEqual((path, size, len(sha)), ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000, 64))
 
+    def test_qwen4_35b_is_pinned_in_both_layouts(self):
+        # (--model qwen4-35b: unsloth's shard 1 of a quant's folder plus the engram/ table file in place of shard 2;
+        # --model qwen4-35b-ggml: ggml-org's one file with the table inside; both packed --fast for the qwen4exp path)
+        u = A.MODELS["qwen4-35b"]
+        self.assertEqual((u["repo"], u["quants"], u["quant"]), ("unsloth/Qwen4-35B-A3B-GGUF", ("UD-Q4_K_XL", "UD-IQ2_XXS"),
+                                                                "UD-Q4_K_XL"))
+        for quant in u["quants"]:
+            (p1, s1, h1), (p2, s2, h2) = u["files_by_quant"][quant]
+            self.assertEqual(p1, "%s/Qwen4-35B-A3B-%s-00001-of-00002.gguf" % (quant, quant))
+            self.assertEqual(p2, "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file")
+            self.assertEqual(s2, 11520258240)
+            self.assertTrue(len(h1) == len(h2) == 64)
+            self.assertEqual(u.get("gb_by_quant", {}).get(quant, u["gb"]), -(-s1 // 10 ** 9))
+        g = A.MODELS["qwen4-35b-ggml"]
+        for quant in g["quants"]:
+            (path, size, sha), = g["files_by_quant"][quant]
+            self.assertEqual(path, "Qwen4-35B-A3B-%s.gguf" % quant)
+            self.assertEqual(g["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
+            self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-size // 10 ** 9))
+        for m in (u, g):
+            self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+            self.assertEqual(m["pack_args"], ["--fast"])
+
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one
         # commit; set up in their own quant folders, images and unsloth's drafter as inkling2mini)

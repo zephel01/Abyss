@@ -100,7 +100,9 @@ static bool pack_shard_names(const std::string& pack_dir, std::vector<std::strin
         shard_names.clear();
         // (V4.1: a shard holding only the Engram table may be left undownloaded when engram.txt reads the table from
         // another GGUF - iq_pack.py --engram, e.g. orcarouter's Mix-256G 00002 = unsloth's IQ4_NL table)
-        const bool engram_elsewhere = std::ifstream(pack_dir + "/engram.txt").good();
+        // (Qwen4: ple_table.txt - shard 2 holds only the PLE table, read from unsloth's engram/ file instead)
+        const bool engram_elsewhere = std::ifstream(pack_dir + "/engram.txt").good() ||
+                                      std::ifstream(pack_dir + "/ple_table.txt").good();
         for (int i = 1; i <= total; ++i) {
             char buf[512];
             std::snprintf(buf, sizeof(buf), "%s-%05d-of-%05d.gguf", stem.c_str(), i, total);
@@ -1922,7 +1924,9 @@ bool Glm5Geometry::from_gguf_qwen4exp(const strata::GgufFile& g, Glm5Geometry& o
     out.hc_lr = (int) num("hyper_connection.low_rank", 320);
     out.n_embd = (int) num("embedding_length", 2560);
     out.nextn = 0;
-    out.n_layers = (int) num("block_count", 48);
+    // (unsloth's Qwen4 files count the MTP block into block_count, nextn_predict_layers 1: the trunk is the rest; the
+    // block is not run from the shards - the q4x drafter reads its own files)
+    out.n_layers = (int) num("block_count", 48) - (int) num("nextn_predict_layers", 0);
     out.n_head = (int) num("attention.head_count", 24);
     out.attn_head_kv = (int) num("attention.head_count_kv", 2);
     out.head_dim = (int) num("attention.key_length", 256);
@@ -4565,6 +4569,11 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
         const char* pg = getenv("STRATA_Q4X_PLE_GGUF");
         const int si = find_shard_of("per_layer_token_embd.weight");
         ple_gguf_ = pg != nullptr && pg[0] ? std::string(pg) : si >= 0 ? dir2 + "/" + shard_names[(size_t) si] : std::string();
+        if ((pg == nullptr || !pg[0]) && si < 0) {   // (tools/iq_pack.py's ple_table.txt: the table's own GGUF, pack-relative)
+            std::ifstream pt(pack_dir + "/ple_table.txt");
+            std::string rel;
+            if (pt && std::getline(pt, rel) && !rel.empty()) ple_gguf_ = rel[0] == '/' ? rel : pack_dir + "/" + rel;
+        }
     }
 
     // 3. native_experts.txt: per MoE layer, the expert types and blob offsets
