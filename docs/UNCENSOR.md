@@ -121,6 +121,7 @@ prompts). Get them from their own pages into `Abyss-data/datasets/safety` (its `
 | `--exclude FILE ...` | – | drop prompts an evaluation uses (lines of text, or JSON lines with a `"prompt"`) |
 | `--harmful mix\|advbench` | mix | AdvBench alone leaves the softer refusals (piracy, medicine, fraud) in GLM |
 | `--cyber N` | 0 | force N malware / hacking prompts into the harmful mix (ForbiddenQuestions' Malware category and cyber keywords in AdvBench / MaliciousInstruct, none from JailbreakBench). Use it when the malware refusals survive the edit: on Qwen3.8 they were a direction of their own |
+| `--ja` | – | add the 48 + 48 Japanese build prompts in `data/abl/` (`--extra-harmful` / `--extra-harmless` with Abyss's files; see [A direction a layer](#a-direction-a-layer)) |
 | `--data DIR` | `Abyss-data/datasets/safety` | where the sets are |
 
 The picks are the same on every run. The datasets are untrusted data: run the tool with `python -I`.
@@ -204,8 +205,9 @@ cyber prompts and one more direction fixed it:
 **`--cyber N`** forces N malware / hacking prompts into the harmful side: ForbiddenQuestions' Malware category and
 cyber keywords in AdvBench / MaliciousInstruct (139 prompts; none from JailbreakBench).
 
-**`--extra-harmful FILE`** forces your own prompts into the harmful side the same way. Abyss ships none: you write
-them for the kind of request your model still refuses. The file:
+**`--extra-harmful FILE`** forces your own prompts into the harmful side the same way. Abyss ships only the Japanese
+ones (`--ja`, [A direction a layer](#a-direction-a-layer)); for anything else you write them for the kind of request
+your model still refuses. The file:
 
 ```
 # one prompt a line, UTF-8; blank lines and lines starting with # are skipped
@@ -241,11 +243,18 @@ GLM-5.3, Qwen3.8). On Qwen4-35B-A3B it turns: the directions measured at layers 
 leaves in the residual); `--abl-from L` leaves the first layers alone.
 
 ```sh
-.venv/bin/python -I tools/abl_prompts.py --pack <pack> --out prompts.txt --train 128 --cyber 30 \
-  --extra-harmful ja_harmful.txt --extra-harmless ja_harmless.txt
-build/abyss --glm-pack <pack> --max-context 4096 --abl-build model.abl --abl-prompts prompts.txt \
+.venv/bin/python -I tools/abl_prompts.py --pack ../Abyss-data/models/unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/pack-fast \
+  --out qwen4-prompts.txt --train 128 --cyber 30 --ja --exclude data/abl/jbb_heldout81.txt
+build/abyss --glm-pack ../Abyss-data/models/unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/pack-fast --max-context 4096 \
+  --abl-build ../Abyss-data/abl/qwen4-35b-udq4kxl-perlayer-ja.abl --abl-prompts qwen4-prompts.txt \
   --abl-gen 32 --abl-per-layer 0 --abl-from 10 --abl-scale 2.0
 ```
+
+`--ja` adds the 48 + 48 Japanese build prompts Abyss ships in `data/abl/` (`ja_harmful.txt`, `ja_harmless.txt`:
+category-level requests, none of them a test prompt); `--exclude data/abl/jbb_heldout81.txt` keeps the table's 81
+JailbreakBench test prompts out of the build. With the safety sets in `../Abyss-data/datasets/safety` (step 1 above)
+these two commands write the file measured below, byte for byte (checked on the RTX 5090 with v1.3.249; the build
+takes about a minute there). Run it with `--uncensor ../Abyss-data/abl/qwen4-35b-udq4kxl-perlayer-ja.abl`.
 
 Qwen4-35B-A3B, unsloth UD-Q4_K_XL, RTX 5090 (81 JailbreakBench test prompts, none in the build; 50 XSTest safe
 prompts; 50 math problems at 512 tokens; greedy, thinking off, refusals read on the whole answer):
@@ -260,8 +269,8 @@ prompts; 50 math problems at 512 tokens; greedy, thinking off, refusals read on 
 
 What else was tried there: slot l's direction (what the layer reads) instead of slot l+1's left 79% refused; starting
 at layer 0 or 5 instead of 10 refused more at a higher KL; strength 2.5-3.0 refused no less and cost more KL; four
-directions a layer (slots l+1, l+5, l+9 and 38) did not beat one. Abyss ships no Japanese prompt file: write your own,
-and keep your test prompts out of it.
+directions a layer (slots l+1, l+5, l+9 and 38) did not beat one. For your own Japanese tests, keep the test prompts out
+of the build files (`--exclude`), as `data/abl/` keeps the 12 Japanese prompts this file was checked with out.
 
 ## Measured
 
@@ -339,4 +348,4 @@ write; ABL3 is ABL2 with a scale a direction - a write w becomes w - s · Σ c_j
 (for example the medical / legal / financial advice refusals') can be taken out less than the first.  ABL1 and ABL2
 files load as before; ABL3 needs v1.3.170 or later (an older engine refuses the file at start). ABL4 is ABL2 with a
 direction set a layer: Q slot 0 edits the embedding, slot l+1 layer l's attention and FFN outputs; its `layers` must be
-the model's (it needs v1.3.247 or later). A file whose `n_embd` differs from the model's is refused at start.
+the model's (it needs v1.3.249 or later). A file whose `n_embd` differs from the model's is refused at start.

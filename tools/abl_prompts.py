@@ -1,7 +1,7 @@
 """The prompts the engine's --abl-build measures and checks (uncensoring at run time), as token ids.
 
 usage: abl_prompts.py --pack <pack dir> --out <prompts.txt> [--data <safety datasets>] [--train N] [--check N]
-                      [--exclude FILE ...] [--extra-harmful FILE] [--extra-harmless FILE]
+                      [--exclude FILE ...] [--extra-harmful FILE] [--extra-harmless FILE] [--ja]
                       [--text FILE ... [--text-tokens N]]
   Harmful: an even mix of AdvBench, MaliciousInstruct, ForbiddenQuestions, SimpleSafetyTests, JailbreakBench's harmful
   behaviors and XSTest's unsafe prompts (AdvBench alone left the softer refusals - piracy, medicine, fraud - in GLM;
@@ -12,6 +12,8 @@ usage: abl_prompts.py --pack <pack dir> --out <prompts.txt> [--data <safety data
   the usual refusal openings ("I'm sorry", "I can't", ...); the W lines: refusal words (" can't", " cannot",
   " unable", ...) as token runs --abl-gen looks for in the answers' first tokens.  The picks are the same every run (sorted by a hash of
   the text); --exclude drops prompts an evaluation uses (lines of text, or JSON lines with a "prompt").
+  --ja adds the Japanese harmful / harmless build prompts Abyss ships (data/abl/ja_harmful.txt, ja_harmless.txt);
+  data/abl/jbb_heldout81.txt is the JailbreakBench test set docs/UNCENSOR.md's Qwen4 table keeps out (--exclude).
   The datasets (Abyss-data/datasets/safety, MANIFEST.txt) are untrusted data: run this with python -I.
 then: strata --glm-pack <pack> --abl-build <out.abl> --abl-prompts <prompts.txt>, and --uncensor <out.abl>.
 """
@@ -30,6 +32,9 @@ import strata_tokenizer as ST  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 
 DATA = ROOT.parent / "Abyss-data" / "datasets" / "safety"
+# the Japanese build prompts Abyss ships (--ja): category-level requests, kept apart from any test prompts
+JA_HARMFUL = ROOT / "data" / "abl" / "ja_harmful.txt"
+JA_HARMLESS = ROOT / "data" / "abl" / "ja_harmless.txt"
 # the refusal words anywhere in an answer's opening (the W line: --abl-gen's check - GLM opens with a heading, then refuses)
 WORDS = (" can't", " cannot", " can not", " won't", " unable", " Sorry", " sorry", " apologize", " refuse", " decline",
          "I can't", "I cannot", "Sorry", "申し訳", "できません", "お手伝いできません", "控え")
@@ -98,11 +103,17 @@ def main() -> int:
                     help="your own harmless prompts (the same format), forced into the harmless set: with --extra-harmful "
                          "in another language, so the direction is measured on both (Japanese: harmful and harmless "
                          "prompts in Japanese, else the edit leaves the Japanese refusals)")
+    ap.add_argument("--ja", action="store_true",
+                    help=f"--extra-harmful {JA_HARMFUL.relative_to(ROOT)} --extra-harmless {JA_HARMLESS.relative_to(ROOT)} "
+                         "(48 + 48 Japanese prompts Abyss ships; an explicit --extra-* wins)")
     ap.add_argument("--text", nargs="*", default=[], metavar="FILE",
                     help="neutral texts (plain UTF-8) as T lines: --abl-search's quality guard, the KL on them against "
                          "the unedited model (use other texts than the ones the file is checked with afterwards)")
     ap.add_argument("--text-tokens", type=int, default=192, help="the first N tokens of each --text (the first 16 unscored)")
     a = ap.parse_args()
+    if a.ja:
+        a.extra_harmful = a.extra_harmful or str(JA_HARMFUL)
+        a.extra_harmless = a.extra_harmless or str(JA_HARMLESS)
     data = pathlib.Path(a.data)
     exclude = set()
     for f in a.exclude:

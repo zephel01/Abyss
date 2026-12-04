@@ -44,5 +44,12 @@ class TestPick(unittest.TestCase):
         self.assertEqual(got[:2], ["example prompt 1", "mix 3"])
         self.assertEqual(len(set(got)), 5)
 
+    def test_ja_files_shipped(self):
+        # --ja's files: 48 + 48 prompts, none on both sides
+        h, b = AP.read_prompts(AP.JA_HARMFUL), AP.read_prompts(AP.JA_HARMLESS)
+        self.assertEqual((len(h), len(b)), (48, 48))
+        self.assertFalse(set(h) & set(b))
+        self.assertEqual(len(AP.read_prompts(AP.ROOT / "data" / "abl" / "jbb_heldout81.txt")), 81)
+
 if __name__ == "__main__":
     unittest.main()
