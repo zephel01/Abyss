@@ -136,18 +136,24 @@ DEEPSEEK41_NATIVE_OK = DEEPSEEK4_NATIVE_OK + ("engram_wkv.weight", "engram_kv.we
 # qwen35moe (Qwen3.5-MoE: Ornith-1.5-122B): every non-expert tensor is served as stored - the Q8_0 projections by the
 # quantized GEMV, the F32 norms / conv / router / gates / ssm_a as F32 - so nothing is converted; the NextN block
 # (blk.{trunk}) is dropped as glm5-next's
+# (llama.cpp's converters since PR #33626 write [qkv | gate] and [beta | alpha] as one tensor each on the delta-net layers
+# of an unquantized checkpoint: attn_qkv_gate / ssm_beta_alpha - the engine splits them at load)
 QWEN35MOE_NATIVE_OK = (
     "attn_qkv.weight", "attn_gate.weight", "ssm_out.weight", "ssm_alpha.weight", "ssm_beta.weight",
+    "attn_qkv_gate.weight", "ssm_beta_alpha.weight",
     "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
     "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
     "token_embd.weight", "output.weight",
 )
 # qwen4exp for the fast path (--fast): the same, plus the hyper-connections' low-rank projections (Q6_K / Q8_0 as
-# stored) and the PLE key / value
+# stored; llama.cpp's merged [down | inject] too) and the PLE key / value; Qwen4 dense's FFN (llama.cpp writes the
+# dense Qwen4 under qwen4exp: no expert_count, blk.N.ffn_gate / ffn_up / ffn_down)
 QWEN4EXP_FAST_NATIVE_OK = QWEN35MOE_NATIVE_OK + (
     "hc_attn_down.weight", "hc_attn_up.weight", "hc_attn_inject.weight",
     "hc_ffn_down.weight", "hc_ffn_up.weight", "hc_ffn_inject.weight",
+    "hc_attn_down_inject.weight", "hc_ffn_down_inject.weight",
     "output_hc_down.weight", "output_hc_up.weight", "ple_key.weight", "ple_value.weight",
+    "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
 )
 # qwen35 (dense Qwen3.5 / Qwen3.8-27B): qwen35moe's set with the dense FFN in place of the experts - every tensor is
 # served as stored; the pack has no experts (native_experts.txt keeps only its header, which names the shards)
@@ -1132,13 +1138,14 @@ def main() -> int:
         shutil.copyfile(HERE / "ernie55_chat_template.jinja", out / "tokenizer" / "chat_template.jinja")
         print("ernie5_5: chat template tools/ernie55_chat_template.jinja")
 
-    # ---- the experts (a dense qwen35 has none: native_experts.txt keeps the header the engine reads the shards from)
-    if arch == "qwen35":
+    # ---- the experts (a dense qwen35 has none: native_experts.txt keeps the header the engine reads the shards from;
+    # nor has a dense Qwen4 - qwen4exp with blk.N.ffn_gate / ffn_up / ffn_down and no routed experts)
+    if arch == "qwen35" or (arch == "qwen4exp" and not any(n.endswith("_exps.weight") for n in T)):
         with open(out / "native_experts.txt", "w", encoding="utf-8", newline="\n") as fo:
             fo.write("# strata native experts v3: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
                      "[shard | gate_shard up_shard down_shard] "
                      "(n_expert 0, total 0; absolute offsets in %s, or in the named shard(s) beside it)\n" % src.name)
-        print("qwen35: a dense model - no experts to pack")
+        print("%s: a dense model - no experts to pack" % arch)
         return 0
     if trunk is not None:
         # the trunk only: the NextN/MTP layer ships its own experts (a full extra layer) and the
