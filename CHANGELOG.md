@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased (draft)
+## v1.3.248 - 2026-12-04
 
 Qwen4-35B-A3B's DFlash 2 no longer makes Japanese answers slower than the n-gram drafts (v1.3.246: -1.4 to -5%).
 
