@@ -142,6 +142,10 @@ class ChatTemplate:
         # off ends the prompt with an empty, closed channel.  Calls: <|tool_call>call:NAME{key:value,..}<tool_call|>
         # (strings between <|"|> marks), the results <|tool_response>response:NAME{..}<tool_response|> in the same turn
         self.gemma4 = "<|turn>" in self.source and "<turn|>" in self.source and "<|channel>" in self.source
+        # Qwen4: reasoning_effort xhigh / high / low / off (high when absent) in a system line "Reasoning effort is set
+        # to ..."; it raises on enable_thinking false with an effort other than off, so the server's levels map to one
+        # effort and enable_thinking is not passed
+        self.qwen4 = "'Reasoning effort is set to '" in self.source and "<|im_start|>" in self.source
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
@@ -208,6 +212,13 @@ class ChatTemplate:
         elif self.raon:   # (the effort goes to the engine: raon_effort; the template takes enable_thinking only)
             kwargs.pop("effort_raw", None)
             kwargs.pop("reasoning_effort", None)
+        elif self.qwen4:   # (the server's none / low / high / max: off / low / high / xhigh; a raw template level wins)
+            raw = kwargs.pop("effort_raw", None)
+            off = kwargs.pop("enable_thinking", True) is False
+            level = kwargs.pop("reasoning_effort", None)
+            kwargs["reasoning_effort"] = ("off" if off or level == "none" else raw if raw in ("xhigh", "high", "low", "off")
+                                          else "xhigh" if level == "max" else "low" if level == "low" else "high")
+            off = False   # (the template closes its own think block for off)
         elif self.glm_effort:
             kwargs.pop("effort_raw", None)
             off = kwargs.pop("enable_thinking", True) is False

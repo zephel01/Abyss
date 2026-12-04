@@ -207,6 +207,8 @@ class Tokenizer:
             pre = self.pre = "bailingmoe2"
         if pre == "inkling":   # (llama.cpp PR #32187's name for Inkling 2's: the same o200k vocabulary and splits)
             pre = self.pre = "inkling2"
+        if pre == "qwen4":   # (Qwen4: the Qwen3.5 vocabulary, and tokenizer_config's pretokenize_regex is qwen35's verbatim)
+            pre = self.pre = "qwen35"
         if pre == "hunyuan-dense":   # (Tencent Hy-MT3: llama-vocab.cpp gives it hy_v4's three expressions, no clean_spaces)
             pre = self.pre = "hy_v4"
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
