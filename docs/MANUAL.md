@@ -1157,7 +1157,7 @@ Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode
 | unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
 | ggml-org Q4_K_M | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
 
-**The DFlash 2 drafter** (unreleased; on by default where it fits): RadixArk's
+**The DFlash 2 drafter** (v1.3.246; on by default where it fits): RadixArk's
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (BF16 for SGLang, 0.79 GB; its repo
 names no license) proposes up to 7 tokens a step; the target checks them in one window and keeps its own tokens, so the
 answer is the same as without it. `--model qwen4-35b` downloads it (pinned commit, size and SHA-256 checked), converts it

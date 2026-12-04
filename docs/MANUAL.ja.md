@@ -1096,7 +1096,7 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
 | unsloth UD-IQ2_XXS + テーブル | 11.9 + 11.5 GB | 約 12 GB | 240.5 | 約 3,800 |
 | ggml-org Q4_K_M | 36.0 GB | 約 23 GB | 222.0 | 約 3,700 |
 
-**DFlash 2 ドラフター**（未リリース。入る GPU では既定でオン）: RadixArk の
+**DFlash 2 ドラフター**（v1.3.246。入る GPU では既定でオン）: RadixArk の
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)（SGLang 向けの BF16、0.79 GB。リポジトリに
 ライセンスの記載はありません）が 1 回に最大 7 トークンを下書きします。本体が 1 つのウィンドウでまとめて確かめ、本体自身の
 トークンを残すので、答えはドラフターなしと同じです。`--model qwen4-35b` でダウンロードし（コミット固定、サイズと SHA-256 を確認）、

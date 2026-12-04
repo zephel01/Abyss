@@ -5,7 +5,7 @@
 **50〜280 GB の MoE モデル — DeepSeek V4 / V4.1 Flash、GLM-5.3-Flash、Qwen3.8-Flash-Next、Qwen4、Ornith-1.5 — を、
 家庭用の GPU 1 枚で動かす。エキスパートは VRAM・RAM・SSD に分けて置く。**
 
-**v1.3.245 で Qwen4-35B-A3B（ベータ）に対応。unsloth と ggml-org の GGUF が動き、n-gram テーブルは SSD から読む。RTX 5090 で 221〜241 tok/s（[詳細](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)）。**
+**v1.3.245 で Qwen4-35B-A3B（ベータ）に対応。unsloth と ggml-org の GGUF が動き、n-gram テーブルは SSD から読む。v1.3.246 で RadixArk の DFlash 2 の下書きに対応し（出力は同じ）、RTX 5090 のコードで最大 374 tok/s（[詳細](docs/MANUAL.ja.md#qwen4-35b-a3bベータ)）。**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)

@@ -5,7 +5,7 @@
 **Run 50-280 GB mixture-of-experts models — DeepSeek V4 / V4.1 Flash, GLM-5.3-Flash, Qwen3.8-Flash-Next, Qwen4, Ornith-1.5 —
 on one consumer GPU, with the experts spread over VRAM, RAM and the SSD.**
 
-**New in v1.3.245: Qwen4-35B-A3B (beta) - unsloth and ggml-org GGUFs, its n-gram table read from the SSD, 221-241 tok/s on an RTX 5090 ([details](docs/MANUAL.md#qwen4-35b-a3b-beta)).**
+**New in v1.3.245-246: Qwen4-35B-A3B (beta) - unsloth and ggml-org GGUFs, its n-gram table read from the SSD; with RadixArk's DFlash 2 drafter (v1.3.246, same output) up to 374 tok/s on code on an RTX 5090 ([details](docs/MANUAL.md#qwen4-35b-a3b-beta)).**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64%2C%20ARM64)%20%C2%B7%20Windows-lightgrey)
