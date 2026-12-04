@@ -1069,6 +1069,43 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
   同じでした（#39）。ここでは生成が PCIe 越しのエキスパート読み込みを待っている（`vram hit` 約 60%、1 トークンあたり RAM から
   約 20 回）ので、よいドラフターで 1 回の検証窓から出るトークンが増えても、窓ごとのエキスパート読み込みは変わりません。
 
+## Qwen4-35B-A3B（ベータ）
+
+このリリースから Qwen/Qwen4-35B-A3B（Apache-2.0）が動きます。Qwen3.8-Flash-Next と同じ構造（`qwen4exp`）の小さい版です。
+40 層（delta-net 30、QSA attention 10）、エキスパート 256 個（1 トークンに 8 個）、hyper-connection、
+1 層目の n-gram 埋め込み（PLE）があります。PLE のテーブルは 1 億 6 千万行で、IQ4_NL で 11.5 GB です。
+テキストのみ対応です。ファイルに入っている MTP ブロックはまだ使わず、n-gram で下書きします。
+
+- **n-gram テーブルは VRAM に載せません。** 行は SSD から読みます（ダイレクトリードと行キャッシュ。1 トークンに 16 行）。
+  テーブルは NVMe に置いてください。VRAM にはそれ以外を載せます。4K コンテキストで UD-Q4_K_XL は約 25 GB、
+  Q4_K_M は約 23 GB、UD-IQ2_XXS は約 12 GB です。小さい GPU では、入りきらないエキスパートを RAM に置きます（まだ測っていません）。
+- **unsloth**（`--model qwen4-35b`）: 1 つの量子化が 2 つの shard に分かれていて、shard 2 の中身はテーブルだけです。
+  これはリポジトリの `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file` と同じバイト列です。
+  setup は shard 1 とこのテーブルファイルをダウンロードし、shard 2 は落としません（テーブルは全量子化で共通）。
+  `tools/iq_pack.py` は shard 1 の隣か `../engram/` でテーブルを見つけ、パックの `ple_table.txt` に記録します。
+  2 つの shard をそろえて作ったパックでも動きます。
+- **ggml-org**（`--model qwen4-35b-ggml`）: 1 つの量子化が 1 ファイルで、テーブルも中に入っています（Q4_K_M では Q5_0、Q8_0 では Q8_0）。
+- サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
+  reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
+
+測定: RTX 5090（全部 VRAM、4K プロンプトのあと greedy で 512 トークン、decode、3 回の中央値）
+
+| ファイル | サイズ | VRAM | decode tok/s | プロンプト tok/s |
+| --- | --- | --- | --- | --- |
+| unsloth UD-Q4_K_XL + テーブル | 24.7 + 11.5 GB | 約 25 GB | 220.9 | 約 3,600 |
+| unsloth UD-IQ2_XXS + テーブル | 11.9 + 11.5 GB | 約 12 GB | 240.5 | 約 3,800 |
+| ggml-org Q4_K_M | 36.0 GB | 約 23 GB | 222.0 | 約 3,700 |
+
+UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合しました。層ごとの値は 1〜2% の範囲で一致します。
+食い違いが出るのはエキスパートの選び方が分かれたときで、8 位付近の 2 つのエキスパートのルーター得点の差が 0.01 程度しかない場合です。
+英語と日本語のチャットは、3 つのファイルすべてで正しく答えます。
+
+```sh
+./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL（24.7 GB）+ テーブル（11.5 GB）
+./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS（11.9 GB）+ テーブル
+./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（36.0 GB）
+```
+
 ## Ornith-1.5-122B
 
 v1.3.46 から、同じエンジンが [Ornith-1.5-122B](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF)（Qwen3.5-MoE 系、

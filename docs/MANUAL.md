@@ -1131,6 +1131,42 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
   against MTP's 78% (#39). There decode waits on the experts fetched over PCIe (`vram hit` ~60%, ~20 RAM fetches a
   token): a better drafter yields more tokens a verify window, but each window still pays the same expert fetches.
 
+## Qwen4-35B-A3B (beta)
+
+From this release the engine runs Qwen/Qwen4-35B-A3B (Apache-2.0), Qwen3.8-Flash-Next's architecture (`qwen4exp`) at a
+smaller size: 40 layers (30 delta-net, 10 QSA attention), 256 experts (8 a token), hyper-connections, and an n-gram
+embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only; the MTP block in the files is not
+run yet (n-gram drafts).
+
+- **The n-gram table stays out of VRAM.** Its rows are read from the SSD (direct reads and a row cache), 16 rows a token.
+  Keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
+  context). On a smaller GPU the experts that do not fit stay in RAM (not measured yet).
+- **unsloth** (`--model qwen4-35b`): a quant is two shards, and shard 2 holds only the table, the same bytes as the
+  repo's `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`. Setup downloads shard 1 and that one table file (shared by
+  every quant), not shard 2. `tools/iq_pack.py` finds the table beside shard 1, or in `../engram/`, and records it in
+  the pack's `ple_table.txt`. A pack made from both shards works too.
+- **ggml-org** (`--model qwen4-35b-ggml`): one file a quant with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0).
+- Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
+  (`xhigh` / `high` / `low` / `off`) is passed through.
+
+Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode, median of 3 runs):
+
+| file | size | VRAM | decode tok/s | prompt tok/s |
+| --- | --- | --- | --- | --- |
+| unsloth UD-Q4_K_XL + table | 24.7 + 11.5 GB | ~25 GB | 220.9 | ~3,600 |
+| unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
+| ggml-org Q4_K_M | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
+
+Checked against a numpy reference of the model (`ref/qwen4.py`) on UD-Q4_K_XL: layer by layer the two agree to 1-2%.
+Where they part, the cause is an expert choice: two experts near rank 8 with router scores within ~0.01 of each other.
+English and Japanese chat answers are right on all three files.
+
+```sh
+./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (24.7 GB) + the table (11.5 GB)
+./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS (11.9 GB) + the table
+./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (36.0 GB)
+```
+
 ## Ornith-1.5-122B
 
 From v1.3.46 the engine also runs [Ornith-1.5-122B](https://huggingface.co/unsloth/Ornith-1.5-122B-GGUF), a

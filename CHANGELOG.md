@@ -7,6 +7,21 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased (draft) - 2026-12-04
+
+The engine runs Qwen4-35B-A3B (beta, text only: Qwen3.8-Flash-Next's `qwen4exp` path at n_embd 2048). Its 11.5 GB
+n-gram (PLE) table is read from the SSD, never VRAM. Setup adds both published layouts, each file pinned to the commit
+checked (sizes and SHA-256):
+
+- `--model qwen4-35b`: unsloth's UD-Q4_K_XL (24.7 GB); `--quant UD-IQ2_XXS` (11.9 GB). Setup downloads shard 1 plus the
+  repo's `engram/` table file in place of shard 2, which holds only the table. `tools/iq_pack.py` finds the table beside
+  shard 1 or in `../engram/` and records it in the pack's `ple_table.txt`.
+- `--model qwen4-35b-ggml`: ggml-org's Q4_K_M (36.0 GB, the table inside as Q5_0, which the engine now reads);
+  `--quant Q8_0` (59.4 GB).
+- RTX 5090, all in VRAM, 4K prompt + 512 greedy, decode median of 3: UD-Q4_K_XL 220.9 tok/s (~25 GB of VRAM),
+  UD-IQ2_XXS 240.5 (~12 GB), Q4_K_M 222.0 (~23 GB).
+- The MTP block is not run yet (n-gram drafts). Qwen3.8-Flash-Next's output is unchanged (bit for bit).
+
 ## v1.3.244 - 2026-12-03
 
 `--model qwen38-27b-cyber` also sets up the repo's separate NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`,
