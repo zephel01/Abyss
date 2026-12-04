@@ -1126,6 +1126,16 @@ greedy の答えはドラフターの有無で同じトークンです（4K プ�
 221.6 → 260.0 tok/s）。`STRATA_Q4X_DFLASH_CJK`（0.33）: 直前 16 トークンのうち、かな / CJK の割合がこれを超える間はドラフターを休ませます（0: 休ませない）。
 GPU 1 枚のときだけです。
 
+未リリース（下書き）: 日本語で n-gram より遅くならなくなりました。これまでは上の CJK の休みがこのドラフターでは効いていませんでした
+（ドラフターの GGUF に語彙がなく、CJK の表が空だった。今はパックの `tokenizer/vocab.json` から作ります）。またドラフターを
+休ませている間は、ドラフター用の基準を満たす繰り返し（n-gram）しか使わず、日本語のプロンプトで n-gram の decode が 20 回使う
+ウィンドウを 5 回しか使っていませんでした。今は休んでいる間の繰り返しをウィンドウのコスト表で決め（`STRATA_Q4X_DFLASH_NGRAM`、既定 1）、
+ドラフターの文脈の行は下書きを再開するときにまとめて 1 回で取り込み、ドラフターがあってもトークンの early boundary と PLE の
+先読みを使います（`STRATA_Q4X_DFLASH_FAST`、既定 1）。RTX 5090、greedy で 512 トークン、1 つのジョブで交互に 5 回測った中央値
+（n-gram / v1.3.246 / 今回。4K プロンプトは毎回同じ答えになるよう `STRATA_DETERMINISTIC=1`）: UD-Q4_K_XL 日本語 216.3 / 214.9 / 217.7 tok/s、
+コード 225.0 / 358.1 / 367.6、4K 209.0 / 230.4 / 226.7。UD-IQ2_XXS 日本語 252.1 / 238.2 / 254.6、コード 236.0 / 292.5 / 290.4、
+4K 236.3 / 254.1 / 250.6。3 つとも同じトークンです（md5）。
+
 UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合しました。層ごとの値は 1〜2% の範囲で一致します。
 食い違いが出るのはエキスパートの選び方が分かれたときで、8 位付近の 2 つのエキスパートのルーター得点の差が 0.01 程度しかない場合です。
 英語と日本語のチャットは、3 つのファイルすべてで正しく答えます。
@@ -2261,6 +2271,8 @@ v1.3.71 から、動かしながらモデルの拒否の方向を取り除けま
 | `STRATA_INK_DSPARK_CTX` | 32768 | drafter の global attention 層が context の K/V を何位置分持つか（context 長で頭打ち。他の 2 層は 1,024 位置の窓） |
 | `STRATA_INK_DSPARK_DEFER` | 1 | 1 token ずつ進んだ位置の drafter の文脈の行を、accumulator にためておき（最大 64 行）、次の下書き・verify window・プロンプトの chunk の前にまとめて 1 回で書き込む。token ごとに後ろで走っていた書き込み（小さい起動 約 12 本）の代わり。行も下書きも同じ。ゲートが drafter を休ませている間（散文・日本語）は書き込みがほぼなくなる: RTX 5090、決定モードの散文 175.1 -> 176.3 tok/s。`0`: token ごとに書き込む |
 | `STRATA_INK_DSPARK_GATE` | 1 | drafter のゲート: 下書きを出した 16 ステップごとに、その token 数 ÷ 時間（下書き + token か窓）を 1 token ずつの速さと比べる。下書きが負けたら drafter を 32、64 … 512 ステップ休ませ（1 token ずつ。prompt lookup の繰り返しは試す）、また測る。1 token ずつの速さは下書きなしのステップで測る（`STRATA_INK_DSPARK_PROBE`）。Inkling の token は CUDA graph 1 つ（RTX 5090 で約 5.4 ms）なので、下書き 1 回の約 1.1 ms は散文・日本語では元が取れない。残る token はどちらでも本体のもの。Qwen4-35B-A3B の DFlash 2 ドラフター（未リリース）にも使う（早めに打ち切る規則 `STRATA_INK_DSPARK_GATE_EARLY` は使わない）。`0`: 毎ステップ下書きする |
+| `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B の DFlash 2: ゲートか CJK の規則でドラフターが休んでいる間、prompt lookup の繰り返しの窓をウィンドウのコスト表で決める（ドラフターなしと同じ。未リリース）。`0`: 最初の下書きの当たり率が `STRATA_DS4_DSPARK_NGRAM_P` 以上の繰り返しだけ（v1.3.246 と同じ） |
+| `STRATA_Q4X_DFLASH_FAST` | 1 | `qwen4exp`（Qwen4-35B-A3B、Qwen3.8-Flash-Next）で DFlash 2 ドラフターがあっても、token で `STRATA_Q4X_EARLY_BOUNDARY` と `STRATA_Q4X_PLE_SPEC` を使う（直後の verify 窓は token が済ませた boundary を飛ばす）。タイミングだけが変わる（未リリース）。`0`: ドラフターがあるときは両方なし（v1.3.246 と同じ） |
 | `STRATA_INK_DSPARK_GATE_EARLY` | 4 | ゲートの早めの負け判定: 測定中に下書きをこの回数出した時点（16 未満）で、速さが 1 token ずつの 0.85 倍を下回ったら負けとして測定を打ち切る。散文・日本語で drafter が早く休む。`0`: 常に 16 回まで測る |
 | `STRATA_INK_DSPARK_GATE_FIRST` | 0 | 答えの最初のこの数のステップは drafter を使わない（1 token ずつ）。そのあとでゲートが測り始める（試験用） |
 | `STRATA_INK_DSPARK_GATE_AFTER0` | 0 | 下書きを出して 1 つも使わなかったステップの後、この数のステップ drafter を休ませる（試験用） |

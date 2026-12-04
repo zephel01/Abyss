@@ -780,12 +780,16 @@ static bool ple_spec_on() {
 // STRATA_Q4X_PLE_SPEC (default on): the token just produced is the next one's input whenever the caller samples
 // greedily - its 16 table rows are prefetched now, while the host finishes the token and the next one's boundary runs
 // (~0.2 ms that the SSD read used to start after).  Only the row cache changes: a different next token reads its own
-// rows as before, so the outputs are the same either way.  Not with a drafter (its steps prefetch their own rows).
+// rows as before, so the outputs are the same either way.  Not with a drafter that prefetches its steps' own rows
+// (the NextN layer, DSpark); with DFlash 2 (no prefetch of its own) on: the token goes on alone or heads the verify
+// window, column 0 either way (2026-12-04, Qwen4-35B-A3B: off with the drafter, its single tokens ran ~0.1 ms slower
+// than the n-gram decode's - Japanese answers, where it rests, were 1-3% slower)
 void Glm5Model::q4x_ple_spec(int32_t token, int64_t p) {
     FastState* F = fast_;
     namespace k = strata::kernels;
     F->ple_spec_p = -1;
-    if (!ple_spec_on() || F->ple == nullptr || q35_mtp_on() || dfl_ != nullptr || dsp_ != nullptr) return;
+    if (!ple_spec_on() || F->ple == nullptr || q35_mtp_on() || dsp_ != nullptr) return;
+    if (dfl_ != nullptr && !dfl_fast_on()) return;
     if (F->ple_issued || p < 1 || (size_t) p >= F->ple_toks.size()) return;
     const int32_t prev[2] = {p >= 2 ? F->ple_toks[(size_t) p - 2] : -1, F->ple_toks[(size_t) p - 1]};
     const k::PleConsts& consts = F->ple_c;

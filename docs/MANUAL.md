@@ -1187,6 +1187,17 @@ CPU-lane timing makes even two n-gram runs part there), and seeded sampling too 
 221.6 -> 260.0 tok/s). `STRATA_Q4X_DFLASH_CJK` (0.33): the drafter rests while more than this share of the last 16
 tokens are kana / CJK (0: never).  One GPU only.
 
+Unreleased (draft): Japanese no longer loses against the n-gram drafts. Before, the CJK rest above never took effect on
+this drafter (its GGUF carries no vocab, so the CJK table stayed empty; now it comes from the pack's
+`tokenizer/vocab.json`), and while the drafter rested only prompt-lookup repeats that met its share floor ran - 5
+windows on the Japanese prompt where the n-gram decode ran 20. Now the repeats go by the window cost table while it
+rests (`STRATA_Q4X_DFLASH_NGRAM`, default 1), the drafter's context rows wait and are committed in one pass when it
+drafts again, and the token keeps its early boundary and PLE prefetch with the drafter loaded (`STRATA_Q4X_DFLASH_FAST`,
+default 1). RTX 5090, 512 greedy tokens, median of 5 rounds interleaved in one job (n-gram / v1.3.246 / now; the 4K
+prompt under `STRATA_DETERMINISTIC=1` so every run writes the same answer): UD-Q4_K_XL Japanese 216.3 / 214.9 / 217.7
+tok/s, code 225.0 / 358.1 / 367.6, 4K 209.0 / 230.4 / 226.7; UD-IQ2_XXS Japanese 252.1 / 238.2 / 254.6, code 236.0 /
+292.5 / 290.4, 4K 236.3 / 254.1 / 250.6. The same tokens in all three (md5).
+
 Checked against a numpy reference of the model (`ref/qwen4.py`) on UD-Q4_K_XL: layer by layer the two agree to 1-2%.
 Where they part, the cause is an expert choice: two experts near rank 8 with router scores within ~0.01 of each other.
 English and Japanese chat answers are right on all three files.
@@ -2355,6 +2366,8 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DSPARK_CTX` | 32768 | the drafter's global-attention layer keeps this many positions of context K/V (clamped to the context length; the other two layers keep a 1,024-position window) |
 | `STRATA_INK_DSPARK_DEFER` | 1 | the drafter's context rows of single tokens wait in its accumulators (up to 64) and go in one pass before the next draft, verify window or prompt chunk, instead of a commit (~12 small launches) behind every token; the same rows, the same drafts. Where the gate rests the drafter (prose / Japanese) the commits mostly go: RTX 5090, deterministic prose 175.1 -> 176.3 tok/s. `0`: a commit after every token |
 | `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. Also Qwen4-35B-A3B's DFlash 2 drafter (unreleased; without the early rule, `STRATA_INK_DSPARK_GATE_EARLY`). `0`: draft every step |
+| `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B's DFlash 2: while the gate or the CJK rule rests the drafter, a prompt-lookup repeat's window is sized by the window cost table, as without a drafter (unreleased). `0`: only repeats whose first draft's share right is >= `STRATA_DS4_DSPARK_NGRAM_P`, as v1.3.246 |
+| `STRATA_Q4X_DFLASH_FAST` | 1 | with a DFlash 2 drafter on `qwen4exp` (Qwen4-35B-A3B, Qwen3.8-Flash-Next), the token keeps `STRATA_Q4X_EARLY_BOUNDARY` and `STRATA_Q4X_PLE_SPEC` (a verify window right after skips the boundary the token already ran). Timing only (unreleased). `0`: both off with the drafter, as v1.3.246 |
 | `STRATA_INK_DSPARK_GATE_EARLY` | 4 | the gate's early loss: after this many drafted steps of a measure (fewer than 16), a rate below 0.85 of the single token's ends the measure as a loss, so the drafter rests sooner on prose / Japanese. `0`: always the full 16 |
 | `STRATA_INK_DSPARK_GATE_FIRST` | 0 | the answer's first this many steps go without the drafter (a token at a time) before the gate's first measure (a test knob) |
 | `STRATA_INK_DSPARK_GATE_AFTER0` | 0 | a drafted step that kept no draft rests the drafter for this many steps (a test knob) |

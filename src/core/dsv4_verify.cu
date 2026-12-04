@@ -1184,10 +1184,16 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
         if (F->gap_live)
             F->gap_host += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - F->t_ready).count();
     }
-    // between windows (every device idle): finished promotions go live in the device tables
-    for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
-        cudaSetDevice(m->dev_);
-        if (!m->fast_boundary(err)) return false;
+    // between windows (every device idle): finished promotions go live in the device tables - unless the token before
+    // ran this position's boundary during its head (STRATA_Q4X_EARLY_BOUNDARY with DFlash 2: fast_token)
+    if (F->early_b_pos >= 0 && F->early_b_pos == p0 && next_port_ == nullptr && split_next_ == nullptr) {
+        F->early_b_pos = -1;
+    } else {
+        F->early_b_pos = -1;
+        for (Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
+            cudaSetDevice(m->dev_);
+            if (!m->fast_boundary(err)) return false;
+        }
     }
     cudaSetDevice(dev_);
     const auto t0 = std::chrono::steady_clock::now();

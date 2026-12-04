@@ -694,6 +694,59 @@ static bool dfl_vocab(const std::string& path, std::vector<std::string>& out) {
     return ok;
 }
 
+// the pack's tokenizer/vocab.json ({"piece": id, ...}, the byte-level pieces as UTF-8): the vocab of a drafter GGUF that
+// carries none (RadixArk's Qwen4-35B-A3B drafter) - out[id] the piece, ids at or past n left empty
+static bool dfl_vocab_json(const std::string& path, int n, std::vector<std::string>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    std::string t;
+    char buf[1 << 16];
+    for (size_t r; (r = std::fread(buf, 1, sizeof buf, f)) > 0;) t.append(buf, r);
+    std::fclose(f);
+    out.assign((size_t) n, std::string());
+    size_t i = t.find('{');
+    if (i == std::string::npos) return false;
+    const auto put = [](std::string& o, unsigned cp) {   // (a code point as UTF-8)
+        if (cp < 0x80) o += (char) cp;
+        else if (cp < 0x800) { o += (char) (0xC0 | (cp >> 6)); o += (char) (0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) { o += (char) (0xE0 | (cp >> 12)); o += (char) (0x80 | ((cp >> 6) & 0x3F)); o += (char) (0x80 | (cp & 0x3F)); }
+        else { o += (char) (0xF0 | (cp >> 18)); o += (char) (0x80 | ((cp >> 12) & 0x3F)); o += (char) (0x80 | ((cp >> 6) & 0x3F)); o += (char) (0x80 | (cp & 0x3F)); }
+    };
+    int got = 0;
+    for (;;) {
+        i = t.find('"', i);
+        if (i == std::string::npos) break;
+        std::string key;
+        for (++i; i < t.size() && t[i] != '"'; ++i) {
+            if (t[i] != '\\') { key += t[i]; continue; }
+            if (++i >= t.size()) return false;
+            const char e = t[i];
+            if (e == 'u' && i + 4 < t.size()) {
+                unsigned cp = (unsigned) std::strtoul(t.substr(i + 1, 4).c_str(), nullptr, 16);
+                i += 4;
+                if (cp >= 0xD800 && cp < 0xDC00 && i + 6 < t.size() && t[i + 1] == '\\' && t[i + 2] == 'u') {
+                    const unsigned lo = (unsigned) std::strtoul(t.substr(i + 3, 4).c_str(), nullptr, 16);
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 6;
+                }
+                put(key, cp);
+            } else {
+                key += e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e;
+            }
+        }
+        const size_t c = t.find(':', i);
+        if (c == std::string::npos) return false;
+        char* end = nullptr;
+        const long id = std::strtol(t.c_str() + c + 1, &end, 10);
+        i = (size_t) (end - t.c_str());
+        if (id >= 0 && id < n) {
+            out[(size_t) id] = key;
+            ++got;
+        }
+    }
+    return got > 0;
+}
+
 bool Glm5Model::dflash_load(std::string& err) {
     (void) err;
     const Glm5Geometry& g = g_;
@@ -763,11 +816,17 @@ bool Glm5Model::dflash_load(std::string& err) {
     if (dense) {   // (the decode cuts the width by the walk's confidences against the measured window times)
         D->n_max = std::min(kNbMax - 1, std::max(1, (int) num("dflash.block_size", 8) - 1));
         D->p_min = 0.0f;
+    }
+    if (dense || D->causal) {
         // the CJK pieces (the decode tries DFlash 2 seldom on CJK prose): the byte-level pieces back to bytes (the
         // printable bytes stand for themselves, the rest for 256 + their rank), then a UTF-8 lead E3 with 80-83
         // (U+3000-30FF: CJK punctuation, kana) or E4-E9 (U+4000-9FFF: the ideographs)
+        // (Qwen4-35B-A3B's drafter GGUF has no vocab: the pack's tokenizer/vocab.json - before 2026-12-04 the table
+        // stayed empty there and STRATA_Q4X_DFLASH_CJK never rested the drafter)
         std::vector<std::string> vocab;
-        if (dfl_vocab(path, vocab) && (int) vocab.size() == V) {
+        bool have = dfl_vocab(path, vocab) && (int) vocab.size() == V;
+        if (!have && D->causal) have = dfl_vocab_json(pack_dir_ + "/tokenizer/vocab.json", V, vocab);
+        if (have) {
             int map[512];
             for (int& x : map) x = -1;
             for (int b = 0, n = 0; b < 256; ++b) {
@@ -899,9 +958,10 @@ bool Glm5Model::dflash_load(std::string& err) {
     const size_t FE = (size_t) kL * E, NB = (size_t) kNbMax;
     fb(D->feat, (size_t) kVerifyMax * FE);
     fb(D->feat_p, (size_t) kRing * FE);
-    {   // (STRATA_Q35_DFLASH_LAZY=0: a commit a step, the old way)
-        const char* lv = std::getenv("STRATA_Q35_DFLASH_LAZY");
-        if (D->dense && (lv == nullptr || std::atoi(lv) != 0)) fb(D->pend, (size_t) kCh * FE);
+    {   // (STRATA_Q35_DFLASH_LAZY=0: a commit a step, the old way; STRATA_Q4X_DFLASH_LAZY=0 the same for Qwen4-35B-A3B's
+        // drafter - its rows wait too while the decode rests it, one pass when it drafts again)
+        const char* lv = D->feat_x ? std::getenv("STRATA_Q4X_DFLASH_LAZY") : std::getenv("STRATA_Q35_DFLASH_LAZY");
+        if ((D->dense || D->feat_x) && (lv == nullptr || std::atoi(lv) != 0)) fb(D->pend, (size_t) kCh * FE);
     }
     bb(D->featq, (size_t) kCh * FE / 32 * kQ8);
     fb(D->gpre, (size_t) kCh * E);
@@ -979,7 +1039,7 @@ bool Glm5Model::dflash_load(std::string& err) {
                          "%.2f GB on CUDA%d\n",
                  path, kL, D->cap[0], D->cap[1], D->cap[2], D->cap[3], D->cap[4], D->n_max, D->p_min,
                  (double) D->bytes / 1073741824.0, dev_);
-    if (dense) {
+    if (dense || D->causal) {
         size_t nc = 0;
         for (uint8_t x : D->cjk) nc += x;
         std::fprintf(stderr, "dflash: %zu CJK pieces in its vocab (the decode tries it seldom on CJK prose)\n", nc);
@@ -990,6 +1050,11 @@ bool Glm5Model::dflash_load(std::string& err) {
 bool Glm5Model::dflash_cjk(int32_t t) const {
     const auto* D = (const DflState*) dfl_;
     return D != nullptr && t >= 0 && (size_t) t < D->cjk.size() && D->cjk[(size_t) t] != 0;
+}
+
+bool Glm5Model::dfl_fast_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_Q4X_DFLASH_FAST"); return v == nullptr || std::atoi(v) != 0; }();
+    return on;
 }
 
 bool Glm5Model::dflash_cut_width() const {

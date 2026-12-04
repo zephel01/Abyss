@@ -8529,8 +8529,10 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
 #else
     static const bool early_env = [] { const char* v = getenv("STRATA_Q4X_EARLY_BOUNDARY"); return v == nullptr || std::atoi(v) != 0; }();
 #endif
+    // (with DFlash 2 too, 2026-12-04: the drafter reads no expert, and a verify window right after skips its own
+    // boundary as the token does - dsv4_verify.cu; STRATA_Q4X_DFLASH_FAST=0: off with it, as v1.3.246)
     const bool early_b = early_env && g.q4x && tail == this && next_port_ == nullptr && !q35_mtp_on() &&
-                         dfl_ == nullptr && dsp_ == nullptr;
+                         (dfl_ == nullptr || dfl_fast_on()) && dsp_ == nullptr;
     F->early_b_pos = -1;
     if (early_b) {
         if (F->ev_body == nullptr && cudaEventCreateWithFlags(&F->ev_body, cudaEventDisableTiming) != cudaSuccess) {

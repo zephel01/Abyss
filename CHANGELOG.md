@@ -7,6 +7,24 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased (draft)
+
+Qwen4-35B-A3B's DFlash 2 no longer makes Japanese answers slower than the n-gram drafts (v1.3.246: -1.4 to -5%).
+
+- The CJK rest (`STRATA_Q4X_DFLASH_CJK`) now works on this drafter: its GGUF carries no vocab, so the CJK table stayed
+  empty and the rule never fired; the table now comes from the pack's `tokenizer/vocab.json`.
+- While the drafter rests (the gate's skips and probes, CJK text) prompt-lookup repeats are sized by the window cost
+  table as without a drafter (`STRATA_Q4X_DFLASH_NGRAM`), not only those above the drafter's share floor - the Japanese
+  prompt ran 5 repeat windows where the n-gram decode ran 20.
+- The drafter's context rows wait and are committed in one pass when it drafts again (the dense 27B's lazy commit;
+  432 -> ~130 commits on the Japanese prompt); with the drafter loaded the token keeps its early boundary and PLE
+  prefetch (`STRATA_Q4X_DFLASH_FAST`, timing only; a verify window right after skips the boundary the token ran).
+- RTX 5090, 512 greedy tokens, median of 5 rounds interleaved in one job, n-gram / v1.3.246 / now (4K under
+  `STRATA_DETERMINISTIC=1`): UD-Q4_K_XL Japanese 216.3 / 214.9 / 217.7 tok/s, code 225.0 / 358.1 / 367.6, 4K 209.0 /
+  230.4 / 226.7; UD-IQ2_XXS Japanese 252.1 / 238.2 / 254.6, code 236.0 / 292.5 / 290.4, 4K 236.3 / 254.1 / 250.6. The
+  same tokens (greedy md5 on code / Japanese / deterministic 4K, seeded sampling); Qwen3.8-Flash-Next (plain and with
+  its DFlash 2) and Inkling 2 Mini answer byte-identically to v1.3.246.
+
 ## v1.3.247 - 2026-12-04
 
 The HIP (AMD) engine builds again (issue #71). v1.3.245 made the PLE post-ops' `n_embd` a runtime value, and the byte

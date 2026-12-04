@@ -3930,6 +3930,26 @@ static int glm_pack_generate(const Options& o) {
                         else ++n_cw[k];
                     }
                 }
+                if (q4_gate && q4_cjk_env) {
+                    ++q4_cjk_n;
+                    q4_cjk += ((model.dflash_cjk(tok) ? 1.0 : 0.0) - q4_cjk) / (double) std::min<int64_t>(q4_cjk_n, 16);
+                }
+                const bool q4_cjk_rest = q4_gate && q4_cjk_env && q4_cjk > q4_cjk_min;
+                // (Qwen4-35B-A3B's DFlash 2 resting - the gate's skips and probes, a CJK answer: the repeat's proposal by
+                // the window table as without the drafter (cost_pick), not only above the drafter's share floor
+                // d_ngp - Japanese answers' repeats were kept ~60% and paid at k 1 (n-gram 20 windows against 5).
+                // STRATA_Q4X_DFLASH_NGRAM=0: the floor alone, as v1.3.246)
+                static const bool q4_ngr = [] {
+                    const char* v = std::getenv("STRATA_Q4X_DFLASH_NGRAM");
+                    return v == nullptr || std::atoi(v) != 0;
+                }();
+                if (q4_gate && q4_ngr && !rep && !ng.empty() && d_ngram &&
+                    (q4_cjk_rest || (ink_gate && (ink_skip > 0 || ink_probe > 0)))) {
+                    const int n = std::min<int>((int) ng.size(), 5);
+                    for (int i = 0; i < n; ++i) d[i] = ng[(size_t) i];
+                    k = cost_pick(ng_pp, n, 0);
+                    rep = k > 0;
+                }
                 int dk = 0;   // the drafter's drafts this step (all of them: the calibration's)
                 // the repeat's proposal against what the step produces (its accepted drafts, then the next token)
                 const auto ng_learn = [&]() {
@@ -3949,11 +3969,7 @@ static int glm_pack_generate(const Options& o) {
                     if (ink_skip > 0) --ink_skip;
                     else --ink_probe;
                 }
-                if (q4_gate && q4_cjk_env) {
-                    ++q4_cjk_n;
-                    q4_cjk += ((model.dflash_cjk(tok) ? 1.0 : 0.0) - q4_cjk) / (double) std::min<int64_t>(q4_cjk_n, 16);
-                }
-                if (!rep && !ink_off && model.dspark_ready() && !(q4_gate && q4_cjk_env && q4_cjk > q4_cjk_min)) {
+                if (!rep && !ink_off && model.dspark_ready() && !q4_cjk_rest) {
                     use = dfl_dense ? 2 : 1;
                     if (dfl_both) {
                         if (dfl_force == 1 || dfl_force == 2) {

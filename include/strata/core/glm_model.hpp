@@ -1522,6 +1522,9 @@ public:
     bool dflash_with_mtp() const { return dfl_ != nullptr && q35_mtp_on(); }
     bool dflash_cjk(int32_t t) const;   // (a piece with kana / CJK ideographs, from the drafter's vocab)
     bool dflash_cut_width() const;   // (the decode cuts the drafts' width by their confidences: Qwen4-35B-A3B's drafter)
+    // STRATA_Q4X_DFLASH_FAST (default 1): with DFlash 2 loaded, qwen4exp's token keeps its early boundary and PLE
+    // prefetch (STRATA_Q4X_EARLY_BOUNDARY / _PLE_SPEC); 0: both off with the drafter, as v1.3.246
+    static bool dfl_fast_on();
     int dflash_max() const;   // (drafts a step at most: the GGUF's block_size - 1, or STRATA_Q35_DFLASH_N)
     bool dspark_draft(int32_t y, int32_t* drafts, float* conf, std::string& err);
     /// Speculative sampling (spec_sampling.hpp; qwen35's NextN drafter on one part): with a request's sampler set,
