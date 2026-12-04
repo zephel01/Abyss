@@ -119,12 +119,17 @@ struct Glm5Geometry {
     static bool from_gguf_qwen35(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
     // ---- qwen35 (dense Qwen3.5 / Qwen3.8-27B): arch 2 as qwen35moe with no experts - every layer (the NextN block
     // too) a dense SwiGLU FFN of n_ff_dense (dense_lead past the last block, n_expert 0, n_exp_used 0)
-    bool q35_dense() const { return arch == 2 && n_expert == 0; }
+    // (not a dense Qwen4: q4x has its own layers - fast_q4x_layers - whatever its FFN)
+    bool q35_dense() const { return arch == 2 && n_expert == 0 && !q4x; }
     // ---- qwen4exp (Qwen3.8-Flash-Next, llama.cpp src/models/qwen4exp.cpp): arch stays 2 (the qwen35moe path) with
     // hc streams mixed by low-rank hyper-connections in place of the norms (hc_lr wide), the delta-net's output gate a
-    // sigmoid, top-k up to glmf::kMaxK, the attention layers' QSA indexer and layer 1's per-layer embedding (PLE)
+    // sigmoid, top-k up to glmf::kMaxK, the attention layers' QSA indexer and the per-layer embedding (PLE) on layer
+    // q4x_ple (ple.layers; -1: none - Qwen4).  Qwen4 dense (the same arch name, no expert_count): n_expert 0, every
+    // layer a SwiGLU FFN of n_ff_dense (dense_lead past the last layer)
     bool q4x = false;
     int hc_lr = 320;
+    int q4x_ple = 1;
+    bool q4x_dense() const { return q4x && n_expert == 0; }
     // ---- Qwen3.8-27B with QSA (higa2515/Qwen3.8-27B-QSA-GGUF: the dense qwen35 plus FP32 indexers on the attention
     // layers, attention.indexer.* and compress_ratios in the GGUF; src/core/qwen35_fast_path.cu, kernels/qsa27.hpp):
     // past 2,051 cells a query attends to the indexer's 512 best 4-cell blocks and its own block.  STRATA_Q35_QSA=0:

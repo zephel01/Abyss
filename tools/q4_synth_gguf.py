@@ -13,7 +13,7 @@ src/models/qwen4exp.cpp), so the engine's loader sees what a llama.cpp conversio
     engine's PLE kernels are Qwen3.8-Flash-Next's shape);
   * attention.recurrent_layers is always written (llama.cpp writes it from layer_types); --layout picks the pattern.
 
-Shapes are small but legal for Abyss's kernels: n_embd 256, head_dim 256 with 24 / 2 heads and n_rot 64 and the QSA
+Shapes are small but legal for Abyss's kernels: n_embd 512 (the indexer's BF16 rows stay BF16 in a pack from 64K values), head_dim 256 with 24 / 2 heads and n_rot 64 and the QSA
 indexer at 4 x 128 (top_k 2048) - the shapes the QSA kernels take today - hc 4, hc_lr 64, ssm_state 128.  The big
 matrices are Q8_0 (ggml's reference quantizer, tools/gguf_io.py), the norms / conv / gates F32, the indexer BF16, as
 in the released Flash-Next GGUFs.  Norm gammas are stored as 1 + w where llama.cpp stores them so; ssm_a = -exp(A_log).
@@ -36,7 +36,7 @@ import gguf_io as G  # noqa: E402
 P = "qwen4exp."
 F32, BF16, Q8 = 0, 30, 8
 
-GEOM = dict(n_embd=256, n_vocab=2048, n_head=24, n_head_kv=2, head_dim=256, n_rot=64, hc=4, hc_lr=64,
+GEOM = dict(n_embd=512, n_vocab=2048, n_head=24, n_head_kv=2, head_dim=256, n_rot=64, hc=4, hc_lr=64,
             idx_heads=4, idx_dim=128, idx_top_k=2048, ratio=4, d_conv=4, ssm_state=128, ssm_k_heads=2, ssm_v_heads=4,
             n_expert=8, n_used=2, n_ff_exp=256, n_ff_shexp=256, n_ff=512, rope_base=1.0e7)
 

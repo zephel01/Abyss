@@ -452,7 +452,15 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
         for (int il = l0_; il < l1_; ++il)
             if (!prism_weights(il, err)) return false;
     }
-    if (g.q4x && l0_ <= 1 && 1 < l1_ && !q4x_ple_setup(err)) return false;
+    if (g.q4x && g.q4x_ple >= 0 && l0_ <= g.q4x_ple && g.q4x_ple < l1_ && !q4x_ple_setup(err)) return false;
+    if (g.q4x && g.q4x_ple < 0) {   // (no ple.layers: a file with PLE tensors all the same would run without them)
+        for (int il = l0_; il < l1_; ++il)
+            if (ws_map_.count("blk." + std::to_string(il) + ".ple_key.weight") != 0 ||
+                w16_.count("blk." + std::to_string(il) + ".ple_key.weight") != 0) {
+                err = "qwen4exp: blk." + std::to_string(il) + ".ple_* tensors but no ple.layers key";
+                return false;
+            }
+    }
     if (g.q4x && !q4x_qsa_setup(err)) return false;
     if (g.qsa27 && !q27_qsa_setup(err)) return false;
     // (STRATA_Q4X_DFLASH: DFlash 2 replaces the MTP layer - the two drafters never run together)
@@ -676,13 +684,14 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
         const auto it = w_.find(n);
         return it == w_.end() ? nullptr : it->second;
     };
-    const float* conv = wf("blk.1.ple_conv1d.weight");
-    F->ple_w.norm_key = wf("blk.1.ple_norm_key.weight");
-    F->ple_w.norm_query = wf("blk.1.ple_norm_query.weight");
-    F->ple_w.norm_conv = wf("blk.1.ple_norm_conv.weight");
-    if (!wq("blk.1.ple_key.weight", E, HE, F->ple_key_w) || !wq("blk.1.ple_value.weight", E, E, F->ple_val_w) ||
+    const std::string B = "blk." + std::to_string(g.q4x_ple) + ".";   // (ple.layers: Flash-Next's 1)
+    const float* conv = wf((B + "ple_conv1d.weight").c_str());
+    F->ple_w.norm_key = wf((B + "ple_norm_key.weight").c_str());
+    F->ple_w.norm_query = wf((B + "ple_norm_query.weight").c_str());
+    F->ple_w.norm_conv = wf((B + "ple_norm_conv.weight").c_str());
+    if (!wq((B + "ple_key.weight").c_str(), E, HE, F->ple_key_w) || !wq((B + "ple_value.weight").c_str(), E, E, F->ple_val_w) ||
         conv == nullptr || F->ple_w.norm_key == nullptr || F->ple_w.norm_query == nullptr || F->ple_w.norm_conv == nullptr) {
-        err = "qwen4exp: blk.1.ple_* (key / value served natively, the norms and the conv) are missing - pack with "
+        err = "qwen4exp: " + B + "ple_* (key / value served natively, the norms and the conv) are missing - pack with "
               "tools/iq_pack.py --fast";
         return false;
     }
@@ -737,7 +746,7 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
         return false;
     }
     F->ple_toks.assign((size_t) std::max<int64_t>(max_ctx_, 1), -1);
-    F->ple_il = 1;
+    F->ple_il = g.q4x_ple;
     std::fprintf(stderr, "qwen4exp: CUDA%d PLE table %llu rows from %s (direct reads)\n", dev_,
                  (unsigned long long) F->ple->rows(), ple_gguf_.c_str());
     return true;
@@ -2316,9 +2325,12 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
             q35_dump(s, "hc_mixed2", il, F->x, g.n_embd);
             q35_dump(s, "hc_inject2", il, F->q4_inj[1], g.hc);
         }
-        if (!Ly.moe) { err = "qwen4exp: a dense FFN layer (not supported)"; return false; }
         q4x_trace(s, p, il, "d_x2", F->x, g.n_embd);
-        if (!fast_moe(il, pf_pending, err)) return false;
+        if (!Ly.moe) {   // (Qwen4 dense: the SwiGLU FFN on the mixer's x / xq, into F->ffn as the MoE's output)
+            if (!fast_dense_ffn(il, err)) return false;
+        } else if (!fast_moe(il, pf_pending, err)) {
+            return false;
+        }
         abl_out(il, 1, F->ffn, 1, g.n_embd, s);
         q4x_trace(s, p, il, "e_ffn", F->ffn, g.n_embd);
         if (dumps) q35_dump(s, "ffn_out", il, F->ffn, g.n_embd);
