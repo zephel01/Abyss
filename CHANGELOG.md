@@ -7,6 +7,23 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.252 - 2026-12-05
+
+Qwen4-35B-A3B keeps its n-gram (PLE) table in RAM: 5-16% faster decode with n-gram and DFlash 2 drafts, same output.
+
+- **The PLE table in pinned RAM** (`STRATA_Q4X_PLE_RAM`): at load the whole table (11.5 GB for unsloth's IQ4_NL table,
+  about 2.6 s from an NVMe) is read into one page-locked buffer, and every row is dequantized from there - no step waits
+  on an SSD read before layer 1. On by itself when the free RAM covers the table, the RAM tier's headroom
+  (`STRATA_GLM_RAM_HEADROOM_GB`, default 6) and every routed expert, the table and the experts stay within 73% of the
+  RAM, and the memory is not unified; `STRATA_Q4X_PLE_RAM=1` / `0` forces it on / off. A failed load falls back to the
+  SSD reads. [MANUAL](docs/MANUAL.md#qwen4-35b-a3b-beta)
+- RTX 5090, UD-Q4_K_XL, 512 greedy tokens, median of 3, SSD reads -> RAM: n-gram code 216.9 -> 241.1 tok/s, Japanese
+  209.7 -> 233.4, after a 4K prompt 214.7 -> 226.9; DFlash 2 363.3 -> 401.9, 212.1 -> 245.2, 251.8 -> 264.8; MTP
+  unchanged (it already read ahead). The 4K prompt about 3,400 -> 4,700 tok/s. The same tokens (md5) with all three
+  drafters, greedy and seeded sampling.
+- Qwen3.8-Flash-Next (the same architecture) stays on the SSD reads on a 123.5 GiB machine (its table's shard is 51.3
+  GB); `STRATA_Q4X_PLE_RAM=1` pins its 28.8 GB table (7 s at load).
+
 ## v1.3.251 - 2026-12-05
 
 A stricter Japanese language profile, the mask's numbers on Qwen4-35B-A3B, and Q4_0 n-gram tables.
