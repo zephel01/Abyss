@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.251 - 2026-12-05
+
+A stricter Japanese language profile, the mask's numbers on Qwen4-35B-A3B, and Q4_0 n-gram tables.
+
+- **`"lang": "ja-en-strict"`** (or `STRATA_LANG=ja-en-strict`): `ja-en` (no token outside Latin, Kana and the Han of
+  JIS X 0213 in the answer) plus the whole tokens of 38 Chinese function words written in Han Japanese shares (就是, 但是,
+  什么, 没有, 可以, 吧, 呢 ...). Opt-in; without it nothing changes. On 667K tokens of Japanese text it bans nothing
+  `ja-en` does not.
+- **Measured on Qwen4-35B-A3B** (unsloth UD-Q4_K_XL, RTX 5090, 40 Japanese questions, thinking off, greedy and two
+  sampled rounds at temperature 0.8 / top_p 0.95): answers with a non-JIS Han or Hangul character 16 / 40 -> 0 / 40
+  greedy, 50 / 80 -> 0 / 80 sampled, with `ja-en` and with `ja-en-strict`. Japanese facts 12 / 12, math 50 / 50, code
+  30 / 30, decode 238 -> 237 tok/s; the allowed tokens' probabilities are untouched (no KL cost).
+  [MANUAL](docs/MANUAL.md#keeping-the-answer-in-one-language-lang)
+- **Q4_0 n-gram (PLE) tables load** for Qwen4-35B-A3B, e.g. MXFP4 GGUFs whose `per_layer_token_embd` is Q4_0 (they
+  stopped at load before). The other table types read as before.
+
 ## v1.3.250 - 2026-12-05
 
 Qwen4-35B-A3B drafts with its own MTP block - the default drafter for UD-IQ2_XXS.

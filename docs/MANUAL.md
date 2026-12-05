@@ -787,8 +787,10 @@ Digits, punctuation, symbols, spaces, emoji and code are allowed in every profil
   off, 640 tokens, greedy and two sampled rounds at temperature 0.8 / top_p 0.95): answers with a non-JIS Han or Hangul
   character, off 16 / 40 greedy and 50 / 80 sampled; `ja-en` 0 / 40 and 0 / 80 (one Chinese function word left in one
   answer); `ja-en-strict` 0 / 40 and 0 / 80. Japanese facts 12 / 12, math 50 / 50, code 30 / 30 and decode speed
-  (238 -> 237 tok/s) unchanged. Two limits: a character the tokenizer writes as two byte pieces can still appear (嗳 in
+  (238 -> 237 tok/s) unchanged; the probabilities of the tokens it allows are not changed (no KL cost on the 4
+  KL texts). Two limits: a character the tokenizer writes as two byte pieces can still appear (嗳 in
   嗳気: 1 answer in 40-80 on some files), and a Chinese word the tokenizer splits into shared characters is not banned.
+  Some public GGUFs edit the output layer for the same purpose; a profile leaves the weights as they are.
 
 ### Abyss Terminal (`./abyss.sh --terminal`)
 
@@ -1155,7 +1157,7 @@ n-grams.
   every quant), not shard 2. `tools/iq_pack.py` finds the table beside shard 1, or in `../engram/`, and records it in
   the pack's `ple_table.txt`. A pack made from both shards works too.
 - **ggml-org** (`--model qwen4-35b-ggml`): one file a quant with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0).
-  The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.250: soyaakinohara's MXFP4 GGUF).
+  The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.251, e.g. an MXFP4 GGUF with a Q4_0 table).
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
