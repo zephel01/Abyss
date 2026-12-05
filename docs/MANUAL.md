@@ -758,6 +758,7 @@ bit-identical to before.
 | Profile | The answer may use |
 |---|---|
 | `ja-en` | Latin, Kana, the Han characters of JIS X 0213 (Japanese kanji), Greek letters |
+| `ja-en-strict` | `ja-en`, minus the whole tokens of 38 Chinese function words written in kanji Japanese shares (就是, 但是, 什么, 没有, 可以, 吧, 呢 ...: `ZH_WORDS` in `tools/token_classes.py`) |
 | `zh-en` | Latin, every Han character, Greek letters (no Kana, no Hangul) |
 | `ko-en` | Latin, Hangul, Greek letters (no Han, no Kana) |
 | `en` | Latin and Greek letters only |
@@ -780,7 +781,14 @@ Digits, punctuation, symbols, spaces, emoji and code are allowed in every profil
 - **How it is measured:** on 1.3 MB of correct Japanese text on disk, `ja-en` needed a banned token 2 times in 200K
   tokens (two kaomoji with a Cyrillic / Arabic letter); Japanese words such as 両性具有 are not affected, because no
   Han character in JIS X 0213 is banned. The per-tokenizer class tables are in `data/token_classes/`, made by
-  `tools/token_classes.py` (which also measures a profile on your own text: `side-effects`).
+  `tools/token_classes.py` (which also measures a profile on your own text: `side-effects`). `ja-en-strict` adds no
+  hit there (on 667K tokens of Japanese text with the Qwen vocabulary: 15 for both, all quoted Chinese or kaomoji).
+- **Measured on Qwen4-35B-A3B** (unsloth UD-Q4_K_XL, RTX 5090, the 40 Japanese questions of `bench/tokenban`, thinking
+  off, 640 tokens, greedy and two sampled rounds at temperature 0.8 / top_p 0.95): answers with a non-JIS Han or Hangul
+  character, off 16 / 40 greedy and 50 / 80 sampled; `ja-en` 0 / 40 and 0 / 80 (one Chinese function word left in one
+  answer); `ja-en-strict` 0 / 40 and 0 / 80. Japanese facts 12 / 12, math 50 / 50, code 30 / 30 and decode speed
+  (238 -> 237 tok/s) unchanged. Two limits: a character the tokenizer writes as two byte pieces can still appear (嗳 in
+  嗳気: 1 answer in 40-80 on some files), and a Chinese word the tokenizer splits into shared characters is not banned.
 
 ### Abyss Terminal (`./abyss.sh --terminal`)
 
@@ -1147,6 +1155,7 @@ n-grams.
   every quant), not shard 2. `tools/iq_pack.py` finds the table beside shard 1, or in `../engram/`, and records it in
   the pack's `ple_table.txt`. A pack made from both shards works too.
 - **ggml-org** (`--model qwen4-35b-ggml`): one file a quant with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0).
+  The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.250: soyaakinohara's MXFP4 GGUF).
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -2343,7 +2352,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_ANSWER_ROOM` | 1 | (server) the answer room: with thinking on, a reasoning block still open when a quarter of the max tokens is left (at least `STRATA_GLM_THINK_RESERVE`, 1024, at most half) is closed the way the thinking budget closes it (the bridge, then `</think>`), so a capped request ends with an answer instead of an empty `length` - with the run config's `thinking_budget` or without it (before, only with it); `usage` says `reasoning_closed_by: "answer_room"`. `0` = off |
 | `STRATA_INK_REWRAP_BUDGET` | 512 | (server, Inkling 2) a thinking message the model opens again after an earlier one counts against the same thinking budget (the run config's `thinking_budget` or the answer room); one opened when the budget is used up may think this many tokens more. Then the server closes it (the bridge, `<|end_message|>`) and starts the answer message, so the turn does not think on to `max_tokens` with an empty answer. An answer whose thinking stays within the budget is unchanged. `0` = off (before v1.3.209) |
 | `STRATA_SOFT_END` | 16 | (server) an end-of-turn token (`<|im_end|>`, GLM's `<|observation|>`, DeepSeek's end of sentence, ...) inside the reasoning or an open tool call is kept as text and the answer goes on, at most this many times a request (a file written by a tool call that quotes a chat template); `0` = such a token always ends the turn |
-| `STRATA_LANG` | (none) | (server) the default language profile of every request (`ja-en`, `zh-en`, `ko-en`, `en`; see "Keeping the answer in one language"): tokens of the other scripts are banned in the answer; a request's own `"lang"` wins, `off` = none |
+| `STRATA_LANG` | (none) | (server) the default language profile of every request (`ja-en`, `ja-en-strict`, `zh-en`, `ko-en`, `en`; see "Keeping the answer in one language"): tokens of the other scripts are banned in the answer; a request's own `"lang"` wins, `off` = none |
 | `STRATA_LANG_THINK` | 0 | (server) `1` = the language profile applies to the reasoning as well (the default: the answer only) |
 | `STRATA_JA_SYSPROMPT` | 1 | (server) DeepSeek V4 0731: a request without a system message whose last user message has kana gets the system message `日本語で答えてください。` (see "Keeping the answer in one language"); `0` = off |
 | `STRATA_KEEP_PAST_THINK` | 1 | (server) Qwen3.5-family chat templates from before 2026-11 (Ornith-1.5-122B, Qwen3.5-9B QSA) drop the `<think>` block of assistant turns before the last user message, so turn 2 cannot reuse turn 1 and reads the whole conversation again; the server gives such a template the newer test (keep it unless `preserve_thinking` is false). `0` = the template as it is |

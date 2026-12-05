@@ -81,6 +81,15 @@ class ProfileTests(unittest.TestCase):
         self.assertIn(12, ban)      # a Hangul lead pair: every character it begins is banned
         self.assertNotIn(13, ban)   # a continuation byte: unknowable here, kept
 
+    def test_ja_en_strict(self):
+        tok = TinyTok(["就是", " 什么", "吧", "所以", "自己", "出来", "一个月", "誤って", "the", "没有了", "ます"])
+        table = TC.build_table(tok)
+        got = [tok.raw[i].decode() for i in TC.banned_ids(tok, table, "ja-en-strict")]
+        self.assertEqual(sorted(got), sorted(["就是", " 什么", "吧"]))   # whole tokens of the list only
+        self.assertEqual(TC.banned_ids(tok, table, "ja-en"), [])
+        self.assertLessEqual(set(TC.banned_ids(self.tok, self.table, "ja-en")),
+                             set(TC.banned_ids(self.tok, self.table, "ja-en-strict")))
+
     def test_zh_en_and_ko_en(self):
         zh = self.names("zh-en")
         self.assertIn("ます", zh)

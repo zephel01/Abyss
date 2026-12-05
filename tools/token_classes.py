@@ -26,8 +26,14 @@ the script - `unicodedata`, no table of our own):
 
 THE JAPANESE-SAFE LIST.  Han characters outside JIS X 0213 that correct Japanese text on disk was found to use
 (JA_SAFE below, measured with --side-effects): allowed in ja-en.  Common Chinese-only WORDS spelled with shared Han
-(啤酒, 皮肤 - characters Japanese also uses) are NOT banned: the Chinese text on disk (~140K characters) is too small
-to tell a Chinese-only word from a rare Japanese one, so word-level bans are left out.
+(啤酒, 皮肤 - characters Japanese also uses) are NOT banned by ja-en: the Chinese text on disk (~140K characters) is too
+small to tell a Chinese-only word from a rare Japanese one.
+
+THE CHINESE FUNCTION WORDS (ja-en-strict).  ja-en plus a short hand-picked list (ZH_WORDS below) of Chinese function
+words written in shared Han (就是, 但是, 什么, 没有, 可以, 吧, 呢 ...): a token whose text, spaces stripped, IS one of them
+is banned too.  Whole tokens only (a word the tokenizer splits into two shared characters stays possible), and only
+words modern Japanese does not write (所以, 自己, 非常, 需要, 出来, 其他 ... are left out).  Measured with side-effects on
+the same Japanese text as ja-en (the worklog of 2026-12-05).
 
 THE SHIPPED TABLES.  data/token_classes/<name>.u16.gz: one little-endian uint16 per token id, gzip'd; index.json maps
 each table to the fingerprint of the vocabulary it was built from (the non-special tokens' strings, so V4 and V4.1,
@@ -68,6 +74,8 @@ PROFILES: dict[str, dict] = {
     "en":         {"allow": LATIN | GREEK, "about": "English: Latin script only"},
     "ja-en":      {"allow": LATIN | GREEK | KANA | HAN_JIS | HINTS, "ja_safe": True,
                    "about": "Japanese + English: Latin, Kana and the Han characters of JIS X 0213"},
+    "ja-en-strict": {"allow": LATIN | GREEK | KANA | HAN_JIS | HINTS, "ja_safe": True, "zh_words": True,
+                     "about": "ja-en, and the whole tokens of common Chinese function words in shared Han (ZH_WORDS)"},
     "zh-en":      {"allow": LATIN | GREEK | HAN | HINTS, "about": "Chinese + English: Latin and Han (no Kana, no Hangul)"},
     "zh-Hans-en": {"allow": LATIN | GREEK | HAN | HAN_SIMP, "experimental": True,
                    "about": "simplified Chinese + English: zh-en without the Big5-only (traditional-leaning) Han"},
@@ -78,6 +86,11 @@ PROFILES: dict[str, dict] = {
 # Han characters outside JIS X 0213 that correct Japanese text on disk uses (side-effects run over the Japanese
 # corpora listed in the worklog): none were found, so the list is empty; a character added here is allowed in ja-en.
 JA_SAFE: frozenset[str] = frozenset()
+# ja-en-strict: Chinese function words spelled in Han that JIS X 0213 has (the rest of Chinese is banned by ja-en
+# already), each a whole token in the Qwen vocabulary, none of them written in modern Japanese.
+ZH_WORDS: frozenset[str] = frozenset(
+    "的是 就是 但是 可是 而是 不是 只是 并不 并且 而且 或者 如果 因此 然而 然后 由于 根据 关于 "
+    "什么 怎么 那么 没有 可以 知道 不会 一个 那个 哪个 每个 一些 那些 一下 例如 比如 吧 呢 啊 么".split())
 
 _SCRIPT_WORDS = {"LATIN": LATIN, "CYRILLIC": CYRILLIC, "GREEK": GREEK, "COPTIC": GREEK, "ARABIC": ARABIC,
                  "HEBREW": HEBREW, "THAI": THAI, "DEVANAGARI": DEVANAGARI, "HANGUL": HANGUL, "HIRAGANA": KANA,
@@ -278,9 +291,13 @@ def banned_ids(tok, table, profile: str, keep=()) -> list[int]:
     prof = PROFILES[profile]
     allow = prof["allow"]
     keep = set(keep)
+    words = ZH_WORDS if prof.get("zh_words") else None
     out = []
     for i, b in enumerate(table):
         if b & SPECIAL or i in keep or b == 0:
+            continue
+        if words and b & HAN_JIS and not b & (PARTIAL | KANA | LATIN) and _token_text(tok, i).strip() in words:
+            out.append(i)
             continue
         if b & ~(allow | PARTIAL) == 0 and not b & PARTIAL:
             continue
@@ -292,6 +309,13 @@ def banned_ids(tok, table, profile: str, keep=()) -> list[int]:
         if bad:
             out.append(i)
     return out
+
+
+def _token_text(tok, i: int) -> str:
+    try:
+        return tok.token_bytes(i).decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 def text_chars_banned(text: str, profile: str) -> list[str]:
