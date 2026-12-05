@@ -464,6 +464,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             }
     }
     if (g.q4x && !q4x_qsa_setup(err)) return false;
+    if (g.q4x) gf::route_plan_early_default(true);   // (the routes' plan early: qwen4exp's default, STRATA_GLM_ROUTE_PLAN_EARLY)
     if (g.qsa27 && !q27_qsa_setup(err)) return false;
     // (STRATA_Q4X_DFLASH: DFlash 2 replaces the MTP layer - the two drafters never run together)
     const char* dfl_env = getenv("STRATA_Q4X_DFLASH");
