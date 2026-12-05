@@ -677,6 +677,47 @@ class DFlashQ4Step(unittest.TestCase):
         self.assertEqual(len(A.DFLASH_Q4_REV), 40)
 
 
+class MtpQ4Step(unittest.TestCase):
+    """mtp_q4_step (Qwen4-35B-A3B's own MTP block): --mtp sets STRATA_Q4X_MTP=1 and takes DFlash 2 out, --no-mtp takes
+    it out, nothing set without either; ggml-org's files have no block (a note, nothing set)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = Path(self.tmp.name) / "abyss-qwen4-35b-test.json"
+        self.cfg.write_text(json.dumps({"env": {"STRATA_LANG": "ja-en", "STRATA_Q4X_DFLASH": "/x/d.gguf"}}),
+                            encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_step(self, model="qwen4-35b", **kw):
+        a = Namespace(mtp=kw.get("mtp", False), no_mtp=kw.get("no_mtp", False), yes=True)
+        on = A.mtp_q4_step(a, self.cfg, model)
+        return on, json.loads(self.cfg.read_text(encoding="utf-8"))["env"]
+
+    def test_off_without_the_flag(self):
+        on, env = self.run_step()
+        self.assertFalse(on)
+        self.assertNotIn("STRATA_Q4X_MTP", env)
+        self.assertEqual(env["STRATA_Q4X_DFLASH"], "/x/d.gguf")
+
+    def test_mtp_on_takes_dflash_out_and_stays(self):
+        on, env = self.run_step(mtp=True)
+        self.assertTrue(on)
+        self.assertEqual(env["STRATA_Q4X_MTP"], "1")
+        self.assertNotIn("STRATA_Q4X_DFLASH", env)
+        self.assertEqual(env["STRATA_LANG"], "ja-en")
+        self.assertTrue(self.run_step()[0])   # (a later setup without the flag keeps it)
+        on, env = self.run_step(no_mtp=True)
+        self.assertFalse(on)
+        self.assertNotIn("STRATA_Q4X_MTP", env)
+
+    def test_ggml_files_have_no_block(self):
+        on, env = self.run_step(model="qwen4-35b-ggml", mtp=True)
+        self.assertFalse(on)
+        self.assertNotIn("STRATA_Q4X_MTP", env)
+
+
 class ToolkitSwitch(unittest.TestCase):
     """Setup again after a switch to another ROCm / CUDA toolkit (issue #1: ROCm 7.0 -> 10)."""
 

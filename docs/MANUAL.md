@@ -1135,8 +1135,8 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
 
 From this release the engine runs Qwen/Qwen4-35B-A3B (Apache-2.0), Qwen3.8-Flash-Next's architecture (`qwen4exp`) at a
 smaller size: 40 layers (30 delta-net, 10 QSA attention), 256 experts (8 a token), hyper-connections, and an n-gram
-embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only; the MTP block in the files is not
-run yet (n-gram drafts).
+embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only. The MTP block in unsloth's files can
+draft (opt-in, `STRATA_Q4X_MTP=1`, below); without a drafter the decode drafts from n-grams.
 
 - **The n-gram table stays out of VRAM.** Its rows are read from the SSD (direct reads and a row cache), 16 rows a token.
   Keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
@@ -1197,6 +1197,48 @@ default 1). RTX 5090, 512 greedy tokens, median of 5 rounds interleaved in one j
 prompt under `STRATA_DETERMINISTIC=1` so every run writes the same answer): UD-Q4_K_XL Japanese 216.3 / 214.9 / 217.7
 tok/s, code 225.0 / 358.1 / 367.6, 4K 209.0 / 230.4 / 226.7; UD-IQ2_XXS Japanese 252.1 / 238.2 / 254.6, code 236.0 /
 292.5 / 290.4, 4K 236.3 / 254.1 / 250.6. The same tokens in all three (md5).
+
+**The MTP block as the drafter** (opt-in): the model's own next-token block (`blk.40`: the token's embedding and the
+final residual into `eh_proj`, one gated-attention + MoE layer with its hyper-connections, the final mixer, the trunk's
+head) drafts up to 5 tokens a step, each step from the one before; the target checks them in one window and keeps its
+own tokens. `STRATA_Q4X_MTP` takes:
+
+- `1` (or `own`): the block in the model's GGUF - unsloth's UD files carry it (UD-Q4_K_XL Q5_K 0.65 GB, UD-IQ2_XXS Q4_K
+  0.54 GB in VRAM), nothing to download. `./setup-deepseek.sh --model qwen4-35b --mtp` sets it in the config (and takes
+  DFlash 2 out: the engine runs one drafter; `--no-mtp` takes it out).
+- `<a .gguf file>`: a separate MTP GGUF, e.g. ggml-org's `mtp-Qwen4-35B-A3B-Q8_0.gguf` (0.96 GB in VRAM) for ggml-org's
+  model files, which have no block: `hf download ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf --local-dir
+  ../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF`, then `STRATA_Q4X_MTP=<that file>`. It drafts as the in-file block
+  does (UD-IQ2_XXS code 295 against 289 tok/s, one run each).
+- `<a directory>`: Qwen3.8-Flash-Next's runtime files, as before.
+
+`STRATA_Q4X_MTP_VOCAB=<int32 token ids>` (optional) computes the drafts' logits over those rows of the head only (a
+token outside can never be drafted; the verify window still decides every token): the head's 248K rows are ~0.26 ms of a
+0.7-1.2 ms draft (RTX 5090). Qwen3.8-Flash-Next's `draft_vocab.bin` (106K ids, the same tokenizer) works. The block's attention
+reads every cached position (dense: the checkpoint's QSA indexer is not used).
+
+Measured on an RTX 5090 (512 greedy tokens, decode, median of 5 rounds interleaved in one job; the 4K prompt under
+`STRATA_DETERMINISTIC=1`; the same tokens in every column, md5). MTP+v = with Qwen3.8-Flash-Next's `draft_vocab.bin`:
+
+| file | prompt | n-gram | DFlash 2 | MTP | MTP+v | MTP+v, `STRATA_DS4_DSPARK_K=2` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| UD-Q4_K_XL | Japanese | 217.3 | 226.4 | 253.9 | 264.3 | **264.9** |
+| UD-Q4_K_XL | code | 223.0 | **359.4** | 305.7 | 307.9 | 317.9 |
+| UD-Q4_K_XL | after a 4K prompt | 205.3 | 225.0 | 238.6 | 245.3 | **246.5** |
+| UD-IQ2_XXS | Japanese | 236.1 | 246.8 | 264.9 | 274.2 | **277.1** |
+| UD-IQ2_XXS | code | 237.6 | 289.8 | 293.1 | **301.3** | 295.5 |
+| UD-IQ2_XXS | after a 4K prompt | 236.9 | 259.5 | 282.1 | 289.8 | **296.3** |
+| UD-Q4_K_XL, `STRATA_GLM_VRAM_GB=16` (median of 3) | Japanese | 204.6 | 206.7 | 216.3 | 236.0 | **238.4** |
+| the same | code | 189.8 | **279.2** | 248.4 | 255.6 | 254.4 |
+| the same | after a 4K prompt | **101.8** | 87.1 | 93.7 | 92.0 | 94.6 |
+
+The MTP block's drafts are accepted 80-90% on all three prompts and both files (DFlash 2: 79% on code, 51-62% on
+Japanese / the 4K prompt, and less on the 2-bit file, which it was not trained on); a DFlash 2 step keeps more drafts on
+code (2.4 against 1.3 on UD-Q4_K_XL), which is where it stays ahead. With the experts partly in RAM (16 GB) the 4K
+prompt's windows cost more than they give back with either drafter. Seeded sampling keeps its tokens too (code, T 1.0 /
+top_p 0.95 / top_k 20: 216.9 -> 268.0 tok/s, 281.0 with the subset). The drafts follow a numpy reference of the block
+(the HF formula, `ref/qwen4.py`'s pieces): the same top token at 15 of 16 draft steps, KL 0.0001-0.03 (one 0.33 at a
+near tie). The VRAM it takes (measured peak): +660 MiB (UD-Q4_K_XL), +558 MiB (UD-IQ2_XXS), +170 MiB more with the subset; one GPU, the model's last part.
 
 Checked against a numpy reference of the model (`ref/qwen4.py`) on UD-Q4_K_XL: layer by layer the two agree to 1-2%.
 Where they part, the cause is an expert choice: two experts near rank 8 with router scores within ~0.01 of each other.

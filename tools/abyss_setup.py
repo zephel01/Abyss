@@ -955,6 +955,8 @@ DFLASH_Q4_FILES = (("model.safetensors", 790326352, "50dd263ecee4e8e8ec26c1a7c3d
 DFLASH_Q4_GGUF = "Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
 DFLASH_Q4_NOTE = ("RTX 5090, 512 greedy tokens: code 232.7 -> 374.1 tok/s (UD-Q4_K_XL), 250.5 -> 311.4 (UD-IQ2_XXS); "
                   "a 4K English prompt +7-20%; Japanese about even (-1 to -3%)")
+MTP_Q4_NOTE = ("RTX 5090, 512 greedy tokens, n-gram / DFlash 2 / MTP: UD-Q4_K_XL Japanese 217 / 226 / 254 tok/s, a 4K "
+               "prompt 205 / 225 / 239, code 223 / 359 / 306; UD-IQ2_XXS 236 / 247 / 265, 237 / 260 / 282, 238 / 290 / 293")
 DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows' 8 columns)
 # the VRAM each Qwen4-35B-A3B file takes all in VRAM (measured, RTX 5090, 32K context); others: not on by default
 QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0}
@@ -1668,6 +1670,39 @@ def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> 
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q4X_DFLASH)")
 
 
+def mtp_q4_step(a, cfg: Path, model_key: str) -> bool:
+    """Qwen4-35B-A3B's MTP block as the drafter (opt-in): --mtp sets STRATA_Q4X_MTP=1 in the config - unsloth's files
+    carry the block (blk.40), so nothing is downloaded - and takes the DFlash 2 drafter out (the engine runs one of
+    them); --no-mtp takes it out.  True when the MTP block is the config's drafter (the DFlash step is skipped)."""
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    env = conf.setdefault("env", {})
+    have = env.get("STRATA_Q4X_MTP") or None
+
+    def save(what: str) -> None:
+        cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+        S.ok(what)
+
+    if getattr(a, "no_mtp", False):
+        if have:
+            del env["STRATA_Q4X_MTP"]
+            save(f"MTP drafter off in {cfg.name}")
+        return False
+    if not getattr(a, "mtp", False):
+        if have:
+            S.ok(f"MTP drafter: on (STRATA_Q4X_MTP={have}; --no-mtp: off)")
+        return bool(have)
+    if model_key != "qwen4-35b":
+        S.warn("--mtp: ggml-org's model files carry no MTP block - download its mtp-Qwen4-35B-A3B-Q8_0.gguf and set "
+               "STRATA_Q4X_MTP=<that file> in the config (docs/MANUAL.md, Qwen4-35B-A3B)")
+        return False
+    env["STRATA_Q4X_MTP"] = "1"
+    if env.pop("STRATA_Q4X_DFLASH", None):
+        S.ok("DFlash 2 drafter off (the engine runs one drafter; the file stays)")
+    S.say("  " + MTP_Q4_NOTE)
+    save(f"MTP drafter on in {cfg.name} (STRATA_Q4X_MTP=1: the file's own MTP block, nothing downloaded)")
+    return True
+
+
 def make_tools(tools: Path) -> None:
     """The Abyss-tools folder from ops/abyss-tools: abyss.sh and common.sh follow the template (a changed one is kept
     as .bak), README.md and its Japanese mirror README.ja.md are written once."""
@@ -2143,6 +2178,10 @@ def main() -> int:
                     "drafter (2.06 GB); qwen4-35b: RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
                     "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up")
+    ap.add_argument("--mtp", action="store_true", help="(qwen4-35b) the model file's own MTP block as the drafter "
+                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded): faster Japanese and long-prompt answers, "
+                    "slower code than DFlash 2 (docs/MANUAL.md, Qwen4-35B-A3B)")
+    ap.add_argument("--no-mtp", action="store_true", help="(qwen4-35b) take the MTP drafter out of the config")
     ap.add_argument("--tools-only", action="store_true", help="only create / update the Abyss-tools folder")
     a = ap.parse_args()
     if a.dspark and a.no_dspark:
@@ -2158,9 +2197,15 @@ def main() -> int:
         ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
     if a.dspark and a.model != "v4":
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 only (V4.1: docs/deepseek41/README.md)")
-    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano"):
-        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's and OrcaCyber-Nano's (--model "
-                 "qwen38 / qwen38-27b / orcacyber-nano)")
+    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano", "qwen4-35b", "qwen4-35b-ggml"):
+        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's and "
+                 "Qwen4-35B-A3B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b)")
+    if a.mtp and a.no_mtp:
+        ap.error("--mtp and --no-mtp together")
+    if (a.mtp or a.no_mtp) and a.model not in ("qwen4-35b", "qwen4-35b-ggml"):
+        ap.error("--mtp: Qwen4-35B-A3B's MTP block (--model qwen4-35b)")
+    if a.mtp and a.dflash:
+        ap.error("--mtp and --dflash together: the engine runs one drafter")
     data = Path(a.data_dir).expanduser().resolve()
 
     S.step(1, "the PC")
@@ -2476,7 +2521,8 @@ def main() -> int:
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
     if a.model in ("qwen4-35b", "qwen4-35b-ggml"):
-        dflash_q4_step(a, data, cfg, gpus, backend, quant)
+        if not mtp_q4_step(a, cfg, a.model):
+            dflash_q4_step(a, data, cfg, gpus, backend, quant)
     if a.model == "qwen38-27b" or a.model in ORCA27:
         need = dense_need(a.model, ctx, quant)
         resident = bool(gpus) and need is not None and (gpus[0].get("vram_gb") or 0.0) - need >= 1.5

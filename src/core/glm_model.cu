@@ -115,6 +115,12 @@ static bool pack_shard_names(const std::string& pack_dir, std::vector<std::strin
     }
     return true;
 }
+// (q4x_drafter.cu: Qwen4's MTP block from the model's own shards)
+namespace strata::core {
+bool glm_pack_shard_names(const std::string& pack_dir, std::vector<std::string>& shard_names, std::string& err) {
+    return pack_shard_names(pack_dir, shard_names, err);
+}
+}  // namespace strata::core
 
 // tools/exl3_pack.py's exl3.txt (an EXL3 pack; absent for a GGUF pack): the safetensors files, the EXL3 matrices
 // (index rows of kind x) and every routed expert's nine pieces.  false + empty err: no such file.
@@ -3185,6 +3191,34 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
             };
             const std::string d(q4m);
             const double dn = fsize(d + "/dense.bin"), ex = fsize(d + "/experts.bin"), dv = fsize(d + "/draft_vocab.bin");
+            // (or the MTP block as GGUF tensors: "1" / "own" / "auto" the model's blk.<n_layers>, else a GGUF file's;
+            // the head every token's rows - the trunk's, nothing new - or STRATA_Q4X_MTP_VOCAB's)
+            const bool own = d == "1" || d == "own" || d == "auto";
+            if (dn <= 0 && (own || (d.size() > 5 && d.compare(d.size() - 5, 5, ".gguf") == 0))) {
+                const std::string pre = "blk." + std::to_string(g.n_layers) + ".";
+                double blk = 0;
+                const auto add = [&](const strata::GgufFile& f) {
+                    for (const auto& t : f.tensors())
+                        if (t.name.rfind(pre, 0) == 0 && !t.shape.empty() && t.name.find("indexer") == std::string::npos)
+                            blk += tensor_bytes(&t);
+                };
+                try {
+                    if (own) {
+                        for (const auto& gf : gfs) add(*gf);
+                    } else {
+                        add(strata::GgufFile(d));
+                    }
+                } catch (...) {
+                    blk = 0;
+                }
+                const strata::TensorInfo* ow = find("output.weight");
+                const double row = ow != nullptr ? (double) strata::qt::row_size((strata::qt::Type) ow->type, g.n_embd) : 0.0;
+                const char* vp = getenv("STRATA_Q4X_MTP_VOCAB");
+                const double dv2 = vp != nullptr && vp[0] != '\0' ? fsize(vp) : 0.0;
+                if (blk > 0)
+                    q4_draft = blk + dv2 / 4.0 * (row + 4.0) + 2.0 * 2.0 * (double) max_ctx * g.attn_head_kv * g.head_dim +
+                               4.0 * g.n_vocab + (double) (64u << 20);
+            }
             if (dn > 0 && ex > 0) {
                 const strata::TensorInfo* ow = find("output.weight");
                 const double row = ow != nullptr ? (double) strata::qt::row_size((strata::qt::Type) ow->type, g.n_embd) : 0.0;

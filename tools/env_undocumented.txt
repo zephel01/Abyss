@@ -229,6 +229,8 @@ STRATA_Q4X_DFLASH_DUMP  # src/core/dflash2.cu
 STRATA_Q4X_DFLASH_MASK  # src/core/dflash2.cu
 STRATA_Q4X_DFLASH_LAZY  # src/core/dflash2.cu (debug: 0 commits the Qwen4-35B-A3B drafter's context rows a step, as v1.3.246, instead of when it drafts)
 STRATA_Q4X_GDN_MID_CHECK  # src/core/qwen35_fast_path.cu
+STRATA_Q4X_MTP_DUMP  # src/core/q4x_drafter.cu
+STRATA_Q4X_MTP_EH  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_FULLHEAD  # src/core/q4x_drafter.cu
 STRATA_Q4X_PLE_MAPPED  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_PLE_SYNC  # src/core/dsv4_verify.cu

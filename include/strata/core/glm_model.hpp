@@ -1324,6 +1324,11 @@ public:
     // rows' input the trunk's final residual (4 streams) instead of a normed hidden
     void* q4d_ = nullptr;
     bool q4x_mtp_load(const std::string& dir, std::string& err);
+    // Qwen4's MTP block from a GGUF (q4x_drafter.cu): STRATA_Q4X_MTP=1 the model's own blk.<n_layers> (unsloth's UD
+    // files), =<file.gguf> a separate one (ggml-org's mtp-*.gguf)
+    bool q4x_mtp_load_gguf(const std::string& src, std::string& err);
+    bool q4x_mtp_forward_gguf(int64_t p0, int n, const float* Rin, size_t r_stride, const int* tok, bool full,
+                              float* conf_out, int* tok_out, std::string& err);
     bool q4x_mtp_cache(uint16_t** kc, uint16_t** vc, size_t* row_bytes) const;   // (its KV caches: the slots)
     bool q4x_mtp_forward(int64_t p0, int n, const float* Rin, size_t r_stride, const int* tok, bool full, float* conf_out,
                          int* tok_out, std::string& err);
