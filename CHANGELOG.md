@@ -7,6 +7,29 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.253 - 2026-12-05
+
+Qwen4-35B-A3B decodes 3-10% faster with every drafter (n-gram, MTP, DFlash 2), same output: shorter per-step kernels
+in the verify window and the drafter.
+
+- **The verify columns' argmax in one launch** (`STRATA_GLM_ARGMAX_COLS`): one multi-block launch for all columns
+  instead of one single-block launch a column, the same tie rule. The drafter's top probability over 8 blocks
+  (`STRATA_Q4X_TOPP_FAST`, ~41 -> ~13 us a pick on an RTX 5090), the same partial sums in the same order.
+- **The hyper-connection's combine + norm on a cluster** (`STRATA_Q4X_HC_CLUSTER`, NVIDIA sm_90+): n_embd / 256
+  blocks a stream instead of one, the norm's sum read through distributed shared memory in the old order (~6.1 ->
+  ~3.5 us each, ~80 a token).
+- **The routes' plan early** (`STRATA_GLM_ROUTE_PLAN_EARLY`, on for `qwen4exp` only): a route's weights are computed
+  right after its top-k, outside the verify launch's column turn, the spare slots are read only when an expert needs
+  one, and the layer's table rows are pulled into L2 before the launch waits (a single route ~23.5k -> 18.8k cycles).
+  `STRATA_GLM_ROUTE_QUIET` is now on for `qwen4exp` too, from 2 columns (`STRATA_GLM_ROUTE_QUIET_MIN` 2 there, 4
+  elsewhere). [MANUAL](docs/MANUAL.md#qwen4-35b-a3b-beta)
+- RTX 5090, UD-Q4_K_XL, 512 greedy tokens, median of 5, v1.3.252 -> v1.3.253, tok/s: n-gram code 241.0 -> 257.0,
+  Japanese 232.2 -> 247.6, after a 4K prompt 228.6 -> 247.9; MTP 300.6 -> 329.1, 256.8 -> 273.9, 275.7 -> 293.7;
+  DFlash 2 406.0 -> 447.9, 245.7 -> 262.0, 275.8 -> 283.2. Qwen3.8-Flash-Next 16G64G: plain 132.2 -> 134.5, DFlash 2
+  187.0 -> 189.7.
+- Each can be reverted with `=0`. The same tokens (md5) as v1.3.252: Qwen4-35B-A3B UD-Q4_K_XL (code, Japanese, 4K;
+  n-gram, MTP, DFlash 2; seeded sampling), Qwen3.8-Flash-Next, Inkling 2 Mini, GLM-5.3-Flash (Maya-S-v2 IQ2_XXS), DeepSeek V4 Flash 0731 (UD-Q2_K_XL) and V4.1 Flash 1017 (Compact JA256).
+
 ## v1.3.252 - 2026-12-05
 
 Qwen4-35B-A3B keeps its n-gram (PLE) table in RAM: 5-16% faster decode with n-gram and DFlash 2 drafts, same output.
