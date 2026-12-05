@@ -297,7 +297,15 @@ __global__ void k_norm_rope(float* __restrict__ x, int ld, const float* __restri
 // 4 warps' block sum; the values summed in order j = 0 .. - the same floats.  The ring's K / V rows come in chunks of
 // kAttCh through shared memory (16-byte loads of the whole block, the next chunk's in flight while this one is used),
 // read once for the 4 heads; thread (g, d) = (threadIdx.x / 128, threadIdx.x % 128) sums head g's values at dim d
-constexpr int kAttCh = 128, kAttT = 512, kAttPer = kAttCh * kHD / 8 / kAttT;   // (16-byte pieces a thread a chunk)
+// HIP: 64-row chunks - an AMD workgroup has 64 KB of LDS, and 128 rows (32 KB static) + the ring's scores (4 heads
+// x (2048 + block) floats, 32.1 KB dynamic) went over it: the drafter was refused at load on every Radeon
+// ("not loaded - the pinned buffers").  The rows are summed in the same order j = 0 .. either way
+#if defined(STRATA_USE_HIP)
+constexpr int kAttCh = 64;
+#else
+constexpr int kAttCh = 128;
+#endif
+constexpr int kAttT = 512, kAttPer = kAttCh * kHD / 8 / kAttT;   // (16-byte pieces a thread a chunk)
 constexpr int kHpk = 4;   // q heads a block (a kv head's 4 - Flash-Next's 32 / 8 - or a quarter of Qwen4's 8: 16 / 2)
 static_assert(kHpk == 4 && kAttT == kHpk * kHD, "the attention's layout");
 __device__ __forceinline__ void attn_chunk_load(const __half* __restrict__ ring, int64_t ring0, int ring_n, int kvh,

@@ -258,7 +258,15 @@ __global__ void k_norm_rope(float* __restrict__ x, int ld, const float* __restri
 // attention of block row blockIdx.y for the 4 q heads of kv head blockIdx.x over the context's n_ctx ring rows
 // (positions par->lo ..) and the block's nb rows (dflash2.cu's kernel: K / V chunks through shared memory, read once
 // for the 4 heads; the scores in dynamic shared memory [4][n_ctx + nb])
-constexpr int kAttCh = 128, kAttT = 512, kAttPer = kAttCh * kHD / 8 / kAttT;
+// HIP: 64-row chunks - an AMD workgroup has 64 KB of LDS, and 128 rows (32 KB static) + the ring's scores (4 heads
+// x (2048 + block) floats, 32.1 KB dynamic) went over it: the drafter was refused at load on every Radeon
+// ("not loaded - the pinned buffers").  The rows are summed in the same order j = 0 .. either way
+#if defined(STRATA_USE_HIP)
+constexpr int kAttCh = 64;
+#else
+constexpr int kAttCh = 128;
+#endif
+constexpr int kAttT = 512, kAttPer = kAttCh * kHD / 8 / kAttT;
 constexpr int kHpk = kNH / kNKV;
 static_assert(kHpk == 4 && kAttT == kHpk * kHD, "the attention's layout");
 __device__ __forceinline__ void attn_chunk_load(const __half* __restrict__ ring, int64_t ring0, int ring_n, int kvh,
