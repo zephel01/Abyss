@@ -1793,6 +1793,7 @@ __global__ void __launch_bounds__(256) hc4_combine_norm_cl_kernel(float* __restr
                                                                   const float* __restrict__ gamma, float eps, int n_embd,
                                                                   int hc, int inj_stride, float* __restrict__ xn,
                                                                   Q81* __restrict__ xq) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900   // (clusters: sm_90+; the launcher only picks it there)
     namespace cg = cooperative_groups;
     cg::cluster_group cl = cg::this_cluster();
     const int nb = n_embd / 256, b = (int) cl.block_rank(), c = blockIdx.x / nb, t = blockIdx.y;
@@ -1823,6 +1824,7 @@ __global__ void __launch_bounds__(256) hc4_combine_norm_cl_kernel(float* __restr
     xn[q0 + e] = x;
     if (xq != nullptr) q81_store_warp(x, xq + (q0 + e) / 32, threadIdx.x & 31);
     cl.sync();   // (the other blocks' reads of sv done before this block leaves)
+#endif
 }
 #endif
 // a quantized cache (KF / VF): row j's KV heads decoded to FP16 rows (kv_ld8h), 8 dims a thread; row: n_head_kv * kD
