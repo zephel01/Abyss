@@ -1782,6 +1782,49 @@ __global__ void __launch_bounds__(256) hc4_combine_norm_kernel(float* __restrict
         if (xq != nullptr) q81_store_warp(v, xq + (q0 + e) / 32, threadIdx.x & 31);   // (n_embd % 256 == 0)
     }
 }
+#if !defined(STRATA_USE_HIP)
+// hc4_combine_norm_kernel with a stream's n_embd over a cluster of NB = n_embd / 256 blocks: block rank b's thread j
+// holds element j + 256 b (the old thread j's b-th) - its gamma loaded before the PDL wait (a weight), its combine
+// written back - and the norm's partial sums run as before: thread j adds the NB values j, j + 256, .. in that order
+// (read through distributed shared memory), then block_sum256 - every block of the cluster the same sum.  4 blocks a
+// row left the decode's ~80 mixes a token on 4 SMs, 8 dependent loads a thread.  The same bits
+__global__ void __launch_bounds__(256) hc4_combine_norm_cl_kernel(float* __restrict__ R, const float* __restrict__ out,
+                                                                  const float* __restrict__ inject,
+                                                                  const float* __restrict__ gamma, float eps, int n_embd,
+                                                                  int hc, int inj_stride, float* __restrict__ xn,
+                                                                  Q81* __restrict__ xq) {
+    namespace cg = cooperative_groups;
+    cg::cluster_group cl = cg::this_cluster();
+    const int nb = n_embd / 256, b = (int) cl.block_rank(), c = blockIdx.x / nb, t = blockIdx.y;
+    const int e = threadIdx.x + 256 * b;
+    const float gm = gamma[(size_t) c * n_embd + e];
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any read of what an earlier kernel writes)
+    __shared__ float sv[256];
+    __shared__ float sh[8];
+    float* r = R + ((size_t) t * hc + c) * n_embd;
+    float v;
+    if (out != nullptr) {
+        const float w = 2.0f * sigmoid_f(inject[(size_t) t * inj_stride + c] / (float) hc);
+        v = r[e] + out[(size_t) t * n_embd + e] * w;
+        r[e] = v;
+    } else {
+        v = r[e];
+    }
+    sv[threadIdx.x] = v;
+    cl.sync();
+    float ss = 0.0f;
+    for (int q = 0; q < nb; ++q) {
+        const float u = cl.map_shared_rank(sv, (unsigned) q)[threadIdx.x];
+        ss += u * u;
+    }
+    const float sc = rsqrtf(block_sum256(ss, sh) / (float) n_embd + eps);
+    const size_t q0 = ((size_t) t * hc + c) * n_embd;
+    const float x = v * sc * gm;
+    xn[q0 + e] = x;
+    if (xq != nullptr) q81_store_warp(x, xq + (q0 + e) / 32, threadIdx.x & 31);
+    cl.sync();   // (the other blocks' reads of sv done before this block leaves)
+}
+#endif
 // a quantized cache (KF / VF): row j's KV heads decoded to FP16 rows (kv_ld8h), 8 dims a thread; row: n_head_kv * kD
 template <int KF, int VF>
 __global__ void gather_rows_q_kernel(const uint16_t* __restrict__ kc, const uint16_t* __restrict__ vc,
@@ -2968,6 +3011,46 @@ void hc4_combine_norm(float* R, const float* out, const float* inject, int inj_s
         std::fprintf(stderr, "q35 hc4_combine_norm: the q8_1 output needs n_embd %% 256 == 0 (%d)\n", n_embd);
         return;
     }
+#if !defined(STRATA_USE_HIP)
+    // STRATA_Q4X_HC_CLUSTER (default on, sm_90+, n_embd a multiple of 256 up to 2048): a stream over a cluster of
+    // n_embd / 256 blocks (hc4_combine_norm_cl_kernel, the same bits); 0: a block a stream
+    static const int cl_cc = [] {
+        const char* v = getenv("STRATA_Q4X_HC_CLUSTER");
+        if (v != nullptr && std::atoi(v) == 0) return 0;
+        int dev = 0, cc = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, dev);
+        return cc;
+    }();
+    // (no PDL edge inside a captured graph: verify segments captured with one waited 30-300 us at their graph launch -
+    // nsys, Qwen4-35B-A3B MTP on an RTX 5090)
+    cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+    const bool capturing = cudaStreamIsCapturing(s, &cst) != cudaSuccess || cst != cudaStreamCaptureStatusNone;
+    if (cl_cc >= 9 && n_embd % 256 == 0 && n_embd / 256 >= 2 && n_embd / 256 <= 8 && T <= 65535) {
+        const int nb = n_embd / 256;
+        cudaLaunchConfig_t cfg = {};
+        cfg.gridDim = dim3((unsigned) (hc * nb), (unsigned) T);
+        cfg.blockDim = dim3(256);
+        cfg.stream = s;
+        cudaLaunchAttribute at[2];
+        at[0].id = cudaLaunchAttributeClusterDimension;
+        at[0].val.clusterDim.x = (unsigned) nb;
+        at[0].val.clusterDim.y = 1;
+        at[0].val.clusterDim.z = 1;
+        int na = 1;
+        if (!capturing && pdl_attr_ok(s)) {
+            at[1].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+            at[1].val.programmaticStreamSerializationAllowed = 1;
+            na = 2;
+        }
+        cfg.attrs = at;
+        cfg.numAttrs = na;
+        if (cudaLaunchKernelEx(&cfg, hc4_combine_norm_cl_kernel, R, out, inject, gamma, eps, n_embd, hc, inj_stride, xn,
+                               (Q81*) xq) == cudaSuccess)
+            return;
+        (void) cudaGetLastError();   // (refused: the block-a-stream kernel)
+    }
+#endif
     pdl_launch(hc4_combine_norm_kernel, dim3((unsigned) hc, (unsigned) T), 256, 0, s, R, out, inject, gamma, eps, n_embd, hc,
                                                                             inj_stride, xn, (Q81*) xq);
     check("hc4_combine_norm");
