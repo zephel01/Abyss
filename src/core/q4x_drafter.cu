@@ -512,8 +512,7 @@ bool Glm5Model::q4x_mtp_forward(int64_t p0, int n, const float* Rin, size_t r_st
     h.n_in = E;
     h.n_out = (int) M->nv;
     if (!gf::mv(&h, 1, s)) { err = "q4x mtp: the head"; return false; }
-    gf::argmax(M->logits, (int) M->nv, tok_out, s);
-    q35::top_prob(M->logits, (int) M->nv, tok_out, conf_out, s);
+    q35::argmax_top_prob(M->logits, (int) M->nv, tok_out, conf_out, s);
     if (M->dvocab != nullptr) strata::kernels::map_ids(tok_out, M->dvocab, 1, (void*) s);
     return true;
 }
@@ -1086,8 +1085,7 @@ bool Glm5Model::q4x_mtp_forward_gguf(int64_t p0, int n, const float* Rin, size_t
     h.n_in = E;
     h.n_out = (int) M->nv;
     if (!gf::mv(&h, 1, s)) { err = "q4x mtp: the head"; return false; }
-    gf::argmax(M->logits, (int) M->nv, tok_out, s);
-    q35::top_prob(M->logits, (int) M->nv, tok_out, conf_out, s);
+    q35::argmax_top_prob(M->logits, (int) M->nv, tok_out, conf_out, s);
     if (M->dvocab != nullptr) strata::kernels::map_ids(tok_out, M->dvocab, 1, (void*) s);
     if (M->dump_steps != nullptr) {   // (debug: the step's logits after its header and residual)
         std::vector<float> lg((size_t) M->nv);

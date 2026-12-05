@@ -6898,4 +6898,111 @@ void argmax_mb(const float* x, int n, int* out, void* scratch, cudaStream_t s) {
 }
 size_t argmax_mb_scratch_bytes() { return (size_t) kAmBlocks * 8 + 16; }
 
+// argmax_mb_kernel over T columns in one launch (grid (kAmBlocks, T): column blockIdx.y at x + y ld, its own scratch
+// and ticket): each column's pick is argmax_mb_kernel's - the same index as argmax_kernel's.  mx (optional): the
+// picked value (the largest non-NaN entry; -inf when every entry is NaN)
+__global__ void __launch_bounds__(256) argmax_mbc_kernel(const float* __restrict__ x, int n, size_t ld,
+                                                         int* __restrict__ out, float* __restrict__ mx,
+                                                         unsigned int* __restrict__ scratch) {
+    const int col = blockIdx.y;
+    x += (size_t) col * ld;
+    float* pv = (float*) (scratch + (size_t) col * (2 * kAmBlocks + 4));
+    int* pi = (int*) (pv + kAmBlocks);
+    unsigned int* ticket = (unsigned int*) (pi + kAmBlocks);
+    __shared__ float sv[8];
+    __shared__ int si[8];
+    __shared__ bool last;
+    float best = -INFINITY;
+    int bi = 0x7fffffff;
+    const auto take = [&](float v, int i) {
+        if (v > best || (v == best && i < bi)) {
+            best = v;
+            bi = i;
+        }
+    };
+    const int n4 = n >> 2;
+    const int per = (n4 + gridDim.x - 1) / gridDim.x;
+    const int a0 = blockIdx.x * per, a1 = min(n4, a0 + per);
+    const float4* x4 = (const float4*) x;
+    for (int i = a0 + threadIdx.x; i < a1; i += blockDim.x) {
+        const float4 a = x4[i];
+        take(a.x, 4 * i);
+        take(a.y, 4 * i + 1);
+        take(a.z, 4 * i + 2);
+        take(a.w, 4 * i + 3);
+    }
+    if (blockIdx.x == gridDim.x - 1)
+        for (int i = 4 * n4 + threadIdx.x; i < n; i += blockDim.x) take(x[i], i);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+        const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+        if (ov > best || (ov == best && oi < bi)) { best = ov; bi = oi; }
+    }
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+    if (lane == 0) { sv[w] = best; si[w] = bi; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int i = 1; i < (int) (blockDim.x >> 5); ++i)
+            if (sv[i] > best || (sv[i] == best && si[i] < bi)) { best = sv[i]; bi = si[i]; }
+        pv[blockIdx.x] = best;
+        pi[blockIdx.x] = bi;
+        __threadfence();
+        last = atomicAdd(ticket, 1u) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    best = -INFINITY;
+    bi = 0x7fffffff;
+    for (int b = threadIdx.x; b < (int) gridDim.x; b += blockDim.x) take(((const volatile float*) pv)[b], ((const volatile int*) pi)[b]);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best, o);
+        const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+        if (ov > best || (ov == best && oi < bi)) { best = ov; bi = oi; }
+    }
+    __syncthreads();
+    if (lane == 0) { sv[w] = best; si[w] = bi; }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int i = 1; i < (int) (blockDim.x >> 5); ++i)
+            if (sv[i] > best || (sv[i] == best && si[i] < bi)) { best = sv[i]; bi = si[i]; }
+        out[col] = bi;
+        if (mx != nullptr) mx[col] = best;
+        *ticket = 0u;   // (the next launch on this stream starts from zero)
+    }
+}
+// per device: kAmCols columns' scratch, zeroed once (the tickets go back to zero at the end of each launch)
+constexpr int kAmCols = 32;
+static unsigned int* argmax_cols_scratch() {
+    constexpr int kDevs = 64;
+    static unsigned int* buf[kDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kDevs) return nullptr;
+    if (buf[dev] == nullptr) {
+        const size_t bytes = (size_t) kAmCols * (2 * kAmBlocks + 4) * 4;
+        unsigned int* p = nullptr;
+        if (cudaMalloc(&p, bytes) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+        cudaMemset(p, 0, bytes);
+        buf[dev] = p;
+    }
+    return buf[dev];
+}
+bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, cudaStream_t s) {
+    // STRATA_GLM_ARGMAX_COLS=0: argmax() a column (one block each), as before
+    static const bool on = [] { const char* v = getenv("STRATA_GLM_ARGMAX_COLS"); return v == nullptr || std::atoi(v) != 0; }();
+    if (T <= 0) return true;
+    unsigned int* sc = on ? argmax_cols_scratch() : nullptr;
+    if (sc == nullptr || T > kAmCols || (((uintptr_t) x) & 15u) != 0 || ((ld * 4) & 15u) != 0 || n < 4 * kAmBlocks * 256) {
+        if (mx != nullptr) return false;   // (the picked value: only this kernel gives it)
+        for (int t = 0; t < T; ++t) argmax(x + (size_t) t * ld, n, out + t, s);
+        return true;
+    }
+    strata::kernels::bias_apply(const_cast<float*>(x), T, n, (long long) ld, s);
+    argmax_mbc_kernel<<<dim3(kAmBlocks, (unsigned) T), 256, 0, s>>>(x, n, ld, out, mx, sc);
+    launch_check("argmax_cols");
+    return true;
+}
+
 }  // namespace strata::kernels::glmf

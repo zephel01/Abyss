@@ -490,5 +490,8 @@ void argmax(const float* x, int n, int* out, cudaStream_t s);
 /// time; null, a misaligned x or a short n: argmax.
 void argmax_mb(const float* x, int n, int* out, void* scratch, cudaStream_t s);
 size_t argmax_mb_scratch_bytes();
+/// argmax over T rows at x, x + ld, .. (out[t]: argmax()'s index for row t) in one launch of argmax_mb's blocks a row;
+/// mx (may be null): each row's picked value.  false only when mx was asked for and the shapes need the fallback
+bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, cudaStream_t s);
 
 }  // namespace strata::kernels::glmf

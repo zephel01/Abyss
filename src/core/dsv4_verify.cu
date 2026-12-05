@@ -2654,10 +2654,12 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
             if (!gf::mv(&ot, 1, s)) { err = "qwen4exp verify: output head (type " + std::to_string(ow.type) + ")"; return false; }
         }
     }
+    // (the columns' argmax in one launch of argmax_mb's blocks a column - the same picks; STRATA_GLM_ARGMAX_COLS=0: a
+    // one-block argmax a column, ~17 us each on an RTX 5090)
     if (F->zero_copy) {
-        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok_hd + t, s);
+        gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, V->tok_hd, nullptr, s);
     } else {
-        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok + t, s);
+        gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, V->tok, nullptr, s);
         cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
     }
     if (prof) F->mark("q4w_head");

@@ -1687,6 +1687,50 @@ __global__ void __launch_bounds__(256) top_prob_kernel(const float* __restrict__
     // (a token outside the vocabulary - the argmax's "no pick" when every logit is NaN: probability 0, the chain stops)
     if (threadIdx.x == 0) out[0] = tok[0] >= 0 && tok[0] < n ? expf(l[tok[0]] - m) / sum : 0.0f;
 }
+// top_prob_kernel's sum with the max given (mx: argmax_cols' picked value - the largest non-NaN logit, as the fmaxf
+// reduction gives; a signed zero there changes no l - m) over 8 blocks: block w does the old block's warp w - lane j's
+// partial sum of exp(l[i] - m), i = 32 w + j, + 256, .. in that order, then warp_sum - with the block's 8 warps
+// computing the exps of a chunk of 128 steps into shared memory and warp 0 adding them in order; the last block to
+// finish (a ticket) takes block_sum256's second stage over the 8 warp sums.  The same bits as top_prob_kernel
+__global__ void __launch_bounds__(256) top_prob_m_kernel(const float* __restrict__ l, int n, const int* __restrict__ tok,
+                                                         const float* __restrict__ mx, float* __restrict__ out,
+                                                         float* __restrict__ part, unsigned int* __restrict__ ticket) {
+    constexpr int kSteps = 128, kPer = kSteps * 32 / 256;   // (a chunk's steps; each thread's exps a chunk)
+    __shared__ float es[kSteps * 32];
+    __shared__ bool last;
+    const int lane = threadIdx.x & 31, w = blockIdx.x, base = 32 * w;
+    const float m = *mx;
+    float sum = 0.0f;
+    for (int k0 = 0; base + 256 * k0 < n; k0 += kSteps) {
+#pragma unroll
+        for (int q = 0; q < kPer; ++q) {
+            const int idx = threadIdx.x + 256 * q, kk = idx >> 5, i = base + (idx & 31) + 256 * (k0 + kk);
+            es[idx] = i < n ? expf(l[i] - m) : 0.0f;
+        }
+        __syncthreads();
+        if (threadIdx.x < 32)
+#pragma unroll 16
+            for (int kk = 0; kk < kSteps; ++kk)
+                if (base + lane + 256 * (k0 + kk) < n) sum += es[kk * 32 + lane];
+        __syncthreads();
+    }
+    if (threadIdx.x >= 32) return;
+    sum = warp_sum(sum);
+    if (lane == 0) {
+        part[w] = sum;
+        __threadfence();
+        last = atomicAdd(ticket, 1u) == gridDim.x - 1;
+    }
+    __syncwarp();
+    if (!last) return;
+    __threadfence();
+    float t = lane < 8 ? ((const volatile float*) part)[lane] : 0.0f;
+    t = warp_sum(t);
+    if (lane == 0) {
+        out[0] = tok[0] >= 0 && tok[0] < n ? expf(l[tok[0]] - m) / t : 0.0f;
+        *ticket = 0u;
+    }
+}
 // ffn[t] *= sigmoid(x[t] . w): a block a row
 __global__ void __launch_bounds__(256) shexp_gate_rows_kernel(const float* __restrict__ x, const float* __restrict__ w,
                                                               float* __restrict__ ffn, int n) {
@@ -2869,10 +2913,47 @@ void attn_kv_rows(const float* k, const float* v, const float* k_norm, float eps
                                                                                 nullptr, mrope_table());
     check("attn_kv_rows");
 }
+bool top_prob_m(const float* logits, int n, const int* tok, const float* mx, float* out, cudaStream_t s) {
+    if (n <= 0) return false;
+    constexpr int kDevs = 64;
+    static float* buf[kDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kDevs) return false;
+    if (buf[dev] == nullptr) {
+        float* p = nullptr;
+        if (cudaMalloc(&p, 64) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+        cudaMemset(p, 0, 64);
+        buf[dev] = p;
+    }
+    top_prob_m_kernel<<<8, 256, 0, s>>>(logits, n, tok, mx, out, buf[dev], (unsigned int*) (buf[dev] + 8));
+    check("top_prob_m");
+    return true;
+}
 void top_prob(const float* logits, int n, const int* tok, float* out, cudaStream_t s) {
     if (n <= 0) return;
     top_prob_kernel<<<1, 256, 0, s>>>(logits, n, tok, out);
     check("top_prob");
+}
+void argmax_top_prob(const float* logits, int n, int* tok, float* conf, cudaStream_t s) {
+    // the drafter's pick and its probability: argmax_cols (argmax_mb's blocks, its picked value = the max) then
+    // top_prob_m - the same index and the same bits as argmax + top_prob, ~18 us instead of ~58 (nsys, RTX 5090,
+    // 248K vocab).
+    // STRATA_Q4X_TOPP_FAST=0: argmax + top_prob
+    static const bool on = [] { const char* v = getenv("STRATA_Q4X_TOPP_FAST"); return v == nullptr || std::atoi(v) != 0; }();
+    constexpr int kDevs = 64;
+    static float* mx[kDevs] = {};
+    int dev = 0;
+    if (on && cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < kDevs) {
+        if (mx[dev] == nullptr && cudaMalloc(&mx[dev], 16) != cudaSuccess) {
+            (void) cudaGetLastError();
+            mx[dev] = nullptr;
+        }
+        if (mx[dev] != nullptr && strata::kernels::glmf::argmax_cols(logits, n, (size_t) n, 1, tok, mx[dev], s) &&
+            top_prob_m(logits, n, tok, mx[dev], conf, s))
+            return;
+    }
+    strata::kernels::glmf::argmax(logits, n, tok, s);
+    top_prob(logits, n, tok, conf, s);
 }
 void shexp_gate_rows(const float* x, const float* w, float* ffn, int T, int n, cudaStream_t s) {
     if (T <= 0) return;

@@ -133,6 +133,11 @@ void attn_kv_rows(const float* k, const float* v, const float* k_norm, float eps
                   float rope_base, int64_t p0, int T, uint16_t* kc, uint16_t* vc, cudaStream_t s, int kv = 0);
 /// out[0] = softmax(logits)[tok[0]] over n logits (a draft's confidence).
 void top_prob(const float* logits, int n, const int* tok, float* out, cudaStream_t s);
+/// top_prob with the max given (mx: one float on the device - argmax_cols' picked value): the same bits, the sum over 8
+/// blocks of a warp instead of one block (false: not launched - use top_prob)
+bool top_prob_m(const float* logits, int n, const int* tok, const float* mx, float* out, cudaStream_t s);
+/// glmf::argmax(logits) into tok, then top_prob into conf - the same index and bits, faster (argmax_cols + top_prob_m)
+void argmax_top_prob(const float* logits, int n, int* tok, float* conf, cudaStream_t s);
 /// ffn[t] *= sigmoid(x[t] . w) over T rows of n (the shared expert's gate from its input rows).
 void shexp_gate_rows(const float* x, const float* w, float* ffn, int T, int n, cudaStream_t s);
 
