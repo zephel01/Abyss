@@ -49,6 +49,12 @@ namespace glmfast {
 // unified memory: MemAvailable less the headroom (glm_memory.hpp's uma_budget), bytes, now - what an integrated
 // device's pool can grow to (glm_fast_path.cu; the prompt path's estimate of the pool to come reads it too)
 size_t uma_room_now();
+// the RAM free now (MemAvailable; Windows: the smaller of the free RAM and commit), the machine's RAM (MemTotal, Linux;
+// 0 when unknown) and the headroom the RAM tier leaves (STRATA_GLM_RAM_HEADROOM_GB), bytes / GB - glm_fast_path.cu's,
+// for the q4x PLE table's RAM rule (qwen35_fast_path.cu q4x_ple_setup)
+int64_t ram_avail_bytes();
+int64_t ram_total_bytes();
+double ram_tier_headroom_gb(bool unified);
 inline bool cuda_ok(cudaError_t e, const char* what, std::string& err) {
     if (e == cudaSuccess) return true;
     err = std::string(what) + ": " + cudaGetErrorString(e);

@@ -30,6 +30,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <functional>
 #include <cmath>
 #include <cstdio>
@@ -755,7 +757,50 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
     F->ple.reset(new k::PleTable());
     k::PleIoOptions io;
     io.head_dim = g.ple_hd;
-    if (!F->ple->open(ple_gguf_, err, io)) {
+    // STRATA_Q4X_PLE_RAM (1 / 0; default automatic): the whole table read into page-locked RAM at load, every token's
+    // rows dequantized from there - no SSD read is waited on before layer 1 (RTX 5090 nsys, UD-Q4_K_XL: the direct
+    // reads left the GPU idle 0.3-0.5 ms a token at layer 1, 7-9% of an n-gram / DFlash 2 step).  The same bytes, the
+    // same dequantization: the same tokens.  Automatic: on when the RAM free now holds the table, the tier's headroom
+    // AND every routed expert of this part (the most the RAM tier could want), and the table and those experts stay
+    // under 73% of the RAM (the tier's own cap) - a 64 GB box keeps its expert tier whole; off on unified memory
+    // (the GPU pool is that RAM).  Off: the direct reads and their row cache, as before
+    bool want_ram = false;
+    char ram_why[256] = "";
+    const double G = 1073741824.0;
+    if (const char* pr = getenv("STRATA_Q4X_PLE_RAM")) {
+        want_ram = std::atoi(pr) != 0;
+        std::snprintf(ram_why, sizeof ram_why, "STRATA_Q4X_PLE_RAM=%s", pr);
+    } else {
+        std::error_code ec;
+        const int64_t tb = (int64_t) std::filesystem::file_size(ple_gguf_, ec);
+        int64_t experts = 0;
+        for (int il = l0_; il < lt_; ++il)
+            if (F->L[(size_t) il].moe) experts += (int64_t) F->L[(size_t) il].blob * g.n_expert;
+        const int64_t avail = glmfast::ram_avail_bytes(), mt = glmfast::ram_total_bytes();
+        const int64_t head = (int64_t) (glmfast::ram_tier_headroom_gb(false) * G);
+        want_ram = !F->unified_memory && !ec && tb > 0 && avail > 0 && avail - tb - head >= experts &&
+                   (mt <= 0 || (double) (tb + experts) <= 0.73 * (double) mt);
+        std::snprintf(ram_why, sizeof ram_why, "%s: MemAvailable %.1f GB, table %.1f GB + headroom %.1f GB + experts "
+                      "%.1f GB, RAM %.1f GB", F->unified_memory ? "unified memory" : want_ram ? "fits" : "short",
+                      (double) avail / G, (double) tb / G, (double) head / G, (double) experts / G, (double) mt / G);
+    }
+    bool opened = false;
+    if (want_ram) {
+        k::PleIoOptions ro = io;
+        ro.mode = k::PleIo::Ram;
+        ro.pin = [](void* p, size_t b) {
+            if (cudaHostRegister(p, b, cudaHostRegisterDefault) == cudaSuccess) return true;
+            cudaGetLastError();
+            return false;
+        };
+        ro.unpin = [](void* p) { cudaHostUnregister(p); };
+        std::string re;
+        opened = F->ple->open(ple_gguf_, re, ro);
+        if (!opened)
+            std::fprintf(stderr, "qwen4exp: CUDA%d the PLE table did not load into RAM (%s) - direct reads\n", dev_,
+                         re.c_str());
+    }
+    if (!opened && !F->ple->open(ple_gguf_, err, io)) {
         err = "qwen4exp: the PLE table (" + ple_gguf_ + "): " + err;
         F->ple.reset();
         return false;
@@ -767,8 +812,13 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
     }
     F->ple_toks.assign((size_t) std::max<int64_t>(max_ctx_, 1), -1);
     F->ple_il = g.q4x_ple;
-    std::fprintf(stderr, "qwen4exp: CUDA%d PLE table %llu rows from %s (direct reads)\n", dev_,
-                 (unsigned long long) F->ple->rows(), ple_gguf_.c_str());
+    if (F->ple->mode() == k::PleIo::Ram)
+        std::fprintf(stderr, "qwen4exp: CUDA%d PLE table %llu rows from %s in RAM (%.2f GB %s, loaded in %.2f s; %s)\n",
+                     dev_, (unsigned long long) F->ple->rows(), ple_gguf_.c_str(), (double) F->ple->resident_bytes() / G,
+                     F->ple->resident_pinned() ? "pinned" : "not pinned", F->ple->resident_load_s(), ram_why);
+    else
+        std::fprintf(stderr, "qwen4exp: CUDA%d PLE table %llu rows from %s (direct reads; RAM: %s)\n", dev_,
+                     (unsigned long long) F->ple->rows(), ple_gguf_.c_str(), ram_why);
     return true;
 }
 
@@ -789,6 +839,7 @@ void Glm5Model::q4x_ple_spec(int32_t token, int64_t p) {
     namespace k = strata::kernels;
     F->ple_spec_p = -1;
     if (!ple_spec_on() || F->ple == nullptr || q35_mtp_on() || dsp_ != nullptr) return;
+    if (F->ple->mode() == k::PleIo::Ram) return;   // (STRATA_Q4X_PLE_RAM: nothing to prefetch)
     if (dfl_ != nullptr && !dfl_fast_on()) return;
     if (F->ple_issued || p < 1 || (size_t) p >= F->ple_toks.size()) return;
     const int32_t prev[2] = {p >= 2 ? F->ple_toks[(size_t) p - 2] : -1, F->ple_toks[(size_t) p - 1]};

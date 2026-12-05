@@ -122,7 +122,11 @@ void fp8_e4m3_row(const uint8_t* row, float* out160, int n, float scale);
 /// NEVER KEEP THE SHARD MAPPED WHILE READING IT DIRECT: a live section on the same file serializes the unbuffered
 /// reads (311 -> 1,575 us per token, bench/results/2026-09-23-p2-ssd-direct). Direct mode drops its own mapping
 /// after the header parse; nothing else in the process may hold one.
-enum class PleIo { Direct, Mmap };
+///
+/// `Ram` reads the whole table into one host buffer at open (unbuffered reads, so the load does not go through the
+/// file cache) and serves every row from it: no read is ever waited on per token. `pin` / `unpin` (optional) let a
+/// GPU caller page-lock that buffer (cudaHostRegister) without this file depending on the runtime.
+enum class PleIo { Direct, Mmap, Ram };
 
 struct PleIoOptions {
     PleIo mode = PleIo::Direct;
@@ -130,6 +134,8 @@ struct PleIoOptions {
     uint64_t cache_rows = 1u << 20;  ///< bounded row cache: 1,048,576 rows x 90 B ~ 95 MB; 0 disables
     bool io_thread = true;           ///< reads submitted by a worker thread, not the caller
     int head_dim = PLE_HEAD_DIM;     ///< the table's row width (its ne0 must match)
+    bool (*pin)(void* p, size_t bytes) = nullptr;   ///< Ram: page-lock the loaded table (false: it stays pageable)
+    void (*unpin)(void* p) = nullptr;               ///< Ram: undo `pin` before the buffer is freed
 };
 
 /// The PLE table.  Held by pointer-to-impl so this header does not drag `<windows.h>` into every
@@ -190,6 +196,13 @@ public:
     /// One line of reader statistics (Direct mode), e.g. for --stats. Empty in Mmap mode.
     std::string io_report() const;
     PleIo mode() const;
+    /// Ram mode: the bytes the resident table holds (0 otherwise), whether `pin` page-locked them, and the load's
+    /// wall time in seconds.
+    uint64_t resident_bytes() const;
+    bool resident_pinned() const;
+    double resident_load_s() const;
+    /// The table's size in bytes (rows x row bytes), known after any successful open.
+    uint64_t table_bytes() const;
 
 private:
     struct Impl;

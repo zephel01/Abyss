@@ -654,6 +654,10 @@ void read_slice(const Glm5Model::Shard& sh, uint64_t off, size_t len, uint8_t* d
 #endif
 }
 
+int64_t ram_avail_bytes() { return avail_ram_now(); }
+int64_t ram_total_bytes() { return mem_total(); }
+double ram_tier_headroom_gb(bool unified) { return ram_headroom_gb(unified); }
+
 }  // namespace glmfast
 
 using glmfast::read_slice;
