@@ -65,6 +65,7 @@
 #define cudaHostAllocPortable hipHostAllocPortable
 #define cudaHostGetDevicePointer hipHostGetDevicePointer
 #define cudaHostRegister hipHostRegister
+#define cudaHostRegisterDefault hipHostRegisterDefault
 #define cudaHostRegisterMapped hipHostRegisterMapped
 #define cudaHostRegisterPortable hipHostRegisterPortable
 #define cudaHostUnregister hipHostUnregister
