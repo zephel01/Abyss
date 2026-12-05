@@ -123,6 +123,20 @@ void q5_1_dequant_row(const uint8_t* row, float* out160, int n) {
     }
 }
 
+void q4_0_dequant_row(const uint8_t* row, float* out160, int n) {
+    for (int b = 0; b < n / 32; ++b) {
+        const uint8_t* blk = row + (size_t) b * 18;   // ggml's block_q4_0: f16 d | 16 bytes of nibbles, value (q - 8) * d
+        uint16_t dbits;
+        std::memcpy(&dbits, blk, 2);
+        const float d = f32_from_f16(dbits);
+        const uint8_t* qs = blk + 2;
+        for (int j = 0; j < 16; ++j) {
+            out160[b * 32 + j] = d * (float) ((qs[j] & 0x0F) - 8);
+            out160[b * 32 + j + 16] = d * (float) ((qs[j] >> 4) - 8);
+        }
+    }
+}
+
 void q5_0_dequant_row(const uint8_t* row, float* out160, int n) {
     for (int b = 0; b < n / 32; ++b) {
         const uint8_t* blk = row + (size_t) b * 22;   // ggml's block_q5_0: f16 d | u32 high bits | 16 bytes of nibbles
@@ -191,7 +205,7 @@ struct PleTable::Impl {
     PleIo mode = PleIo::Mmap;
     // the table's type: IQ4_NL (90-byte rows, the original release), Q8_0 (170, e.g. magnitudedev's NVFP4 GGUF), or
     // unsloth's separate engram files (2026-11-04: Q5_1 120, BF16 320 - and IQ4_NL / Q8_0 again)
-    enum Kind { kIq4Nl, kQ8_0, kQ5_1, kQ5_0, kBf16, kFp8 } kind = kIq4Nl;
+    enum Kind { kIq4Nl, kQ8_0, kQ5_1, kQ5_0, kQ4_0, kBf16, kFp8 } kind = kIq4Nl;
     float fp8_scale = 1.0f;   // (kFp8: the table's one scale, qwen4exp.ple.table_scale)
     int rb = PLE_ROW_BYTES;
     int hd = PLE_HEAD_DIM;   // the row width (Flash-Next 160, Qwen4-35B-A3B 128)
@@ -200,6 +214,7 @@ struct PleTable::Impl {
         case kQ8_0: q8_0_dequant_row(row, out160, hd); break;
         case kQ5_1: q5_1_dequant_row(row, out160, hd); break;
         case kQ5_0: q5_0_dequant_row(row, out160, hd); break;
+        case kQ4_0: q4_0_dequant_row(row, out160, hd); break;
         case kBf16: bf16_row(row, out160, hd); break;
         case kFp8: fp8_e4m3_row(row, out160, hd, fp8_scale); break;
         default: iq4nl_dequant_row(row, out160, hd);
@@ -258,6 +273,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     else if (ty == "Q8_0") { impl_->kind = Impl::kQ8_0; impl_->rb = nb * 34; }
     else if (ty == "Q5_1") { impl_->kind = Impl::kQ5_1; impl_->rb = nb * 24; }
     else if (ty == "Q5_0") { impl_->kind = Impl::kQ5_0; impl_->rb = nb * 22; }   // (ggml-org's Qwen4 Q4_K_M)
+    else if (ty == "Q4_0") { impl_->kind = Impl::kQ4_0; impl_->rb = nb * 18; }   // (soyaakinohara's Qwen4 MXFP4 mix)
     else if (ty == "BF16") { impl_->kind = Impl::kBf16; impl_->rb = io.head_dim * 2; }
     else if (ty == "F8_E4M3") {   // (tools/q4_nvfp4_convert.py: the codes, and the scale as a key beside them)
         const strata::MetaValue* sc = impl_->file->get("qwen4exp.ple.table_scale");
@@ -271,7 +287,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->rb = io.head_dim;
     }
     else {
-        err = "per_layer_token_embd.weight is " + ty + ", not IQ4_NL, Q5_0, Q5_1, Q8_0, BF16 or F8_E4M3";
+        err = "per_layer_token_embd.weight is " + ty + ", not IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or F8_E4M3";
         close();
         return false;
     }
