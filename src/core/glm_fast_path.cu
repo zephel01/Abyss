@@ -7913,6 +7913,22 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     }
     if (!gf::mv(j, nj, s)) { err = "glm fast: router / shared expert"; return false; }
     if (F->prof_on) F->mark("router_shexp_mv");
+    // the AMD path (STRATA_HIP_PATH bit 16, qwen4exp, no CPU lane): the late shared gate/up GEMV before the route,
+    // and its SwiGLU + q8_1 in the route launch's extra blocks (moe_route_kernel's blocks > 0: sh_swiglu_kernel's
+    // code) - a launch less a layer, the same bits (the same two GEMVs, the same expression).  "Late" exists for a
+    // CPU / iGPU lane's request; with every expert in VRAM there is none to hurry
+    bool hip_sh = false;
+#if defined(STRATA_USE_HIP)
+    hip_sh = (strata::kernels::q35::hip_path() & 16) != 0 && g.q4x && late && !sh_f && F->cpu_plan == 0ull &&
+             !Ly.exl3 && Ly.tid2eid == nullptr;
+    if (hip_sh) {
+        gf::MvJob sj[2];
+        sj[0] = {Ly.sh_gate.q, F->xq, F->x, F->sh_g, nullptr, 1.0f, Ly.sh_gate.type, g.n_embd, FFs};
+        sj[1] = {Ly.sh_up.q, F->xq, F->x, F->sh_u, nullptr, 1.0f, Ly.sh_up.type, g.n_embd, FFs};
+        if (!gf::mv(sj, 2, s)) { err = "glm fast: shared expert"; return false; }
+    }
+#endif
+    const bool sh_route = !late || hip_sh;   // (the route launch takes the shared SwiGLU)
     // the prefetch list of THIS route lives in the buffer of this layer's parity (the side stream may still
     // read the previous layer's list while this route writes)
     gf::MoeDev md = F->md;
@@ -7946,7 +7962,7 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     const float* rbias = vl ? Ly.router_bias_vl : Ly.router_bias;
     if (g.ling && g.ling_group > 1) rbias = ling_group_bias(il, F->rlog, rbias, s);
     gf::moe_route(F->rlog, rbias, g.n_expert, g.n_exp_used, g.w_scale, g.norm_w != 0, il, F->x,
-                  g.n_embd, md, late ? nullptr : F->sh_g, late ? nullptr : F->sh_u, g.lim_shexp(il), late ? 0 : FFs,
+                  g.n_embd, md, sh_route ? F->sh_g : nullptr, sh_route ? F->sh_u : nullptr, g.lim_shexp(il), sh_route ? FFs : 0,
                   F->sh_hq, s,
                   pred ? F->plog : nullptr, pred ? (F->cur_img && F->L[(size_t) il + 1].router_bias_vl ? F->L[(size_t) il + 1].router_bias_vl
                                                                     : F->L[(size_t) il + 1].router_bias)
@@ -7976,7 +7992,7 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     if (pf && pf_at == 0) issue_prefetch();
     // STRATA_GLM_BG_IDLE: queued tier copies across the link while the CPU lane computes (FastState::bg_moe)
     if (F->bg_moe > 0 && !F->kda_graph_on) F->bg_drain(s, F->bg_moe, F->bg_moe_mask);
-    if (late) {
+    if (late && !hip_sh) {
         gf::MvJob sj[2];
         sj[0] = {Ly.sh_gate.q, F->xq, F->x, F->sh_g, nullptr, 1.0f, Ly.sh_gate.type, g.n_embd, FFs};
         sj[1] = {Ly.sh_up.q, F->xq, F->x, F->sh_u, nullptr, 1.0f, Ly.sh_up.type, g.n_embd, FFs};

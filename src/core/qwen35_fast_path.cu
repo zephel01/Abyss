@@ -5,6 +5,9 @@
 // MoE (fast_moe: a softmax top-k router, the routed experts through the tiers and the lanes, the shared expert behind
 // its sigmoid gate) -> R += ffn.  No hyper-connections: the residual R is state_ (n_embd floats).  The math follows
 // llama.cpp's src/models/qwen35moe.cpp and delta-net-base.cpp.
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#endif
 #include <cstring>
 #include <vector>
 #include "glm_fast_state.hpp"
@@ -790,11 +793,27 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
         k::PleIoOptions ro = io;
         ro.mode = k::PleIo::Ram;
         ro.pin = [](void* p, size_t b) {
+#if defined(STRATA_USE_HIP)
+            // the AMD path (STRATA_HIP_PATH bit 32): only the CPU reads the table (collect copies the rows into the
+            // pinned staging), so it is page-locked with mlock, not registered with the GPU.  A registered range is a
+            // KFD userptr: every MMU invalidation of its pages (compaction, THP, reclaim under page-cache pressure)
+            // evicts ALL of the process's GPU queues until amdgpu_amdkfd_restore_userptr_worker re-validates the
+            // 10.7 GB - an AI PRO R9700 sat idle up to 8 s mid-decode ("hogged CPU for >10000us" in the kernel log)
+#if !defined(_WIN32)
+            if (strata::kernels::q35::hip_path() & 32)
+                return mlock(p, b) == 0;   // (false - RLIMIT_MEMLOCK: the table stays pageable, still in RAM)
+#endif
+#endif
             if (cudaHostRegister(p, b, cudaHostRegisterDefault) == cudaSuccess) return true;
             cudaGetLastError();
             return false;
         };
-        ro.unpin = [](void* p) { cudaHostUnregister(p); };
+        ro.unpin = [](void* p) {
+#if defined(STRATA_USE_HIP) && !defined(_WIN32)
+            if (strata::kernels::q35::hip_path() & 32) return;   // (mlock: the buffer's free unmaps it, lock and all)
+#endif
+            cudaHostUnregister(p);
+        };
         std::string re;
         opened = F->ple->open(ple_gguf_, re, ro);
         if (!opened)

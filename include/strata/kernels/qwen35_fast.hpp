@@ -161,8 +161,10 @@ void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, floa
 /// STRATA_HIP_PATH: the AMD (HIP) decode path's pieces, a bit mask - unset: kHipPathDefault (the pieces measured
 /// faster on an AI PRO R9700), 0: none (the shared CUDA-shaped launches), else the mask.  Every piece keeps the bits
 /// of the launches it replaces.  1: hc4_upmix_hip (the hyper-connection's silu + up + mix in one launch); 2: the
-/// delta-net core in one launch (q35::gdn_core, STRATA_Q4X_GDN_FUSE's default); 4: hc4_combine_norm 1024 threads a stream
-constexpr int kHipPathDefault = 1 | 2 | 4;
+/// delta-net core in one launch (q35::gdn_core, STRATA_Q4X_GDN_FUSE's default); 4: hc4_combine_norm 1024 threads a stream; 16: the shared
+/// expert's gate/up before the route and its SwiGLU in the route launch (fast_moe, no CPU lane); 32:
+/// the qwen4exp PLE table in RAM page-locked with mlock, not registered with the GPU (a KFD userptr)
+constexpr int kHipPathDefault = 1 | 2 | 4 | 16 | 32;
 inline int hip_path() {
     static const int m = [] {
         const char* v = std::getenv("STRATA_HIP_PATH");
