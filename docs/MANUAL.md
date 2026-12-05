@@ -1149,8 +1149,8 @@ embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only.
 draft (`STRATA_Q4X_MTP=1`, v1.3.250; setup's default for UD-IQ2_XXS, below); without a drafter the decode drafts from
 n-grams.
 
-- **The n-gram table stays out of VRAM.** Its rows are read from the SSD (direct reads and a row cache), 16 rows a token.
-  Keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
+- **The n-gram table stays out of VRAM.** From v1.3.252 it is read into pinned RAM at load where the RAM allows (below);
+  otherwise its rows are read from the SSD (direct reads and a row cache), 16 rows a token - keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
   context). On a smaller GPU the experts that do not fit stay in RAM (not measured yet).
 - **unsloth** (`--model qwen4-35b`): a quant is two shards, and shard 2 holds only the table, the same bytes as the
   repo's `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`. Setup downloads shard 1 and that one table file (shared by
@@ -1160,6 +1160,28 @@ n-grams.
   The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.251, e.g. an MXFP4 GGUF with a Q4_0 table).
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
+
+**The table in RAM** (v1.3.252, `STRATA_Q4X_PLE_RAM`): at load the whole table is read into one page-locked RAM buffer
+(11.5 GB for unsloth's IQ4_NL table, about 2.6 s from an NVMe), and every token's, verify window's and prompt chunk's
+rows are dequantized from there, so no step waits on an SSD read before layer 1. The same bytes and the same
+dequantization: the same tokens. It is on by itself when all of these hold, checked at load before the RAM tier is
+sized: the free RAM (MemAvailable) covers the table's file, the RAM tier's headroom (`STRATA_GLM_RAM_HEADROOM_GB`,
+default 6) and every routed expert of the model (the most the RAM tier could want); the table's file and those experts
+stay within 73% of the machine's RAM; and the GPU is not on unified memory. `STRATA_Q4X_PLE_RAM=1` forces it on, `0`
+off (the SSD reads, as before). The log's `PLE table ... in RAM` / `(direct reads; RAM: ...)` line says which and why.
+If the load fails, the engine falls back to the SSD reads.
+
+Measured on an RTX 5090 (UD-Q4_K_XL, all in VRAM, 512 greedy tokens, decode, median of 3; SSD reads against the
+table in RAM; the same tokens, md5, in every pair; the tables above and below were measured with the SSD reads):
+
+| prompt | n-gram tok/s | DFlash 2 tok/s | MTP tok/s |
+| --- | ---: | ---: | ---: |
+| code | 216.9 -> **241.1** (+11.2%) | 363.3 -> **401.9** (+10.6%) | 305.7 -> 305.1 |
+| Japanese | 209.7 -> **233.4** (+11.3%) | 212.1 -> **245.2** (+15.6%) | 253.4 -> 257.8 |
+| after a 4K prompt | 214.7 -> **226.9** (+5.7%) | 251.8 -> **264.8** (+5.2%) | 271.0 -> 270.7 |
+
+The 4K prompt itself: about 3,400 -> 4,700 tok/s. The MTP drafter already hid the reads (its next token is known a
+draft step ahead), so it gains nothing.
 
 Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode, median of 3 runs):
 
@@ -2392,6 +2414,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_GLM_HC_CPU` | on (HIP), off (NVIDIA) | deepseek4: the CPU / iGPU lane's part of a MoE layer is added by the next layer's attention-side mHC read (hc3) instead of a wait kernel of its own - a launch less a layer, the answer read by hc3's 32 blocks (v1.3.42). Bit-identical; `0`: the wait kernel; `1` on NVIDIA too (not measured there) |
 | `STRATA_GLM_HC3_V41` | on (HIP), off (NVIDIA) | DeepSeek V4.1: the mHC read at its 5120 width as hc3 (40 blocks, the lagged collapse) instead of hc2. Only the sums' order changes. RTX 5090, V4.1 JA256, p4k + 512 tokens, n-gram drafts off: decode median 65.1 -> 67.9 tok/s (+4%, 3 runs each), but the KL on 8 held-out sequences went up on 7 of 8 (mean 0.3815 -> 0.3839), so NVIDIA keeps hc2; `1`: hc3 on NVIDIA too, `0`: hc2 on HIP |
 | `STRATA_Q4X_PLE_GGUF` | the pack's | Qwen3.8-Flash-Next: read the PLE table (`per_layer_token_embd`) from this GGUF instead. IQ4_NL, Q5_1, Q8_0 or BF16 (Q5_1 / BF16 from v1.3.117). RTX 5090, 16G64G (M16b) KL against NVFP4: IQ4_NL 0.0826, Q5_1 0.0732, Q8_0 0.0714 at the same speed; the table is read row by row, so a bigger type costs disk, not VRAM |
+| `STRATA_Q4X_PLE_RAM` | automatic | `qwen4exp` (Qwen4-35B-A3B, Qwen3.8-Flash-Next): `1` reads the whole PLE table into page-locked RAM at load and takes every row from there (no SSD read waited on before layer 1; the same tokens), `0` reads the rows from the SSD as before (v1.3.252). Automatic: on when MemAvailable covers the table's file + `STRATA_GLM_RAM_HEADROOM_GB` + every routed expert, the file + the experts stay within 73% of the RAM, and the memory is not unified. RTX 5090, Qwen4-35B-A3B UD-Q4_K_XL: 11.5 GB pinned, ~2.6 s at load, n-gram +6-11%, DFlash 2 +5-16%, 4K prompt ~3,400 -> ~4,700 tok/s; Qwen3.8-Flash-Next 16G64G: the table's shard is 51.3 GB (47.8 GiB), so it stays off on a 123.5 GiB machine; forced on it pins 28.8 GB (7 s), code +3.9% (one run) |
 | `STRATA_Q4X_PLE_PREFETCH` | on | Qwen3.8-Flash-Next with the MTP drafter: each verify window's PLE table rows (16 SSD reads a token) are read into the row cache as soon as the drafter knows the token, a draft step before the window needs them (v1.3.87). RTX 5090, ISTA IQ3_S: the window's wait for its rows 0.8-1.1 ms -> 0.1-0.25 ms, drafter on +3%. `0`: read when the window starts |
 | `STRATA_Q4X_HC_FUSE` | on (NVIDIA), off (HIP) | Qwen3.8-Flash-Next: a token's hyper-connection mixes (97 a token) in two launches instead of five, the same bits (v1.3.86; `hc4_fused_parity` checks it). RTX 5090, ISTA IQ3_S: the mixes 2.98 -> 2.21 ms a token, token by token +8%. The MTP verify windows too from v1.3.87 (a window's 97 mixes 2.6 -> 1.8 ms at 2 columns, 5.5 -> 2.6 ms at 5; drafter on +8%). `0`: five launches; `2`: tokens fused, windows five (for A/B) |
 | `STRATA_Q4X_GDN_FUSE` | on (NVIDIA), off (HIP) | Qwen3.8-Flash-Next: a delta-net layer's middle (the q / k L2 norm and the gates, the recurrence, the gated output norm and its q8_1) in one launch instead of four, token by token and in the MTP verify windows (there after the gates: three launches into one); the same bits (`gdn_core_parity`). RTX 5090: 36 layers 0.44 -> 0.33 ms a token alone, about +1% decode (within the bench's drift). `0`: the separate launches |
