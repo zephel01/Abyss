@@ -1136,7 +1136,8 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
 From this release the engine runs Qwen/Qwen4-35B-A3B (Apache-2.0), Qwen3.8-Flash-Next's architecture (`qwen4exp`) at a
 smaller size: 40 layers (30 delta-net, 10 QSA attention), 256 experts (8 a token), hyper-connections, and an n-gram
 embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only. The MTP block in unsloth's files can
-draft (opt-in, `STRATA_Q4X_MTP=1`, below); without a drafter the decode drafts from n-grams.
+draft (`STRATA_Q4X_MTP=1`, v1.3.250; setup's default for UD-IQ2_XXS, below); without a drafter the decode drafts from
+n-grams.
 
 - **The n-gram table stays out of VRAM.** Its rows are read from the SSD (direct reads and a row cache), 16 rows a token.
   Keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
@@ -1198,14 +1199,15 @@ prompt under `STRATA_DETERMINISTIC=1` so every run writes the same answer): UD-Q
 tok/s, code 225.0 / 358.1 / 367.6, 4K 209.0 / 230.4 / 226.7; UD-IQ2_XXS Japanese 252.1 / 238.2 / 254.6, code 236.0 /
 292.5 / 290.4, 4K 236.3 / 254.1 / 250.6. The same tokens in all three (md5).
 
-**The MTP block as the drafter** (opt-in): the model's own next-token block (`blk.40`: the token's embedding and the
+**The MTP block as the drafter** (v1.3.250): the model's own next-token block (`blk.40`: the token's embedding and the
 final residual into `eh_proj`, one gated-attention + MoE layer with its hyper-connections, the final mixer, the trunk's
 head) drafts up to 5 tokens a step, each step from the one before; the target checks them in one window and keeps its
 own tokens. `STRATA_Q4X_MTP` takes:
 
 - `1` (or `own`): the block in the model's GGUF - unsloth's UD files carry it (UD-Q4_K_XL Q5_K 0.65 GB, UD-IQ2_XXS Q4_K
-  0.54 GB in VRAM), nothing to download. `./setup-deepseek.sh --model qwen4-35b --mtp` sets it in the config (and takes
-  DFlash 2 out: the engine runs one drafter; `--no-mtp` takes it out).
+  0.54 GB in VRAM), nothing to download. Setup writes it for UD-IQ2_XXS on one NVIDIA GPU (and leaves DFlash 2 out:
+  the engine runs one drafter); `./setup-deepseek.sh --model qwen4-35b --mtp` writes it for UD-Q4_K_XL too, `--no-mtp`
+  or `--dflash` keep it off (DFlash 2 where it fits).
 - `<a .gguf file>`: a separate MTP GGUF, e.g. ggml-org's `mtp-Qwen4-35B-A3B-Q8_0.gguf` (0.96 GB in VRAM) for ggml-org's
   model files, which have no block: `hf download ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf --local-dir
   ../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF`, then `STRATA_Q4X_MTP=<that file>`. It drafts as the in-file block
@@ -1231,6 +1233,20 @@ Measured on an RTX 5090 (512 greedy tokens, decode, median of 5 rounds interleav
 | UD-Q4_K_XL, `STRATA_GLM_VRAM_GB=16` (median of 3) | Japanese | 204.6 | 206.7 | 216.3 | 236.0 | **238.4** |
 | the same | code | 189.8 | **279.2** | 248.4 | 255.6 | 254.4 |
 | the same | after a 4K prompt | **101.8** | 87.1 | 93.7 | 92.0 | 94.6 |
+
+**Which drafter** (RTX 5090, all in VRAM unless held, 512 greedy tokens, decode, median of 5 rounds - the table above;
+the 16 GB rows median of 3):
+
+| GPU / file | Japanese | long documents (after a 4K prompt) | code | setup writes |
+| --- | --- | --- | --- | --- |
+| 32 GB GPU + UD-Q4_K_XL | MTP (264.9 against DFlash 2's 226.4) | MTP (246.5 against 225.0) | DFlash 2 (359.4 against 317.9) | DFlash 2 (`--mtp`: MTP) |
+| UD-IQ2_XXS (16 GB GPU) | MTP (277.1 against 246.8) | MTP (296.3 against 259.5) | MTP (301.3 against 289.8) | MTP |
+| UD-Q4_K_XL held to 16 GB of VRAM | MTP (238.4 against 206.7) | n-gram alone (101.8; MTP 94.6, DFlash 2 87.1) | DFlash 2 (279.2 against 255.6) | - (not set up there: DFlash 2 / MTP by flag) |
+
+The MTP numbers in this table are its best setting (with `STRATA_Q4X_MTP_VOCAB` = Qwen3.8-Flash-Next's
+`draft_vocab.bin`, and `STRATA_DS4_DSPARK_K=2` where that was faster). Setup writes plain `STRATA_Q4X_MTP=1` (no subset
+file ships with Qwen4): UD-Q4_K_XL 253.9 / 238.6 / 305.7 tok/s (Japanese / 4K / code), UD-IQ2_XXS 264.9 / 282.1 /
+293.1 - still ahead of DFlash 2 except UD-Q4_K_XL code. The MTP block takes +0.56-0.66 GB of VRAM.
 
 The MTP block's drafts are accepted 80-90% on all three prompts and both files (DFlash 2: 79% on code, 51-62% on
 Japanese / the 4K prompt, and less on the 2-bit file, which it was not trained on); a DFlash 2 step keeps more drafts on

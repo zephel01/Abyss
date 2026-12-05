@@ -955,6 +955,7 @@ DFLASH_Q4_FILES = (("model.safetensors", 790326352, "50dd263ecee4e8e8ec26c1a7c3d
 DFLASH_Q4_GGUF = "Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
 DFLASH_Q4_NOTE = ("RTX 5090, 512 greedy tokens: code 232.7 -> 374.1 tok/s (UD-Q4_K_XL), 250.5 -> 311.4 (UD-IQ2_XXS); "
                   "a 4K English prompt +7-20%; Japanese about even (-1 to -3%)")
+MTP_Q4_DEFAULT = ("UD-IQ2_XXS",)   # the quants whose setup picks the MTP block over DFlash 2 (measured, RTX 5090)
 MTP_Q4_NOTE = ("RTX 5090, 512 greedy tokens, n-gram / DFlash 2 / MTP: UD-Q4_K_XL Japanese 217 / 226 / 254 tok/s, a 4K "
                "prompt 205 / 225 / 239, code 223 / 359 / 306; UD-IQ2_XXS 236 / 247 / 265, 237 / 260 / 282, 238 / 290 / 293")
 DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows' 8 columns)
@@ -1670,10 +1671,12 @@ def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> 
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q4X_DFLASH)")
 
 
-def mtp_q4_step(a, cfg: Path, model_key: str) -> bool:
-    """Qwen4-35B-A3B's MTP block as the drafter (opt-in): --mtp sets STRATA_Q4X_MTP=1 in the config - unsloth's files
-    carry the block (blk.40), so nothing is downloaded - and takes the DFlash 2 drafter out (the engine runs one of
-    them); --no-mtp takes it out.  True when the MTP block is the config's drafter (the DFlash step is skipped)."""
+def mtp_q4_step(a, cfg: Path, model_key: str, quant: str = "", backend: str = "cuda", gpus=None) -> bool:
+    """Qwen4-35B-A3B's MTP block as the drafter: STRATA_Q4X_MTP=1 in the config - unsloth's files carry the block
+    (blk.40), so nothing is downloaded - and the DFlash 2 drafter out (the engine runs one of them).  On by default for
+    UD-IQ2_XXS on one NVIDIA GPU (faster than DFlash 2 on Japanese, code and long prompts there); --mtp sets it for
+    any unsloth file, --no-mtp / --dflash keep it off.  True when the MTP block is the config's drafter (the DFlash step
+    is skipped)."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     env = conf.setdefault("env", {})
     have = env.get("STRATA_Q4X_MTP") or None
@@ -1687,7 +1690,14 @@ def mtp_q4_step(a, cfg: Path, model_key: str) -> bool:
             del env["STRATA_Q4X_MTP"]
             save(f"MTP drafter off in {cfg.name}")
         return False
-    if not getattr(a, "mtp", False):
+    default = (model_key == "qwen4-35b" and quant in MTP_Q4_DEFAULT and backend == "cuda" and len(gpus or [None]) <= 1
+               and not getattr(a, "dflash", False))
+    if getattr(a, "dflash", False):
+        if have:
+            del env["STRATA_Q4X_MTP"]
+            save(f"MTP drafter off in {cfg.name} (--dflash)")
+        return False
+    if not getattr(a, "mtp", False) and not default:
         if have:
             S.ok(f"MTP drafter: on (STRATA_Q4X_MTP={have}; --no-mtp: off)")
         return bool(have)
@@ -2179,9 +2189,10 @@ def main() -> int:
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
                     "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up")
     ap.add_argument("--mtp", action="store_true", help="(qwen4-35b) the model file's own MTP block as the drafter "
-                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded): faster Japanese and long-prompt answers, "
-                    "slower code than DFlash 2 (docs/MANUAL.md, Qwen4-35B-A3B)")
-    ap.add_argument("--no-mtp", action="store_true", help="(qwen4-35b) take the MTP drafter out of the config")
+                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS): faster "
+                    "Japanese and long-prompt answers, slower code than DFlash 2 at UD-Q4_K_XL (docs/MANUAL.md, Qwen4-35B-A3B)")
+    ap.add_argument("--no-mtp", action="store_true", help="(qwen4-35b) take the MTP drafter out of the config (UD-IQ2_XXS: "
+                    "DFlash 2 where it fits instead)")
     ap.add_argument("--tools-only", action="store_true", help="only create / update the Abyss-tools folder")
     a = ap.parse_args()
     if a.dspark and a.no_dspark:
@@ -2521,7 +2532,7 @@ def main() -> int:
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
     if a.model in ("qwen4-35b", "qwen4-35b-ggml"):
-        if not mtp_q4_step(a, cfg, a.model):
+        if not mtp_q4_step(a, cfg, a.model, quant, backend, gpus):
             dflash_q4_step(a, data, cfg, gpus, backend, quant)
     if a.model == "qwen38-27b" or a.model in ORCA27:
         need = dense_need(a.model, ctx, quant)

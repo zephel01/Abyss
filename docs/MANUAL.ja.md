@@ -1074,7 +1074,7 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
 このリリースから Qwen/Qwen4-35B-A3B（Apache-2.0）が動きます。Qwen3.8-Flash-Next と同じ構造（`qwen4exp`）の小さい版です。
 40 層（delta-net 30、QSA attention 10）、エキスパート 256 個（1 トークンに 8 個）、hyper-connection、
 1 層目の n-gram 埋め込み（PLE）があります。PLE のテーブルは 1 億 6 千万行で、IQ4_NL で 11.5 GB です。
-テキストのみ対応です。unsloth のファイルに入っている MTP ブロックで下書きできます（オプトイン、`STRATA_Q4X_MTP=1`、下記）。
+テキストのみ対応です。unsloth のファイルに入っている MTP ブロックで下書きできます（`STRATA_Q4X_MTP=1`、v1.3.250。UD-IQ2_XXS では setup の既定、下記）。
 ドラフターがないときは n-gram で下書きします。
 
 - **n-gram テーブルは VRAM に載せません。** 行は SSD から読みます（ダイレクトリードと行キャッシュ。1 トークンに 16 行）。
@@ -1137,15 +1137,15 @@ v1.3.248: 日本語で n-gram より遅くならなくなりました。これ�
 コード 225.0 / 358.1 / 367.6、4K 209.0 / 230.4 / 226.7。UD-IQ2_XXS 日本語 252.1 / 238.2 / 254.6、コード 236.0 / 292.5 / 290.4、
 4K 236.3 / 254.1 / 250.6。3 つとも同じトークンです（md5）。
 
-**MTP ブロックをドラフターに使う**（オプトイン）: モデル自身の次トークン用ブロック（`blk.40`）で下書きします。
+**MTP ブロックをドラフターに使う**（v1.3.250）: モデル自身の次トークン用ブロック（`blk.40`）で下書きします。
 トークンの埋め込みと最後の残差を `eh_proj` に通し、gated attention + MoE の 1 層（hyper-connection つき）、最後のミキサー、
 本体の出力ヘッドの順に計算します。1 ステップで最大 5 トークンを、前の下書きから続けて出します。
 本体は 1 つの検証窓でまとめて確かめ、自分のトークンを残すので、答えは下書きなしと同じです。`STRATA_Q4X_MTP` の値:
 
 - `1`（または `own`）: モデルの GGUF に入っているブロック。unsloth の UD ファイルには入っています
   （VRAM で UD-Q4_K_XL は Q5_K 0.65 GB、UD-IQ2_XXS は Q4_K 0.54 GB）。ダウンロードは要りません。
-  `./setup-deepseek.sh --model qwen4-35b --mtp` が設定に書きます（DFlash 2 は外します。エンジンが動かすドラフターは 1 つです。
-  `--no-mtp` で外します）。
+  setup は UD-IQ2_XXS（NVIDIA GPU 1 枚）のとき設定に書きます（DFlash 2 は入れません。エンジンが動かすドラフターは 1 つです）。
+  UD-Q4_K_XL でも `./setup-deepseek.sh --model qwen4-35b --mtp` で書けます。`--no-mtp` か `--dflash` で外します（入るなら DFlash 2）。
 - `<.gguf ファイル>`: 別ファイルの MTP GGUF。ggml-org のモデルファイルにはブロックがないので、ggml-org の
   `mtp-Qwen4-35B-A3B-Q8_0.gguf`（VRAM 0.96 GB）を使います: `hf download ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf
   --local-dir ../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF` のあと `STRATA_Q4X_MTP=<そのファイル>`。
@@ -1171,6 +1171,19 @@ v1.3.248: 日本語で n-gram より遅くならなくなりました。これ�
 | UD-Q4_K_XL、`STRATA_GLM_VRAM_GB=16`（3 回の中央値） | 日本語 | 204.6 | 206.7 | 216.3 | 236.0 | **238.4** |
 | 同上 | コード | 189.8 | **279.2** | 248.4 | 255.6 | 254.4 |
 | 同上 | 4K プロンプトのあと | **101.8** | 87.1 | 93.7 | 92.0 | 94.6 |
+
+**どのドラフターを使うか**（RTX 5090、制限なしは全部 VRAM、greedy で 512 トークン、decode、5 ラウンドの中央値 = 上の表。16 GB の行は 3 回の中央値）:
+
+| GPU / ファイル | 日本語 | 長い文書（4K プロンプトのあと） | コード | setup が書くもの |
+| --- | --- | --- | --- | --- |
+| 32 GB の GPU + UD-Q4_K_XL | MTP（264.9、DFlash 2 は 226.4） | MTP（246.5 対 225.0） | DFlash 2（359.4 対 317.9） | DFlash 2（`--mtp` で MTP） |
+| UD-IQ2_XXS（16 GB の GPU） | MTP（277.1 対 246.8） | MTP（296.3 対 259.5） | MTP（301.3 対 289.8） | MTP |
+| UD-Q4_K_XL を VRAM 16 GB に制限 | MTP（238.4 対 206.7） | n-gram だけ（101.8。MTP 94.6、DFlash 2 87.1） | DFlash 2（279.2 対 255.6） | -（そこでは入れない。フラグで DFlash 2 / MTP） |
+
+この表の MTP の数字は一番速い設定です（`STRATA_Q4X_MTP_VOCAB` に Qwen3.8-Flash-Next の `draft_vocab.bin`、速かった所は
+`STRATA_DS4_DSPARK_K=2`）。setup が書くのはサブセットなしの `STRATA_Q4X_MTP=1` です（Qwen4 用のサブセットのファイルは配っていません）:
+UD-Q4_K_XL で 253.9 / 238.6 / 305.7 tok/s（日本語 / 4K / コード）、UD-IQ2_XXS で 264.9 / 282.1 / 293.1。
+それでも UD-Q4_K_XL のコード以外は DFlash 2 より速いです。MTP ブロックの VRAM は +0.56〜0.66 GB です。
 
 MTP ブロックの下書きは、3 つのプロンプト・2 つのファイルのどれでも 80〜90% 受け入れられます
 （DFlash 2 はコードで 79%、日本語と 4K で 51〜62%。学習に使っていない 2 bit のファイルではさらに下がります）。

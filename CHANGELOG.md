@@ -7,6 +7,28 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.250 - 2026-12-05
+
+Qwen4-35B-A3B drafts with its own MTP block - the default drafter for UD-IQ2_XXS.
+
+- **The MTP block as the drafter**: `STRATA_Q4X_MTP=1` (or `own`) runs the next-token block unsloth's files carry
+  (`blk.40`, 0.54-0.65 GB of VRAM, nothing to download); `STRATA_Q4X_MTP=<a .gguf>` a separate one (ggml-org's
+  `mtp-Qwen4-35B-A3B-Q8_0.gguf`, for ggml-org's files, which have none). Up to 5 drafts a step through the verify
+  window: the same tokens as without it (greedy, and seeded sampling). The drafts follow a numpy reference of the block
+  (the same top token at 15 of 16 steps, KL <= 0.03 but at one near tie). `STRATA_Q4X_MTP_VOCAB=<int32 ids>` limits the
+  drafts' head to a token subset (Qwen3.8-Flash-Next's `draft_vocab.bin` works: +1-4%).
+- RTX 5090, all in VRAM, 512 greedy tokens, median of 5 (n-gram / DFlash 2 / MTP with the subset): UD-Q4_K_XL
+  Japanese 217.3 / 226.4 / 264.9 tok/s, after a 4K prompt 205.3 / 225.0 / 246.5, code 223.0 / **359.4** / 317.9;
+  UD-IQ2_XXS 236.1 / 246.8 / 277.1, 236.9 / 259.5 / 296.3, 237.6 / 289.8 / 301.3. Plain `STRATA_Q4X_MTP=1` (what setup
+  writes): UD-Q4_K_XL 253.9 / 238.6 / 305.7, UD-IQ2_XXS 264.9 / 282.1 / 293.1. Held to 16 GB of VRAM (UD-Q4_K_XL, median
+  of 3): Japanese MTP 238.4 vs 206.7, code DFlash 2 279.2 vs 255.6, after a 4K prompt the n-gram drafts alone are
+  fastest (101.8; MTP 94.6, DFlash 2 87.1). Which drafter for which GPU / file: [MANUAL](docs/MANUAL.md#qwen4-35b-a3b-beta).
+- **Setup**: `--model qwen4-35b --quant UD-IQ2_XXS` sets the MTP block up instead of DFlash 2 (one NVIDIA GPU);
+  UD-Q4_K_XL keeps DFlash 2, `--mtp` switches to the MTP block, `--no-mtp` / `--dflash` keep it off.
+- Fix: `--dflash` / `--no-dflash` were refused for `--model qwen4-35b` / `qwen4-35b-ggml` (an argument error), though
+  the docs named them.
+- The layer-split planner counts the MTP block's tensors when it is read from a GGUF.
+
 ## v1.3.249 - 2026-12-05
 
 Qwen4-35B-A3B: RadixArk's NVFP4 checkpoint runs, and `--uncensor` takes a direction a layer.
