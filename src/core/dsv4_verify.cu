@@ -2230,6 +2230,12 @@ bool Glm5Model::q4x_mix_cols(float* R, int T, const float* norm, const WSlot& do
     j[0] = {down.q, V->q4_xnq, V->q4_xn, V->q4_lo, nullptr, 1.0f, down.type, HE, LR};
     if (inject != nullptr) j[1] = {inject->q, V->q4_xnq, V->q4_xn, inj_out, nullptr, 1.0f, inject->type, HE, g.hc};
     if (!q4x_mvn(j, inject != nullptr ? 2 : 1, T, s)) { err = "qwen4exp verify: the hyper-connection's down / inject"; return false; }
+#if defined(STRATA_USE_HIP)
+    // the AMD path (STRATA_HIP_PATH bit 1): silu + up + mix a launch over the columns - each column the token path's
+    // bits (mv's up, not mvn's), as with STRATA_Q4X_VERIFY_EXACT=1
+    if ((q35::hip_path() & 1) && q35::hc4_upmix_hip(V->q4_lo, LR, up.type, up.q, V->q4_xn, E, g.hc, T, V->q4_gate, x, s, xq))
+        return true;
+#endif
     q35::silu_scale(V->q4_lo, T * LR, 1.0f / (float) g.hc, s, V->q4_loq);
     gf::MvJob u = {up.q, V->q4_loq, V->q4_lo, V->q4_gate, nullptr, 1.0f, up.type, LR, HE};
     if (!q4x_mvn(&u, 1, T, s)) { err = "qwen4exp verify: the hyper-connection's up"; return false; }
@@ -2431,7 +2437,8 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 static const bool gdn_fuse = [] {
                     const char* v = getenv("STRATA_Q4X_GDN_FUSE");
     #if defined(STRATA_USE_HIP)
-                    return v != nullptr && std::atoi(v) != 0;
+                    if (v == nullptr) return (q35::hip_path() & 2) != 0;   // (the AMD path, STRATA_HIP_PATH bit 2)
+                    return std::atoi(v) != 0;
     #else
                     return v == nullptr || std::atoi(v) != 0;
     #endif

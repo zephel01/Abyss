@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cuda_runtime.h>
 
 namespace strata::kernels::q35 {
@@ -156,6 +157,27 @@ void silu_scale(float* x, int n, float a, cudaStream_t s, void* xq = nullptr);  
 void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, float* mixed, cudaStream_t s,
              void* xq = nullptr);   // xq: mixed's q8_1 too
 
+#if defined(STRATA_USE_HIP)
+/// STRATA_HIP_PATH: the AMD (HIP) decode path's pieces, a bit mask - unset: kHipPathDefault (the pieces measured
+/// faster on an AI PRO R9700), 0: none (the shared CUDA-shaped launches), else the mask.  Every piece keeps the bits
+/// of the launches it replaces.  1: hc4_upmix_hip (the hyper-connection's silu + up + mix in one launch); 2: the
+/// delta-net core in one launch (q35::gdn_core, STRATA_Q4X_GDN_FUSE's default); 4: hc4_combine_norm 1024 threads a stream
+constexpr int kHipPathDefault = 1 | 2 | 4;
+inline int hip_path() {
+    static const int m = [] {
+        const char* v = std::getenv("STRATA_HIP_PATH");
+        return v == nullptr ? kHipPathDefault : (int) std::strtol(v, nullptr, 0);
+    }();
+    return m;
+}
+#endif
+#if defined(STRATA_USE_HIP)
+/// the AMD path (STRATA_HIP_PATH): silu_scale(lo / hc) + mv(up) + hc4_mix over T columns in one launch, the same bits
+/// as those three (Q8_0 up, hc 4, lr a multiple of 32 up to 512); false (nothing launched): another shape or type.
+/// lo [T][lr] (not rewritten), gate [T][hc][n_embd], mixed [T][n_embd], xq: mixed's q8_1
+bool hc4_upmix_hip(const float* lo, int lr, int up_type, const void* up, const float* xn, int n_embd, int hc, int T,
+                   float* gate, float* mixed, cudaStream_t s, void* xq = nullptr);
+#endif
 /// qwen4exp's whole hyper-connection mix of one row in two launches, bit-identical to hc4_combine_norm + mv(down, inject)
 /// + silu_scale + mv(up) + hc4_mix with BF16 down / inject / up (the same sums in the same order): a - every block the
 /// streams' combine and norm into its own shared copy of xn (R is read, not written), then 8 rows of down / inject;

@@ -1839,7 +1839,8 @@ bool Glm5Model::fast_qwen35_gdn(int il, std::string& err) {
     static const bool gdn_fuse = [] {
         const char* v = getenv("STRATA_Q4X_GDN_FUSE");
 #if defined(STRATA_USE_HIP)
-        return v != nullptr && std::atoi(v) != 0;
+        if (v == nullptr) return (q35::hip_path() & 2) != 0;   // (the AMD path, STRATA_HIP_PATH bit 2)
+        return std::atoi(v) != 0;
 #else
         return v == nullptr || std::atoi(v) != 0;
 #endif
@@ -2121,6 +2122,11 @@ bool Glm5Model::q4x_mix5(const float* norm, const WSlot& down, const WSlot& up, 
     j[0] = {down.q, F->q4_xnq, F->q4_xn, F->q4_lo, nullptr, 1.0f, down.type, HE, LR};
     if (inject != nullptr) j[1] = {inject->q, F->q4_xnq, F->q4_xn, inj_out, nullptr, 1.0f, inject->type, HE, g.hc};
     if (!gf::mv(j, inject != nullptr ? 2 : 1, s)) { err = "qwen4exp: the hyper-connection's down / inject"; return false; }
+#if defined(STRATA_USE_HIP)
+    // the AMD path (STRATA_HIP_PATH bit 1): silu + up + mix in one launch, the same bits as the three below
+    if ((q35::hip_path() & 1) && q35::hc4_upmix_hip(F->q4_lo, LR, up.type, up.q, F->q4_xn, E, g.hc, 1, F->q4_gate, x, s, xq))
+        return true;
+#endif
     q35::silu_scale(F->q4_lo, LR, 1.0f / (float) g.hc, s, F->q4_loq);
     gf::MvJob u = {up.q, F->q4_loq, F->q4_lo, F->q4_gate, nullptr, 1.0f, up.type, LR, HE};
     if (!gf::mv(&u, 1, s)) { err = "qwen4exp: the hyper-connection's up"; return false; }

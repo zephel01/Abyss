@@ -1782,6 +1782,49 @@ __global__ void __launch_bounds__(256) hc4_combine_norm_kernel(float* __restrict
         if (xq != nullptr) q81_store_warp(v, xq + (q0 + e) / 32, threadIdx.x & 31);   // (n_embd % 256 == 0)
     }
 }
+#if defined(STRATA_USE_HIP)
+// the AMD path (STRATA_HIP_PATH bit 4): hc4_combine_norm_kernel with 1024 threads a stream (n_embd a multiple of 256
+// up to 2048) - the combine and the normed row 2 elements a thread, the values through shared memory, and the norm's
+// partial sums as before: thread j < 256 adds the values j, j + 256, .. in that order, then block_sum256.  The same
+// bits; 256 threads left 8 dependent loads a thread on 4 CUs (7.5 us a mix on gfx1201, ~80 a token)
+__global__ void __launch_bounds__(1024) hc4_combine_norm_w_kernel(float* __restrict__ R, const float* __restrict__ out,
+                                                                  const float* __restrict__ inject,
+                                                                  const float* __restrict__ gamma, float eps, int n_embd,
+                                                                  int hc, int inj_stride, float* __restrict__ xn,
+                                                                  Q81* __restrict__ xq) {
+    __shared__ float sv[2048];
+    __shared__ float sh[32];   // (block_sum256's: waves 8.. write their unused slots)
+    const int c = blockIdx.x, t = blockIdx.y;
+    float* r = R + ((size_t) t * hc + c) * n_embd;
+    if (out != nullptr) {
+        const float* o = out + (size_t) t * n_embd;
+        const float w = 2.0f * sigmoid_f(inject[(size_t) t * inj_stride + c] / (float) hc);
+        for (int e = threadIdx.x; e < n_embd; e += 1024) {
+            const float v = r[e] + o[e] * w;
+            r[e] = v;
+            sv[e] = v;
+        }
+    } else {
+        for (int e = threadIdx.x; e < n_embd; e += 1024) sv[e] = r[e];
+    }
+    __syncthreads();
+    float ss = 0.0f;
+    if (threadIdx.x < 256)
+        for (int e = threadIdx.x; e < n_embd; e += 256) {
+            const float u = sv[e];
+            ss += u * u;
+        }
+    const float sc = rsqrtf(block_sum256(ss, sh) / (float) n_embd + eps);
+    float* x = xn + ((size_t) t * hc + c) * n_embd;
+    const float* gm = gamma + (size_t) c * n_embd;
+    const size_t q0 = ((size_t) t * hc + c) * n_embd;
+    for (int e = threadIdx.x; e < n_embd; e += 1024) {
+        const float v = sv[e] * sc * gm[e];
+        x[e] = v;
+        if (xq != nullptr) q81_store_warp(v, xq + (q0 + e) / 32, threadIdx.x & 31);
+    }
+}
+#endif
 #if !defined(STRATA_USE_HIP)
 // hc4_combine_norm_kernel with a stream's n_embd over a cluster of NB = n_embd / 256 blocks: block rank b's thread j
 // holds element j + 256 b (the old thread j's b-th) - its gamma loaded before the PDL wait (a weight), its combine
@@ -2188,6 +2231,60 @@ __global__ void __launch_bounds__(256) hc4_fused_a_q8_kernel(const float* __rest
 // b: block b - embedding columns e0 = 32 b .. e0 + 31 of every window column: silu(lo / hc) of the T columns into
 // shared memory, each warp's 8 up rows loaded once and summed against every column (mv's order), then warp t: column
 // t's R combine written, xn, the mix over the streams and its q8_1
+#if defined(STRATA_USE_HIP)
+// ---- the AMD path (STRATA_HIP_PATH): qwen4exp's hyper-connection tail - silu_scale_kernel, the Q8_0 up GEMV
+// (glm_fast's mv_kernel_t<8>: a wave a row, row_dot<8>'s lane-strided dot_q8_0 calls, warp_sum's xor tree, then
+// 1 * s + 0) and hc4_mix_kernel - in ONE launch, expression for expression, so the same bits.  A block takes 32
+// embedding columns of one window column t: its 4 streams' 128 up rows (16 waves, 8 rows each), lo's silu and q8_1
+// in shared memory (every block its own copy: 8 q8_1 blocks), then the mix of its 32 columns in wave 0.  On gfx1201
+// a dependent launch costs ~3.7 us before its first wave (rocprofv3, Qwen4-35B-A3B decode): two fewer a mix
+__global__ void __launch_bounds__(512) hc4_upmix_q8_hip_kernel(const float* __restrict__ lo, float a, int lr,
+                                                                 const uint8_t* __restrict__ up,
+                                                                 const float* __restrict__ xn, int n_embd, int hc,
+                                                                 float* __restrict__ gate, float* __restrict__ mixed,
+                                                                 Q81* __restrict__ xq) {
+    __shared__ float ls[512];
+    __shared__ Q81 lq[16];
+    __shared__ float gs[4 * 32];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, e0 = blockIdx.x * 32, t = blockIdx.y;
+    const int HE = hc * n_embd;
+    for (int i = threadIdx.x; i < lr; i += 512) {   // (silu_scale_kernel's expression)
+        const float v = lo[(size_t) t * lr + i] * a;
+        ls[i] = v / (1.0f + expf(-v));
+    }
+    __syncthreads();
+    if (warp < lr / 32) q81_store_warp(ls[warp * 32 + lane], lq + warp, lane);
+    __syncthreads();
+    const int nk = lr / 32 * 4;   // (row_dot<8>: n_in / 32 blocks of 4 calls)
+    const size_t rb = (size_t) (lr / 32) * 34;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int rl = warp * 8 + j;   // (row rl of the block: stream rl / 32, column e0 + rl % 32)
+        const int c = rl >> 5;
+        if (c >= hc) break;
+        const int row = c * n_embd + e0 + (rl & 31);
+        const uint8_t* w = up + (size_t) row * rb;
+        float s = 0.0f;
+        for (int k = lane; k < nk; k += 32) s += hc_q8_0_dot(w, lq, k / 4, 2 * (k % 4));
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+        const float gv = 1.0f * s + 0.0f;
+        if (lane == 0) {
+            gs[rl] = gv;
+            gate[(size_t) t * HE + row] = gv;
+        }
+    }
+    __syncthreads();
+    if (warp != 0) return;
+    const int e = e0 + lane;   // (hc4_mix_kernel's thread e)
+    const size_t b = (size_t) t * hc * n_embd + e;
+    float m = 0.0f;
+    for (int c = 0; c < hc; ++c) m += xn[b + (size_t) c * n_embd] * sigmoid_f(gs[c * 32 + lane]);
+    m = m / (float) hc;
+    mixed[(size_t) t * n_embd + e] = m;
+    if (xq != nullptr) q81_store_warp(m, xq + ((size_t) t * n_embd + e) / 32, lane);
+}
+#endif
 template<int WT>
 __global__ void __launch_bounds__(512) hc4_fused_cols_b_kernel(float* __restrict__ R, const float* __restrict__ out,
                                                                const float* __restrict__ inj_prev, int inj_stride,
@@ -3053,6 +3150,14 @@ void hc4_combine_norm(float* R, const float* out, const float* inject, int inj_s
         (void) cudaGetLastError();   // (refused: the block-a-stream kernel)
     }
 #endif
+#if defined(STRATA_USE_HIP)
+    if ((hip_path() & 4) && n_embd % 256 == 0 && n_embd <= 2048 && T <= 65535) {
+        hc4_combine_norm_w_kernel<<<dim3((unsigned) hc, (unsigned) T), 1024, 0, s>>>(R, out, inject, gamma, eps, n_embd, hc,
+                                                                                      inj_stride, xn, (Q81*) xq);
+        check("hc4_combine_norm (1024 threads)");
+        return;
+    }
+#endif
     pdl_launch(hc4_combine_norm_kernel, dim3((unsigned) hc, (unsigned) T), 256, 0, s, R, out, inject, gamma, eps, n_embd, hc,
                                                                             inj_stride, xn, (Q81*) xq);
     check("hc4_combine_norm");
@@ -3085,6 +3190,19 @@ void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, floa
                                                                                        (Q81*) xq);
     check("hc4_mix");
 }
+
+#if defined(STRATA_USE_HIP)
+bool hc4_upmix_hip(const float* lo, int lr, int up_type, const void* up, const float* xn, int n_embd, int hc, int T,
+                   float* gate, float* mixed, cudaStream_t s, void* xq) {
+    // (Q8_0 up, hc 4, lo <= 512 a multiple of 32 (hc4_mix_kernel's q8_1: whole waves), n_embd a multiple of 32)
+    if (up_type != 8 || hc != 4 || lr <= 0 || lr > 512 || lr % 32 != 0 || n_embd % 32 != 0 || T <= 0 || T > 65535)
+        return false;
+    hc4_upmix_q8_hip_kernel<<<dim3((unsigned) (n_embd / 32), (unsigned) T), 512, 0, s>>>(
+        lo, 1.0f / (float) hc, lr, (const uint8_t*) up, xn, n_embd, hc, gate, mixed, (Q81*) xq);
+    check("hc4_upmix_hip");
+    return true;
+}
+#endif
 
 void dffn_post(const void* xq, size_t bytes, void* req, unsigned int seq, int layer, int nt, cudaStream_t s) {
     dffn_post_kernel<<<1, 512, 0, s>>>((const uint4*) xq, bytes / 16, (unsigned int*) req, seq, layer, nt);
