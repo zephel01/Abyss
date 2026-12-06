@@ -376,9 +376,17 @@ static void* numa_pinned(size_t bytes) {
         size_t got = 0;
         for (size_t o = from; o < bytes; o += chunk) {
             const size_t n = std::min(chunk, bytes - o);
-            if (madvise(q + o, n, 25 /* MADV_COLLAPSE */) == 0) got += n;
+            if (madvise(q + o, n, 25 /* MADV_COLLAPSE */) == 0) {
+                got += n;
+                continue;
+            }
+            // a chunk that did not collapse whole (one 2 MB block short): again 2 MB at a time, so one failure leaves
+            // 2 MB in 4 KB pages, not 256 MB
+            const size_t h = (size_t) 2 << 20;
+            for (size_t u = (o + h - 1) & ~(h - 1); u + h <= o + n; u += h)
+                if (madvise(q + u, h, 25) == 0) got += h;
         }
-        std::fprintf(stderr, "glm fast: RAM tier: MADV_COLLAPSE on %.1f GB (%.1f GB whole chunks collapsed) in %.1f s\n",
+        std::fprintf(stderr, "glm fast: RAM tier: MADV_COLLAPSE on %.1f GB (%.1f GB collapsed) in %.1f s\n",
                      (double) (bytes - from) / 1073741824.0, (double) got / 1073741824.0,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
