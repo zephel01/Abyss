@@ -4170,9 +4170,11 @@ static int glm_pack_generate(const Options& o) {
                         }
                         ++dfl_n;
                     } else {
-                        if (ink_dsp)   // (a draft the drafter did not make: -1, the ones after it too)
-                            for (int i = 0; i < room_s; ++i)
-                                if (d[i] < 0) { room_s = i; break; }
+                        // (a draft the drafter did not make: -1, the ones after it too - every drafter: the NextN
+                        // chain stops below STRATA_Q35_MTP_MIN and leaves -1 / 0 slots, which STRATA_DS4_DSPARK_THR=0
+                        // or the cost pick let into the window - Qwen4 UD-Q4_K_XL: "glm router: invalid expert ID")
+                        for (int i = 0; i < room_s; ++i)
+                            if (d[i] < 0) { room_s = i; break; }
                         if (d_chain > 0.0) {
                             double pc = 1.0;
                             while (k < room_s && (pc *= c[k]) >= d_chain) ++k;
