@@ -1270,10 +1270,11 @@ public:
     void verify_rewind_glm(int64_t pos);
     bool glm_mvn(const void* jobs, int n, int T, cudaStream_t s);   // gf::MvJob[n] (STRATA_GLM_MVN_CHECK)
     // qwen4exp's verify-window GEMVs: glm_mvn (each column mv()'s sums: the drafts' tokens equal the token path's)
-    // or gf::mvn (the weights read once for all columns) - STRATA_Q4X_VERIFY_EXACT, on by default on CUDA, off on HIP
-    // (HIP's glm_mvn is a mv() a column: the dense weights read once per column, issue #42)
+    // or gf::mvn (the weights read once for all columns) - STRATA_Q4X_VERIFY_EXACT, on by default on CUDA; on HIP
+    // off for Qwen3.8-Flash-Next (HIP's glm_mvn is a mv() a column: the dense weights read once per column, issue #42),
+    // on for Qwen4 (v1.3.254)
     bool q4x_mvn(const void* jobs, int n, int T, cudaStream_t s);
-    // deepseek4 / deepseek41's verify-window GEMVs: glm_mvn unless STRATA_DS4_VERIFY_EXACT=0 (as q4x_mvn: default on
+    // deepseek4 / deepseek41's verify-window GEMVs: glm_mvn unless STRATA_DS4_VERIFY_EXACT=0 (default on
     // CUDA, off on HIP; STRATA_DETERMINISTIC sets 1) - gf::mvn's one warp a row against the token path's split Q6_K
     // rows made 3-column windows part from the plain answer (V4 0731 at token 16, 2026-11-14)
     bool ds_mvn(const void* jobs, int n, int T, cudaStream_t s);

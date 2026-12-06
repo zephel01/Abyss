@@ -2860,17 +2860,21 @@ void Glm5Model::kda_copy_layer(int il, int li, bool restore, float* bak) {
 // token path's (v1.3.125) - on CUDA in one launch that reads the weights once (gf::mvn_mv's typed kernels), on HIP as a
 // mv() a column (HIP's mv fuses small calls of mixed types; mvn_mv does not reproduce that): every dense weight and the
 // output head read once per column, an R9700 on Qwen3.8 + MTP 87 -> 67 tok/s.  STRATA_Q4X_VERIFY_EXACT=1 / 0 forces
-// either (STRATA_DETERMINISTIC sets 1); default 1 on CUDA, 0 on HIP (gf::mvn: the weights read once, as before v1.3.125
-// - drafts can then part from spec=0 late in an answer, as they did there)
+// either (STRATA_DETERMINISTIC sets 1); default 1 on CUDA.  On HIP the default is 0 for Qwen3.8-Flash-Next (gf::mvn: the
+// weights read once, as before v1.3.125 - drafts can then part from spec=0 late in an answer, as they did there) and 1
+// for every other qwen4exp model (Qwen4: v1.3.254, an R9700 on Qwen4-35B-A3B kept the drafters' greedy answers equal to
+// the ones without, at ~10% of MTP / DFlash 2's speed).  Qwen3.8-Flash-Next by its geometry: n_embd 2560, hc_lr 320
+// (Qwen4-35B-A3B 2048 / 256)
 bool Glm5Model::q4x_mvn(const void* jobs, int n, int T, cudaStream_t s) {
-    static const bool exact = [] {
+    static const int env = [] {
         const char* v = getenv("STRATA_Q4X_VERIFY_EXACT");
-#if defined(STRATA_USE_HIP)
-        return v != nullptr && std::atoi(v) != 0;
-#else
-        return v == nullptr || std::atoi(v) != 0;
-#endif
+        return v == nullptr ? -1 : (std::atoi(v) != 0 ? 1 : 0);
     }();
+#if defined(STRATA_USE_HIP)
+    const bool exact = env >= 0 ? env != 0 : !(g_.n_embd == 2560 && g_.hc_lr == 320);
+#else
+    const bool exact = env != 0;
+#endif
     return exact ? glm_mvn(jobs, n, T, s) : gf::mvn((const gf::MvJob*) jobs, n, T, s);
 }
 
@@ -2889,7 +2893,7 @@ bool Glm5Model::ds_mvn(const void* jobs, int n, int T, cudaStream_t s) {
 // the dense qwen35's verify window (Qwen3.8-27B with its NextN drafter or the n-gram windows): gf::mvn's one launch a
 // type summed some columns in another order than the token path's mv() (UD-IQ2_XXS / UD-IQ3_XXS: greedy answers with
 // drafts parted from the ones without at token 100-160 of a 4K prompt), so glm_mvn gives each column mv()'s sums -
-// STRATA_Q35_VERIFY_EXACT=0: gf::mvn (default on CUDA; HIP 0, as STRATA_Q4X_VERIFY_EXACT; STRATA_DETERMINISTIC sets 1)
+// STRATA_Q35_VERIFY_EXACT=0: gf::mvn (default on CUDA; HIP 0, as Qwen3.8-Flash-Next's STRATA_Q4X_VERIFY_EXACT; STRATA_DETERMINISTIC sets 1)
 static bool q35_exact(const Glm5Geometry& g) {
     static const bool on = [] {
         const char* v = getenv("STRATA_Q35_VERIFY_EXACT");

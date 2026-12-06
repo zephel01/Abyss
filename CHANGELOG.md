@@ -7,6 +7,35 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.254 - 2026-12-06
+
+Qwen4-35B-A3B on AMD Radeon (AI PRO R9700): an AMD-only decode path (~84 -> ~94 tok/s without a drafter, same
+output), no more multi-second GPU stalls, DFlash 2 loads, and every drafter gives the answer without drafts.
+
+- **The AMD path** (`STRATA_HIP_PATH`, a bit mask, default `55`; HIP builds, `qwen4exp`): the hyper-connection's
+  silu + up GEMV + mix in one launch (1), the delta-net core in one launch (2, now `STRATA_Q4X_GDN_FUSE`'s default on
+  HIP), the hyper-connection's combine + norm with 1024 threads a stream (4), and with every expert in VRAM the shared
+  expert's gate/up before the route with its SwiGLU in the route launch (16). Each keeps the bits of the launches it
+  replaces. A token on the R9700 1,042 -> 790 launches; code without a drafter 84.2 -> 95.3 tok/s, the same md5.
+  `STRATA_HIP_PATH=0` gives v1.3.253's launches.
+- **The PLE table in RAM is `mlock`ed on HIP** (bit 32), not registered with the GPU: only the CPU reads it, and as a
+  registered range (a KFD userptr) every MMU invalidation of its pages (compaction, page-cache pressure) stopped all
+  of the process's GPU queues until the 10.7 GB were re-validated - the R9700 sat idle up to 8 s mid-decode in about
+  1 run in 3. 8 interleaved rounds, code: median 84.2 [52.8-94.2] -> 93.6 [87.6-95.6] tok/s, no stall left.
+- **DFlash 2 loads on Radeon**: the drafter's attention takes 64-row chunks on HIP (128 rows plus the ring's scores
+  went over RDNA's 64 KB of LDS and the drafter was refused at load); the rows are summed in the same order, CUDA keeps
+  128. Same change in Inkling's DFlash 2.
+- **Qwen4's drafts are exact on HIP** (`STRATA_Q4X_VERIFY_EXACT` now `1` on HIP for Qwen4): n-gram, MTP and DFlash 2
+  answers equal the one without a drafter. Qwen3.8-Flash-Next keeps `0` on HIP (issue #42: exact cost its MTP 87 ->
+  67 tok/s); it is told apart by its geometry (n_embd 2560, hyper-connection rank 320). `1` / `0` still force either.
+- AI PRO R9700 alone, Qwen4-35B-A3B UD-Q4_K_XL, ctx 32K, 512 greedy tokens, median of 3 interleaved rounds, tok/s
+  (code / Japanese): no drafter 93.8 / 93.6, n-gram 94.5 / 93.4, MTP 101.0 / 92.1, DFlash 2 110.1 / 96.0; every
+  drafter the no-drafter md5 (code de46b966fb, Japanese 93d9148f51). With `STRATA_HIP_PATH=0` (v1.3.253's
+  launches and its registered table) and exact drafts, code: no drafter 85.7, n-gram 69.2, MTP 80.1, DFlash 2 97.1
+  (stalls included; v1.3.253 itself refused DFlash 2 on HIP). CUDA is unchanged.
+- Manual (EN/JA): `STRATA_HIP_PATH`, `STRATA_Q4X_VERIFY_EXACT`, `STRATA_Q4X_GDN_FUSE`, `STRATA_Q4X_PLE_RAM`, the AMD
+  section.
+
 ## v1.3.253 - 2026-12-05
 
 Qwen4-35B-A3B decodes 3-10% faster with every drafter (n-gram, MTP, DFlash 2), same output: shorter per-step kernels
