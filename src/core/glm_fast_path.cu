@@ -304,23 +304,33 @@ static void* numa_pinned(size_t bytes) {
     cudaGetDevice(&dev);
     if (cudaDeviceGetAttribute(&ok, cudaDevAttrCanUseHostPointerForRegisteredMem, dev) != cudaSuccess || !ok) {
         cudaGetLastError();
+#if defined(STRATA_USE_HIP)
         ok = 0;
+#else
+        return nullptr;
+#endif
     }
 #if defined(STRATA_USE_HIP)
     // HIP reports 0 for this attribute (AI PRO R9700, ROCm 10), so the tier came from cudaHostAlloc: a shared
     // /dev/zero mapping in 4 KB pages that ROCr registers with KFD as a userptr.  Compaction migrates those pages,
     // each move is an MMU invalidation, and KFD stops every GPU queue of the process until the range is valid again
-    // (decode stopped 2-11 s, about 1 run in 10).  Compaction skips transparent huge pages, so with
-    // STRATA_GLM_HIP_TIER_THP=1 the tier takes this path: registered, and used only when the device pointer of the
-    // registration is the host pointer (checked below)
-    static const bool hip_thp = [] {
+    // (decode stopped 2-11 s, about 1 run in 10).  Compaction skips transparent huge pages, so (STRATA_GLM_HIP_TIER_THP,
+    // default on from v1.3.255; 0: hipHostMalloc as before) the tier takes this path: registered, and used only when the
+    // device pointer of the registration is the host pointer (checked below)
+    // (the default on a discrete card only: an integrated GPU's tier - not measured - keeps hipHostMalloc)
+    static const int hip_thp = [] {
         const char* t = getenv("STRATA_GLM_HIP_TIER_THP");
-        return t != nullptr && std::atoi(t) != 0;
+        return t == nullptr ? -1 : (std::atoi(t) != 0 ? 1 : 0);
     }();
-    const bool hip_try = !ok && hip_thp;
+    int integ = 0;
+    if (hip_thp < 0 && cudaDeviceGetAttribute(&integ, cudaDevAttrIntegrated, dev) != cudaSuccess) {
+        cudaGetLastError();
+        integ = 1;
+    }
+    const bool hip_try = !ok && (hip_thp > 0 || (hip_thp < 0 && integ == 0));
     if (hip_try) ok = 1;
-#endif
     if (!ok) return nullptr;
+#endif
     void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return nullptr;
     unsigned long mask[4] = {0, 0, 0, 0};
@@ -361,12 +371,14 @@ static void* numa_pinned(size_t bytes) {
         thp_bytes = std::min(bytes, (huge_free - ((size_t) 1 << 30)) & ~(((size_t) 2 << 20) - 1));
     if (thp_bytes > 0) madvise(p, thp_bytes, MADV_HUGEPAGE);
 #if defined(STRATA_USE_HIP)
-    // STRATA_GLM_HIP_TIER_COLLAPSE=1 (test): the part the free 2 MB blocks did not cover is faulted in 4 KB pages and
-    // then collapsed into huge pages (MADV_COLLAPSE reclaims / compacts for this process, synchronously), so the whole
-    // registered tier sits in pages compaction skips
+    // STRATA_GLM_HIP_TIER_COLLAPSE (default on from v1.3.255): the part the free 2 MB blocks did not cover is faulted in
+    // 4 KB pages and then collapsed into huge pages (MADV_COLLAPSE reclaims / compacts for this process, synchronously),
+    // so the whole registered tier sits in pages compaction skips - a part left in 4 KB pages stalled more than none
+    // (AI PRO R9700 under page-cache pressure, GLM S1 / V4 L97: runs with a > 0.5 s stop 11/12 -> 1/12 and 0/12; the load
+    // 3-65 s longer)
     static const bool hip_collapse = [] {
         const char* t = getenv("STRATA_GLM_HIP_TIER_COLLAPSE");
-        return t != nullptr && std::atoi(t) != 0;
+        return t == nullptr || std::atoi(t) != 0;
     }();
     if (hip_try && hip_collapse && thp_bytes < bytes) {
         const auto t0 = std::chrono::steady_clock::now();

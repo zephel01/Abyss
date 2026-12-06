@@ -1525,13 +1525,12 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
     // ling's NextN block: 1 - RTX 5090 + RAM, 8 prompts x 3 runs, decode +3..+16% against off, 2 and 3 -5..+15%)
     const int kmax0 = [this] {
         const char* v = getenv("STRATA_Q35_MTP_K");
-        if (v != nullptr) return std::max(1, std::min(5, std::atoi(v)));
 #if defined(STRATA_USE_HIP)
         // (HIP, Qwen4-35B-A3B - qwen4exp but not Qwen3.8-Flash-Next's geometry, n_embd 2560 / hc_lr 320: 2, the R9700's
         // verify window costs 5-7 ms a column - UD-Q4_K_XL code 101.4 -> 103.5 tok/s, en 94.3 -> 96.1, ja 92.0 -> 92.3)
-        if (g_.q4x && !(g_.n_embd == 2560 && g_.hc_lr == 320)) return 2;
+        if (v == nullptr && g_.q4x && !(g_.n_embd == 2560 && g_.hc_lr == 320)) return 2;
 #endif
-        return g_.q4x ? 4 : g_.ling ? 1 : 3;
+        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x ? 4 : g_.ling ? 1 : 3;
     }();
     // every step writes the KV row at its position: the chain stops where the context ends (the caller's `room` bounds
     // the accepted drafts, not the rows tried; the server's CTX_SLACK of 8 hid the overrun, the CLI had none)
