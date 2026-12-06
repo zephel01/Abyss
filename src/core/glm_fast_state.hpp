@@ -1033,6 +1033,16 @@ struct Glm5Model::FastState {
     const unsigned int* hc_cpu_seq = nullptr;
     const void* hc_cpu_ans = nullptr;
     glmfast::LayerGraphs kda_graphs;
+#if defined(STRATA_USE_HIP)
+    // qwen4exp's token path as graphs (STRATA_HIP_GRAPH, fast_q4x_layers): a run of layers without a position argument
+    // (the delta-net layers between two attention layers) one graph, keyed by its first layer; the key's signature (the
+    // routes' by-value plans, state_) changing captures it again
+    std::vector<cudaGraphExec_t> hg_exec;
+    std::vector<uint64_t> hg_sig;
+    std::vector<int> hg_end;
+    std::vector<uint8_t> hg_n;
+    unsigned long long hg_caps = 0, hg_reps = 0, hg_recap = 0, hg_fail = 0;
+#endif
     std::vector<cudaEvent_t> pev;
     std::vector<const char*> pname;
     size_t pn = 0;

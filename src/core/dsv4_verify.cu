@@ -2267,7 +2267,8 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
     V->q35_p0 = p0;
     for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
     const bool prof = F->prof_on;   // STRATA_GLM_PROF: the window's phases as q4w_*
-    // STRATA_GLM_GRAPH=0/1: the per-layer graphs below off / on (default: on with CUDA, off with HIP - not measured)
+    // STRATA_GLM_GRAPH=0/1: the per-layer graphs below off / on (default on, HIP too since the token graphs - AI PRO R9700,
+    // Qwen4-35B-A3B with the token graphs: MTP code 101.5 -> 105.8 tok/s, n-gram 99.3 -> 101.8, the same tokens)
     static const bool q4g_moe = [] {
         const char* v = getenv("STRATA_GLM_GRAPH_MOE");
         return v == nullptr || std::atoi(v) != 0;
@@ -2289,11 +2290,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
     }();
     static const bool q4g_on = [] {
         const char* v = getenv("STRATA_GLM_GRAPH");
-#if defined(STRATA_USE_HIP)
-        return v != nullptr && std::atoi(v) != 0;
-#else
         return v == nullptr || std::atoi(v) != 0;
-#endif
     }();
     if (prof) F->mark("q4w_start");
     if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)

@@ -2378,6 +2378,221 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
     cudaStream_t s = F->cs;
     bool pf_pending = false;
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
+#if defined(STRATA_USE_HIP)
+    if (F->prof_on) F->mark("start");
+    // The layers as steps il * 4 + {0 the PLE prelude, 1 the attention-side mix, 2 the mixer, 3 the FFN-side mix and
+    // the FFN}, then the end (l1_ * 4: the last FFN's combine and the output mix) - with STRATA_HIP_GRAPH unset, run
+    // in order: the launches of the CUDA loop below, one by one.
+    // STRATA_HIP_GRAPH (default on; 0: the launches one by one): each run of steps without a position argument or a host read (all but the attention
+    // layers' mixers and the PLE prelude: everything they read and write lives at fixed addresses, the MoE's plans in
+    // device memory) as one graph, captured at its second token and replayed after - the same kernels with the same
+    // arguments, so the same bits.  A changed signature (the routes' by-value plans, state_) captures it again
+    const auto pre = [&](int il) -> bool {   // the last FFN's combine, then the PLE into the streams
+        if (il != F->ple_il) return true;
+        const auto& Ly = F->L[(size_t) il];
+        if (il != l0_)
+            q35::hc4_combine_norm(state_, F->ffn, F->q4_inj[1], g.hc, Ly.hc4[0].norm, g.norm_eps, g.n_embd, g.hc, 1,
+                                  F->q4_xn, s);
+        if (!q4x_ple_apply(err)) return false;
+        abl_res(state_, g.hc, g.n_embd, s);   // (the PLE's rows are a residual write too, as V4.1's Engram)
+        if (F->prof_on) F->mark("q4x_ple");
+        if (dumps) q35_dump(s, "ple_out", il, state_, (int64_t) g.hc * g.n_embd);
+        return true;
+    };
+    const auto mix_a = [&](int il) -> bool {
+        const auto& Ly = F->L[(size_t) il];
+        const bool combined = il == l0_ || il == F->ple_il;
+        if (!q4x_mix(Ly.hc4[0].norm, Ly.hc4[0].down, Ly.hc4[0].up, &Ly.hc4[0].inject, combined ? nullptr : F->ffn,
+                     F->q4_inj[1], F->q4_inj[0], F->x, F->xq, err))
+            return false;
+        abl_cap(il, state_, g.hc, s);   // (--abl-build: the residual entering the layer, the last FFN combined)
+        q4x_trace(s, p, il, "a_R", state_, (int64_t) g.hc * g.n_embd);
+        q4x_trace(s, p, il, "b_x", F->x, g.n_embd);
+        if (dfl_ != nullptr) dflash_capture(il, state_, 1, 0, false, s);   // (DFlash 2's features)
+        if (dfl_ != nullptr) dflash_capture_x(il, F->x, 1, false, s);   // (Qwen4-35B-A3B's drafter: the mix)
+        if (F->prof_on) F->mark("q4x_hc");
+        if (dumps) {
+            q35_dump(s, "hc_norm", il, F->q4_xn, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "hc_gate", il, F->q4_gate, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "hc_mixed", il, F->x, g.n_embd);
+            q35_dump(s, "hc_inject", il, F->q4_inj[0], g.hc);
+        }
+        return true;
+    };
+    const auto core = [&](int il) -> bool {
+        const auto& Ly = F->L[(size_t) il];
+        if (Ly.recr) {
+            q4x_trace(s, p, il, "a0_state", Ly.gdn_state, (int64_t) g.ssm_state * g.ssm_v_heads * g.ssm_state);
+            q4x_trace(s, p, il, "a1_conv", Ly.gdn_conv, (int64_t) g.ssm_conv_dim() * (g.d_conv - 1));
+            if (!fast_qwen35_gdn(il, err)) return false;
+        } else {
+            if (!fast_qwen35_attn(il, p, err)) return false;
+        }
+        abl_out(il, 0, F->mixer, 1, g.n_embd, s);
+        q4x_trace(s, p, il, "c_mixer", F->mixer, g.n_embd);
+        return true;
+    };
+    const auto ffn = [&](int il) -> bool {
+        const auto& Ly = F->L[(size_t) il];
+        if (!q4x_mix(Ly.hc4[1].norm, Ly.hc4[1].down, Ly.hc4[1].up, &Ly.hc4[1].inject, F->mixer, F->q4_inj[0],
+                     F->q4_inj[1], F->x, F->xq, err))
+            return false;
+        if (F->prof_on) F->mark("q4x_hc");
+        if (dumps) {   // (the FFN mixer's names a second time in llama.cpp's graph: cb_diff.py reads <name>2)
+            q35_dump(s, "hc_combine", il, state_, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "hc_norm2", il, F->q4_xn, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "hc_gate2", il, F->q4_gate, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "hc_mixed2", il, F->x, g.n_embd);
+            q35_dump(s, "hc_inject2", il, F->q4_inj[1], g.hc);
+        }
+        q4x_trace(s, p, il, "d_x2", F->x, g.n_embd);
+        if (!Ly.moe) {   // (Qwen4 dense: the SwiGLU FFN on the mixer's x / xq, into F->ffn as the MoE's output)
+            if (!fast_dense_ffn(il, err)) return false;
+        } else if (!fast_moe(il, pf_pending, err)) {
+            return false;
+        }
+        abl_out(il, 1, F->ffn, 1, g.n_embd, s);
+        q4x_trace(s, p, il, "e_ffn", F->ffn, g.n_embd);
+        if (dumps) q35_dump(s, "ffn_out", il, F->ffn, g.n_embd);
+        return true;
+    };
+    const auto fin = [&]() -> bool {
+        if (l1_ < g.n_layers) {
+            // an earlier part of a layer split: the last FFN's combine into the streams, which cross over to the next
+            // part as they are (its first layer reads a combined residual); the output mixer is the tail's
+            q35::hc4_combine_norm(state_, F->ffn, F->q4_inj[1], g.hc, F->L[(size_t) (l1_ - 1)].hc4[0].norm, g.norm_eps,
+                                  g.n_embd, g.hc, 1, F->q4_xn, s);
+            if (dumps) q35_dump(s, "l_last", l1_ - 1, state_, (int64_t) g.hc * g.n_embd);
+            return true;
+        }
+        // the head: the last FFN's combine, then the output mixer -> head_x / head_xq
+        if (!q4x_mix(F->q4_head[0], F->q4_head_w[0], F->q4_head_w[1], nullptr, F->ffn, F->q4_inj[1], nullptr, F->head_x,
+                     F->head_xq, err))
+            return false;
+        if (l1_ == g.n_layers) abl_cap(g.n_layers, state_, g.hc, s);
+        if (F->prof_on) F->mark("q35_head");
+        if (dumps) {
+            q35_dump(s, "l_last", l1_ - 1, state_, (int64_t) g.hc * g.n_embd);
+            q35_dump(s, "result_norm", l1_ - 1, F->head_x, g.n_embd);
+        }
+        return true;
+    };
+    const int st_end = l1_ * 4;
+    const auto step = [&](int st) -> bool {
+        if (st == st_end) return fin();
+        const int il = st >> 2;
+        switch (st & 3) {
+            case 0: return pre(il);
+            case 1: return mix_a(il);
+            case 2: return core(il);
+            default: return ffn(il);
+        }
+    };
+    static const bool hg_env = [] { const char* v = getenv("STRATA_HIP_GRAPH"); return v == nullptr || std::atoi(v) != 0; }();
+    static const bool hg_trace = getenv("STRATA_Q4X_TRACE") != nullptr;
+    const bool hg = hg_env && !F->prof_on && !dumps && !hg_trace && F->max_pf == 0 && F->n_ahead == 0 && !F->abl_cap_on &&
+                    !F->kda_graph_on;
+    // a step in a graph: not the PLE prelude, not an attention layer's mixer (an empty prelude step goes along)
+    const auto graphable = [&](int st) {
+        if (st == st_end) return true;
+        const int il = st >> 2;
+        if ((st & 3) == 0) return il != F->ple_il;
+        if ((st & 3) == 2) return F->L[(size_t) il].recr;
+        return true;
+    };
+    uint64_t hg_sig = 0;
+    if (hg) {
+        uint64_t h = F->cpu_plan * 0x9E3779B97F4A7C15ull;
+        const auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x100000001B3ull; };
+        mix((uint64_t) (uintptr_t) (F->expert_helper && F->expert_helper->active && !F->expert_helper->failed
+                                        ? F->expert_helper->owned_d : nullptr));
+        mix((uint64_t) F->tail_skip);
+        uint32_t w = 0;
+        std::memcpy(&w, &F->tail_skip_w, sizeof w);
+        mix(w);
+        mix(F->tail_skip_disk ? 1u : 0u);
+        mix((uint64_t) (uintptr_t) state_);
+        mix(F->cur_img ? 1u : 0u);
+        hg_sig = h;
+        const size_t n_st = (size_t) g.n_layers * 4 + 1;
+        if (F->hg_exec.size() != n_st) {
+            F->hg_exec.assign(n_st, nullptr);
+            F->hg_sig.assign(n_st, 0);
+            F->hg_end.assign(n_st, 0);
+            F->hg_n.assign(n_st, 0);
+        }
+    }
+    for (int st = l0_ * 4; st <= st_end;) {
+        if (!hg || !graphable(st)) {
+            if (!step(st)) return false;
+            ++st;
+            continue;
+        }
+        const int a = st;
+        int b = st + 1;
+        while (b <= st_end && graphable(b)) ++b;
+        st = b;
+        uint64_t moe_n = 0;
+        bool work = false;
+        for (int k = a; k < b; ++k) {
+            if (k == st_end || (k & 3) != 0) work = true;
+            if (k != st_end && (k & 3) == 3 && F->L[(size_t) (k >> 2)].moe) ++moe_n;
+        }
+        if (!work) continue;   // (empty preludes only)
+        const auto run = [&]() -> bool {
+            for (int k = a; k < b; ++k)
+                if (!step(k)) return false;
+            return true;
+        };
+        cudaGraphExec_t& ex = F->hg_exec[(size_t) a];
+        if (ex != nullptr && (F->hg_sig[(size_t) a] != hg_sig || F->hg_end[(size_t) a] != b)) {
+            cudaGraphExecDestroy(ex);
+            ex = nullptr;
+            F->hg_n[(size_t) a] = 1;
+            ++F->hg_recap;
+        }
+        if (ex == nullptr && F->hg_n[(size_t) a] < 255 && ++F->hg_n[(size_t) a] >= 2) {
+            const uint64_t exp0 = F->expected;
+            F->kda_graph_on = true;   // (fast_moe: no paced copies queued inside the capture)
+            cudaGraph_t gr = nullptr;
+            bool ok = cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+            if (ok) {
+                ok = run();
+                const cudaError_t e = cudaStreamEndCapture(s, &gr);
+                ok = ok && e == cudaSuccess && gr != nullptr;
+            }
+            F->kda_graph_on = false;
+            F->expected = exp0;   // (the capture ran nothing: the replay below counts the routes)
+            if (ok && cudaGraphInstantiate(&ex, gr, 0) != cudaSuccess) ex = nullptr;
+            if (!ok) ex = nullptr;
+            if (gr != nullptr) cudaGraphDestroy(gr);
+            cudaGetLastError();
+            F->hg_sig[(size_t) a] = hg_sig;
+            F->hg_end[(size_t) a] = b;
+            if (ex == nullptr) {   // (this run stays launches)
+                F->hg_n[(size_t) a] = 255;
+                ++F->hg_fail;
+                std::fprintf(stderr, "qwen4exp: the token graph of steps %d-%d did not capture%s%s - launches\n", a, b - 1,
+                             err.empty() ? "" : ": ", err.c_str());
+                err.clear();
+            } else {
+                ++F->hg_caps;
+            }
+        }
+        if (ex != nullptr) {
+            const cudaError_t e = cudaGraphLaunch(ex, s);
+            if (e != cudaSuccess) { err = std::string("qwen4exp token graph: ") + cudaGetErrorString(e); return false; }
+            F->expected += moe_n;
+            ++F->hg_reps;
+            if (F->bg_moe > 0 && moe_n > 0) F->bg_drain(s, F->bg_moe * moe_n, F->bg_moe_mask);
+            if (F->bg_pace > 0 && moe_n > 0) F->bg_drain(s, F->bg_pace * moe_n, F->bg_attn_mask);
+        } else if (!run()) {
+            return false;
+        }
+    }
+    { cudaError_t e = cudaGetLastError(); if (e != cudaSuccess) { err = std::string("qwen4exp: ") + cudaGetErrorString(e); return false; } }
+    return true;
+#else
     if (F->prof_on) F->mark("start");
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -2437,6 +2652,7 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
         q4x_trace(s, p, il, "e_ffn", F->ffn, g.n_embd);
         if (dumps) q35_dump(s, "ffn_out", il, F->ffn, g.n_embd);
     }
+#endif
     if (l1_ < g.n_layers) {
         // an earlier part of a layer split: the last FFN's combine into the streams, which cross over to the next
         // part as they are (its first layer reads a combined residual); the output mixer is the tail's

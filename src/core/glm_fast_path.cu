@@ -5353,6 +5353,13 @@ void Glm5Model::fast_destroy() {
                      (unsigned long long) F->kda_graphs.replays,
                      (unsigned long long) F->kda_graphs.invalidations);
     F->kda_graphs.clear();   // before the graph's buffers and streams are freed
+#if defined(STRATA_USE_HIP)
+    if (F->hg_caps || F->hg_fail)
+        std::fprintf(stderr, "qwen4exp token graphs: %llu captures, %llu replays, %llu re-captures, %llu refused\n",
+                     F->hg_caps, F->hg_reps, F->hg_recap, F->hg_fail);
+    for (cudaGraphExec_t& e : F->hg_exec)
+        if (e != nullptr) { cudaGraphExecDestroy(e); e = nullptr; }
+#endif
 #ifdef __linux__
     if (F->igpu_lib != nullptr) {   // (unregisters the RAM tier before it is freed)
         if (F->igpu_falls.load() > 0 || F->igpu_early.load() > 0)
