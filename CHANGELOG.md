@@ -7,6 +7,42 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.255 - 2026-12-06
+
+AMD Radeon: Qwen4-35B-A3B decodes 5-8% faster with every drafter (same output), and GLM / DeepSeek / Qwen3.8
+runs with a RAM tier no longer stop for seconds when the page cache is under pressure.
+
+- **HIP graphs for Qwen4's token path** (`STRATA_HIP_GRAPH`, default on, HIP builds, `qwen4exp`): each run of launches
+  with no position argument and no host read (all but the attention layers' mixers and the PLE rows' read) is
+  captured at the second token and replayed - the same kernels with the same arguments, so the same tokens. The
+  verify window's per-layer graphs (`STRATA_GLM_GRAPH`) are now on for HIP too. `0` gives the launches one by one.
+- **Narrower drafts on HIP for Qwen4**: MTP drafts 2 a window (`STRATA_Q35_MTP_K`, was 4) and DFlash 2 at most 3
+  (`STRATA_Q4X_DFLASH_N`, was 7) - an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts did not pay
+  (sweep, v1.3.254, 3 rounds: MTP code 101.4 -> 103.5, English 94.3 -> 96.1 tok/s; DFlash 2 code 109.2 -> 113.2,
+  English 91.2 -> 94.2, Japanese even). Qwen3.8-Flash-Next (told apart by its geometry) and CUDA keep theirs; the env
+  still sets either.
+- AI PRO R9700 alone, Qwen4-35B-A3B UD-Q4_K_XL, ctx 32K, 512 greedy tokens, median of 3 interleaved rounds, v1.3.254's
+  settings -> v1.3.255's, tok/s code / Japanese: no drafter 93.9 / 93.3 -> 99.8 / 99.5, n-gram 94.5 / 92.8 -> 100.1 /
+  100.2, MTP 101.3 / 91.9 -> 108.8 / 97.1, DFlash 2 109.7 / 95.7 -> 118.7 / 100.9; all 48 runs the no-drafter md5
+  (code de46b966fb, Japanese 93d9148f51).
+- **The RAM tier in huge pages on HIP** (`STRATA_GLM_HIP_TIER_THP`, `STRATA_GLM_HIP_TIER_COLLAPSE`, default on for a
+  discrete card): the tier was `hipHostMalloc`'s 4 KB pages, which ROCm registers as a KFD userptr - each page the
+  kernel's compaction moved stopped all of the process's GPU queues until the range was valid again. Now it is a
+  private mmap collapsed into transparent huge pages (compaction skips them) and registered. R9700, 512 tokens, runs
+  with a stop over 0.5 s under page-cache pressure (big files read alongside), off -> on: GLM-5.3-Flash S1 11/12 ->
+  1/12 (median 25.2 -> 40.1 tok/s), DeepSeek V4 Flash 0731 L97 11/12 -> 0/12 (29.3 -> 49.5), V4.1 Flash 1017 Compact
+  JA256 3/3 -> 0/3 (20.1 -> 35.4), Qwen3.8-Flash-Next 16G64G 2/3 -> 0/3 (45.4 -> 53.4); with the 8060S iGPU lane GLM
+  3/3 -> 1/3, V4 2/3 -> 0/3. Without pressure V4 52.0 -> 51.7 tok/s (12 rounds); the same md5 under
+  `STRATA_DETERMINISTIC=1` for all four models, with and without the iGPU lane. The load takes longer (3-65 s of
+  collapsing for a 60 GB tier). A 64 GB PC's setup (RAM tier 46 in a 60 GB cgroup) loads GLM and V4 with no OOM
+  kill. `0` gives `hipHostMalloc` as before; an integrated GPU keeps it.
+- **Fix:** the verify window stops at the first slot the drafter did not fill, for every drafter (it was Inkling's
+  only): `STRATA_DS4_DSPARK_THR=0` with MTP let an MTP chain's empty slots in, and Qwen4 UD-Q4_K_XL stopped with "glm
+  router: invalid expert ID". Now it runs, the no-drafter md5.
+- CUDA is unchanged apart from the fix (the CUDA preprocessed sources of the HIP-only files equal v1.3.254's).
+- Manual (EN/JA): `STRATA_HIP_GRAPH`, `STRATA_GLM_GRAPH`, `STRATA_Q35_MTP_K`, `STRATA_Q4X_DFLASH_N`,
+  `STRATA_GLM_HIP_TIER_THP`, `STRATA_GLM_HIP_TIER_COLLAPSE`, `STRATA_DS4_DSPARK_THR`, the AMD section.
+
 ## v1.3.254 - 2026-12-06
 
 Qwen4-35B-A3B on AMD Radeon (AI PRO R9700): an AMD-only decode path (~84 -> ~94 tok/s without a drafter, same

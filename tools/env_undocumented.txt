@@ -222,7 +222,6 @@ STRATA_Q35_DFLASH_LAZY  # src/core/dflash2.cu
 STRATA_Q35_DFLASH_MMQ  # src/core/dflash2.cu
 STRATA_Q35_DFLASH_TRACE  # src/program/generate.cpp
 STRATA_Q35_GDN_STEP  # src/core/qwen35_fast_path.cu
-STRATA_Q35_MTP_MIN  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_ARGMAX_MB  # src/core/glm_fast_path.cu
 STRATA_Q4X_DENSE  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_DFLASH_DUMP  # src/core/dflash2.cu
