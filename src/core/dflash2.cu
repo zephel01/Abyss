@@ -825,6 +825,12 @@ bool Glm5Model::dflash_load(std::string& err) {
         D->n_max = std::min(kNbMax - 1, std::max(1, (int) num("dflash.block_size", 8) - 1));
         D->p_min = 0.0f;
     }
+#if defined(STRATA_USE_HIP)
+    // (HIP, Qwen4-35B-A3B - qwen4exp but not Qwen3.8-Flash-Next's geometry, n_embd 2560 / hc_lr 320: 3 drafts, the
+    // verify window's columns cost 5-7 ms each on the R9700 - UD-Q4_K_XL code 109.2 -> 113.2 tok/s, en 91.2 -> 94.2, ja
+    // the same against 7; STRATA_Q4X_DFLASH_N still sets it)
+    if (!dense && !(g.n_embd == 2560 && g.hc_lr == 320)) D->n_max = std::min(D->n_max, 3);
+#endif
     if (dense || D->causal) {
         // the CJK pieces (the decode tries DFlash 2 seldom on CJK prose): the byte-level pieces back to bytes (the
         // printable bytes stand for themselves, the rest for 256 + their rank), then a UTF-8 lead E3 with 80-83
