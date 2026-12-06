@@ -304,8 +304,23 @@ static void* numa_pinned(size_t bytes) {
     cudaGetDevice(&dev);
     if (cudaDeviceGetAttribute(&ok, cudaDevAttrCanUseHostPointerForRegisteredMem, dev) != cudaSuccess || !ok) {
         cudaGetLastError();
-        return nullptr;
+        ok = 0;
     }
+#if defined(STRATA_USE_HIP)
+    // HIP reports 0 for this attribute (AI PRO R9700, ROCm 10), so the tier came from cudaHostAlloc: a shared
+    // /dev/zero mapping in 4 KB pages that ROCr registers with KFD as a userptr.  Compaction migrates those pages,
+    // each move is an MMU invalidation, and KFD stops every GPU queue of the process until the range is valid again
+    // (decode stopped 2-11 s, about 1 run in 10).  Compaction skips transparent huge pages, so with
+    // STRATA_GLM_HIP_TIER_THP=1 the tier takes this path: registered, and used only when the device pointer of the
+    // registration is the host pointer (checked below)
+    static const bool hip_thp = [] {
+        const char* t = getenv("STRATA_GLM_HIP_TIER_THP");
+        return t != nullptr && std::atoi(t) != 0;
+    }();
+    const bool hip_try = !ok && hip_thp;
+    if (hip_try) ok = 1;
+#endif
+    if (!ok) return nullptr;
     void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return nullptr;
     unsigned long mask[4] = {0, 0, 0, 0};
@@ -345,6 +360,29 @@ static void* numa_pinned(size_t bytes) {
     else if (ram_thp() && huge_free > ((size_t) 1 << 30))
         thp_bytes = std::min(bytes, (huge_free - ((size_t) 1 << 30)) & ~(((size_t) 2 << 20) - 1));
     if (thp_bytes > 0) madvise(p, thp_bytes, MADV_HUGEPAGE);
+#if defined(STRATA_USE_HIP)
+    // STRATA_GLM_HIP_TIER_COLLAPSE=1 (test): the part the free 2 MB blocks did not cover is faulted in 4 KB pages and
+    // then collapsed into huge pages (MADV_COLLAPSE reclaims / compacts for this process, synchronously), so the whole
+    // registered tier sits in pages compaction skips
+    static const bool hip_collapse = [] {
+        const char* t = getenv("STRATA_GLM_HIP_TIER_COLLAPSE");
+        return t != nullptr && std::atoi(t) != 0;
+    }();
+    if (hip_try && hip_collapse && thp_bytes < bytes) {
+        const auto t0 = std::chrono::steady_clock::now();
+        uint8_t* q = (uint8_t*) p;
+        const size_t from = thp_bytes, chunk = (size_t) 256 << 20;
+        for (size_t o = from; o < bytes; o += 4096) q[o] = 0;
+        size_t got = 0;
+        for (size_t o = from; o < bytes; o += chunk) {
+            const size_t n = std::min(chunk, bytes - o);
+            if (madvise(q + o, n, 25 /* MADV_COLLAPSE */) == 0) got += n;
+        }
+        std::fprintf(stderr, "glm fast: RAM tier: MADV_COLLAPSE on %.1f GB (%.1f GB whole chunks collapsed) in %.1f s\n",
+                     (double) (bytes - from) / 1073741824.0, (double) got / 1073741824.0,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+#endif
     // (the registration faults the pages in, one thread: faulting them from 16 threads first started ~40 s sooner but
     // left fewer huge pages - the CPU lane read its experts 6-8% slower, 2-socket Xeon 6152)
     if ((nodes.size() >= 2 &&
@@ -354,6 +392,17 @@ static void* numa_pinned(size_t bytes) {
         munmap(p, bytes);
         return nullptr;
     }
+#if defined(STRATA_USE_HIP)
+    if (hip_try) {
+        void* d = nullptr;
+        if (cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess || d != p) {
+            cudaGetLastError();
+            cudaHostUnregister(p);
+            munmap(p, bytes);
+            return nullptr;
+        }
+    }
+#endif
     if (ram_thp()) {   // what the faults gave: the process's huge pages before and after this tier
         long long huge_kb = 0;
         if (FILE* sm = std::fopen("/proc/self/smaps_rollup", "r")) {
