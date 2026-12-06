@@ -894,7 +894,8 @@ bool Glm5Model::ikf_load(const strata::GgufFile& G, const char* path, std::strin
          cudaHostAlloc((void**) &D->emb_h, (size_t) E * sizeof(float), cudaHostAllocDefault) == cudaSuccess &&
          cudaHostAlloc((void**) &D->par_h, sizeof(IkfPar), cudaHostAllocDefault) == cudaSuccess;
     if (!ok) {
-        why = "the pinned buffers";
+        const cudaError_t e = cudaGetLastError();
+        why = std::string("the pinned host buffers did not allocate (") + cudaGetErrorString(e) + ")";
         return false;
     }
     {   // the mask row once: rms(emb(mask)) * token_embd_norm (the target's eps), as the anchor's row each draft
@@ -906,18 +907,36 @@ bool Glm5Model::ikf_load(const strata::GgufFile& G, const char* path, std::strin
             ok = cudaDeviceSynchronize() == cudaSuccess;
         }
     }
+    if (!ok) {   // (each cause its own message, as dflash2.cu's: issue #71)
+        const cudaError_t e = cudaGetLastError();
+        why = std::string("the mask row did not compute (") + cudaGetErrorString(e) + ")";
+        return false;
+    }
     D->att_smem = (size_t) kHpk * (kRing + kNB) * sizeof(float);
-    if (ok && D->att_smem > 16 * 1024)
-        ok = cudaFuncSetAttribute(k_attn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) D->att_smem) == cudaSuccess;
+    if (D->att_smem > 16 * 1024) {
+        const cudaError_t e =
+            cudaFuncSetAttribute(k_attn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) D->att_smem);
+        if (e != cudaSuccess) {
+            cudaGetLastError();
+            int lim = 0;
+            cudaDeviceGetAttribute(&lim, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_);
+            why = "the attention's shared memory (" + std::to_string(D->att_smem / 1024) +
+                  " KB + its static) is over this GPU's limit (" + std::to_string(lim / 1024) + " KB a block; " +
+                  cudaGetErrorString(e) + ")";
+            return false;
+        }
+    }
     if (const char* v = getenv("STRATA_INK_DFLASH_GRAPH")) D->graph_on = std::atoi(v) != 0;
     if (const char* v = getenv("STRATA_INK_DFLASH_SPLIT")) D->split = std::atoi(v) != 0;
     if (const char* v = getenv("STRATA_INK_DFLASH_TAIL")) D->tail = std::atoi(v) != 0;
     if (const char* v = getenv("STRATA_INK_DFLASH_CTX")) D->win = std::max(0, std::min(kRing, std::atoi(v)));
-    if (ok && D->graph_on) ok = cudaStreamCreateWithFlags(&D->gs, cudaStreamNonBlocking) == cudaSuccess;
-    if (!ok) {
-        cudaGetLastError();
-        why = "the mask row / the attention's shared memory / the graph's stream";
-        return false;
+    if (D->graph_on) {
+        const cudaError_t e = cudaStreamCreateWithFlags(&D->gs, cudaStreamNonBlocking);
+        if (e != cudaSuccess) {
+            cudaGetLastError();
+            why = std::string("the graph stream did not create (") + cudaGetErrorString(e) + ")";
+            return false;
+        }
     }
     D->launch_err0 = gf::launch_errors();
     if (const char* v = getenv("STRATA_INK_DSPARK_DUMP"); v != nullptr && v[0]) D->dump = std::fopen(v, "w");

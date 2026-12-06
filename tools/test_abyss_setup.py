@@ -346,6 +346,11 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
         self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
         self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
+        m = A.MODELS["inkling2mini-unbound"]   # (v1.3.256: its Q4_K_M too, 17.8 GB)
+        self.assertEqual(m["quants"], ("Q5_K_M", "Q4_K_M"))
+        (path, size, sha), = m["files_by_quant"]["Q4_K_M"]
+        self.assertEqual((path, size, len(sha)), ("Inkling-2-Mini-Unbound-v3.1-Q4_K_M.gguf", 17782517280, 64))
+        self.assertEqual(m["gb_by_quant"]["Q4_K_M"], 18)
 
     def test_cyber_and_dsflash_quants_are_pinned_at_the_repo_top_level(self):
         # (--model inkling2mini-cyber --quant AP-Q3_K_XL / Q6_K / Q8_0 and --model inkling2mini-dsflash [--quant Q6_K]:
@@ -657,10 +662,16 @@ class DFlashQ4Step(unittest.TestCase):
         self.cfg.write_text(json.dumps({"env": {}}), encoding="utf-8")
         self.assertEqual(self.run_step(gpus=small, dflash=True)["STRATA_Q4X_DFLASH"], str(self.dst))
 
-    def test_nvidia_only_and_one_gpu(self):
-        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(backend="hip"))
+    def test_an_amd_card_with_its_own_vram_and_one_gpu(self):
+        # (v1.3.256, issue #71: an AMD card's VRAM - an R9700 - takes it too; an APU's shared memory does not, nor a
+        # layer split, nor another backend)
+        apu = [{"index": 0, "vram_gb": 96.0, "arch": "gfx1151", "name": "AMD Radeon 8060S"}]
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(backend="hip", gpus=apu))
         self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(gpus=self.gpu * 2))
+        self.assertNotIn("STRATA_Q4X_DFLASH", self.run_step(backend="vulkan"))
         self.assertFalse(self.dst.exists())
+        r9700 = [{"index": 0, "vram_gb": 31.86, "arch": "gfx1201", "name": "AMD Radeon AI PRO R9700"}]
+        self.assertEqual(self.run_step(backend="hip", gpus=r9700)["STRATA_Q4X_DFLASH"], str(self.dst))
 
     def test_no_dflash_takes_it_out(self):
         self.run_step()

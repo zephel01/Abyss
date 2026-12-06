@@ -273,7 +273,8 @@ Inkling 2 Mini の派生モデル（v1.3.236。どれも Apache-2.0 で、同じ
 `inkling2mini-unc` は AtomicChat の Uncensored AD-Q4_K（作者が拒否を外したもの、16.5 GB）、`inkling2mini-cyber` は sergiogmn の
 Cyber IQ4_NL（セキュリティ / レッドチーム向けに、4〜23 層の attention 出力だけを学習して ggml-org の IQ4_NL に入れたもの、17.6 GB）、
 `inkling2mini-unbound` は nokeepai の Unbound v3.1 Q5_K_M（作者が拒否を外し、ループを減らす小さな追加学習をしたもの。20.1 GB、
-カードのとおり temperature 0.6）。画像と unsloth の drafter は `--model inkling2mini` と同じように使える（各リポジトリの mmproj は
+カードのとおり temperature 0.6。v1.3.256 から `--quant Q4_K_M` で 17.8 GB の Q4_K_M も選べる。AI PRO R9700、v1.3.255 で decode
+81.7 / 81.8 tok/s（コード / 日本語。ggml-org の IQ4_NL は 78.5 / 78.7）、16 問の正解数は同じ 15 で、思考のトークンは約 1/4）。画像と unsloth の drafter は `--model inkling2mini` と同じように使える（各リポジトリの mmproj は
 元のモデルのもので、ggml-org のものを使う）。RTX 5090、文脈 32K、87 / 76 トークンのプロンプトのあと 512 トークン、greedy、
 drafter なし、コード / 日本語の decode: GSQ-RCO 197.3 / 198.1 tok/s、Uncensored 201.6 / 201.7、Cyber 199.3 / 198.9、
 Unbound 191.1 / 191.4（同じ回の UD-Q4_K_XL は 194.8 / 194.8）。日本語の質問には 4 つとも日本語で答えた（Cyber は思考なしで）。
@@ -284,6 +285,7 @@ Uncensored は greedy では英語の思考の中でループしたが、setup �
 ./setup-deepseek.sh --model inkling2mini-unc --download-model       # Inkling-2-Mini-Uncensored-AD-Q4_K（16.5 GB）
 ./setup-deepseek.sh --model inkling2mini-cyber --download-model     # Inkling-2-Mini-Cyber-IQ4_NL（17.6 GB）
 ./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M（20.1 GB）
+./setup-deepseek.sh --model inkling2mini-unbound --quant Q4_K_M --download-model   # その Q4_K_M（17.8 GB）
 ```
 
 huihui-ai の abliterated Inkling 2 Mini（v1.3.237、Apache-2.0）: 作者が 8〜12 層の attention で拒否を外したもの（専門家は
@@ -1134,8 +1136,13 @@ GPU がユニファイドメモリではない。`STRATA_Q4X_PLE_RAM=1` で強�
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)（SGLang 向けの BF16、0.79 GB。リポジトリに
 ライセンスの記載はありません）が 1 回に最大 7 トークンを下書きします。本体が 1 つのウィンドウでまとめて確かめ、本体自身の
 トークンを残すので、答えはドラフターなしと同じです。`--model qwen4-35b` でダウンロードし（コミット固定、サイズと SHA-256 を確認）、
-0.42 GB の Q8_0 GGUF に変換し（`tools/q4_dflash2_convert.py`）、ファイルとドラフターが NVIDIA GPU 1 枚の VRAM に入るときは
-設定ファイルに `STRATA_Q4X_DFLASH` を書きます（VRAM +約 0.5 GB）。`--no-dflash` で外し、`--dflash` で小さい GPU でも入れます。
+0.42 GB の Q8_0 GGUF に変換し（`tools/q4_dflash2_convert.py`）、ファイルとドラフターが GPU 1 枚の VRAM に入るときは
+設定ファイルに `STRATA_Q4X_DFLASH` を書きます（VRAM +約 0.5 GB）。NVIDIA の GPU に加え、v1.3.256 から自前の VRAM を持つ AMD の
+カードでも入れます（AI PRO R9700、UD-Q4_K_XL、v1.3.255: コード 99.8 → 118.7 tok/s、日本語 99.5 → 100.9。APU の共有メモリは
+未測定なので入れません）。`--no-dflash` で外し、`--dflash` で小さい GPU でも入れます。v1.3.256 から、エンジンが読み込み時に
+DFlash 2 を断ったとき（古いカードの共有メモリの上限、VRAM、合わないファイル）は、下書きなしにせず、モデルファイルの MTP ブロック
+（`STRATA_Q4X_MTP` の値、なければファイル自身のブロック）に下書きを任せます。断った理由はログの 1 行（`dflash: not loaded - ...`）に
+原因ごとに出ます。`STRATA_Q4X_DFLASH_FALLBACK=0` で前の動きに戻ります。
 5 層のドラフターは本体の 19〜35 層（次の層が読む hyper-connection の混合）を読み、ブロックの中は causal に注意します。
 ウィンドウの幅は、Qwen3.8-27B と同じく、下書きの確信度（実測で較正）と実測のウィンドウ時間から決めます。下書きした回が
 下書きなしより遅い間はドラフターを休ませます（Inkling の DSpark と同じゲート。早めの打ち切りは使わない。`STRATA_INK_DSPARK_GATE=0` で無効）。
@@ -2424,6 +2431,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_INK_DSPARK_GATE` | 1 | drafter のゲート: 下書きを出した 16 ステップごとに、その token 数 ÷ 時間（下書き + token か窓）を 1 token ずつの速さと比べる。下書きが負けたら drafter を 32、64 … 512 ステップ休ませ（1 token ずつ。prompt lookup の繰り返しは試す）、また測る。1 token ずつの速さは下書きなしのステップで測る（`STRATA_INK_DSPARK_PROBE`）。Inkling の token は CUDA graph 1 つ（RTX 5090 で約 5.4 ms）なので、下書き 1 回の約 1.1 ms は散文・日本語では元が取れない。残る token はどちらでも本体のもの。Qwen4-35B-A3B の DFlash 2 ドラフター（v1.3.246）にも使う（早めに打ち切る規則 `STRATA_INK_DSPARK_GATE_EARLY` は使わない）。`0`: 毎ステップ下書きする |
 | `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B の DFlash 2: ゲートか CJK の規則でドラフターが休んでいる間、prompt lookup の繰り返しの窓をウィンドウのコスト表で決める（ドラフターなしと同じ。v1.3.248）。`0`: 最初の下書きの当たり率が `STRATA_DS4_DSPARK_NGRAM_P` 以上の繰り返しだけ（v1.3.246 と同じ） |
 | `STRATA_Q35_MTP_K` | Qwen4-35B-A3B / Qwen3.8-Flash-Next（`qwen4exp`）は 4、HIP の Qwen4 は 2（v1.3.255）、Ling は 1、それ以外は 3 | MTP / NextN ブロックの 1 回の窓の下書きの上限（1〜5）。連鎖は `STRATA_Q35_MTP_MIN`（Qwen4 は 0.75）を下回った下書きで先に止まる。HIP: AI PRO R9700 では検証窓が 1 列あたり 5〜7 ms 増えるので、深い下書きは元が取れない。Qwen4-35B-A3B UD-Q4_K_XL、512 トークン、交互 3 ラウンドの中央値: コード 101.4 → 103.5 tok/s、英語 94.3 → 96.1、日本語 92.0 → 92.3（4 に対して 2。md5 は同じ）。Qwen3.8-Flash-Next（n_embd 2560 / hyper-connection のランク 320 で見分ける）は HIP でも 4 のまま。CUDA は変わらない |
+| `STRATA_Q4X_DFLASH_FALLBACK` | 1 | Qwen4-35B-A3B: エンジンが読み込み時に断った DFlash 2（`STRATA_Q4X_DFLASH`）の代わりに MTP ブロック（`STRATA_Q4X_MTP` の値、なければモデルファイル自身のブロック。ブロックのないファイルは下書きなし）が下書きする（v1.3.256、issue #71）。`0`: そのときは下書きなし（前の動き） |
 | `STRATA_Q4X_DFLASH_N` | drafter のブロックサイズ − 1（Qwen4-35B-A3B の DFlash 2 は 7）。HIP の Qwen4 は 3（v1.3.255） | DFlash 2 の 1 回の下書きの上限（1〜7）。decode が下書きの確信度と実測の窓の時間でさらに幅を切る。HIP、AI PRO R9700、Qwen4-35B-A3B UD-Q4_K_XL、交互 3 ラウンドの中央値: コード 109.2 → 113.2 tok/s、英語 91.2 → 94.2、日本語 95.5 → 95.5（7 に対して 3。md5 は同じ）。Qwen3.8-Flash-Next は HIP でもこれまでの値。CUDA は変わらない |
 | `STRATA_Q4X_DFLASH_FAST` | 1 | `qwen4exp`（Qwen4-35B-A3B、Qwen3.8-Flash-Next）で DFlash 2 ドラフターがあっても、token で `STRATA_Q4X_EARLY_BOUNDARY` と `STRATA_Q4X_PLE_SPEC` を使う（直後の verify 窓は token が済ませた boundary を飛ばす）。タイミングだけが変わる（v1.3.248）。`0`: ドラフターがあるときは両方なし（v1.3.246 と同じ） |
 | `STRATA_INK_DSPARK_GATE_EARLY` | 4 | ゲートの早めの負け判定: 測定中に下書きをこの回数出した時点（16 未満）で、速さが 1 token ずつの 0.85 倍を下回ったら負けとして測定を打ち切る。散文・日本語で drafter が早く休む。`0`: 常に 16 回まで測る |

@@ -473,7 +473,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     const char* dfl_env = getenv("STRATA_Q4X_DFLASH");
     const bool dfl_set = dfl_env != nullptr && dfl_env[0] != '\0';
     if (g.q4x && dfl_set && getenv("STRATA_Q4X_MTP") != nullptr && getenv("STRATA_Q4X_MTP")[0] != '\0')
-        std::fprintf(stderr, "qwen4exp: STRATA_Q4X_DFLASH is set - the MTP layer (STRATA_Q4X_MTP) is not loaded\n");
+        std::fprintf(stderr, "qwen4exp: STRATA_Q4X_DFLASH is set - the MTP layer (STRATA_Q4X_MTP) is loaded only if DFlash 2 is refused\n");
     if (g.q4x && !dfl_set && q4d_ == nullptr && l1_ == g.n_layers && getenv("STRATA_Q4X_MTP") != nullptr && getenv("STRATA_Q4X_MTP")[0] != '\0' &&
         !strata::core::env_on("STRATA_GLM_NO_MTP") && !q4x_mtp_load(getenv("STRATA_Q4X_MTP"), err)) {
         // (refused before it allocated anything - a model its files do not fit: run without the drafter)

@@ -27,6 +27,7 @@
 #include "glm_fast_state.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/core/glm_model.hpp"
+#include "strata/core/knobs.hpp"
 #include "strata/kernels/dsv4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/prefill/moe_mmq.hpp"
@@ -1038,15 +1039,31 @@ bool Glm5Model::dflash_load(std::string& err) {
          cudaHostAlloc((void**) &D->res_conf_h, 64, cudaHostAllocDefault) == cudaSuccess &&
          cudaHostAlloc((void**) &D->emb_h, (size_t) E * sizeof(float), cudaHostAllocDefault) == cudaSuccess &&
          cudaHostAlloc((void**) &D->par_h, sizeof(DflPar), cudaHostAllocDefault) == cudaSuccess;
-    // the attention's shared memory: its rows' scores over the whole window (fixed: one graph for every context)
-    if (ok) {
-        D->att_smem = (size_t) kHpk * (kRing + D->nb) * sizeof(float);
-        if (D->att_smem > 16 * 1024)   // (+ the kernel's 32 KB static)
-            ok = cudaFuncSetAttribute(k_attn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) D->att_smem) ==
-                 cudaSuccess;
+    if (!ok) {   // (each cause its own message: issue #71 read one "pinned buffers" line for a shared-memory limit)
+        const cudaError_t e = cudaGetLastError();
+        return refuse(std::string("the pinned host buffers did not allocate (") + cudaGetErrorString(e) + ")");
     }
-    if (ok && D->graph_on) ok = cudaStreamCreateWithFlags(&D->gs, cudaStreamNonBlocking) == cudaSuccess;
-    if (!ok) return refuse("the pinned buffers");
+    // the attention's shared memory: its rows' scores over the whole window (fixed: one graph for every context)
+    D->att_smem = (size_t) kHpk * (kRing + D->nb) * sizeof(float);
+    if (D->att_smem > 16 * 1024) {   // (+ the kernel's 32 KB static)
+        const cudaError_t e =
+            cudaFuncSetAttribute(k_attn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) D->att_smem);
+        if (e != cudaSuccess) {
+            cudaGetLastError();
+            int lim = 0;
+            cudaDeviceGetAttribute(&lim, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev_);
+            return refuse("the attention's shared memory (" + std::to_string(D->att_smem / 1024) +
+                          " KB + 32 KB static) is over this GPU's limit (" + std::to_string(lim / 1024) +
+                          " KB a block; " + cudaGetErrorString(e) + ")");
+        }
+    }
+    if (D->graph_on) {
+        const cudaError_t e = cudaStreamCreateWithFlags(&D->gs, cudaStreamNonBlocking);
+        if (e != cudaSuccess) {
+            cudaGetLastError();
+            return refuse(std::string("the graph stream did not create (") + cudaGetErrorString(e) + ")");
+        }
+    }
     D->launch_err0 = gf::launch_errors();
     if (const char* v = getenv("STRATA_Q4X_DFLASH_DUMP"); v != nullptr && v[0]) D->dump = std::fopen(v, "w");
     std::fprintf(stderr, "dflash: %s - %d layers over target layers %d/%d/%d/%d/%d, up to %d drafts a step (p_min %.2f), "
@@ -1079,6 +1096,33 @@ bool Glm5Model::dflash_cut_width() const {
 int Glm5Model::dflash_max() const {
     const auto* D = (const DflState*) dfl_;
     return D != nullptr ? D->n_max : 0;
+}
+
+// DFlash 2 asked for (STRATA_Q4X_DFLASH) and refused at load - an old card's shared memory, VRAM, a file that does not
+// match: the MTP block drafts instead (STRATA_Q4X_MTP's value, else the model file's own block, as STRATA_Q4X_MTP=1),
+// so the decode keeps a drafter (issue #71: a refused DFlash 2 ran with none).  A file without the block runs on without
+// a drafter as before.  STRATA_Q4X_DFLASH_FALLBACK=0: off; STRATA_GLM_NO_MTP turns it off too
+bool Glm5Model::dflash_mtp_fallback(std::string& err) {
+    const Glm5Geometry& g = g_;
+    const char* f = getenv("STRATA_Q4X_DFLASH");
+    if (!g.q4x || g.q35_dense() || f == nullptr || !f[0] || dfl_ != nullptr || q4d_ != nullptr || l1_ != g.n_layers ||
+        strata::core::env_on("STRATA_GLM_NO_MTP"))
+        return true;
+    if (const char* v = getenv("STRATA_Q4X_DFLASH_FALLBACK"); v != nullptr && v[0] == '0') return true;
+    const char* m = getenv("STRATA_Q4X_MTP");
+    const std::string src = m != nullptr && m[0] ? m : "1";
+    std::string why;
+    if (!q4x_mtp_load(src, why)) {
+        if (q4d_ != nullptr) {   // (it failed after it allocated: as the MTP load itself, the model does not load)
+            err = why;
+            return false;
+        }
+        std::fprintf(stderr, "dflash: the MTP block as the drafter instead is not loaded either - %s\n", why.c_str());
+        return true;
+    }
+    std::fprintf(stderr, "dflash: the MTP block (STRATA_Q4X_MTP=%s) drafts instead (STRATA_Q4X_DFLASH_FALLBACK=0: "
+                         "none)\n", src.c_str());
+    return true;
 }
 
 void Glm5Model::dflash_destroy() {

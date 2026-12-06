@@ -1178,6 +1178,7 @@ public:
     // hooks as DSpark's (dspark_settle / dspark_window / dspark_reset / dspark_draft call these when it is loaded)
     void* dfl_ = nullptr;
     bool dflash_load(std::string& err);
+    bool dflash_mtp_fallback(std::string& err);   // (a refused Qwen4 DFlash 2: the MTP block instead)
     void dflash_destroy();
     void dflash_reset();
     void dflash_forget();                          // (a slot of another conversation: no context)

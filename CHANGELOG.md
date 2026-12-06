@@ -7,6 +7,32 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.256 - 2026-12-07
+
+Qwen4-35B-A3B's DFlash 2 drafter on AMD cards too, a refused DFlash 2 falls back to the MTP block instead of no
+drafter, and its refusal names the cause (issue #71); Inkling 2 Mini Unbound's Q4_K_M in setup.
+
+- **Setup: Qwen4's DFlash 2 on AMD** (`--model qwen4-35b`): RadixArk's drafter is set up where the file and the
+  drafter fit in one GPU's VRAM on an AMD card with VRAM of its own too, not only NVIDIA (an APU's shared memory: not
+  measured, off; `--dflash` still sets it up anywhere, `--no-dflash` takes it out). AI PRO R9700, UD-Q4_K_XL, ctx
+  32K, 512 greedy tokens, v1.3.255: code 99.8 -> 118.7 tok/s, Japanese 99.5 -> 100.9 against no drafter.
+- **A refused DFlash 2 hands over to the MTP block** (`STRATA_Q4X_DFLASH_FALLBACK`, default on): when the engine
+  refuses the drafter at load (the attention's shared memory over an older card's limit, VRAM, a file that does not
+  match), the MTP block drafts instead (`STRATA_Q4X_MTP`'s value, else the model file's own block; a file without one
+  runs without a drafter as before). Before, `STRATA_Q4X_DFLASH` kept the MTP block out, so a refusal left no
+  drafter. R9700, code, 3 interleaved rounds: the fallback 108.2 tok/s against `STRATA_Q4X_MTP=1`'s 108.9 (the same
+  drafts and md5). `0`: no drafter then, as before.
+- **The refusal says why**: `dflash: not loaded - the pinned buffers` (Qwen4 / Qwen3.8 DFlash 2 and Inkling 2 Mini's)
+  is now one line per cause - the pinned host buffers (with the runtime's error), the attention's shared memory (the
+  size asked and the card's limit), the graph stream, and for Inkling the mask row.
+- **Setup: `--model inkling2mini-unbound --quant Q4_K_M`**: nokeepai's Unbound v3.1 at Q4_K_M (17.8 GB, pinned commit,
+  SHA-256 checked) beside the Q5_K_M default. AI PRO R9700, v1.3.255, 32K: decode 81.7 / 81.8 tok/s on code / Japanese
+  against ggml-org's IQ4_NL 78.5 / 78.7; 16 tasks: the same 15 right with ~1/4 of the thinking tokens.
+- Checked: R9700, Qwen4 UD-Q4_K_XL code / Japanese with DFlash 2 the md5 of v1.3.255 (de46b966fb / 93d9148f51) and its
+  speed (118.1 / 101.3 against 117.5 / 101.5); the fallback and `=0`; Inkling 2 Mini with its DFlash 2 the same md5
+  and speed as v1.3.255; the changed `.cu` files compile for sm_86 / sm_89 / sm_120a.
+- To update, run the setup again (the model is not downloaded again).
+
 ## v1.3.255 - 2026-12-06
 
 AMD Radeon: Qwen4-35B-A3B decodes 5-8% faster with every drafter (same output), and GLM / DeepSeek / Qwen3.8

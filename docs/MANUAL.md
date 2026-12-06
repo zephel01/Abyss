@@ -274,7 +274,9 @@ commit checked with its size and SHA-256): `inkling2mini-gsq` ISTA-DASLab's GSQ-
 for a 12-16 GB GPU), `inkling2mini-unc` AtomicChat's Uncensored AD-Q4_K (refusals removed by its maker, 16.5 GB),
 `inkling2mini-cyber` sergiogmn's Cyber IQ4_NL (a security / red-team fine-tune of layers 4-23's attention output over
 ggml-org's IQ4_NL, 17.6 GB) and `inkling2mini-unbound` nokeepai's Unbound v3.1 Q5_K_M (refusals removed by its maker,
-plus a small add-on trained against looping; 20.1 GB, temperature 0.6 as its card says). Images and unsloth's drafter
+plus a small add-on trained against looping; 20.1 GB, temperature 0.6 as its card says; `--quant Q4_K_M`, 17.8 GB, from
+v1.3.256: on an AI PRO R9700, v1.3.255, decode 81.7 / 81.8 tok/s on code / Japanese against ggml-org's IQ4_NL 78.5 /
+78.7, the same 15 of 16 tasks right with ~1/4 of the thinking tokens). Images and unsloth's drafter
 work as with `--model inkling2mini` (each repo's own mmproj is the original projector; ggml-org's is used). RTX 5090,
 32K context, an 87 / 76-token prompt + 512 tokens, greedy, the drafter off, decode on code / Japanese: GSQ-RCO
 197.3 / 198.1 tok/s, Uncensored 201.6 / 201.7, Cyber 199.3 / 198.9, Unbound 191.1 / 191.4 (UD-Q4_K_XL in the same runs
@@ -286,6 +288,7 @@ looped in its English thinking under greedy decoding, not with the setup's sampl
 ./setup-deepseek.sh --model inkling2mini-unc --download-model       # Inkling-2-Mini-Uncensored-AD-Q4_K (16.5 GB)
 ./setup-deepseek.sh --model inkling2mini-cyber --download-model     # Inkling-2-Mini-Cyber-IQ4_NL (17.6 GB)
 ./setup-deepseek.sh --model inkling2mini-unbound --download-model   # Inkling-2-Mini-Unbound-v3.1-Q5_K_M (20.1 GB)
+./setup-deepseek.sh --model inkling2mini-unbound --quant Q4_K_M --download-model   # its Q4_K_M (17.8 GB)
 ```
 
 huihui-ai's abliterated Inkling 2 Mini (v1.3.237, Apache-2.0): refusals removed by its maker in layers 8-12's attention
@@ -1206,7 +1209,13 @@ Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode
 names no license) proposes up to 7 tokens a step; the target checks them in one window and keeps its own tokens, so the
 answer is the same as without it. `--model qwen4-35b` downloads it (pinned commit, size and SHA-256 checked), converts it
 to a 0.42 GB Q8_0 GGUF (`tools/q4_dflash2_convert.py`) and sets `STRATA_Q4X_DFLASH` in the config where the file and the
-drafter fit in one NVIDIA GPU's VRAM (+~0.5 GB); `--no-dflash` takes it out, `--dflash` sets it up on a smaller GPU.
+drafter fit in one GPU's VRAM (+~0.5 GB): an NVIDIA GPU, or from v1.3.256 an AMD card with VRAM of its own (an AI PRO
+R9700, UD-Q4_K_XL, v1.3.255: code 99.8 -> 118.7 tok/s, Japanese 99.5 -> 100.9; an APU's shared memory is not measured
+and stays off); `--no-dflash` takes it out, `--dflash` sets it up on a smaller GPU. From v1.3.256 a DFlash 2 the engine
+refuses at load (the attention's shared memory over an older card's limit, VRAM, a file that does not match) hands the
+drafting to the model file's MTP block (`STRATA_Q4X_MTP`'s value, else the file's own block) instead of running with no
+drafter; the log names the cause on its own line (`dflash: not loaded - ...`). `STRATA_Q4X_DFLASH_FALLBACK=0` keeps
+the old behaviour.
 Its 5 layers read the target's layers 19-35 (the hyper-connection mix each next layer reads) and attend causally within
 the block. The decode cuts each window's width by the drafts' calibrated confidences against the measured window
 times, as Qwen3.8-27B's, and skips the drafter while drafted steps are slower than plain ones (the gate Inkling's DSpark
@@ -2530,6 +2539,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. Also Qwen4-35B-A3B's DFlash 2 drafter (v1.3.246; without the early rule, `STRATA_INK_DSPARK_GATE_EARLY`). `0`: draft every step |
 | `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B's DFlash 2: while the gate or the CJK rule rests the drafter, a prompt-lookup repeat's window is sized by the window cost table, as without a drafter (v1.3.248). `0`: only repeats whose first draft's share right is >= `STRATA_DS4_DSPARK_NGRAM_P`, as v1.3.246 |
 | `STRATA_Q35_MTP_K` | 4 for Qwen4-35B-A3B / Qwen3.8-Flash-Next (`qwen4exp`), 2 for Qwen4 on HIP (v1.3.255), 1 for Ling, else 3 | the MTP / NextN block's drafts a window at most (1-5); the chain stops earlier at the first draft below `STRATA_Q35_MTP_MIN` (Qwen4: 0.75). HIP: an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts do not pay - Qwen4-35B-A3B UD-Q4_K_XL, 512 tokens, median of 3 interleaved rounds: code 101.4 -> 103.5 tok/s, English 94.3 -> 96.1, Japanese 92.0 -> 92.3 (2 against 4; the same md5). Qwen3.8-Flash-Next (told apart by n_embd 2560 / hyper-connection rank 320) keeps 4 on HIP; CUDA is unchanged |
+| `STRATA_Q4X_DFLASH_FALLBACK` | 1 | Qwen4-35B-A3B: a DFlash 2 (`STRATA_Q4X_DFLASH`) the engine refuses at load hands the drafting to the MTP block (`STRATA_Q4X_MTP`'s value, else the model file's own block; a file without one runs without a drafter) (v1.3.256, issue #71). `0`: no drafter then, as before |
 | `STRATA_Q4X_DFLASH_N` | the drafter's block size - 1 (7 for Qwen4-35B-A3B's DFlash 2); 3 for Qwen4 on HIP (v1.3.255) | DFlash 2's drafts a step at most (1-7); the decode cuts the width further by the drafts' confidences against the measured window times. HIP, AI PRO R9700, Qwen4-35B-A3B UD-Q4_K_XL, median of 3 interleaved rounds: code 109.2 -> 113.2 tok/s, English 91.2 -> 94.2, Japanese 95.5 -> 95.5 (3 against 7; the same md5). Qwen3.8-Flash-Next keeps its own on HIP; CUDA is unchanged |
 | `STRATA_Q4X_DFLASH_FAST` | 1 | with a DFlash 2 drafter on `qwen4exp` (Qwen4-35B-A3B, Qwen3.8-Flash-Next), the token keeps `STRATA_Q4X_EARLY_BOUNDARY` and `STRATA_Q4X_PLE_SPEC` (a verify window right after skips the boundary the token already ran). Timing only (v1.3.248). `0`: both off with the drafter, as v1.3.246 |
 | `STRATA_INK_DSPARK_GATE_EARLY` | 4 | the gate's early loss: after this many drafted steps of a measure (fewer than 16), a rate below 0.85 of the single token's ends the measure as a loss, so the drafter rests sooner on prose / Japanese. `0`: always the full 16 |
