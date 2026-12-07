@@ -7,6 +7,32 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.257 - 2026-12-07
+
+Fixes found in the review of Maya v1.1.89-v1.2.4: thinking the model wrote on after a budget close no longer reaches
+the answer, Inkling 2 with thinking off streams from the first token again, an engine's own error exit is not called
+a RAM shortage, and a hand-run CUDA configure builds sm_120 as documented.
+
+- **Thinking after a budget close is reasoning** (`STRATA_THINK_LATE_HOLD`, 1024 characters, server): when the thinking
+  budget (or the answer room) closed the reasoning, the model sometimes thought on in the answer and closed it again
+  with a second `</think>` - that tag was dropped, but the text before it went out as the answer (GLM, DeepSeek V4.1;
+  Maya #1286 / #1392's case). The answer's first characters after such a close are now held; a second `</think>`
+  within them sends that text as reasoning. A close by the model itself, or an answer with no second close, is
+  unchanged (the held text goes out at the limit, a call or the end). `0`: off.
+- **Inkling 2, thinking off: the answer from its first token**: the first text message was held until a line break or
+  1024 characters in case it was a reasoning note, which delayed every answer's first token. It is now held only while
+  it still opens like such a note ("The user ..."; Maya f2667d08's idea, every recorded note opens so); any other
+  answer goes out at once. The text of answers and notes is unchanged.
+- **Exit code 1 says the engine's own error**: the server quoted RAM as the likely cause for an engine that ended on its
+  own error (a refused file or setting); it now quotes the engine's last log line (Maya #1306's idea).
+- **CMake: the CUDA default before `enable_language`**: `enable_language(CUDA)` fills `CMAKE_CUDA_ARCHITECTURES` with
+  nvcc's own default (sm_75 on CUDA 13), so the sm_120 default set after it never applied - a hand-run configure built
+  sm_75 without a word (Maya saw such a build answer wrongly past ~2K tokens). The default now comes first;
+  `CUDAARCHS` in the environment still wins. The setups pass the architecture, so their builds were not affected.
+- Checked: serve tests (new cases for each), tools tests, hip_compat; a fresh configure on CUDA 13.3 says arch 120
+  (v1.3.256: 75).
+- To update, run the setup again (the model is not downloaded again).
+
 ## v1.3.256 - 2026-12-07
 
 Qwen4-35B-A3B's DFlash 2 drafter on AMD cards too, a refused DFlash 2 falls back to the MTP block instead of no

@@ -113,6 +113,23 @@ GEMMA_END = "<turn|>"            # Gemma 4's turn end (tokenizer.ggml.eos_token_
 XING_END = "<_end>"              # Xing4.1-Preview's turn end (its EOS, id 1)
 GEMMA_RESULT = "<|tool_response>"   # (Gemma 4: what follows its calls - the results are the server's to write)
 INK_NOTE_MAX = 1024             # (Inkling 2: the longest first text message held as a possible note, characters)
+# (Inkling 2: how a reasoning note written as a text message opens - English, about the request; the first text message
+# is held only while it can still open like one, so an answer - Japanese, code, "Paris" - goes out from its first token;
+# Maya f2667d08's idea: holding every first message cost over a second before the first token on small cards)
+INK_NOTE_OPENERS = ("The user",)   # (every recorded note: "The user is asking ...", "The user wants ...")
+# a reasoning block the budget (or the answer room) closed: the model may go on thinking in the answer and close it
+# with a second </think> of its own - the answer's first THINK_LATE_HOLD characters are held after such a close and,
+# if that second </think> comes within them, sent as reasoning (Maya #1286 / #1392's case: that thinking went out as
+# the answer).  STRATA_THINK_LATE_HOLD=0: off
+THINK_LATE_HOLD = 1024
+
+
+def ink_note_possible(s: str) -> bool:
+    """Whether Inkling's first text message `s` (so far) can still open like a reasoning note (INK_NOTE_OPENERS)."""
+    t = s.lstrip()
+    if not t:
+        return True
+    return any(t.startswith(o) or o.startswith(t) for o in INK_NOTE_OPENERS)
 HY4_IMAGE_START = "<\uff5chy_image\u2581start:opensource\uff5c>"
 HY4_IMAGE_PAD = "<\uff5chy_image\u2581pad:opensource\uff5c>"
 INK_IMAGE_START = "<|content_image|>"   # Inkling 2: an image is its own message part, one <|unused_200054|> a row
@@ -633,6 +650,10 @@ def engine_death_note(rc, tail: str) -> str:
                 " Please report it at github.com/zephel01/Abyss/issues with the log.")
     if rc in _CRASH_RCS:
         return ("The engine crashed" + code + ": a memory access fault, not lack of RAM. Please report it at "
+                "github.com/zephel01/Abyss/issues with the log.")
+    if rc == 1 and lines:   # (its own error exit: the last line says why - a refused file, a setting, a load error)
+        return ("The engine stopped on an error of its own" + code + ", not for lack of RAM. Its last log line: " +
+                lines[-1] + " - if it does not say how to fix it, please report it at "
                 "github.com/zephel01/Abyss/issues with the log.")
     return ("The usual cause is running out of RAM: Linux then ends the biggest program (check: sudo dmesg | "
             "grep -i -E 'killed process|out of memory'); Windows slows down instead. Close other programs or use a "
@@ -3103,7 +3124,7 @@ class Service:
                 if note_hold is not None and ev.kind == "content":
                     note_hold.append(ev.text)
                     s = "".join(note_hold)
-                    if "\n" in s or len(s) >= INK_NOTE_MAX:
+                    if "\n" in s or len(s) >= INK_NOTE_MAX or not ink_note_possible(s):
                         out.append(Event("content", s))
                         note_hold = None
                     continue
@@ -3115,6 +3136,36 @@ class Service:
             """Let the held first message out as the answer's text."""
             nonlocal note_hold
             s, note_hold = "".join(note_hold or []), None
+            return [Event("content", s)] if s else []
+
+        # after a budget close (THINK_LATE_HOLD): the answer's first characters, held while a second </think> may come
+        late_hold, late_tokens = None, 0
+        try:
+            late_max = max(0, int(os.environ.get("STRATA_THINK_LATE_HOLD", "") or THINK_LATE_HOLD))
+        except ValueError:
+            late_max = THINK_LATE_HOLD
+
+        def late_route(evs: list) -> list:
+            """The events to send now: after a budget close the answer's text is held up to late_max characters;
+            anything but text (a call) or the limit lets it out unchanged."""
+            nonlocal late_hold
+            if late_hold is None:
+                return evs
+            out = []
+            for ev in evs:
+                if late_hold is not None and ev.kind == "content":
+                    late_hold.append(ev.text)
+                    if sum(len(x) for x in late_hold) >= late_max:
+                        out += late_out()
+                    continue
+                out += late_out()
+                out.append(ev)
+            return out
+
+        def late_out() -> list:
+            """Let the held text out as the answer's."""
+            nonlocal late_hold
+            s, late_hold = "".join(late_hold or []), None
             return [Event("content", s)] if s else []
 
         # the client's own stop strings (OpenAI "stop", Anthropic "stop_sequences"): the answer ends before one.  They
@@ -3333,6 +3384,17 @@ class Service:
                                 text = ""                   # (Inkling: the reasoning's end marker is not text)
                             elif is_think_end and parser.state != "reasoning":
                                 text = ""                   # a second </think> (the reasoning had closed): not text
+                                if late_hold is not None:   # (after a budget close: what came since was thinking)
+                                    s = "".join(late_hold) + held
+                                    late_hold, held = None, ""
+                                    reasoning_tokens += late_tokens
+                                    print(f"[abyss] the model closed its thinking again {late_tokens} tokens after "
+                                          "the budget's close: that text sent as reasoning", flush=True)
+                                    if s.strip():
+                                        yield "event", Event("reasoning", s)
+                                    parser.lead = True
+                            if late_hold is not None and not is_think_end:
+                                late_tokens += 1
                             stops = self.stop_texts + (client_stops if parser.state != "reasoning" else [])
                             if (is_think_end and parser.state == "reasoning") or soft:   # the real end, or a kept end
                                 text, held, stops = held + text, "", []                  # token: past the stop scan
@@ -3353,6 +3415,9 @@ class Service:
                                 if parser.state != "reasoning":
                                     closed_by = self._closed_by(is_think_end, n, think_budget, by_room)
                                     reopen_cap = None
+                                    if (closed_by in ("budget", "answer_room") and late_max > 0 and
+                                            getattr(self, "ink_ids", None) is None):
+                                        late_hold, late_tokens = [], 0
                                 elif reopen_cap is not None and reasoning_tokens >= reopen_cap:
                                     rewrap = True       # (a reopened thinking message past the budget: closed below)
                             refused = any(ev.kind == "calls_refused" for ev in evs)
@@ -3365,7 +3430,7 @@ class Service:
                             last_print = self._progress(last_print)
                             if evs:
                                 quiet_at = time.monotonic()
-                            for ev in note_route(evs):
+                            for ev in late_route(note_route(evs)):
                                 yield "event", ev
                             if stopped or refused:
                                 finish = "stop"
@@ -3373,9 +3438,11 @@ class Service:
                             if rewrap:
                                 break
                         if held and not rewrap:                    # the run ended on what only looked like a marker's start
-                            for ev in note_route(parser.feed(held)):
+                            for ev in late_route(note_route(parser.feed(held))):
                                 yield "event", ev
                             held = ""
+                        for ev in late_out():                      # (the run ended with no second </think>: answer)
+                            yield "event", ev
                         if cancel.is_set():
                             finish = "cancel"
                     except EngineDied as e:

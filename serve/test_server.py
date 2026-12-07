@@ -836,6 +836,33 @@ class EmptyTurnAfterThinking(unittest.TestCase):
         self.assertEqual([(e.call.name, e.call.arguments) for e in calls], [("get_weather", {"city": "Tokyo"})])
         self.assertEqual(reasoning_tail_calls("x " + self.DSML + " then more", self.TOOLS), [])
 
+    def late(self, script, budget=8, hold=None):
+        from unittest import mock
+        tok = self.ThinkTok()
+        svc = Service(MockEngine(tok, script, max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.think_budget = budget
+        out = {"reasoning": "", "content": ""}
+        env = {} if hold is None else {"STRATA_THINK_LATE_HOLD": str(hold)}
+        with mock.patch.dict("os.environ", env):
+            for kind, v in svc.run(tok.encode("<|im_start|>assistant\n<think>\n", parse_special=True), True, None,
+                                   3000, {}, threading.Event()):
+                if kind == "event" and v.kind in out:
+                    out[v.kind] += v.text
+        return out["reasoning"], out["content"]
+
+    def test_thinking_after_a_budget_close_is_reasoning(self):
+        # (v1.3.257, Maya #1286 / #1392's case: the budget closed the reasoning, the model thought on in the answer and
+        # closed it again itself - that text is reasoning, the answer starts after the second </think>)
+        script = "plan plan plan</think>wait, also check B</think>Answer: A."
+        self.assertEqual(self.late(script), ("plan plan plan" + "wait, also check B", "Answer: A."))
+        # off, or past the hold: the old way (the text went out as the answer, the tag dropped)
+        self.assertEqual(self.late(script, hold=0), ("plan plan plan", "wait, also check BAnswer: A."))
+        self.assertEqual(self.late(script, hold=5), ("plan plan plan", "wait, also check BAnswer: A."))
+        # a close by the model itself (within the budget): nothing held, a stray second </think> dropped as before
+        self.assertEqual(self.late(script, budget=0), ("plan plan plan", "wait, also check BAnswer: A."))
+        # no second </think>: the held text is the answer, unchanged
+        self.assertEqual(self.late("plan plan plan</think>Answer: A."), ("plan plan plan", "Answer: A."))
+
     def test_second_think_end_is_not_text(self):
         out = self.answer("plan</think>Tokyo.</think> Sunny.")
         self.assertEqual((out["reasoning"], out["content"]), ("plan", "Tokyo. Sunny."))
@@ -887,6 +914,14 @@ class InklingThinkingOff(unittest.TestCase):
             self.assertEqual(self.answer("<|message_model|><|content_text|>" + text + "<|end_message|>"
                                          "<|content_model_end_sampling|>"), ("", text))
             self.assertEqual(self.answer("<|message_model|><|content_text|>" + text), ("", text))   # (max tokens)
+
+    def test_note_opening(self):
+        # (Maya f2667d08's idea: held only while it can still open as "The user ...")
+        from serve.server import ink_note_possible
+        for text, may in (("", True), (" \n", True), ("T", True), ("The", True), ("The user", True),
+                          ("  The user wants", True), ("Tokyo", False), ("日本", False), ("```", False),
+                          ("Then", False), ("The answer", False)):
+            self.assertEqual(ink_note_possible(text), may, text)
 
     def test_first_message_let_out_stays_the_answer(self):
         # a first message with a line break (or past INK_NOTE_MAX characters) went out as it came: joined as before
@@ -1042,9 +1077,14 @@ class InklingToolCalls(unittest.TestCase):
 
     def test_two_text_messages(self):
         # a second text message with nothing but text before it: the first was a note (reasoning) ...
+        out = self.answer("<|message_model|><|content_text|>The user asks the weather.<|end_message|>"
+                          "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
+        self.assertEqual(out, {"reasoning": "The user asks the weather.", "content": "Sunny.", "calls": []})
+        # (v1.3.257: a first message that does not open as a note does - "The user ..." - is the answer from its first
+        # token, so a second text message joins it)
         out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>"
                           "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
-        self.assertEqual(out, {"reasoning": "Checking.", "content": "Sunny.", "calls": []})
+        self.assertEqual(out, {"reasoning": "", "content": "Checking.Sunny.", "calls": []})
         # ... a call in between keeps both as the answer's text, in order
         out = self.answer("<|message_model|><|content_text|>Checking.<|end_message|>" + self.CALL +
                           "<|message_model|><|content_text|>Sunny.<|end_message|><|content_model_end_sampling|>")
@@ -2321,6 +2361,15 @@ class DeathNote(unittest.TestCase):
             self.assertNotIn("running out of RAM", note)
         self.assertIn("aborted", engine_death_note(0xC0000409, "glm fast: decode\n"))
         self.assertIn("aborted", engine_death_note(-1073740791, ""))
+
+    def test_own_error_exit_quotes_its_last_line(self):
+        # (exit 1: the engine's own error, its last line says why - not a RAM shortage; Maya #1306's idea)
+        from serve.server import engine_death_note
+        note = engine_death_note(1, "glm fast: loading\nqwen4exp: the QSA kernels take Flash-Next's geometry\n")
+        self.assertIn("error of its own", note)
+        self.assertIn("the QSA kernels take Flash-Next's geometry", note)
+        self.assertNotIn("running out of RAM", note)
+        self.assertIn("running out of RAM", engine_death_note(1, ""))   # (no line: the usual cause)
 
     def test_killed_is_ram_and_watchdog_wins(self):
         from serve.server import engine_death_note
