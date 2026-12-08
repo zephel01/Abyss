@@ -491,7 +491,7 @@ RAM 94 GB、iGPU レーンなし。
 
 ### Qwen4-35B-A3B（ベータ、v1.3.245）
 
-Qwen の Qwen4-35B-A3B（Apache-2.0、`qwen4exp`。Qwen3.8-Flash-Next と同じ形の小さい版）。テキストのみ。1 層目の n-gram（PLE）テーブル
+Qwen の Qwen4-35B-A3B（Apache-2.0、`qwen4exp`。Qwen3.8-Flash-Next と同じ形の小さい版）。v1.3.260 から画像も（unsloth の mmproj-BF16、NVIDIA）。1 層目の n-gram（PLE）テーブル
 （IQ4_NL で 11.5 GB）は VRAM に載せず、RAM に余裕があれば RAM（v1.3.252）、なければ SSD から読む。2 つのリポジトリは 2026-12-07 に
 作り直され、v1.3.258 から新しいコミットに固定（unsloth のファイルは Qwen が更新した MTP ブロック入り、ggml-org は 3 分割）。
 品質: ggml-org の Q8_0（llama.cpp のダンプ）に対する KL（英語・日本語・コード・Markdown 各 512 トークン）。ドラフター（DFlash 2 / MTP /
@@ -505,6 +505,7 @@ n-gram）ごとの表と 16 GB に制限した値は [MANUAL](MANUAL.ja.md#qwen4
 | `Q8_0`（ggml-org。`--quant Q8_0`） | 49.0 GB | KL の基準 | 未計測 | NVFP4 の変換の `--meta` 用 |
 | Dark-Frost-35B `UD-IQ4_XS`（[Blackfrost-AI/Dark-Frost-35B-GGUF](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF)、実験版、1 層目の PLE の橋渡しを調整。先にリポジトリの条件に同意する。`--model dark-frost-35b`、v1.3.259） | 20.5 GB ＋ テーブル 11.5 GB | KL は未計測。英語・日本語・コードのチャットの答えは正しい | v1.3.259（32K、greedy 512、2 回の平均）: コード n-gram 260.2 / MTP 356.1 / DFlash 2 339.7、日本語 256.1 / 280.0 / 260.3、4K のプロンプト 3,651 tok/s、約 24 GB | 32 GB の GPU（setup は MTP を書く） |
 | LangCohesive v3.7 `Q4_K_M-Pro`（[pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)、テーブル（Q5_0）入りの 1 ファイル、前の MTP ブロック。`--model langcohesive-35b`、v1.3.259） | 36.6 GB | KL は未計測。英語・日本語（ビジネスメール）・コードのチャットの答えは正しい | 同じ測り方で: コード 282.6 / 330.0 / 371.6、日本語 272.7 / 284.4 / 276.8、4K のプロンプト 3,691 tok/s、約 26 GB | 32 GB の GPU（setup は DFlash 2 を書く） |
+| GSQ-RCO `IQ3_XXS` / `IQ2_S` / `IQ3_S`（[ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)、shard 1 とリポジトリの Q8_0 の n-gram テーブル。`--model qwen4-35b-gsq`、v1.3.260） | 15.5 / 13.4 / 16.6 GB ＋ テーブル 21.8 GB | KL は未計測。テスト画像とチャットの答えは正しい | v1.3.260（32K、greedy 512、2 回の平均）、n-gram / MTP / DFlash 2: IQ3_XXS コード 286.6 / 383.1 / 381.2、日本語 279.4 / 296.4 / 290.7、約 19 GB。IQ2_S 300.4 / 398.2 / 410.7、288.2 / 309.6 / 307.1、約 17 GB。IQ3_S 281.6 / 337.4 / 312.1、276.9 / 301.1 / 295.6、約 20 GB | 24 GB の GPU（IQ2_S は 20 GB）。setup は MTP を書く |
 
 v1.3.258 の計測では、unsloth の UD-Q4_K_XL の 4K のプロンプトが 1,028〜1,494 tok/s で、[MANUAL](MANUAL.ja.md#qwen4-35b-a3bベータ) の約 3,600
 （2026-12-04）より遅かった（v1.3.255 でも同じ。原因は未確認）。ggml-org の Q4_K_M は 3,689 で MANUAL どおり。

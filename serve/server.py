@@ -1564,11 +1564,12 @@ class Vision:
         return out.getvalue()
 
     @staticmethod
-    def prepare(data: bytes, cap: int) -> bytes:
+    def prepare(data: bytes, cap: int, min_pixels: int = 4096) -> bytes:
         """abyss-vision's input (Ling-3.x): int32 {'LVI1', width, height} + RGB bytes, resized as the HF processor does
         (BailingMM2ImageProcessor: smart_resize - both sides multiples of 32, 4096 pixels at least, cap image tokens
         (cap * 32 * 32 pixels) at most, the aspect kept - then PIL's bicubic).  tools/vision/ling3vl_ref.py does the
-        same for its reference."""
+        same for its reference.  Qwen4-35B-A3B ("prep": "qwen3vl_merger", Qwen2VLImageProcessorFast): the same with
+        65536 pixels at least (tools/vision/qwen4v_ref.py)."""
         try:
             import io
             from PIL import Image
@@ -1583,7 +1584,7 @@ class Vision:
         w, h = im.size
         if min(w, h) < 1 or max(w, h) / min(w, h) > 200:
             raise ValueError("the image's aspect ratio must be under 200")
-        f, lo, hi = 32, 4096, max(4, int(cap)) * 32 * 32
+        f, lo, hi = 32, min_pixels, max(4, int(cap)) * 32 * 32
         rh, rw = round(h / f) * f, round(w / f) * f
         if rh * rw > hi:
             beta = math.sqrt(h * w / hi)
@@ -1658,6 +1659,7 @@ class Vision:
                 self._start()
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
             img.write_bytes(self.prepare(data, self.cap) if self.prep == "ling3vl" else
+                            self.prepare(data, self.cap, 65536) if self.prep == "qwen3vl_merger" else
                             self.prepare_inkling(data, self.cap) if self.prep == "inkling2v" else data)
             self.proc.stdin.write(f"ENC {img} {out}\n")
             self.proc.stdin.flush()

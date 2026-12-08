@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.260 - 2026-12-09
+
+Qwen4-35B-A3B reads images (NVIDIA, one GPU), through Abyss's own encoder - no llama.cpp:
+- `abyss-vision` reads the mmproj's `qwen3vl_merger` (unsloth's `mmproj-BF16.gguf`): Ling-3.2-air's tower with the
+  merger norm `v.post_ln` and the file's mean / std (0.5). `tools/vision/qwen4v_ref.py`, the float64 numpy reference:
+  cosine per row >= 0.99996, relative error 1.3e-3; RTX 5090 encodes a 280-token picture in 23 ms.
+- The engine takes image rows on `qwen4exp`: M-RoPE (t, h, w) in the attention, the QSA indexer's queries and its
+  compressed keys (a block at its first cell's), the n-gram (PLE) table hashing image cells as `<|image_pad|>`.
+- The server resizes as Qwen's processor does (`"prep": "qwen3vl_merger"`: multiples of 32, 65,536 pixels at least).
+- Setup offers the mmproj (0.90 GB, pinned to unsloth's commit, SHA-256 checked) for every Qwen4 key - unsloth's,
+  ggml-org's, Dark-Frost, LangCohesive - kept once in unsloth's folder.
+- Checked on an RTX 5090 (UD-Q4_K_XL; Dark-Frost, LangCohesive, ggml-org's Q4_K_M and GSQ-RCO too): shapes, printed text, a bar chart, two pictures in a message and a Japanese
+  question were answered right; greedy answers were the same with no drafter, MTP and DFlash 2.
+
+Setup installs ISTA-DASLab's GSQ-RCO GGUFs (`--model qwen4-35b-gsq`: IQ3_XXS, `--quant IQ2_S` / `IQ3_S`). The repo has
+no shard 2: setup takes its `ngram/` Q8_0 table (21.8 GB) and `tools/iq_pack.py` finds it beside shard 1. Qwen's 12-07
+MTP block is in the file and setup writes it. RTX 5090, 32K, 512 greedy tokens, mean of 2, n-gram / MTP / DFlash 2:
+IQ3_XXS code 286.6 / 383.1 / 381.2 tok/s, Japanese 279.4 / 296.4 / 290.7, ~19 GB of VRAM; IQ2_S 300.4 / 398.2 / 410.7,
+288.2 / 309.6 / 307.1, ~17 GB; IQ3_S 281.6 / 337.4 / 312.1, 276.9 / 301.1 / 295.6, ~20 GB; the same tokens with every
+drafter. KL not measured.
+
 ## v1.3.259 - 2026-12-09
 
 Setup installs two Qwen4-35B-A3B derivatives (the same engine path as `--model qwen4-35b`; no engine change):

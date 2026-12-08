@@ -1,5 +1,6 @@
 // src/vision/abyss_vision.cu - abyss-vision: Abyss's own image encoders, on the GPU with cuBLAS - no llama.cpp, no
-// ggml.  The mmproj's projector type picks one: "ling3vl" (Ling-3.2-air, inclusionAI's BailingMoeV3VL) or "inkling2v"
+// ggml.  The mmproj's projector type picks one: "ling3vl" (Ling-3.2-air, inclusionAI's BailingMoeV3VL; also
+// "qwen3vl_merger", Qwen4-35B-A3B's tower - the same blocks, its merger norm v.post_ln, mean / std 0.5) or "inkling2v"
 // (Inkling 2 Mini, Thinking Machines' Inkling2VisionModel; ggml-org's mmproj-Inkling-2-Mini-BF16.gguf).
 //
 // It speaks strata-vision's protocol (serve/server.py's Vision class starts either), so the server, the engine's
@@ -67,8 +68,9 @@ namespace {
 constexpr int kPatch = 16, kMerge = 2, kSide = 48;   // patch, spatial merge, the learned position grid's side
 constexpr int kHeadDim = 72;
 constexpr int kInkPatch = 20, kInkToken = 40, kInkGrid = 32, kInkHeadDim = 64;   // inkling2v
-__constant__ float kMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};   // the processor's CLIP mean / std
-__constant__ float kStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
+// ling3vl's processor: CLIP's mean / std; qwen3vl_merger (Qwen4) writes its own into the mmproj (0.5 / 0.5)
+constexpr float kClipMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
+constexpr float kClipStd[3] = {0.26862954f, 0.26130258f, 0.27577711f};
 
 struct Fail {
     std::string msg;
@@ -96,13 +98,15 @@ __device__ __forceinline__ float block_sum(float v, float* sh) {
 }
 
 // patches: rgb [h][w][3] -> P [gy * gw + gx][c * 256 + ky * 16 + kx] FP16 (normalized)
-__global__ void patchify_kernel(const uint8_t* __restrict__ rgb, int w, int gw, __half* __restrict__ P) {
+__global__ void patchify_kernel(const uint8_t* __restrict__ rgb, int w, int gw, __half* __restrict__ P, float3 mean,
+                                float3 stdv) {
+    const float mu[3] = {mean.x, mean.y, mean.z}, sd[3] = {stdv.x, stdv.y, stdv.z};
     const int p = blockIdx.x, gy = p / gw, gx = p % gw;
     for (int i = threadIdx.x; i < 3 * kPatch * kPatch; i += blockDim.x) {
         const int c = i / (kPatch * kPatch), ky = (i / kPatch) % kPatch, kx = i % kPatch;
         const int y = gy * kPatch + ky, x = gx * kPatch + kx;
         const float v = (float) rgb[((size_t) y * w + x) * 3 + c] / 255.0f;
-        P[(size_t) p * 3 * kPatch * kPatch + i] = __float2half((v - kMean[c]) / kStd[c]);
+        P[(size_t) p * 3 * kPatch * kPatch + i] = __float2half((v - mu[c]) / sd[c]);
     }
 }
 
@@ -458,8 +462,29 @@ class LingEncoder : public Encoder {
 public:
     LingEncoder(const std::string& mmproj, int cap) : Encoder(mmproj, cap) {
         const std::string pt = projector_type(f_);
-        if (pt != "ling3vl")
-            fail("this encoder reads Ling-3.x's mmproj (clip.projector_type ling3vl), not '" + pt + "'");
+        // ling3vl: Ling-3.x (F16 mmproj, the merger's norm mm.input_norm.*); qwen3vl_merger: Qwen4-35B-A3B's tower,
+        // the same blocks (BF16 mmproj, held as FP16; the norm v.post_ln.*; mean / std from the file)
+        const bool qwen = pt == "qwen3vl_merger";
+        if (pt != "ling3vl" && !qwen)
+            fail("this encoder reads Ling-3.x's (ling3vl) or Qwen4's (qwen3vl_merger) mmproj, not '" + pt + "'");
+        half_ok_ = qwen;
+        if (qwen) {
+            if (const strata::MetaValue* d = f_.get("clip.vision.is_deepstack_layers"))
+                for (const strata::MetaValue& it : d->items)
+                    if (it.num() != 0) fail("DeepStack layers are not implemented (this mmproj has some)");
+        }
+        float mu[3], sd[3];
+        for (int c = 0; c < 3; ++c) mu[c] = kClipMean[c], sd[c] = kClipStd[c];
+        for (auto [key, dst] : {std::pair<const char*, float*>{"clip.vision.image_mean", mu},
+                                {"clip.vision.image_std", sd}}) {
+            const strata::MetaValue* m = f_.get(key);
+            if (m && m->items.size() == 3)
+                for (int c = 0; c < 3; ++c) dst[c] = (float) m->items[(size_t) c].num();
+            else if (qwen)
+                fail(std::string("the mmproj has no ") + key);
+        }
+        mean_ = make_float3(mu[0], mu[1], mu[2]);
+        std_ = make_float3(sd[0], sd[1], sd[2]);
         C_ = (int) num("clip.vision.embedding_length");
         F_ = (int) num("clip.vision.feed_forward_length");
         L_ = (int) num("clip.vision.block_count");
@@ -491,8 +516,8 @@ public:
             up(y.down_w, p + "ffn_down.weight", 1, (size_t) C_ * F_);
             up(y.down_b, p + "ffn_down.bias", 0, C_);
         }
-        up(mnorm_w_, "mm.input_norm.weight", 0, C_);
-        up(mnorm_b_, "mm.input_norm.bias", 0, C_);
+        up(mnorm_w_, qwen ? "v.post_ln.weight" : "mm.input_norm.weight", 0, C_);
+        up(mnorm_b_, qwen ? "v.post_ln.bias" : "mm.input_norm.bias", 0, C_);
         M_ = (int) (f_.find("mm.0.weight")->shape.size() > 1 ? f_.find("mm.0.weight")->shape[1] : 0);
         if (M_ <= 0 || (int) f_.find("mm.0.weight")->shape[0] != 4 * C_) fail("unexpected mm.0.weight");
         up(mm0_w_, "mm.0.weight", 1, (size_t) M_ * 4 * C_);
@@ -531,7 +556,7 @@ public:
         ck(cudaMemcpy(rgb_.p, rgb, (size_t) w * h * 3, cudaMemcpyHostToDevice), "the picture to the GPU");
         __half* hb = half_.as<__half>();
         float* hs = h_.as<float>();
-        patchify_kernel<<<n, 256>>>(rgb_.as<uint8_t>(), w, gw, hb);
+        patchify_kernel<<<n, 256>>>(rgb_.as<uint8_t>(), w, gw, hb, mean_, std_);
         launched("patchify");
         gemm(patch0_, hb, hs, C, n, K, 0.0f);
         gemm(patch1_, hb, hs, C, n, K, 1.0f);
@@ -580,6 +605,7 @@ public:
 private:
     int C_ = 0, F_ = 0, L_ = 0, H_ = 0, E_ = 0, M_ = 0, qc_ = 0;
     float eps_ = 1e-6f;
+    float3 mean_{}, std_{};
     Dev patch0_, patch1_, patch_b_, pos_, mnorm_w_, mnorm_b_, mm0_w_, mm0_b_, mm2_w_, mm2_b_;
     std::unique_ptr<Layer[]> layers_;
     Dev rgb_, h_, half_, qkv_, o_, mlp_, sc_, mid_, out_;
@@ -743,7 +769,7 @@ std::unique_ptr<Encoder> open_encoder(const std::string& mmproj, int cap) {
         pt = projector_type(f);
     }
     if (pt == "inkling2v") return std::make_unique<InkEncoder>(mmproj, cap);
-    if (pt == "ling3vl") return std::make_unique<LingEncoder>(mmproj, cap);
+    if (pt == "ling3vl" || pt == "qwen3vl_merger") return std::make_unique<LingEncoder>(mmproj, cap);
     fail("abyss-vision reads Ling-3.x's (ling3vl) and Inkling 2's (inkling2v) mmproj files, not '" + pt + "'");
 }
 

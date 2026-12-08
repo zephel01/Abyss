@@ -508,7 +508,7 @@ context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of
 
 ### Qwen4-35B-A3B (beta, v1.3.245)
 
-Qwen's Qwen4-35B-A3B (Apache-2.0, `qwen4exp`: a smaller model of Qwen3.8-Flash-Next's layout); text only. The layer-1
+Qwen's Qwen4-35B-A3B (Apache-2.0, `qwen4exp`: a smaller model of Qwen3.8-Flash-Next's layout); images too from v1.3.260 (unsloth's mmproj-BF16, NVIDIA). The layer-1
 n-gram (PLE) table (11.5 GB at IQ4_NL) is never in VRAM: in RAM when there is room (v1.3.252), else read from the SSD.
 Both repos were rebuilt on 2026-12-07; from v1.3.258 setup pins the new commits (unsloth's files carry Qwen's updated
 MTP block, ggml-org's are three shards). Quality: KL against ggml-org's Q8_0 (llama.cpp's dump) on 512 tokens each of
@@ -523,6 +523,7 @@ English, Japanese, code and Markdown. The per-drafter tables (DFlash 2 / MTP / n
 | `Q8_0` (ggml-org; `--quant Q8_0`) | 49.0 GB | the KL reference | not measured | `--meta` for the NVFP4 conversion |
 | Dark-Frost-35B `UD-IQ4_XS` ([Blackfrost-AI/Dark-Frost-35B-GGUF](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF), experimental, layer 1's PLE bridge retuned; agree to the repo's terms first; `--model dark-frost-35b`, v1.3.259) | 20.5 GB + table 11.5 GB | not measured (KL); English, Japanese and code chat answers right | v1.3.259 (32K, 512 greedy, mean of 2): code n-gram 260.2 / MTP 356.1 / DFlash 2 339.7, Japanese 256.1 / 280.0 / 260.3, 4K prompt 3,651 tok/s, ~24 GB | a 32 GB GPU (setup writes MTP) |
 | LangCohesive v3.7 `Q4_K_M-Pro` ([pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF), one file with the table (Q5_0) inside, the earlier MTP block; `--model langcohesive-35b`, v1.3.259) | 36.6 GB | not measured (KL); English, Japanese (business mail) and code chat answers right | the same way: code 282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 / 276.8, 4K prompt 3,691 tok/s, ~26 GB | a 32 GB GPU (setup writes DFlash 2) |
+| GSQ-RCO `IQ3_XXS` / `IQ2_S` / `IQ3_S` ([ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF), shard 1 + the repo's Q8_0 n-gram table; `--model qwen4-35b-gsq`, v1.3.260) | 15.5 / 13.4 / 16.6 GB + table 21.8 GB | not measured (KL); the test pictures and chat read right | v1.3.260 (32K, 512 greedy, mean of 2), n-gram / MTP / DFlash 2: IQ3_XXS code 286.6 / 383.1 / 381.2, Japanese 279.4 / 296.4 / 290.7, ~19 GB; IQ2_S 300.4 / 398.2 / 410.7, 288.2 / 309.6 / 307.1, ~17 GB; IQ3_S 281.6 / 337.4 / 312.1, 276.9 / 301.1 / 295.6, ~20 GB | a 24 GB GPU (IQ2_S: 20 GB); setup writes MTP |
 
 In the v1.3.258 runs unsloth's UD-Q4_K_XL read the 4K prompt at 1,028-1,494 tok/s, slower than the ~3,600 in the
 [MANUAL](MANUAL.md#qwen4-35b-a3b-beta) (2026-12-04; v1.3.255 the same; the cause not checked yet). ggml-org's Q4_K_M

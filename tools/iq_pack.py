@@ -1090,12 +1090,15 @@ def main() -> int:
                             if "deepseek41.engram.file" in g.metadata else None)
     if eng_file is None and arch == "qwen4exp" and "-of-" in src.name:
         # Qwen4 from unsloth: shard 2 holds only the PLE table (per_layer_token_embd), which its repo also ships once as
-        # engram/<model>-engram-<type>.gguf_file - taken in place of a missing shard 2 when it is there
+        # engram/<model>-engram-<type>.gguf_file - taken in place of a missing shard 2 when it is there; ISTA-DASLab's
+        # GSQ-RCO builds ship no shard 2 at all, only ngram/<model>-ngram-<type>.gguf (setup takes the Q8_0)
         import re as _re
         m = _re.search(r"-(\d{5})-of-(\d{5})\.gguf$", src.name)
         if m and not all(src.with_name(src.name[:m.start()] + "-%05d-of-%05d.gguf" % (i, int(m.group(2)))).is_file()
                          for i in range(1, int(m.group(2)) + 1)):
             cands = sorted(src.parent.glob("*engram*.gguf*")) + sorted((src.parent.parent / "engram").glob("*engram*.gguf*"))
+            for d in (src.parent, src.parent / "ngram"):   # (beside shard 1, as setup links it, or the repo's folder)
+                cands += sorted(d.glob("*-ngram-Q8_0.gguf")) + sorted(d.glob("*-ngram-*.gguf"))
             if cands:
                 eng_file = str(cands[0])
     if eng_file:

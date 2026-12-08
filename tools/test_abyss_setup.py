@@ -452,6 +452,21 @@ class InkDSparkStep(unittest.TestCase):
             self.assertIn(m["quant"], A.QWEN4_VRAM_GB)
             self.assertTrue(all(len(f[2]) == 64 for f in m["files_by_quant"][m["quant"]]))
 
+    def test_gsq_rco_takes_the_q8_table_and_its_mtp_block(self):
+        # (ISTA-DASLab's GSQ-RCO: shard 1 + the repo's ngram/ Q8_0 table in place of the shard 2 it never uploaded, the
+        # same table for every quant; the 12-07 MTP block in the file, setup's default drafter)
+        m = A.MODELS["qwen4-35b-gsq"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        for q in m["quants"]:
+            (p1, s1, h1), (p2, s2, h2) = m["files_by_quant"][q]
+            self.assertEqual(p1, f"Qwen4-35B-A3B-GSQ-RCO-{q}-00001-of-00002.gguf")
+            self.assertEqual((p2, s2), ("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", 21760487616))
+            self.assertEqual(m.get("gb_by_quant", {}).get(q, m["gb"]), -(-(s1 + s2) // 10 ** 9))
+            self.assertIn(q, A.QWEN4_VRAM_GB)
+            self.assertTrue(len(h1) == len(h2) == 64)
+        self.assertIn("qwen4-35b-gsq", A.QWEN4_KEYS)
+        self.assertIn("qwen4-35b-gsq", A.QWEN4_MTP_IN_FILE)
+
     def test_an_earlier_upload_is_kept_with_a_note(self):
         # (a file the repo replaced in place, downloaded before: kept with a warning, read once, not read again on the
         # next run; other bytes of the right size still stop setup)
@@ -2416,6 +2431,44 @@ class Gemma4(unittest.TestCase):
                 mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
             A.main()
         self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
+class Qwen4Vision(unittest.TestCase):
+    """Qwen4-35B-A3B's images: unsloth's mmproj-BF16.gguf pinned (the commit abyss-vision was checked against), set up
+    through vision_ink_step with prep qwen3vl_merger, kept once in unsloth's folder for every Qwen4 key."""
+
+    def test_the_pinned_file(self):
+        m = A.QWEN4_MMPROJ
+        self.assertEqual((m["repo"], m["revision"]),
+                         ("unsloth/Qwen4-35B-A3B-GGUF", "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c"))
+        self.assertEqual(m["file"], ("mmproj-BF16.gguf", 902822144,
+                                     "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"))
+
+    def test_named_with_its_prep(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            exe = d / "build" / "abyss"
+            exe.parent.mkdir()
+            exe.write_text("")
+            exe.with_name("abyss-vision").write_text("")
+            cfg = d / "abyss-qwen4-35b-q4_k_xl.json"
+            cfg.write_text(json.dumps({"exe": str(exe)}), encoding="utf-8")
+            urls = []
+
+            def fetch(url, dst, name):
+                urls.append(url)
+                Path(dst).write_bytes(b"\0" * 16)
+            a = Namespace(no_vision=False, yes=True, download_model=True)
+            pin = {**A.QWEN4_MMPROJ, "file": ("mmproj-BF16.gguf", 16, "0" * 64)}
+            with mock.patch.object(A.S, "download", side_effect=fetch), mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                A.vision_ink_step(a, d / "data", d / "q.gguf", cfg, [{"index": 0}], "cuda", pin, "qwen3vl_merger")
+            v = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+            self.assertEqual(urls, ["https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/"
+                                    "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c/mmproj-BF16.gguf"])
+            self.assertEqual(v["prep"], "qwen3vl_merger")
+            self.assertEqual(v["mmproj"], str(d / "data" / "models" / "unsloth" / "Qwen4-35B-A3B-GGUF" / "mmproj-BF16.gguf"))
 
 
 class InklingMiniVision(unittest.TestCase):

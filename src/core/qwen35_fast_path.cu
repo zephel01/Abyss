@@ -2685,11 +2685,11 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
 
 // ---- images on qwen35 / qwen35moe (Qwen3.8-27B, Ornith): the image rows replace the <|image_pad|> embeddings
 // (set_image_rows) and the attention layers rotate with the cells' M-RoPE positions (set_mrope).  The delta-net
-// layers take no positions.  qwen4exp (Qwen3.8-Flash-Next) is left out: its QSA indexer, PLE and verify graphs read
-// positions their own ways, none of them checked with images; Laguna has no vision tower.
+// layers take no positions.  qwen4exp (Qwen4-35B-A3B): the same table reaches its QSA indexer too - the queries
+// rotate with their cells' (t, h, w), a compressed key with its block's first cell's (native_qsa_indexer.cu) - and
+// the n-gram (PLE) table hashes an image cell as <|image_pad|> 248056, as HF's input_ids do; Laguna has no vision tower.
 bool Glm5Model::images_ok(std::string& why) const {
     if (g_.v41 || (!g_.qwen35() && !g_.dsv4())) return true;   // (GLM-5.3's and V4.1's paths: their own rules)
-    if (g_.q4x) { why = "images on Qwen3.8-Flash-Next are not supported yet"; return false; }
     if (g_.laguna) { why = "this model has no vision tower"; return false; }
     if (g_.dsv4()) { why = "this model has no vision tower"; return false; }
     return true;

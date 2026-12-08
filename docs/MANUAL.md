@@ -1158,10 +1158,19 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
 
 From this release the engine runs Qwen/Qwen4-35B-A3B (Apache-2.0), Qwen3.8-Flash-Next's architecture (`qwen4exp`) at a
 smaller size: 40 layers (30 delta-net, 10 QSA attention), 256 experts (8 a token), hyper-connections, and an n-gram
-embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Text only. The MTP block in unsloth's files can
+embedding (PLE) on layer 1 whose 160M-row table is 11.5 GB at IQ4_NL. Images from v1.3.260 (below). The MTP block in unsloth's files can
 draft (`STRATA_Q4X_MTP=1`, v1.3.250; setup's default for UD-IQ2_XXS, below); without a drafter the decode drafts from
 n-grams.
 
+- **Images** (v1.3.260; NVIDIA, one GPU): setup also offers unsloth's `mmproj-BF16.gguf` (0.90 GB, pinned, kept once
+  for every Qwen4 key: unsloth's, ggml-org's, Dark-Frost, LangCohesive) and runs it with `abyss-vision`, Abyss's own
+  encoder (the mmproj's `qwen3vl_merger`: Ling-3.2-air's tower with its own merger norm and mean / std 0.5; checked
+  against `tools/vision/qwen4v_ref.py`, cosine >= 0.99996 a row). The picture is resized as Qwen's processor does
+  (sides multiples of 32, 65,536 pixels at least). The image cells take M-RoPE positions (t, h, w) in the attention,
+  the QSA indexer's queries and its compressed keys (a block at its first cell's), and the n-gram table hashes them as
+  `<|image_pad|>`, as HF does. RTX 5090: a 640x448 picture (280 image tokens) encodes in 23 ms; shapes, text and a bar
+  chart were read right, one or two pictures a message, and greedy answers were the same with no drafter, MTP and
+  DFlash 2.
 - **The n-gram table stays out of VRAM.** From v1.3.252 it is read into pinned RAM at load where the RAM allows (below);
   otherwise its rows are read from the SSD (direct reads and a row cache), 16 rows a token - keep it on an NVMe. VRAM holds the rest: ~25 GB for UD-Q4_K_XL, ~23 GB for Q4_K_M, ~12 GB for UD-IQ2_XXS (4K
   context). On a smaller GPU the experts that do not fit stay in RAM (not measured yet).
@@ -1185,6 +1194,14 @@ n-grams.
     282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 / 276.8, ~26 GB: setup writes DFlash 2 (`--mtp` for the block).
     Its IQ3_S-Pro / IQ3_XXS-Pro are not checked.
   - Both read the 4K prompt at full speed (3,651 / 3,691 tok/s), and answered English, Japanese and code questions right.
+- **ISTA-DASLab's GSQ-RCO** ([Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF), `--model qwen4-35b-gsq`, v1.3.260): Qwen's weights
+  quantized with GSQ and per-tensor allocations (RCO), Qwen's 12-07 MTP block in shard 1. The repo uploads no shard 2:
+  the n-gram table is `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf` (21.8 GB), which setup downloads and `tools/iq_pack.py`
+  finds beside shard 1. Same measurement (n-gram / MTP / DFlash 2, tok/s): IQ3_XXS (the default, 15.5 GB) code
+  286.6 / 383.1 / 381.2, Japanese 279.4 / 296.4 / 290.7, ~19 GB of VRAM; IQ2_S (13.4 GB) code 300.4 / 398.2 / 410.7,
+  Japanese 288.2 / 309.6 / 307.1, ~17 GB; IQ3_S (16.6 GB) code 281.6 / 337.4 / 312.1, Japanese 276.9 / 301.1 / 295.6,
+  ~20 GB. The 4K prompt 3,434-3,533 tok/s. Setup writes the MTP block. Each gave the same tokens with every drafter,
+  and read the test pictures right. KL not measured.
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -1338,6 +1355,7 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (32.9 GB, 3 shards)
 ./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS (20.5 GB + its 11.5 GB table)
 ./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro (36.6 GB, the table inside)
+./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS (15.5 GB) + the Q8_0 table (21.8 GB); --quant IQ2_S / IQ3_S
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

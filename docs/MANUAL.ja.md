@@ -1088,9 +1088,16 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
 このリリースから Qwen/Qwen4-35B-A3B（Apache-2.0）が動きます。Qwen3.8-Flash-Next と同じ構造（`qwen4exp`）の小さい版です。
 40 層（delta-net 30、QSA attention 10）、エキスパート 256 個（1 トークンに 8 個）、hyper-connection、
 1 層目の n-gram 埋め込み（PLE）があります。PLE のテーブルは 1 億 6 千万行で、IQ4_NL で 11.5 GB です。
-テキストのみ対応です。unsloth のファイルに入っている MTP ブロックで下書きできます（`STRATA_Q4X_MTP=1`、v1.3.250。UD-IQ2_XXS では setup の既定、下記）。
+v1.3.260 から画像も読めます（下記）。unsloth のファイルに入っている MTP ブロックで下書きできます（`STRATA_Q4X_MTP=1`、v1.3.250。UD-IQ2_XXS では setup の既定、下記）。
 ドラフターがないときは n-gram で下書きします。
 
+- **画像**（v1.3.260。NVIDIA、GPU 1 枚）: setup は unsloth の `mmproj-BF16.gguf`（0.90 GB、コミット固定。Qwen4 のどのキー
+  ― unsloth、ggml-org、Dark-Frost、LangCohesive ― でも共通で 1 回だけ置きます）も入れるかを聞き、Abyss 自前のエンコーダー
+  `abyss-vision` で動かします（mmproj の `qwen3vl_merger`。Ling-3.2-air と同じタワーに、独自のマージャー正規化と mean / std 0.5。
+  `tools/vision/qwen4v_ref.py` と比べて各行の cosine 0.99996 以上）。画像は Qwen のプロセッサと同じく縮小します（辺は 32 の倍数、
+  65,536 ピクセル以上）。画像のマスは M-RoPE の位置（t, h, w）で、attention、QSA インデクサーのクエリと圧縮キー（ブロックの先頭マスの位置）を
+  回し、n-gram テーブルは HF と同じく `<|image_pad|>` として引きます。RTX 5090: 640x448 の画像（画像トークン 280）のエンコードは 23 ms。
+  図形・文字・棒グラフを正しく読み、1 メッセージに 1 枚でも 2 枚でも動きました。greedy の答えは下書きなし・MTP・DFlash 2 で同じでした。
 - **n-gram テーブルは VRAM に載せません。** v1.3.252 から、RAM に余裕があれば読み込み時にテーブル全体をピン留めした RAM に載せます（下記）。
   そうでないときは行を SSD から読みます（ダイレクトリードと行キャッシュ。1 トークンに 16 行）。テーブルは NVMe に置いてください。VRAM にはそれ以外を載せます。4K コンテキストで UD-Q4_K_XL は約 25 GB、
   Q4_K_M は約 23 GB、UD-IQ2_XXS は約 12 GB です。小さい GPU では、入りきらないエキスパートを RAM に置きます（まだ測っていません）。
@@ -1114,6 +1121,13 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
     （`--model langcohesive-35b`）: Q4_K_M-Pro。テーブル（Q5_0）入りの 1 ファイルで、MTP ブロックは前の版。コード 282.6 / 330.0 /
     371.6、日本語 272.7 / 284.4 / 276.8、約 26 GB。setup は DFlash 2 を書きます（`--mtp` でブロック）。IQ3_S-Pro / IQ3_XXS-Pro は未確認。
   - どちらも 4K のプロンプトを本来の速さで読み（3,651 / 3,691 tok/s）、英語・日本語・コードの質問に正しく答えました。
+- **ISTA-DASLab の GSQ-RCO**（[Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF)、`--model qwen4-35b-gsq`、v1.3.260）: Qwen の重みを GSQ と
+  テンソルごとの割り当て（RCO）で量子化したもの。shard 1 に Qwen の 12-07 の MTP ブロック。shard 2 はアップロードされておらず、
+  n-gram テーブルは `ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf`（21.8 GB）です。setup がダウンロードし、`tools/iq_pack.py` が shard 1 の隣で見つけます。
+  同じ測り方（n-gram / MTP / DFlash 2、tok/s）: IQ3_XXS（既定、15.5 GB）コード 286.6 / 383.1 / 381.2、日本語 279.4 / 296.4 / 290.7、
+  VRAM 約 19 GB。IQ2_S（13.4 GB）コード 300.4 / 398.2 / 410.7、日本語 288.2 / 309.6 / 307.1、約 17 GB。IQ3_S（16.6 GB）コード
+  281.6 / 337.4 / 312.1、日本語 276.9 / 301.1 / 295.6、約 20 GB。4K のプロンプトは 3,434〜3,533 tok/s。setup は MTP を書きます。
+  どれも下書き器を変えても同じトークンで、テスト画像も正しく読みました。KL は未計測。
 - サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
   reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
 
@@ -1262,6 +1276,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（32.9 GB、3 分割）
 ./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS（20.5 GB + 自前のテーブル 11.5 GB）
 ./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro（36.6 GB、テーブル入り）
+./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS（15.5 GB）+ Q8_0 のテーブル（21.8 GB）。--quant IQ2_S / IQ3_S
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
