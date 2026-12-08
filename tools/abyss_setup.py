@@ -14,6 +14,9 @@
     ./setup-deepseek.sh --model qwen4-35b    Qwen4-35B-A3B (BETA), unsloth's UD-Q4_K_XL (24.7 GB + the 11.5 GB n-gram table read
                                              from the SSD; ~25 GB of VRAM; --quant UD-IQ2_XXS: 11.9 GB + the table, ~12 GB)
     ./setup-deepseek.sh --model qwen4-35b-ggml  Qwen4-35B-A3B (BETA), ggml-org's Q4_K_M (32.9 GB, 3 shards, the table inside; --quant Q8_0)
+    ./setup-deepseek.sh --model dark-frost-35b  Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental; agree to the
+                                             repo's terms on Hugging Face first): UD-IQ4_XS (20.5 GB + the 11.5 GB table; MTP drafts)
+    ./setup-deepseek.sh --model langcohesive-35b  Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev): Q4_K_M-Pro (36.6 GB, the table inside)
     ./setup-deepseek.sh --model laguna       Laguna-S-2.1 (poolside, 118B-A8B), unsloth's UD-IQ4_XS for a 16-32 GB GPU + 64 GB RAM
     ./setup-deepseek.sh --model inkling2mini  Inkling 2 Mini (Thinking Machines, 128x1.8B looped MoE), unsloth's UD-Q4_K_XL
                                              for a 12-32 GB GPU + 32 GB RAM (--quant UD-IQ3_XXS: the 11.7 GB file for an
@@ -388,6 +391,38 @@ MODELS = {
                        "prefix": "qwen4-35b-ggml", "title": "Qwen4-35B-A3B", "env": {}, "gb": 33,
                        "gb_by_quant": {"Q8_0": 50}, "pack_args": ["--fast"],
                        "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
+    # Blackfrost-AI's Dark-Frost-35B (Apache-2.0, an experimental Qwen4-35B-A3B derivative; the repo asks to agree to its
+    # terms on Hugging Face first - setup sends the token): only layer 1's PLE bridge is retuned (blk.1.ple_*, BF16 / F16),
+    # the experts, the table and Qwen's 12-07 MTP block (blk.40, in shard 1) as Qwen's.  unsloth's layout: shard 2 is the
+    # n-gram table only (IQ4_NL, the same rows as unsloth's engram/ file), gate / up experts IQ4_XS.  Same engine path as
+    # qwen4-35b.  2026-12-09, RTX 5090, 32K, 512 tokens greedy, mean of 2: code n-gram 260.2 / MTP 356.1 / DFlash 2
+    # 339.7 tok/s, Japanese 256.1 / 280.0 / 260.3, 4K prompt 3,651 tok/s, ~24 GB of VRAM - the MTP block is the default
+    "dark-frost-35b": {"repo": "Blackfrost-AI/Dark-Frost-35B-GGUF", "quant": "UD-IQ4_XS", "quants": ("UD-IQ4_XS",),
+                       "revision": "0064976a00cf90a715ae3da5b20127b99ec52baf",
+                       "files_by_quant": {
+                           "UD-IQ4_XS": (("UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00001-of-00002.gguf", 20516282624,
+                                          "fca4bdf9fb3cc5c8a52c1672ff2067f24a8974e5bf299ee8e5d7589355ea6c34"),
+                                         ("UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00002-of-00002.gguf", 11520261024,
+                                          "d9ec6054a68d5a9b54b9607ac06d26a49c95a59f173cdcc43545b3b11f1e106f"))},
+                       "folder": "", "prefix_tmpl": "Dark-Frost-35B-{q}-", "model_name": "dark-frost-35b",
+                       "prefix": "dark-frost-35b", "title": "Dark-Frost-35B", "env": {}, "gb": 33,
+                       "pack_args": ["--fast"], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
+    # pentacoxian-dev's Qwen4-35B-A3B-LangCohesive-v3.7 (Apache-2.0): Qwen4-35B-A3B with edits for answers that stay in
+    # the asked language (lm_head rank-1, some mlp.gate layers, o_proj); its "Pro" GGUFs keep sensitive tensors at a
+    # higher precision.  One file with the n-gram table inside (Q5_0); the MTP block is Qwen's earlier one (before
+    # 12-07).  2026-12-09, RTX 5090, 32K, 512 tokens greedy, mean of 2: code n-gram 282.6 / MTP 330.0 / DFlash 2 371.6
+    # tok/s, Japanese 272.7 / 284.4 / 276.8, 4K prompt 3,691 tok/s, ~26 GB of VRAM - DFlash 2 where it fits (its
+    # IQ3_S-Pro / IQ3_XXS-Pro are not checked)
+    "langcohesive-35b": {"repo": "pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF", "quant": "Q4_K_M-Pro",
+                         "quants": ("Q4_K_M-Pro",),
+                         "revision": "7f0b054289471dc83125d54fc20238408c7d52e2",
+                         "files_by_quant": {
+                             "Q4_K_M-Pro": (("Qwen4-35B-A3B-LangCohesive-v3.7-Q4_K_M-Pro.gguf", 36621767072,
+                                             "943f6b2dd030f25803f72ed50686816fca960a20c90b059262b592da6320ccb3"),)},
+                         "folder": "", "prefix_tmpl": "Qwen4-35B-A3B-LangCohesive-v3.7-{q}.",
+                         "model_name": "langcohesive-35b", "prefix": "langcohesive-35b",
+                         "title": "Qwen4-35B-A3B-LangCohesive-v3.7", "env": {}, "gb": 37,
+                         "pack_args": ["--fast"], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
     # Laguna-S-2.1 (poolside, gguf arch laguna: the qwen35moe engine path's laguna layers): unsloth's GGUFs, a folder a
     # quant (3 shards).  For a 16-32 GB GPU + 64 GB RAM (the experts are 53 GB at UD-IQ4_XS); no drafter in the file
     "laguna": {"repo": "unsloth/Laguna-S-2.1-GGUF", "quant": "UD-IQ4_XS", "quants": ("UD-IQ4_XS",),
@@ -971,12 +1006,15 @@ DFLASH_Q4_NOTE = ("RTX 5090, 512 greedy tokens: code 232.7 -> 374.1 tok/s (UD-Q4
                   "a 4K English prompt +7-20%; Japanese about even (-1 to -3%)")
 DFLASH_Q4_NOTE_HIP = ("Radeon AI PRO R9700, UD-Q4_K_XL, 512 greedy tokens, v1.3.255: code 99.8 -> 118.7 tok/s, Japanese "
                       "99.5 -> 100.9")
+QWEN4_KEYS = ("qwen4-35b", "qwen4-35b-ggml", "dark-frost-35b", "langcohesive-35b")   # the qwen4exp models
+# the files with an MTP block of their own (--mtp); Dark-Frost-35B's is Qwen's 12-07 one and its default drafter
+QWEN4_MTP_IN_FILE = ("qwen4-35b", "dark-frost-35b", "langcohesive-35b")
 MTP_Q4_DEFAULT = ("UD-IQ2_XXS",)   # the quants whose setup picks the MTP block over DFlash 2 (measured, RTX 5090)
 MTP_Q4_NOTE = ("RTX 5090, 512 greedy tokens, n-gram / DFlash 2 / MTP: UD-Q4_K_XL Japanese 217 / 226 / 254 tok/s, a 4K "
                "prompt 205 / 225 / 239, code 223 / 359 / 306; UD-IQ2_XXS 236 / 247 / 265, 237 / 260 / 282, 238 / 290 / 293")
 DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows' 8 columns)
 # the VRAM each Qwen4-35B-A3B file takes all in VRAM (measured, RTX 5090, 32K context); others: not on by default
-QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0}
+QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0, "UD-IQ4_XS": 24.0, "Q4_K_M-Pro": 26.0}
 # files a repo replaced in place (same name and size, new bytes): the current SHA-256 -> the earlier ones, which setup
 # keeps with a note instead of failing (they still run).  unsloth's Qwen4-35B-A3B shard 1, 2026-12-07: Qwen's new MTP
 # block (blk.40, "Update MTP weights (1207)"); the rest of the file as before
@@ -1739,8 +1777,8 @@ def mtp_q4_step(a, cfg: Path, model_key: str, quant: str = "", backend: str = "c
             del env["STRATA_Q4X_MTP"]
             save(f"MTP drafter off in {cfg.name}")
         return False
-    default = (model_key == "qwen4-35b" and quant in MTP_Q4_DEFAULT and backend == "cuda" and len(gpus or [None]) <= 1
-               and not getattr(a, "dflash", False))
+    default = ((model_key == "qwen4-35b" and quant in MTP_Q4_DEFAULT or model_key == "dark-frost-35b")
+               and backend == "cuda" and len(gpus or [None]) <= 1 and not getattr(a, "dflash", False))
     if getattr(a, "dflash", False):
         if have:
             del env["STRATA_Q4X_MTP"]
@@ -1750,7 +1788,7 @@ def mtp_q4_step(a, cfg: Path, model_key: str, quant: str = "", backend: str = "c
         if have:
             S.ok(f"MTP drafter: on (STRATA_Q4X_MTP={have}; --no-mtp: off)")
         return bool(have)
-    if model_key != "qwen4-35b":
+    if model_key not in QWEN4_MTP_IN_FILE:
         S.warn("--mtp: ggml-org's model files carry no MTP block - download its mtp-Qwen4-35B-A3B-Q8_0.gguf and set "
                "STRATA_Q4X_MTP=<that file> in the config (docs/MANUAL.md, Qwen4-35B-A3B)")
         return False
@@ -2198,10 +2236,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
                     "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU), qwen4-35b: Qwen4-35B-A3B (BETA, text only: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; text only), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU), qwen4-35b: Qwen4-35B-A3B (BETA, text only: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; text only), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size)")
     ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
@@ -2234,11 +2272,11 @@ def main() -> int:
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
                     "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
                     "not fit in VRAM beside the model (it is set up by default where it fits); orcacyber-nano: the same with its own "
-                    "drafter (2.06 GB); qwen4-35b: RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same")
+                    "drafter (2.06 GB); qwen4-35b (and dark-frost-35b, langcohesive-35b): RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
                     "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up")
-    ap.add_argument("--mtp", action="store_true", help="(qwen4-35b) the model file's own MTP block as the drafter "
-                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS): faster "
+    ap.add_argument("--mtp", action="store_true", help="(qwen4-35b, dark-frost-35b, langcohesive-35b) the model file's own MTP block as the drafter "
+                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS and dark-frost-35b): faster "
                     "Japanese and long-prompt answers, slower code than DFlash 2 at UD-Q4_K_XL (docs/MANUAL.md, Qwen4-35B-A3B)")
     ap.add_argument("--no-mtp", action="store_true", help="(qwen4-35b) take the MTP drafter out of the config (UD-IQ2_XXS: "
                     "DFlash 2 where it fits instead)")
@@ -2257,13 +2295,13 @@ def main() -> int:
         ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
     if a.dspark and a.model != "v4":
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 only (V4.1: docs/deepseek41/README.md)")
-    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano", "qwen4-35b", "qwen4-35b-ggml"):
+    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
         ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's and "
-                 "Qwen4-35B-A3B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b)")
+                 "Qwen4-35B-A3B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b and its derivatives)")
     if a.mtp and a.no_mtp:
         ap.error("--mtp and --no-mtp together")
-    if (a.mtp or a.no_mtp) and a.model not in ("qwen4-35b", "qwen4-35b-ggml"):
-        ap.error("--mtp: Qwen4-35B-A3B's MTP block (--model qwen4-35b)")
+    if (a.mtp or a.no_mtp) and a.model not in QWEN4_KEYS:
+        ap.error("--mtp: Qwen4-35B-A3B's MTP block (--model qwen4-35b / dark-frost-35b / langcohesive-35b)")
     if a.mtp and a.dflash:
         ap.error("--mtp and --dflash together: the engine runs one drafter")
     data = Path(a.data_dir).expanduser().resolve()
@@ -2349,8 +2387,8 @@ def main() -> int:
     elif a.model in ("ornith35", "cyber-tiel-35b"):
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'].get(quant, model['gb']) if model.get('gb_by_quant') else model['gb']} GB: VRAM + RAM hold it all on an 8-16 GB GPU + "
              "32 GB RAM PC)")
-    elif a.model in ("qwen4-35b", "qwen4-35b-ggml"):
-        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'].get(quant, model['gb'])} GB: VRAM + RAM "
+    elif a.model in QWEN4_KEYS:
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model.get('gb_by_quant', {}).get(quant, model['gb'])} GB: VRAM + RAM "
              "hold the model; the n-gram table's rows are read from the SSD, not VRAM - keep it on an NVMe)")
     elif a.model == "memt-flash":
         S.ok(f"RAM {S.ram_gb():.0f} GB (made for a 32 GB GPU + 96 GB RAM, as its base L97: with VRAM, ~100 GB holds every "
@@ -2500,7 +2538,7 @@ def main() -> int:
     extra = dict(hip_extra or {})
     if model["env"]:
         extra["env"] = {**model["env"], **extra.get("env", {})}
-    if a.model in ("qwen38", "glm", "ornith35", "cyber-tiel-35b", "qwen4-35b", "qwen4-35b-ggml", "laguna", "ling32air",
+    if a.model in ("qwen38", "glm", "ornith35", "cyber-tiel-35b", *QWEN4_KEYS, "laguna", "ling32air",
                    "gemma4") and S.ram_gb() < 160:
         # the RAM tier the model cards were measured with: 64 GB PC -> 46, 32 GB -> 20, 96 GB -> 60 (the rest for the OS,
         # the page cache - Qwen3.8's PLE table is read from the SSD through it - and the server)
@@ -2580,7 +2618,7 @@ def main() -> int:
              else ""))
     if a.model == "qwen38":
         dflash_step(a, data, cfg, gpus)
-    if a.model in ("qwen4-35b", "qwen4-35b-ggml"):
+    if a.model in QWEN4_KEYS:
         if not mtp_q4_step(a, cfg, a.model, quant, backend, gpus):
             dflash_q4_step(a, data, cfg, gpus, backend, quant)
     if a.model == "qwen38-27b" or a.model in ORCA27:

@@ -1174,6 +1174,17 @@ n-grams.
   all three, and the engine reads the table's rows from shard 2. (Before, one file a quant: Q5_0 table at Q4_K_M,
   Q8_0 at Q8_0; that upload is gone from the repo, and a pack made from it still runs.)
   The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.251, e.g. an MXFP4 GGUF with a Q4_0 table).
+- **Derivatives** (v1.3.259), the same engine path, checked on an RTX 5090 (32K, 512 greedy tokens, mean of 2):
+  - Blackfrost-AI's [Dark-Frost-35B](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF) (`--model dark-frost-35b`,
+    experimental; agree to the repo's terms on Hugging Face first, setup sends your token): only layer 1's PLE bridge is
+    retuned; unsloth's layout (shard 2 the table only, the same rows as unsloth's), Qwen's 12-07 MTP block in shard 1.
+    Code n-gram 260.2 / MTP 356.1 / DFlash 2 339.7 tok/s, Japanese 256.1 / 280.0 / 260.3, ~24 GB of VRAM: setup writes
+    the MTP block (`--dflash` for DFlash 2).
+  - pentacoxian-dev's [LangCohesive v3.7](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)
+    (`--model langcohesive-35b`): Q4_K_M-Pro, one file with the table (Q5_0) inside and the earlier MTP block. Code
+    282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 / 276.8, ~26 GB: setup writes DFlash 2 (`--mtp` for the block).
+    Its IQ3_S-Pro / IQ3_XXS-Pro are not checked.
+  - Both read the 4K prompt at full speed (3,651 / 3,691 tok/s), and answered English, Japanese and code questions right.
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -1325,6 +1336,8 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (24.7 GB) + the table (11.5 GB)
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS (11.9 GB) + the table
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (32.9 GB, 3 shards)
+./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS (20.5 GB + its 11.5 GB table)
+./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro (36.6 GB, the table inside)
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

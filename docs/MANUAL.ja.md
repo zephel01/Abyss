@@ -1104,6 +1104,16 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
   テーブルの行を分割 2 から読みます（以前は 1 ファイルで、テーブルは Q4_K_M では Q5_0、Q8_0 では Q8_0。そのファイルはリポジトリから
   消えましたが、それで作ったパックはそのまま動きます）。
   テーブルの型は IQ4_NL、Q4_0、Q5_0、Q5_1、Q8_0、BF16、FP8 に対応します（Q4_0 は v1.3.251 から。Q4_0 の表を持つ MXFP4 の GGUF など）。
+- **派生モデル**（v1.3.259）。同じエンジンの経路で動き、RTX 5090 で確かめました（32K、greedy 512 トークン、2 回の平均）。
+  - Blackfrost-AI の [Dark-Frost-35B](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF)（`--model dark-frost-35b`、実験版。
+    先に Hugging Face でリポジトリの条件に同意してください。setup はトークンを送ります）: 調整したのは 1 層目の PLE の橋渡しだけ。
+    unsloth と同じ形（shard 2 はテーブルだけで、行は unsloth のものと同じ）、shard 1 に Qwen の 12-07 の MTP ブロック。
+    コード n-gram 260.2 / MTP 356.1 / DFlash 2 339.7 tok/s、日本語 256.1 / 280.0 / 260.3、VRAM 約 24 GB。setup は MTP を書きます
+    （`--dflash` で DFlash 2）。
+  - pentacoxian-dev の [LangCohesive v3.7](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)
+    （`--model langcohesive-35b`）: Q4_K_M-Pro。テーブル（Q5_0）入りの 1 ファイルで、MTP ブロックは前の版。コード 282.6 / 330.0 /
+    371.6、日本語 272.7 / 284.4 / 276.8、約 26 GB。setup は DFlash 2 を書きます（`--mtp` でブロック）。IQ3_S-Pro / IQ3_XXS-Pro は未確認。
+  - どちらも 4K のプロンプトを本来の速さで読み（3,651 / 3,691 tok/s）、英語・日本語・コードの質問に正しく答えました。
 - サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
   reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
 
@@ -1250,6 +1260,8 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL（24.7 GB）+ テーブル（11.5 GB）
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS（11.9 GB）+ テーブル
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（32.9 GB、3 分割）
+./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS（20.5 GB + 自前のテーブル 11.5 GB）
+./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro（36.6 GB、テーブル入り）
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

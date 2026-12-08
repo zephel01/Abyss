@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.259 - 2026-12-09
+
+Setup installs two Qwen4-35B-A3B derivatives (the same engine path as `--model qwen4-35b`; no engine change):
+
+- **`--model dark-frost-35b`**: Blackfrost-AI's [Dark-Frost-35B](https://huggingface.co/Blackfrost-AI/Dark-Frost-35B-GGUF)
+  UD-IQ4_XS (Apache-2.0, experimental; agree to the repo's terms on Hugging Face first - setup sends your token). Only
+  layer 1's PLE bridge is retuned; unsloth's layout, shard 2 the n-gram table only (20.5 GB + 11.5 GB), Qwen's 12-07 MTP
+  block in shard 1, which setup writes as the drafter (`--dflash`: DFlash 2 instead).
+- **`--model langcohesive-35b`**: pentacoxian-dev's
+  [Qwen4-35B-A3B-LangCohesive-v3.7](https://huggingface.co/pentacoxian-dev/Qwen4-35B-A3B-LangCohesive-v3.7-GGUF)
+  Q4_K_M-Pro (Apache-2.0; edited for answers that stay in the asked language): one 36.6 GB file with the table (Q5_0)
+  inside and the earlier MTP block; setup writes DFlash 2 where it fits (`--mtp`: the block). Its IQ3_S-Pro / IQ3_XXS-Pro
+  are not checked and not offered.
+- RTX 5090, 32K context, 512 greedy tokens, mean of 2 (tok/s, n-gram / MTP / DFlash 2): Dark-Frost code 260.2 / 356.1 /
+  339.7, Japanese 256.1 / 280.0 / 260.3, ~24 GB of VRAM; LangCohesive code 282.6 / 330.0 / 371.6, Japanese 272.7 / 284.4 /
+  276.8, ~26 GB. The same tokens in every run of a prompt, whichever drafter; a 4K prompt at 3,651 / 3,691 tok/s; English,
+  Japanese and code chat answers right on both. KL against Q8_0 is not measured.
+- docs: README, MANUAL and MODELS (EN + JA).
+
 ## v1.3.258 - 2026-12-09
 
 Setup installs Qwen4-35B-A3B again: both model repos were rebuilt on Hugging Face on 2026-12-07, and the commits

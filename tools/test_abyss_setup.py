@@ -432,6 +432,26 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
             self.assertEqual(m["pack_args"], ["--fast"])
 
+    def test_the_qwen4_derivatives_are_pinned(self):
+        # (Dark-Frost-35B: unsloth's layout, shard 2 the table only; LangCohesive v3.7: one file, the table inside;
+        # both on the qwen4exp path: packed --fast, the Qwen4 drafter steps, a VRAM figure for DFlash 2's fit)
+        d = A.MODELS["dark-frost-35b"]
+        (p1, s1, h1), (p2, s2, h2) = d["files_by_quant"]["UD-IQ4_XS"]
+        self.assertEqual((p1, p2), ("UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00001-of-00002.gguf",
+                                    "UD-IQ4_XS/Dark-Frost-35B-UD-IQ4_XS-00002-of-00002.gguf"))
+        self.assertEqual(d["gb"], -(-(s1 + s2) // 10 ** 9))
+        lc = A.MODELS["langcohesive-35b"]
+        ((p, s, h),) = lc["files_by_quant"]["Q4_K_M-Pro"]
+        self.assertTrue(p.startswith(lc["prefix_tmpl"].format(q="Q4_K_M-Pro")))
+        self.assertEqual(lc["gb"], -(-s // 10 ** 9))
+        for key, m in (("dark-frost-35b", d), ("langcohesive-35b", lc)):
+            self.assertIn(key, A.QWEN4_KEYS)
+            self.assertIn(key, A.QWEN4_MTP_IN_FILE)
+            self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+            self.assertEqual(m["pack_args"], ["--fast"])
+            self.assertIn(m["quant"], A.QWEN4_VRAM_GB)
+            self.assertTrue(all(len(f[2]) == 64 for f in m["files_by_quant"][m["quant"]]))
+
     def test_an_earlier_upload_is_kept_with_a_note(self):
         # (a file the repo replaced in place, downloaded before: kept with a warning, read once, not read again on the
         # next run; other bytes of the right size still stop setup)
@@ -772,6 +792,20 @@ class MtpQ4Step(unittest.TestCase):
         on, env = self.run_step(no_mtp=True)
         self.assertFalse(on)
         self.assertNotIn("STRATA_Q4X_MTP", env)
+
+    def test_dark_frost_takes_its_mtp_block_by_default(self):
+        # (Dark-Frost-35B carries Qwen's 12-07 MTP block: faster than DFlash 2 there on code and Japanese)
+        on, env = self.run_step(model="dark-frost-35b", quant="UD-IQ4_XS")
+        self.assertTrue(on)
+        self.assertEqual(env["STRATA_Q4X_MTP"], "1")
+        self.assertNotIn("STRATA_Q4X_DFLASH", env)
+        self.assertFalse(self.run_step(model="dark-frost-35b", quant="UD-IQ4_XS", no_mtp=True)[0])
+
+    def test_langcohesive_keeps_dflash_unless_asked(self):
+        on, env = self.run_step(model="langcohesive-35b", quant="Q4_K_M-Pro")
+        self.assertFalse(on)
+        self.assertEqual(env["STRATA_Q4X_DFLASH"], "/x/d.gguf")
+        self.assertTrue(self.run_step(model="langcohesive-35b", quant="Q4_K_M-Pro", mtp=True)[0])
 
     def test_ggml_files_have_no_block(self):
         on, env = self.run_step(model="qwen4-35b-ggml", mtp=True)
