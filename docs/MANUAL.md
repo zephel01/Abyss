@@ -1169,7 +1169,10 @@ n-grams.
   repo's `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`. Setup downloads shard 1 and that one table file (shared by
   every quant), not shard 2. `tools/iq_pack.py` finds the table beside shard 1, or in `../engram/`, and records it in
   the pack's `ple_table.txt`. A pack made from both shards works too.
-- **ggml-org** (`--model qwen4-35b-ggml`): one file a quant with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0).
+- **ggml-org** (`--model qwen4-35b-ggml`): three shards a quant (from its 2026-12-07 upload; v1.3.258): shard 1 the keys
+  only, shard 2 the table (IQ4_NL at every quant) with most of the experts, shard 3 the rest. `tools/iq_pack.py` reads
+  all three, and the engine reads the table's rows from shard 2. (Before, one file a quant: Q5_0 table at Q4_K_M,
+  Q8_0 at Q8_0; that upload is gone from the repo, and a pack made from it still runs.)
   The table may be IQ4_NL, Q4_0, Q5_0, Q5_1, Q8_0, BF16 or FP8 (Q4_0 from v1.3.251, e.g. an MXFP4 GGUF with a Q4_0 table).
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
@@ -1202,7 +1205,7 @@ Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode
 | --- | --- | --- | --- | --- |
 | unsloth UD-Q4_K_XL + table | 24.7 + 11.5 GB | ~25 GB | 220.9 | ~3,600 |
 | unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
-| ggml-org Q4_K_M | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
+| ggml-org Q4_K_M (the earlier one-file upload) | 36.0 GB | ~23 GB | 222.0 | ~3,700 |
 
 **The DFlash 2 drafter** (v1.3.246; on by default where it fits): RadixArk's
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (BF16 for SGLang, 0.79 GB; its repo
@@ -1266,6 +1269,12 @@ own tokens. `STRATA_Q4X_MTP` takes:
   does (UD-IQ2_XXS code 295 against 289 tok/s, one run each).
 - `<a directory>`: Qwen3.8-Flash-Next's runtime files, as before.
 
+The block in unsloth's files is Qwen's updated one since 2026-12-07 ("Update MTP weights (1207)"; setup v1.3.258
+downloads it, the trunk is as before; a file downloaded earlier is kept and still runs). The tables below were measured
+with the earlier block. v1.3.258 on an RTX 5090 with the new block (UD-Q4_K_XL, 32K context, 512 greedy tokens, median
+of 3 rounds interleaved with v1.3.255 / v1.3.256, the same tokens in every run, md5; other prompts than the tables'):
+code n-gram 266.0 / DFlash 2 364.2 / MTP 355.3 tok/s (81.1% of the drafts kept), Japanese DFlash 2 269.8 / MTP 272.6.
+
 `STRATA_Q4X_MTP_VOCAB=<int32 token ids>` (optional) computes the drafts' logits over those rows of the head only (a
 token outside can never be drafted; the verify window still decides every token): the head's 248K rows are ~0.26 ms of a
 0.7-1.2 ms draft (RTX 5090). Qwen3.8-Flash-Next's `draft_vocab.bin` (106K ids, the same tokenizer) works. The block's attention
@@ -1315,7 +1324,7 @@ English and Japanese chat answers are right on all three files.
 ```sh
 ./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (24.7 GB) + the table (11.5 GB)
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS (11.9 GB) + the table
-./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (36.0 GB)
+./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (32.9 GB, 3 shards)
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
@@ -1330,10 +1339,10 @@ keys and the tokenizer come from ggml-org's Q8_0 GGUF (`--meta`). The vision tow
 ```sh
 hf download RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7 \
   --local-dir ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4                    # 46.9 GB, 11 safetensors files
-./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # the --meta file (59.4 GB)
+./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # the --meta files (49.0 GB, 3 shards)
 .venv/bin/python tools/q4_nvfp4_convert.py ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4 \
   ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense --dense=q8_0 \
-  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf     # 22.0 GB + the 20.5 GB table
+  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf     # 22.0 GB + the 20.5 GB table; shard 1, the rest found beside it
 .venv/bin/python tools/iq_pack.py --fast \
   --gguf ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf \
   --out ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/pack-fast

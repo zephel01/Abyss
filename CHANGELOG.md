@@ -7,6 +7,29 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.258 - 2026-12-09
+
+Setup installs Qwen4-35B-A3B again: both model repos were rebuilt on Hugging Face on 2026-12-07, and the commits
+setup pinned are gone, so `--model qwen4-35b` and `--model qwen4-35b-ggml` stopped with "HTTP Error 404" in
+v1.3.257 and before.
+
+- **unsloth (`--model qwen4-35b`)**: pinned to the new commit `252c8a4e`. Shard 1 of UD-Q4_K_XL and UD-IQ2_XXS now carries
+  Qwen's updated MTP block ("Update MTP weights (1207)", the same size; the rest as before), the n-gram table file is
+  unchanged. A shard 1 downloaded before is kept with a note instead of stopping setup on its SHA-256 (it still runs;
+  delete it and run setup again for the new block), and it is read once, not on every run.
+- **ggml-org (`--model qwen4-35b-ggml`)**: its files are now three shards a quant (shard 1 the keys only, shard 2 the
+  table, now IQ4_NL at every quant, with most of the experts, shard 3 the rest): Q4_K_M 32.9 GB (was 36.0), Q8_0 49.0 GB
+  (was 59.4). Pinned to `a13293c9`; the pack reads all three and the engine reads the table from shard 2. A pack made
+  from the earlier one-file upload still runs.
+- `tools/q4_nvfp4_convert.py --meta`: shard 1 of a split GGUF is taken, with the tensors of the shards beside it (ggml-org's
+  new Q8_0 has none in shard 1). Checked on the header and tensor list; a full conversion was not run again.
+- RTX 5090, v1.3.258 against v1.3.255 / v1.3.256 (CUDA; v1.3.256 had only been compiled for CUDA), UD-Q4_K_XL with the
+  new files, 32K context, 512 greedy tokens, median of 3 rounds interleaved: code DFlash 2 364.2 / MTP 355.3 / n-gram
+  266.0 tok/s, Japanese DFlash 2 269.8 / MTP 272.6; a refused DFlash 2 falls back to MTP (355.5 code / 272.6 Japanese),
+  `STRATA_Q4X_DFLASH_FALLBACK=0` keeps none; the same tokens in every run of a prompt on all three versions (md5), and
+  the 4K prompt under `STRATA_DETERMINISTIC=1` too. ggml-org Q4_K_M (new files, 2 runs each): code n-gram 251.0 / DFlash 2 330.8,
+  Japanese 245.4 / 251.2, the same tokens with and without the drafter; the server answers on both.
+
 ## v1.3.257 - 2026-12-07
 
 Fixes found in the review of Maya v1.1.89-v1.2.4: thinking the model wrote on after a budget close no longer reaches

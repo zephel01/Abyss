@@ -13,7 +13,7 @@
                                              its UD-Q4_K_XL (22.7 GB; --quant UD-IQ3_XXS: 13.6 GB for a 16 GB GPU)
     ./setup-deepseek.sh --model qwen4-35b    Qwen4-35B-A3B (BETA), unsloth's UD-Q4_K_XL (24.7 GB + the 11.5 GB n-gram table read
                                              from the SSD; ~25 GB of VRAM; --quant UD-IQ2_XXS: 11.9 GB + the table, ~12 GB)
-    ./setup-deepseek.sh --model qwen4-35b-ggml  Qwen4-35B-A3B (BETA), ggml-org's Q4_K_M (36.0 GB, the table inside; --quant Q8_0)
+    ./setup-deepseek.sh --model qwen4-35b-ggml  Qwen4-35B-A3B (BETA), ggml-org's Q4_K_M (32.9 GB, 3 shards, the table inside; --quant Q8_0)
     ./setup-deepseek.sh --model laguna       Laguna-S-2.1 (poolside, 118B-A8B), unsloth's UD-IQ4_XS for a 16-32 GB GPU + 64 GB RAM
     ./setup-deepseek.sh --model inkling2mini  Inkling 2 Mini (Thinking Machines, 128x1.8B looped MoE), unsloth's UD-Q4_K_XL
                                              for a 12-32 GB GPU + 32 GB RAM (--quant UD-IQ3_XXS: the 11.7 GB file for an
@@ -353,31 +353,40 @@ MODELS = {
     # checked.  2026-12-04, RTX 5090, all in VRAM, 4K prompt + 512 greedy, decode median of 3: UD-Q4_K_XL 220.9 tok/s
     # (~25 GB of VRAM), UD-IQ2_XXS 240.5 (~12 GB); ggml-org's Q4_K_M 222.0 (~23 GB)
     "qwen4-35b": {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-Q4_K_XL", "quants": ("UD-Q4_K_XL", "UD-IQ2_XXS"),
-                  "revision": "742bc191ff171a5678cc369d5d82436612426e23",
+                  "revision": "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
                   "files_by_quant": {
                       "UD-Q4_K_XL": (("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144,
-                                      "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
+                                      "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"),
                                      ("engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file", 11520258240,
                                       "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b")),
                       "UD-IQ2_XXS": (("UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", 11876524128,
-                                      "514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295"),
+                                      "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b"),
                                      ("engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file", 11520258240,
                                       "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b"))},
                   "folder": "", "prefix_tmpl": "Qwen4-35B-A3B-{q}-", "model_name": "qwen4-35b-a3b", "prefix": "qwen4-35b",
                   "title": "Qwen4-35B-A3B", "env": {}, "gb": 25, "gb_by_quant": {"UD-IQ2_XXS": 12},
                   "pack_args": ["--fast"], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
-    # the same model from ggml-org (llama.cpp's own conversion): one file a quant with the n-gram table inside (Q5_0 at
-    # Q4_K_M, Q8_0 at Q8_0), pinned to the commit checked
+    # the same model from ggml-org (llama.cpp's own conversion): three shards a quant since its 2026-12-07 re-upload (shard 1
+    # the metadata only, shard 2 the n-gram table at IQ4_NL + most of the experts, shard 3 the rest), pinned to the commit
+    # checked.  Before that it was one file with the table inside (Q5_0 at Q4_K_M, Q8_0 at Q8_0), a commit since removed
     "qwen4-35b-ggml": {"repo": "ggml-org/Qwen4-35B-A3B-GGUF", "quant": "Q4_K_M", "quants": ("Q4_K_M", "Q8_0"),
-                       "revision": "139730111990ae9f6dee8c4660d15a3b7a127c95",
+                       "revision": "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
                        "files_by_quant": {
-                           "Q4_K_M": (("Qwen4-35B-A3B-Q4_K_M.gguf", 36007915136,
-                                       "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea"),),
-                           "Q8_0": (("Qwen4-35B-A3B-Q8_0.gguf", 59402710432,
-                                     "346e63634df663c8356105ced2f1df51d477f6327b7e5591fb293fca817d23b0"),)},
-                       "folder": "", "prefix_tmpl": "Qwen4-35B-A3B-{q}.", "model_name": "qwen4-35b-a3b",
-                       "prefix": "qwen4-35b-ggml", "title": "Qwen4-35B-A3B", "env": {}, "gb": 37,
-                       "gb_by_quant": {"Q8_0": 60}, "pack_args": ["--fast"],
+                           "Q4_K_M": (("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", 10948032,
+                                       "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"),
+                                      ("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", 27989660224,
+                                       "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"),
+                                      ("Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", 4897230240,
+                                       "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7")),
+                           "Q8_0": (("Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf", 10948032,
+                                     "b03df4acf9c15005f646f0fe5800e08f6612d8e91542037c5efec740752afe97"),
+                                    ("Qwen4-35B-A3B-Q8_0-00002-of-00003.gguf", 42619392576,
+                                     "3c4409015f3c39342f41797094ba5d0789c4001c8cf5ad0162292f9737146ff7"),
+                                    ("Qwen4-35B-A3B-Q8_0-00003-of-00003.gguf", 6373625248,
+                                     "1711040e2f336c3772a028c25efd184327278ee07461ae4f2e913da883f15a8d"))},
+                       "folder": "", "prefix_tmpl": "Qwen4-35B-A3B-{q}-", "model_name": "qwen4-35b-a3b",
+                       "prefix": "qwen4-35b-ggml", "title": "Qwen4-35B-A3B", "env": {}, "gb": 33,
+                       "gb_by_quant": {"Q8_0": 50}, "pack_args": ["--fast"],
                        "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
     # Laguna-S-2.1 (poolside, gguf arch laguna: the qwen35moe engine path's laguna layers): unsloth's GGUFs, a folder a
     # quant (3 shards).  For a 16-32 GB GPU + 64 GB RAM (the experts are 53 GB at UD-IQ4_XS); no drafter in the file
@@ -968,6 +977,17 @@ MTP_Q4_NOTE = ("RTX 5090, 512 greedy tokens, n-gram / DFlash 2 / MTP: UD-Q4_K_XL
 DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows' 8 columns)
 # the VRAM each Qwen4-35B-A3B file takes all in VRAM (measured, RTX 5090, 32K context); others: not on by default
 QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0}
+# files a repo replaced in place (same name and size, new bytes): the current SHA-256 -> the earlier ones, which setup
+# keeps with a note instead of failing (they still run).  unsloth's Qwen4-35B-A3B shard 1, 2026-12-07: Qwen's new MTP
+# block (blk.40, "Update MTP weights (1207)"); the rest of the file as before
+SUPERSEDED_SHA = {
+    "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6":
+        ("c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",),   # UD-Q4_K_XL
+    "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b":
+        ("514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295",),   # UD-IQ2_XXS
+}
+SUPERSEDED_NOTE = {k: "Qwen's MTP block before its 2026-12-07 update; the new one drafts faster, the answers are the same"
+                   for k in SUPERSEDED_SHA}
 TOOL_TEMPLATES = ROOT / "ops" / "abyss-tools"
 MANAGED = ("abyss.sh", "common.sh")        # replaced when the template changes (the old one kept as .bak)
 ONCE = ("README.md", "README.ja.md")       # written only when missing: the user's own notes go there
@@ -1058,8 +1078,16 @@ def fetch_files(a, data: Path, groups) -> None:
             if dst.exists() and not S.done(dst) and size and dst.stat().st_size == size:
                 S.mark(dst)    # put there by hand (a browser download, a gated repo): the size matches, SHA-256 below
             S.download(hf_file(repo, path), dst, dst.name)
-            if sha and not verified(dst, sha):
+            if not sha:
+                continue
+            olds = SUPERSEDED_SHA.get(sha, ())
+            got = verified_any(dst, (sha,) + olds) if olds else (sha if verified(dst, sha) else None)
+            if got is None:
                 S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
+            if got != sha:
+                # an earlier upload of the same file, downloaded before the repo replaced it: it still runs
+                S.warn(f"{dst.name} is the earlier upload ({SUPERSEDED_NOTE.get(sha, 'superseded')}); it is kept - "
+                       "delete it and run setup again for the current one")
         S.check_shards([mdir / Path(f[0]).name for f in files])
     S.ok("every file checked")
 
@@ -1096,18 +1124,31 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def verified(path: Path, sha: str) -> bool:
-    """The file matches Hugging Face's SHA-256 (a <name>.sha256 mark keeps the answer while the file is unchanged)."""
+def marked(path: Path, sha: str) -> bool:
+    """An earlier check found the file matching this SHA-256 and the file has not changed since (no reading)."""
     mark = path.with_name(path.name + ".sha256")
     st = path.stat()
-    key = f"{sha} {st.st_size} {int(st.st_mtime)}"
-    if mark.exists() and mark.read_text().strip() == key:
-        return True
+    return mark.exists() and mark.read_text().strip() == f"{sha} {st.st_size} {int(st.st_mtime)}"
+
+
+def verified(path: Path, sha: str) -> bool:
+    """The file matches Hugging Face's SHA-256 (a <name>.sha256 mark keeps the answer while the file is unchanged)."""
+    return verified_any(path, (sha,)) == sha
+
+
+def verified_any(path: Path, shas) -> str | None:
+    """Which of these SHA-256s the file matches (the file read once at most; a <name>.sha256 mark keeps the answer
+    while the file is unchanged), or None."""
+    for sha in shas:
+        if marked(path, sha):
+            return sha
+    st = path.stat()
     S.say(f"  checking {path.name} ({st.st_size / 1e9:.1f} GB) ...")
-    if sha256_of(path) != sha:
-        return False
-    mark.write_text(key)
-    return True
+    got = sha256_of(path)
+    if got not in shas:
+        return None
+    path.with_name(path.name + ".sha256").write_text(f"{got} {st.st_size} {int(st.st_mtime)}")
+    return got
 
 
 def cuda_archs(arch: str | None, gpus) -> str:

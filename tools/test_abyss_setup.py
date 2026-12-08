@@ -9,6 +9,7 @@ engine's lib_dirs.  No GPU, no network.
 import contextlib
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -417,13 +418,44 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(u.get("gb_by_quant", {}).get(quant, u["gb"]), -(-s1 // 10 ** 9))
         g = A.MODELS["qwen4-35b-ggml"]
         for quant in g["quants"]:
-            (path, size, sha), = g["files_by_quant"][quant]
-            self.assertEqual(path, "Qwen4-35B-A3B-%s.gguf" % quant)
-            self.assertEqual(g["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
-            self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-size // 10 ** 9))
+            files = g["files_by_quant"][quant]    # (three shards since ggml-org's 2026-12-07 upload)
+            self.assertEqual([f[0] for f in files], ["Qwen4-35B-A3B-%s-%05d-of-00003.gguf" % (quant, k) for k in (1, 2, 3)])
+            self.assertTrue(all(len(f[2]) == 64 for f in files))
+            self.assertTrue(files[0][0].startswith(g["prefix_tmpl"].format(q=quant)))
+            self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-sum(f[1] for f in files) // 10 ** 9))
+        # unsloth's shard 1 replaced in place on 2026-12-07 (Qwen's new MTP block): the earlier bytes still accepted
+        for quant in u["quants"]:
+            (p1, s1, h1), _ = u["files_by_quant"][quant]
+            self.assertEqual(len(A.SUPERSEDED_SHA[h1]), 1)
+            self.assertNotEqual(A.SUPERSEDED_SHA[h1][0], h1)
         for m in (u, g):
             self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
             self.assertEqual(m["pack_args"], ["--fast"])
+
+    def test_an_earlier_upload_is_kept_with_a_note(self):
+        # (a file the repo replaced in place, downloaded before: kept with a warning, read once, not read again on the
+        # next run; other bytes of the right size still stop setup)
+        old_body, new_body = b"o" * 100, b"n" * 100
+        old, new = hashlib.sha256(old_body).hexdigest(), hashlib.sha256(new_body).hexdigest()
+        a = Namespace(download_model=True, yes=True)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(A.SUPERSEDED_SHA, {new: (old,)}), \
+                mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "download"):
+            f = Path(d) / "m.gguf"
+            f.write_bytes(old_body)
+            groups = [("r/x", Path(d), [("q/m.gguf", 100, new)])]
+            for _ in range(2):
+                with mock.patch.object(A.S, "warn") as w, mock.patch.object(A, "sha256_of", wraps=A.sha256_of) as h:
+                    A.fetch_files(a, Path(d), groups)
+                    self.assertEqual(w.call_count, 1)
+                reads = h.call_count
+            self.assertEqual(reads, 0)    # (the second run: the mark)
+            os.utime(f, (1, 1))
+            f.write_bytes(b"y" * 100)
+            for m in Path(d).glob("*.sha256"):
+                m.unlink()
+            with mock.patch.object(A.S, "warn"), self.assertRaises(SystemExit):
+                A.fetch_files(a, Path(d), groups)
 
     def test_huihuis_two_files_are_pinned_in_their_folders(self):
         # (--model inkling2mini-huihui / -huihui-gsq: one repo, a file in its ggml-org / GSQ-RCO folder each, at one

@@ -1099,7 +1099,10 @@ v1.3.74 から、エンジンは Qwen3.8-Flash-Next（llama.cpp の `qwen4exp`�
   setup は shard 1 とこのテーブルファイルをダウンロードし、shard 2 は落としません（テーブルは全量子化で共通）。
   `tools/iq_pack.py` は shard 1 の隣か `../engram/` でテーブルを見つけ、パックの `ple_table.txt` に記録します。
   2 つの shard をそろえて作ったパックでも動きます。
-- **ggml-org**（`--model qwen4-35b-ggml`）: 1 つの量子化が 1 ファイルで、テーブルも中に入っています（Q4_K_M では Q5_0、Q8_0 では Q8_0）。
+- **ggml-org**（`--model qwen4-35b-ggml`）: 2026-12-07 の再アップロードから、1 つの量子化が 3 分割です（v1.3.258）。分割 1 はキーだけ、
+  分割 2 はテーブル（どの量子化でも IQ4_NL）とエキスパートの大半、分割 3 は残り。`tools/iq_pack.py` は 3 つとも読み、エンジンは
+  テーブルの行を分割 2 から読みます（以前は 1 ファイルで、テーブルは Q4_K_M では Q5_0、Q8_0 では Q8_0。そのファイルはリポジトリから
+  消えましたが、それで作ったパックはそのまま動きます）。
   テーブルの型は IQ4_NL、Q4_0、Q5_0、Q5_1、Q8_0、BF16、FP8 に対応します（Q4_0 は v1.3.251 から。Q4_0 の表を持つ MXFP4 の GGUF など）。
 - サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
   reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
@@ -1130,7 +1133,7 @@ GPU がユニファイドメモリではない。`STRATA_Q4X_PLE_RAM=1` で強�
 | --- | --- | --- | --- | --- |
 | unsloth UD-Q4_K_XL + テーブル | 24.7 + 11.5 GB | 約 25 GB | 220.9 | 約 3,600 |
 | unsloth UD-IQ2_XXS + テーブル | 11.9 + 11.5 GB | 約 12 GB | 240.5 | 約 3,800 |
-| ggml-org Q4_K_M | 36.0 GB | 約 23 GB | 222.0 | 約 3,700 |
+| ggml-org Q4_K_M（以前の 1 ファイル版） | 36.0 GB | 約 23 GB | 222.0 | 約 3,700 |
 
 **DFlash 2 ドラフター**（v1.3.246。入る GPU では既定でオン）: RadixArk の
 [Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)（SGLang 向けの BF16、0.79 GB。リポジトリに
@@ -1192,6 +1195,11 @@ v1.3.248: 日本語で n-gram より遅くならなくなりました。これ�
   ファイル内のブロックと同じように下書きします（UD-IQ2_XXS のコードで 295 / 289 tok/s、1 回ずつ）。
 - `<ディレクトリ>`: Qwen3.8-Flash-Next のランタイムファイル（これまでどおり）。
 
+unsloth のファイルに入っているブロックは、2026-12-07 から Qwen の更新版です（「Update MTP weights (1207)」。setup は v1.3.258 から
+これを取ります。本体は前と同じ。前に取ったファイルはそのまま使えます）。下の表は前のブロックで測った値です。v1.3.258、RTX 5090、新しい
+ブロック（UD-Q4_K_XL、32K、greedy 512 トークン、v1.3.255 / v1.3.256 と交互に 3 ラウンドの中央値、全回同じトークン（md5）、プロンプトは
+表とは別）: コード n-gram 266.0 / DFlash 2 364.2 / MTP 355.3 tok/s（下書きの採用 81.1%）、日本語 DFlash 2 269.8 / MTP 272.6。
+
 `STRATA_Q4X_MTP_VOCAB=<int32 のトークン id>`（任意）: 下書きの logits を、出力ヘッドのその行だけで計算します
 （含まれないトークンは下書きされません。どのトークンも検証窓が決めるのは同じです）。ヘッドの 24.8 万行は、
 1 回 0.7〜1.2 ms の下書きのうち約 0.26 ms です（RTX 5090）。Qwen3.8-Flash-Next の `draft_vocab.bin`（10.6 万 id、同じトークナイザー）が使えます。
@@ -1241,7 +1249,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ```sh
 ./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL（24.7 GB）+ テーブル（11.5 GB）
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS（11.9 GB）+ テーブル
-./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（36.0 GB）
+./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（32.9 GB、3 分割）
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
@@ -1256,10 +1264,10 @@ ggml-org の Q8_0 GGUF（`--meta`）から写します。ビジョンタワー�
 ```sh
 hf download RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7 \
   --local-dir ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4                    # 46.9 GB、safetensors 11 ファイル
-./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # --meta 用のファイル（59.4 GB）
+./setup-deepseek.sh --model qwen4-35b-ggml --quant Q8_0 --download-model          # --meta 用のファイル（49.0 GB、3 分割）
 .venv/bin/python tools/q4_nvfp4_convert.py ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4 \
   ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense --dense=q8_0 \
-  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf     # 22.0 GB + テーブル 20.5 GB
+  --meta=../Abyss-data/models/ggml-org/Qwen4-35B-A3B-GGUF/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf     # 22.0 GB + テーブル 20.5 GB。分割 1 を指定（残りは隣から）
 .venv/bin/python tools/iq_pack.py --fast \
   --gguf ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/Qwen4-35B-A3B-NVFP4-00001-of-00002.gguf \
   --out ../Abyss-data/models/RadixArk/Qwen4-35B-A3B-NVFP4-GGUF-q8dense/pack-fast

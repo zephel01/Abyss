@@ -283,6 +283,26 @@ class Experts:
         return np.concatenate([self.blocks(e, proj).reshape(-1) for e in range(self.ne)])
 
 
+def meta_tensors(meta) -> list:
+    """The --meta GGUF's tensors, from every shard when it is shard 1 of a split (ggml-org's Qwen4-35B-A3B since its
+    2026-12-07 upload: shard 1 holds the keys and no tensor, shards 2-3 the tensors): <stem>-0000k-of-0000N.gguf beside
+    it.  The keys stay shard 1's."""
+    n = int(meta.get("split.count", 1) or 1)
+    out = list(meta.tensors)
+    if n <= 1:
+        return out
+    m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", meta.path.name)
+    if not m or int(m.group(1)) != 1:
+        sys.exit("--meta %s: split.count %d - give shard 1 (<name>-00001-of-%05d.gguf)" % (meta.path, n, n))
+    stem = meta.path.name[:m.start()]
+    for k in range(2, n + 1):
+        sp = meta.path.with_name("%s-%05d-of-%05d.gguf" % (stem, k, n))
+        if not sp.is_file():
+            sys.exit("--meta: shard %d of %d is missing: %s" % (k, n, sp))
+        out += gio.Reader(sp).tensors
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ main
 def main() -> int:
     flags = dict((a.split("=", 1) + [""])[:2] for a in sys.argv[1:] if a.startswith("--"))
@@ -295,7 +315,7 @@ def main() -> int:
     cfg = dict(full["text_config"])
     st = SafeTensors(hf)
     meta = gio.Reader(flags["--meta"])
-    mt = {t.name: t for t in meta.tensors}
+    mt = {t.name: t for t in meta_tensors(meta)}
     nl, ne = cfg["num_hidden_layers"], cfg["num_experts"]
     hd, ff = cfg["hidden_size"], cfg["moe_intermediate_size"]
     # llama.cpp numbers the PLE layer from 0 as HF does (ple.layers [1] in the GGUF; config.json says [2] - HF counts
