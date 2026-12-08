@@ -111,6 +111,38 @@ Download counts not surveyed. UD-Q4_K_XL holds all its experts in 32 GB of VRAM 
 | `UD-IQ3_XXS` (unsloth) | 49.5 GB | not measured | user report only (#8 below) | 16 GB cards |
 | `IQ3_XXS-B` ([zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF)) | 51.7 GB | KL about UD-IQ3_XXS's (0.138-0.140); swe-bench 56 of 60 resolved | 5090, the config `--model ornith` writes: 116 tok/s, 75% of the NextN drafts accepted (v1.3.100) | 16 GB GPU + 64 GB RAM |
 
+### Qwen3.5-122B-A10B (Qwen3.5-MoE)
+
+Ornith-1.5-122B's layout. Our quant sets up with one command, `./setup-deepseek.sh --model qwen35` (from v1.3.100). The
+numbers below are the README table's, which gives no version and no conditions.
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `IQ3_XXS-B2` ([zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF); `--model qwen35`) | 51.4 GB | KL 0.035; swe-bench 53 of 60 resolved | 41.2 tok/s | 16 GB GPU + 64 GB RAM |
+
+### Ornith-1.5-35B-A3B (v1.3.136)
+
+ornith-ai's official GGUFs, on the 122B's qwen35moe path with the NextN drafter from the file. Speeds: RTX 5090 held to
+8 / 12 / 16 GB with `STRATA_GLM_VRAM_GB`, 32K context, a 4K prompt + 512 tokens, greedy, median of 3 (v1.3.136);
+llama.cpp at the same VRAM with its best `--n-cpu-moe`, prompts with `-ub 4096`. Cyber-Tiel-Coder, the same shapes, is
+here too.
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `Q4_K_M` ([ornith-ai/Ornith-1.5-35B-A3B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF); `--model ornith35`) | 21.7 GB | not measured | 8 / 12 / 16 GB: decode 155.9 / 208.7 / 262.1 tok/s (llama.cpp 106.4 / 132.8 / 173.4), prompts 2,202 / 3,118 / 3,685 (llama.cpp 1,638 / 2,168 / 3,197). With the whole file in VRAM (24 GB) llama.cpp is faster: decode 357.5 vs 322.4 (both drafting) | **the default**; 8-16 GB GPU + 32 GB RAM |
+| `Q5_K_M` / `Q6_K` / `Q8_0` (same repository; `--quant`) | – | not measured | not measured | – |
+| Cyber-Tiel-Coder-35B-A3B `UD-Q4_K_XL` / `UD-IQ3_XXS` ([peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP](https://huggingface.co/peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP), MIT; `--model cyber-tiel-35b`, `--quant UD-IQ3_XXS`, v1.3.243; [MANUAL](MANUAL.md#setup-in-one-command)) | 22.7 / 13.6 GB | Abyss's 30-question security set: 30 of 30, no refusals; KL not measured. With sampling it sometimes thinks in English past 2,048 tokens before a Japanese answer | all in VRAM, 32K, 512 tokens, greedy, with the NextN drafter (81% accepted), code / Japanese: 344.6 / 326.6, 362.9 / 317.5 tok/s (27.5 / 18.7 GB, 2026-12-03) | a security / coding fine-tune of huihui's abliterated Ornith-1.5-35B-A3B; UD-IQ3_XXS for a 16 GB GPU |
+
+### Laguna-S-2.1 (v1.3.140)
+
+poolside's Laguna-S-2.1 (a 118B MoE, ~8B active a token) on the qwen35moe layer path. No NextN drafter; n-gram drafts
+from v1.3.142. Speeds: RTX 5090 (no iGPU) held to 16 / 24 / 32 GB, a 4K prompt + 512 tokens.
+[MANUAL](MANUAL.md#laguna-s-21), [docs/laguna](laguna/README.md).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `UD-IQ4_XS` ([unsloth/Laguna-S-2.1-GGUF](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF), 3 shards; `--model laguna`) | 58 GB | KL against llama.cpp 0.024 (the same as llama.cpp's own CPU against CUDA) | 16 / 24 / 32 GB: decode 42.5 / 50.9 / 60.6 tok/s (v1.3.142; v1.3.140 36.3 / 41.4 / 47.4; llama.cpp 32.0 / 38.1 / 43.2), prompts 859 / 1,005 / 1,174 (llama.cpp 318 / 391 / 470) | 16-32 GB GPU + 64 GB RAM |
+
 ### Hy4-flash (beta, v1.3.177)
 
 Download counts not surveyed. Speeds: RTX 5090 (PCIe Gen4 x4) + RAM tier 60 GB, iGPU lane off, a 459-token prompt,
@@ -216,6 +248,37 @@ inkling2mini-abl`, `--quant Mix-12G` for the smaller one; [MANUAL](MANUAL.md)). 
 
 The shift against the original is the abliteration itself: llama.cpp on the same files gives the same KL. The drafter is
 unsloth's old layout, `dspark-Inkling-2-Mini-Q8_0_Old.gguf` (v1.3.203's note); the tokens are the same with it.
+
+#### Inkling 2 Mini derivatives (v1.3.233-v1.3.242)
+
+All Apache-2.0, Inkling 2 Mini's `inkling2_loop` layout. Setup pins one file to the commit checked, with its size and
+SHA-256. Images (ggml-org's mmproj) and unsloth's drafter work as with `--model inkling2mini`. Speeds unless noted: RTX
+5090, 32K context, 512 tokens after an 87 / 76-token prompt, greedy, no drafter, decode code / Japanese (UD-Q4_K_XL in
+the same runs 194.8 / 194.8). KL against Abyss's run of ggml-org's Q8_0 (3,071 positions). [MANUAL](MANUAL.md#setup-in-one-command).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| 3D-Coder `Q4_K_M` / `Q8_0` ([ccore/Inkling-2-Mini-3D-Coder](https://huggingface.co/ccore/Inkling-2-Mini-3D-Coder); `--model inkling2mini-3d`, `--quant Q8_0`, v1.3.233) | 17.5 / 27.8 GB | KL not measured. With the card's system prompt, a voxel cherry-blossom bonsai asked through the server came back as a complete page that renders (16,777 tokens, 83 s) | Q4_K_M, all in VRAM: 216 tok/s (the original UD-Q4_K_XL in the same runs 221-234); Q8_0 not measured | Three.js scenes as one HTML file (15K-60K tokens a scene, 64K context) |
+| GSQ-RCO `IQ3_S` ([ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF); `--model inkling2mini-gsq`, v1.3.236) | 11.4 GB | KL 0.0404 (JA 0.0456; UD-IQ3_XXS 0.0270), Japanese facts 558/666 (UD-IQ3_XXS 589) | 197.3 / 198.1; a 4K prompt + 512, median of 3: 187.5 (UD-IQ3_XXS 206.5) | 12-16 GB GPU; UD-IQ3_XXS (11.7 GB) has the lower KL |
+| Uncensored `AD-Q4_K` ([AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF); `--model inkling2mini-unc`, v1.3.236) | 16.5 GB | KL not measured. Greedy, it looped in its English thinking; with the setup's sampling (temperature 1.0, top_k 50) it did not, and answered a Japanese question in Japanese | 201.6 / 201.7 | refusals removed by its maker |
+| Cyber `IQ4_NL` / `AP-Q3_K_XL` / `Q6_K` / `Q8_0` ([sergiogmn/Inkling-2-Mini-Cyber-GGUF](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF); `--model inkling2mini-cyber`, `--quant AP-Q3_K_XL` etc.; IQ4_NL v1.3.236, the others v1.3.242) | 17.6 / 13.6 / 24.7 / 27.8 GB | KL not measured. All four answered Japanese questions in Japanese, without thinking | 199.3 / 198.9, 201.3 / 201.4, 171.6 / 174.0, 163.9 / 166.4 (Q6_K and Q8_0 99.3-99.5% from VRAM) | security / red-team; AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for 32 GB |
+| Unbound v3.1 `Q5_K_M` / `Q4_K_M` ([nokeepai/Inkling-2-Mini-Unbound-GGUF](https://huggingface.co/nokeepai/Inkling-2-Mini-Unbound-GGUF); `--model inkling2mini-unbound`, v1.3.236; `--quant Q4_K_M` from v1.3.256) | 20.1 / 17.8 GB | KL not measured. Q4_K_M on an AI PRO R9700: the same 15 of 16 right as ggml-org's IQ4_NL, with about 1/4 of the thinking tokens (v1.3.255) | Q5_K_M: 191.1 / 191.4. Q4_K_M on an AI PRO R9700, v1.3.255: 81.7 / 81.8 (ggml-org's IQ4_NL 78.5 / 78.7) | refusals removed and looping reduced by its maker; temperature 0.6 |
+| huihui-ai abliterated `IQ4_NL` / GSQ-RCO `IQ3_S` ([huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF); `--model inkling2mini-huihui` / `inkling2mini-huihui-gsq`, v1.3.237) | 17.6 / 11.4 GB | KL not measured. With the setup's sampling both answered a Japanese question in Japanese after English thinking | 199.7 / 199.5, 197.6 / 198.6 | refusals removed by its maker in layers 8-12's attention; IQ3_S for a 12-16 GB GPU |
+| Ora `2.6bpw` / `2.4bpw` ([oracomputing/Inkling-2-Mini-Ora-GGUF](https://huggingface.co/oracomputing/Inkling-2-Mini-Ora-GGUF); `--model inkling2mini-ora`, `--quant 2.4bpw`, v1.3.238) | 8.4 / 7.8 GB | KL 0.100 (JA 0.104) / 0.134 (0.140); unsloth's UD-IQ2_XXS (8.5 GB) in the same runs 0.078. llama.cpp's `llama-perplexity --kl-divergence` too: 0.094 / 0.124 | 217.1 / 216.6, 222.2 / 221.9; held to 8 GB of VRAM 158.0 / 178.7, 168.2 / 191.9 | 8-12 GB GPU |
+| Abliterated JP `UD-Q4_K_XL` / `UD-Q3_K_XL` ([Aikimi/Inkling-2-Mini-Abliterated-JP-GGUF](https://huggingface.co/Aikimi/Inkling-2-Mini-Abliterated-JP-GGUF), a test version; `--model inkling2mini-jp`, `--quant UD-Q3_K_XL`, v1.3.241) | 17.6 / 13.6 GB | KL not measured. With the setup's sampling (2 seeds, 2,048 tokens) UD-Q4_K_XL answered a Japanese question in Japanese both times, UD-Q3_K_XL once | 194.9 / 194.9, 201.2 / 201.4 | the huihui-ai model tuned for Japanese by its maker; UD-Q3_K_XL for a 16 GB GPU |
+| DSFlash `Q4_K_M` / `Q6_K` ([Jackrong/Inkling-2-Mini-DSFlash-GGUF](https://huggingface.co/Jackrong/Inkling-2-Mini-DSFlash-GGUF), experimental; `--model inkling2mini-dsflash`, `--quant Q6_K`, v1.3.242) | 17.5 / 23.5 GB | KL not measured. With the card's sampling both answered a Japanese question in Japanese after thinking | 215.5 / 215.3, 181.4 / 183.3 | fine-tuned on DeepSeek V4.1 Flash reasoning; Q6_K for a 32 GB GPU |
+
+### Inkling 2 Small (beta, v1.3.229)
+
+Thinking Machines' Inkling 2 Small (a 594B MoE, 48 layers, 384 experts top 8); NVIDIA, one GPU, text only. The experts
+that do not fit VRAM + the RAM tier are read from the SSD (keep it on a fast NVMe); the repo's MTP block is not read
+yet. Quality: KL against a float64 forward of the model's math on the same weights (512 positions of EN / JA prose and
+code). Speeds: RTX 5090 + 123 GB RAM (RAM tier 89 GB), iGPU lane off, 512 tokens, median of 3.
+[MANUAL](MANUAL.md#setup-in-one-command), [docs/inkling](inkling/README.md).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `IQ2_XXS-mix` ([peasantsmith/Inkling-2-Small-GGUF](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF), 4 shards; `--model inkling2small`) | 150.0 GB | KL mean 0.0074 (median 0.0004), same top-1 501 / 512, nll 0.7816 (reference 0.7782, +0.4%) (v1.3.229) | 64K context: decode 31.2 / 30.8 / 28.8 tok/s after a 4K / 8K / 32K prompt, prompts 409 / 636 / 1,539 tok/s (v1.3.229). v1.3.231 (a 4K prompt + 512): prompt 462 tok/s, decode 36.76 | 32 GB GPU + 96-128 GB RAM |
 
 ### Ling-3.2-air (v1.3.201)
 
@@ -383,6 +446,23 @@ SWE-Bench Pro V2 Hard51 74.5, Terminal-Bench 2.1 80.8); it is weak at Japanese p
 Japanese facts) and its card lists Chinese and English only - for Japanese, DeepSeek V4.1 or Qwen3.8 suit better. Tool
 calls are not read yet.
 
+### Qwen3.8-27B (dense, v1.3.138)
+
+A dense Qwen3.5 (llama.cpp's `qwen35`): 48 delta-net + 16 attention layers, a dense FFN in every layer and no experts,
+drafting with its NextN block. A 24 GB+ GPU holds the whole file in VRAM; from v1.3.140 a 12-20 GB GPU and from v1.3.142
+an 8 GB one (8K) run it with the FFN rows that do not fit in RAM, computed by the CPU alongside (32 GB RAM). Quality: KL
+against llama.cpp (3,071 positions of English, Japanese and code). Speeds unless noted: RTX 5090, a 4K prompt + 512
+tokens, median of 3. The three derivatives have the same shapes, so setup uses Qwen3.8-27B's tables for them.
+[MANUAL](MANUAL.md#qwen38-27b-dense).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL` ([unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF); `--model qwen38-27b`) | 17.7 GB | KL 0.0025 (a token at a time) / 0.0019 (prompt path) | all in VRAM: 131.6 tok/s with the NextN drafter (82% accepted), 72.7 without (llama.cpp 72.1); prompts 3,100 (v1.3.142). Held to 16 / 12 / 8 GB: 71.0 / 28.4 / 15.5 with drafts, 45.2 / 14.1 / 8.4 without (llama.cpp 38.4 / 13.9 / 8.0). z-lab's DFlash 2 drafter (v1.3.171, 128K, 1,200 tokens): code 158.4 -> 194.1 | **the default**; 12-32 GB GPU + 32 GB RAM |
+| unsloth's other files (`--quant UD-IQ2_XXS` / `UD-IQ3_XXS` / `UD-Q6_K` / `Q8_0` and more) | 7.21 / 10.93 / 21.98 / 29.05 GB | KL against llama.cpp on the same file 0.0005-0.0025 | with drafts, all in VRAM / 12 GB / 8 GB: UD-IQ2_XXS 114 / 117 / 81, UD-IQ3_XXS 141 / 140 / 27, UD-Q6_K 110 / 19 / 13, Q8_0 108 / 12 / 11 | setup offers the largest that fits the GPU |
+| OrcaCyber-Nano-1.0 `Mix-13G` / `Mix-15.7G` ([orcarouter/OrcaCyber-Nano-1.0](https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0), gated; `--model orcacyber-nano`, `--quant Mix-15.7G`, v1.3.234; [MANUAL](MANUAL.md#setup-in-one-command)) | 13.0 / 15.7 GB | not measured | Mix-13G, all in VRAM, 32K, 512 tokens: code 177.3 tok/s, Japanese prose 128.9 (19.4 GB); with its own DFlash 2 drafter code 193.2 (+9%, the same output; 21.8 GB) (2026-12-01). Mix-15.7G not measured | defensive security work; its own image encoder |
+| OrcaSAQ-2-Cyber-27B-Uncensored `SAQ2` ([orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF](https://huggingface.co/orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF), gated; `--model orcasaq2-cyber-unc`, v1.3.234) | 15.7 GB | not measured | the same way: code 181.4 tok/s, Japanese prose 123.8 (20.9 GB, 2026-12-01). OrcaCyber-Nano's DFlash 2 gives no gain (181.4 -> 179.8) | refusals removed by its maker; text only |
+| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0` ([philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF); `--model qwen38-27b-cyber`, `--quant Q8_0`, v1.3.243) | 19.0 / 28.6 GB | Abyss's 30-question security set: 30 of 30, no refusals; it thinks long (5,003 tokens on average, 5 answers ran to 8K). KL not measured | all in VRAM, 32K, 512 tokens, greedy, code / Japanese: 73.3 / 71.9, 55.6 / 56.5 tok/s. From v1.3.244 drafting with the repo's separate NextN file (1.68 GB; 71-74% accepted, the same output): 102.8 / 116.0 (23.8 GB), 79.2 / 93.1 (30.1 GB) | refusals removed and a security fine-tune by its maker; text only |
+
 ### Ternary Bonsai 2.5 27B (beta, v1.3.205)
 
 prism-ml's Ternary-Bonsai-2.5-27B: Qwen3.8-27B with ternary weights in a blockwise Hadamard basis ([MANUAL](MANUAL.md#ternary-bonsai-25-27b-beta)).
@@ -394,6 +474,21 @@ Q8_0 on the same engine. Speeds: RTX 5090, iGPU lane off, a 4K prompt + 512 toke
 | `PTQ1_0` ([prism-ml](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF), with the MTP block) | 6.23 GB | the same logits as Q2_0 (KL 0.000000); against Q8_0 KL 0.405, same top token 75.6%, nll 2.021 (Q8_0 1.671); greedy EN / JA / code / tool call / reasoning answers correct | decode 185.3 tok/s with MTP (82% accepted), 125.5 without; prompts 3,162 tok/s; capped at 12 / 8 GB 185.7 / 178.6. prism-ml's card (their runtime): ~163-174 / 305 | **the default**: all in VRAM from an 8 GB GPU (8K; 16 GB: 128K) |
 | `Q2_0` (the same repo, no MTP block) | 7.67 GB | the same weights as PTQ1_0 (every value compared) | decode 130.6 tok/s (no drafter), prompts 3,313 | when PTQ1_0 is not wanted; no MTP drafts |
 | for scale: Qwen3.8-27B unsloth `UD-Q4_K_XL` | 17.7 GB | against Q8_0 KL 0.0067, 96.4% | 137.4 / 76.8 tok/s (MTP / none); capped at 12 / 8 GB 28.0 / 15.6 | [Qwen3.8-27B](MANUAL.md#qwen38-27b-dense) |
+
+### 9B dense models (Qwen3.5-9B's shapes)
+
+All run on the dense `qwen35` path with Qwen3.5-9B's shapes (SenseNova-Loop-9B loops over them); text only, one GPU.
+Speeds on an RTX 5090. The three QSA files run 7 of the 8 full-attention layers through the indexer; their quality is
+against the same file run dense (`STRATA_Q35_QSA=0`) at 128K.
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| Qwen3.5-9B QSA `Q4_K_M` / `Q8_0` ([zephel01/Qwen3.5-9B-QSA-GGUF](https://huggingface.co/zephel01/Qwen3.5-9B-QSA-GGUF), beta, v1.3.162; `--model qwen35-9b-qsa`, setup from v1.3.163; [MANUAL](MANUAL.md#qwen35-9b-qsa)) | 5.9 / 9.9 GB | KL against dense 0.032 (without the agent traces; 0.042 with them); nll within +2% of dense on 6 of 8 held-out texts (one Japanese text +3.1%); 125K needles 4/4 | Q4_K_M, a 128K prompt + 256, NextN drafts: decode 132 -> 240 tok/s (dense -> QSA), prompts 6,018 -> 5,546; held to 11 GB, 128K at 245 | 11 GB+ GPU |
+| Ornith-1.5-9B QSA `Q4_K_M` / `Q8_0` ([zephel01/Ornith-1.5-9B-QSA-GGUF](https://huggingface.co/zephel01/Ornith-1.5-9B-QSA-GGUF), beta; `--model ornith-9b-qsa`, v1.3.166; [MANUAL](MANUAL.md#ornith-15-9b-qsa)) | 5.9 / 9.9 GB | KL against dense 0.141 (Q4_K_M); 125K needles 4/4 | Q4_K_M, 128K, drafts: decode 138.1 -> 214.8 tok/s, prompts -7.9% | 11 GB+ GPU |
+| MiMo-V2.6-Distill-Qwen-9B `Q4_K_M` / `Q8_0` ([bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF](https://huggingface.co/bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF); `--model mimo-9b`, v1.3.168; [MANUAL](MANUAL.md#mimo-v26-distill-qwen-9b)) | 5.8 / 9.5 GB | not measured | Q4_K_M, 4K / 32K: 217 / 186 tok/s with n-gram drafts only, 273 / 228 drafting with Qwen3.5-9B's NextN block (76-78% accepted; the file has none); 128K 117.5 / 126.0 | 11 GB+ GPU |
+| MiMo-V2.6-Distill-Qwen-9B QSA `Q4_K_M` / `Q8_0` ([zephel01/MiMo-V2.6-Distill-Qwen-9B-QSA-GGUF](https://huggingface.co/zephel01/MiMo-V2.6-Distill-Qwen-9B-QSA-GGUF), beta; `--model mimo-9b-qsa`, v1.3.170; [MANUAL](MANUAL.md#mimo-v26-distill-qwen-9b-qsa)) | 5.9 / 9.6 GB | KL against dense 0.124 / 0.105 (Q4_K_M / Q8_0, without the 2 agent texts); 125K needles Q4_K_M 4/4, Q8_0 3/4 (dense the same answers) | a 129,872-token prompt + 256 with the borrowed draft block: Q4_K_M 126.4 -> 208.0 tok/s, Q8_0 124.2 -> 180.7; 32K (QSA) 287.8 / 226.2 | 11 GB GPU (32K) / 12 GB (128K) |
+| Cyber-Ornith-1.5-9B-OBLITERATED `i1-Q4_K_M` / `i1-Q6_K` ([mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF](https://huggingface.co/mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF); `--model cyber-ornith-9b`, `--quant i1-Q6_K`, v1.3.243; [MANUAL](MANUAL.md#setup-in-one-command)) | 5.6 / 7.4 GB | Abyss's 30-question security set: 24 of 30 (the CWE named in 7 of the 12 code reviews), no refusals; KL not measured | 32K, 512 tokens, greedy, n-gram drafts, code / Japanese: 221.6 / 240.5, 178.9 / 207.6 tok/s (11.0 / 12.4 GB, 2026-12-03) | security work, refusals removed by its maker; 11 GB+ GPU |
+| SenseNova-Loop-9B `Q4_K_M` / `Q3_K_M` / `Q4_0` / `Q8_0` ([guideboardlabs/SenseNova-Loop-9B-GGUF](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF); `--model sensenova-loop-9b`, v1.3.169; [MANUAL](MANUAL.md#sensenova-loop-9b)) | 5.6 / 4.6 / 5.3 / 9.5 GB | KL against the model's own llama.cpp fork (Q4_K_M): EN 0.0091, JA 0.0093, ZH 0.0060, code 0.0050. Japanese answers sometimes mix in Chinese words (3 of 8; the model's own habit) | Q4_K_M, n-gram drafts: 4K / 32K / 128K 102.3 / 96.6 / 62.6 tok/s, prompts 5,120 / 5,045 / 3,553; Q4_0 at 4K / 32K 120.3 / 101.1 | 32K on a 10 GB GPU, 128K on 14 GB |
 
 ### Qwen3.8-Flash-Next (qwen4exp)
 
@@ -410,6 +505,26 @@ context) unless it says llama.cpp; speeds are a 4K prompt, 512 tokens, median of
 | `12G32G` L448 ([zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF), 448 of 512 experts, beta) | 67.5 GB | not on this page's scale | not measured on this page's scale | 12 GB GPU + 32 GB RAM |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | KL against llama.cpp 0.026 (R9700, v1.3.76) | 5090, ctx 32K: `--bench` 128.5-129.5 (v1.3.87); prompts 8K 2,240-2,376, 32K 3,002-3,027 (v1.3.88) | – |
 | magnitudedev `NVFP4` | 127.8 GB | KL against llama.cpp 0.015 / 0.018 (token / prompt path) | 5090 + 96 GB: swe 3 tasks 105.3, 32K prompt 2,515 (v1.3.101) | Blackwell's FP4 prompt path |
+
+### Qwen4-35B-A3B (beta, v1.3.245)
+
+Qwen's Qwen4-35B-A3B (Apache-2.0, `qwen4exp`: a smaller model of Qwen3.8-Flash-Next's layout); text only. The layer-1
+n-gram (PLE) table (11.5 GB at IQ4_NL) is never in VRAM: in RAM when there is room (v1.3.252), else read from the SSD.
+Both repos were rebuilt on 2026-12-07; from v1.3.258 setup pins the new commits (unsloth's files carry Qwen's updated
+MTP block, ggml-org's are three shards). Quality: KL against ggml-org's Q8_0 (llama.cpp's dump) on 512 tokens each of
+English, Japanese, code and Markdown. The per-drafter tables (DFlash 2 / MTP / n-gram) and the 16 GB numbers:
+[MANUAL](MANUAL.md#qwen4-35b-a3b-beta).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL` ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), shard 1 and the `engram/` table; `--model qwen4-35b`) | 24.7 GB + table 11.5 GB | KL 0.047, same top-1 92.9% (v1.3.250) | RTX 5090, all in VRAM (~25 GB), a 4K prompt + 512, median of 3: 220.9 tok/s (2026-12-04). v1.3.258 (the new files, 32K, 512 greedy tokens, median of 3 rounds): code n-gram 266.0 / DFlash 2 364.2 / MTP 355.3, Japanese DFlash 2 269.8 / MTP 272.6 | **the default**; a 32 GB GPU (setup writes DFlash 2; `--mtp` for MTP) |
+| `UD-IQ2_XXS` (unsloth; `--quant UD-IQ2_XXS`) | 11.9 GB + table 11.5 GB | KL 0.216, 82.5% (v1.3.250) | ~12 GB, the same way: 240.5 (2026-12-04). The MTP setup writes (v1.3.250, the earlier MTP block, median of 5): Japanese 264.9, after 4K 282.1, code 293.1 | a 16 GB GPU (setup writes MTP) |
+| `Q4_K_M` ([ggml-org/Qwen4-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF), 3 shards, the table IQ4_NL; `--model qwen4-35b-ggml`) | 32.9 GB | not measured | v1.3.258 (the new 3 shards, 2 runs each): code n-gram 251.0 / DFlash 2 330.8, Japanese 245.4 / 251.2, after 4K 238.0 (n-gram, `STRATA_DETERMINISTIC=1`), the 4K prompt 3,689 tok/s. The earlier one-file upload (36.0 GB): 222.0, ~23 GB (2026-12-04) | no MTP block in the file (a separate file, by hand) |
+| `Q8_0` (ggml-org; `--quant Q8_0`) | 49.0 GB | the KL reference | not measured | `--meta` for the NVFP4 conversion |
+
+In the v1.3.258 runs unsloth's UD-Q4_K_XL read the 4K prompt at 1,028-1,494 tok/s, slower than the ~3,600 in the
+[MANUAL](MANUAL.md#qwen4-35b-a3b-beta) (2026-12-04; v1.3.255 the same; the cause not checked yet). ggml-org's Q4_K_M
+read it at 3,689, as the MANUAL says.
 
 ## 2. Reference benchmarks per GPU (the author's PC)
 

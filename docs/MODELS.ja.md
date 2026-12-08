@@ -108,6 +108,37 @@ GiB、手順は[VRAM の小さいカード](SMALL-VRAM.ja.md)）。そこでは 
 | `UD-IQ3_XXS`（unsloth） | 49.5 GB | 未計測 | ユーザー報告のみ（下の #8） | 16 GB のカード向け |
 | `IQ3_XXS-B`（[zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF)） | 51.7 GB | KL は UD-IQ3_XXS とほぼ同じ（0.138〜0.140）。swe-bench 60 問中 56 問解決 | 5090、`--model ornith` が書く設定: 116 tok/s、NextN の下書きの採用率 75%（v1.3.100） | GPU 16 GB + RAM 64 GB |
 
+### Qwen3.5-122B-A10B（Qwen3.5-MoE）
+
+Ornith-1.5-122B と同じ形式。こちらの量子化を `./setup-deepseek.sh --model qwen35` の 1 行で入れられます（v1.3.100 から）。下の値は
+README の表のもので、版と測った条件の記載はありません。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `IQ3_XXS-B2`（[zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF)。`--model qwen35`） | 51.4 GB | KL 0.035。swe-bench 60 問中 53 問解決 | 41.2 tok/s | GPU 16 GB + RAM 64 GB |
+
+### Ornith-1.5-35B-A3B（v1.3.136）
+
+ornith-ai の公式 GGUF。Ornith-1.5-122B と同じ qwen35moe の経路で、NextN の下書きはファイルから。速さ: RTX 5090 を `STRATA_GLM_VRAM_GB`
+で 8 / 12 / 16 GB に制限、文脈 32K、4K のプロンプト + 512 トークン、greedy、3 回の中央値（v1.3.136）。llama.cpp は同じ VRAM で一番よい
+`--n-cpu-moe`、プロンプトは `-ub 4096`。同じ形の Cyber-Tiel-Coder も入れています。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `Q4_K_M`（[ornith-ai/Ornith-1.5-35B-A3B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF)。`--model ornith35`） | 21.7 GB | 未計測 | 8 / 12 / 16 GB: 生成 155.9 / 208.7 / 262.1 tok/s（llama.cpp 106.4 / 132.8 / 173.4）、プロンプト 2,202 / 3,118 / 3,685（llama.cpp 1,638 / 2,168 / 3,197）。ファイル全体を VRAM に置く（24 GB）と llama.cpp のほうが速い: 生成 357.5 対 322.4（どちらも下書きあり） | **既定**。GPU 8〜16 GB ＋ RAM 32 GB |
+| `Q5_K_M` / `Q6_K` / `Q8_0`（同じリポジトリ。`--quant`） | – | 未計測 | 未計測 | – |
+| Cyber-Tiel-Coder-35B-A3B `UD-Q4_K_XL` / `UD-IQ3_XXS`（[peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP](https://huggingface.co/peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP)、MIT。`--model cyber-tiel-35b`、`--quant UD-IQ3_XXS`、v1.3.243。[MANUAL](MANUAL.ja.md#まとめてセットアップ)） | 22.7 / 13.6 GB | Abyss のセキュリティ 30 問で 30 問、拒否 0。KL は未計測。サンプリングでは、日本語で答える前に英語の思考が 2,048 トークンを超えることがある | 全部 VRAM、32K、512 トークン、greedy、NextN 下書きあり（採用 81%）、コード / 日本語: 344.6 / 326.6、362.9 / 317.5 tok/s（27.5 / 18.7 GB、2026-12-03） | huihui の abliterated Ornith-1.5-35B-A3B をセキュリティとコード向けに追加学習したもの。UD-IQ3_XXS は 16 GB の GPU |
+
+### Laguna-S-2.1（v1.3.140）
+
+poolside の Laguna-S-2.1（118B の MoE、1 トークンあたり約 8B が動く）を qwen35moe の層経路で動かす。NextN ドラフターはなく、v1.3.142 から
+n-gram の下書き。速さ: RTX 5090（iGPU なし）を 16 / 24 / 32 GB に制限、4K のプロンプト + 512 トークン。
+[MANUAL](MANUAL.ja.md#laguna-s-21)、[docs/laguna](laguna/README.ja.md)。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `UD-IQ4_XS`（[unsloth/Laguna-S-2.1-GGUF](https://huggingface.co/unsloth/Laguna-S-2.1-GGUF)、3 分割。`--model laguna`） | 58 GB | llama.cpp との KL 0.024（llama.cpp 自身の CPU と CUDA の差と同じ） | 16 / 24 / 32 GB: 生成 42.5 / 50.9 / 60.6 tok/s（v1.3.142。v1.3.140 は 36.3 / 41.4 / 47.4。llama.cpp 32.0 / 38.1 / 43.2）、プロンプト 859 / 1,005 / 1,174（llama.cpp 318 / 391 / 470） | GPU 16〜32 GB ＋ RAM 64 GB |
+
 ### Hy4-flash（ベータ、v1.3.177）
 
 ダウンロード数は調べていません。速さ: RTX 5090（PCIe Gen4 x4）+ RAM 段 60 GB、iGPU レーンなし、459 トークンのプロンプト、
@@ -210,6 +241,36 @@ orcarouter の abliterated（検閲を外した）モデル [orcarouter/Inkling-
 
 元のモデルからのずれは abliteration そのものの分です（llama.cpp で同じファイルを動かしても同じ KL）。drafter は unsloth の旧形式
 `dspark-Inkling-2-Mini-Q8_0_Old.gguf`（v1.3.203 の案内）で、つけても出るトークンは同じです。
+
+#### Inkling 2 Mini の派生モデル（v1.3.233〜v1.3.242）
+
+どれも Apache-2.0 で、Inkling 2 Mini と同じ `inkling2_loop` の形。setup は 1 つのファイルを、確かめた時点のコミットに大きさと SHA-256 ごと
+固定する。画像（ggml-org の mmproj）と unsloth の drafter は `--model inkling2mini` と同じように使える。速さは特に書かない限り RTX 5090、
+文脈 32K、87 / 76 トークンのプロンプトのあと 512 トークン、greedy、drafter なしのコード / 日本語の decode（同じ回の UD-Q4_K_XL は
+194.8 / 194.8）。KL は Abyss で動かした ggml-org の Q8_0 に対する値（3,071 位置）。[MANUAL](MANUAL.ja.md#まとめてセットアップ)。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| 3D-Coder `Q4_K_M` / `Q8_0`（[ccore/Inkling-2-Mini-3D-Coder](https://huggingface.co/ccore/Inkling-2-Mini-3D-Coder)。`--model inkling2mini-3d`、`--quant Q8_0`、v1.3.233） | 17.5 / 27.8 GB | KL は未計測。カードのシステムプロンプトで、サーバー経由でボクセルの桜の盆栽を頼むと、最後まで書けて表示できる HTML が出た（16,777 トークン、83 秒） | Q4_K_M、全部 VRAM: 216 tok/s（同じ回の UD-Q4_K_XL は 221〜234）。Q8_0 は未計測 | Three.js のシーンを 1 つの HTML に（1 シーン 15K〜60K トークン、文脈 64K） |
+| GSQ-RCO `IQ3_S`（[ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)。`--model inkling2mini-gsq`、v1.3.236） | 11.4 GB | KL 0.0404（日本語 0.0456。UD-IQ3_XXS は 0.0270）、日本語の事実 558/666（UD-IQ3_XXS は 589） | 197.3 / 198.1。4K のプロンプト + 512、3 回の中央値では 187.5（UD-IQ3_XXS は 206.5） | GPU 12〜16 GB。KL は UD-IQ3_XXS（11.7 GB）のほうが小さい |
+| Uncensored `AD-Q4_K`（[AtomicChat/Inkling-2-Mini-Uncensored-GGUF](https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF)。`--model inkling2mini-unc`、v1.3.236） | 16.5 GB | KL は未計測。greedy では英語の思考の中でループしたが、setup のサンプリング（temperature 1.0、top_k 50）ではしなかった。日本語の質問に日本語で答えた | 201.6 / 201.7 | 作者が拒否を外したもの |
+| Cyber `IQ4_NL` / `AP-Q3_K_XL` / `Q6_K` / `Q8_0`（[sergiogmn/Inkling-2-Mini-Cyber-GGUF](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF)。`--model inkling2mini-cyber`、`--quant AP-Q3_K_XL` など。IQ4_NL は v1.3.236、ほかは v1.3.242） | 17.6 / 13.6 / 24.7 / 27.8 GB | KL は未計測。4 つとも思考なしで、日本語の質問に日本語で答えた | 199.3 / 198.9、201.3 / 201.4、171.6 / 174.0、163.9 / 166.4（Q6_K と Q8_0 は 99.3〜99.5% が VRAM から） | セキュリティ / レッドチーム。AP-Q3_K_XL は 16 GB の GPU、Q6_K / Q8_0 は 32 GB |
+| Unbound v3.1 `Q5_K_M` / `Q4_K_M`（[nokeepai/Inkling-2-Mini-Unbound-GGUF](https://huggingface.co/nokeepai/Inkling-2-Mini-Unbound-GGUF)。`--model inkling2mini-unbound`、v1.3.236。`--quant Q4_K_M` は v1.3.256） | 20.1 / 17.8 GB | KL は未計測。Q4_K_M は AI PRO R9700 で 16 問の正解数が ggml-org の IQ4_NL と同じ 15、思考のトークンは約 1/4（v1.3.255） | Q5_K_M: 191.1 / 191.4。Q4_K_M: AI PRO R9700、v1.3.255 で 81.7 / 81.8（ggml-org の IQ4_NL は 78.5 / 78.7） | 作者が拒否を外し、ループを減らしたもの。temperature 0.6 |
+| huihui-ai abliterated `IQ4_NL` / GSQ-RCO `IQ3_S`（[huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF)。`--model inkling2mini-huihui` / `inkling2mini-huihui-gsq`、v1.3.237） | 17.6 / 11.4 GB | KL は未計測。setup のサンプリングで、どちらも英語の思考のあと日本語の質問に日本語で答えた | 199.7 / 199.5、197.6 / 198.6 | 作者が 8〜12 層の attention で拒否を外したもの。IQ3_S は GPU 12〜16 GB |
+| Ora `2.6bpw` / `2.4bpw`（[oracomputing/Inkling-2-Mini-Ora-GGUF](https://huggingface.co/oracomputing/Inkling-2-Mini-Ora-GGUF)。`--model inkling2mini-ora`、`--quant 2.4bpw`、v1.3.238） | 8.4 / 7.8 GB | KL 0.100（日本語 0.104）/ 0.134（0.140）。同じ計測で unsloth の UD-IQ2_XXS（8.5 GB）は 0.078。llama.cpp の `llama-perplexity --kl-divergence` でも 0.094 / 0.124 | 217.1 / 216.6、222.2 / 221.9。VRAM 8 GB に制限して 158.0 / 178.7、168.2 / 191.9 | GPU 8〜12 GB |
+| Abliterated JP `UD-Q4_K_XL` / `UD-Q3_K_XL`（[Aikimi/Inkling-2-Mini-Abliterated-JP-GGUF](https://huggingface.co/Aikimi/Inkling-2-Mini-Abliterated-JP-GGUF)、テスト版。`--model inkling2mini-jp`、`--quant UD-Q3_K_XL`、v1.3.241） | 17.6 / 13.6 GB | KL は未計測。setup のサンプリング（seed 2 つ、2,048 トークン）で、UD-Q4_K_XL は 2 回とも、UD-Q3_K_XL は 1 回、日本語の質問に日本語で答えた | 194.9 / 194.9、201.2 / 201.4 | huihui-ai 版を作者が日本語向けに調整したもの。UD-Q3_K_XL は 16 GB の GPU |
+| DSFlash `Q4_K_M` / `Q6_K`（[Jackrong/Inkling-2-Mini-DSFlash-GGUF](https://huggingface.co/Jackrong/Inkling-2-Mini-DSFlash-GGUF)、実験版。`--model inkling2mini-dsflash`、`--quant Q6_K`、v1.3.242） | 17.5 / 23.5 GB | KL は未計測。カードのサンプリングで、2 つとも思考のあと日本語の質問に日本語で答えた | 215.5 / 215.3、181.4 / 183.3 | DeepSeek V4.1 Flash の思考で追加学習したもの。Q6_K は 32 GB の GPU |
+
+### Inkling 2 Small（ベータ、v1.3.229）
+
+Thinking Machines の Inkling 2 Small（594B の MoE、48 層、エキスパート 384 個の上位 8）。NVIDIA、GPU 1 枚、テキストだけ。VRAM と RAM 層に
+入らないエキスパートは SSD から読む（速い NVMe に置く）。リポジトリの MTP ブロックはまだ読まない。品質: 同じ重みでモデルの計算を float64 で
+書いた参照に対する KL（英語・日本語の文とコードの 512 位置）。速さ: RTX 5090 + RAM 123 GB（RAM 層 89 GB）、iGPU レーンなし、512 トークン、
+3 回の中央値。[MANUAL](MANUAL.ja.md#まとめてセットアップ)、[docs/inkling](inkling/README.ja.md)。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `IQ2_XXS-mix`（[peasantsmith/Inkling-2-Small-GGUF](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF)、4 分割。`--model inkling2small`） | 150.0 GB | KL 平均 0.0074（中央値 0.0004）、1 位の一致 501 / 512、nll 0.7816（参照 0.7782、+0.4%）（v1.3.229） | 文脈 64K: 生成は 4K / 8K / 32K のプロンプトのあと 31.2 / 30.8 / 28.8 tok/s、プロンプト 409 / 636 / 1,539 tok/s（v1.3.229）。v1.3.231（4K のプロンプト + 512）: プロンプト 462 tok/s、生成 36.76 | GPU 32 GB ＋ RAM 96〜128 GB |
 
 ### Ling-3.2-air（v1.3.201）
 
@@ -369,6 +430,22 @@ SWE-Bench Pro V2 Hard51 で 74.5、Terminal-Bench 2.1 で 80.8）。日本語の
 8 問）、モデルカードの対応言語も中国語と英語だけなので、日本語には DeepSeek V4.1 か Qwen3.8 のほうが向いています。ツール呼び出しは
 まだ読めません。
 
+### Qwen3.8-27B（dense、v1.3.138）
+
+dense の Qwen3.5（llama.cpp の `qwen35`）: delta-net 48 層 + attention 16 層、全層が dense の FFN でエキスパートはなく、NextN ブロックで
+下書きする。24 GB 以上の GPU はファイル全体を VRAM に置く。v1.3.140 から 12〜20 GB、v1.3.142 から 8 GB（8K）の GPU でも、入らない
+FFN の行を RAM に置いて CPU が並行して計算する（RAM 32 GB）。品質: llama.cpp との KL（英語・日本語・コードの 3,071 位置）。速さは特に
+書かない限り RTX 5090、4K のプロンプト + 512 トークン、3 回の中央値。派生モデルの 3 つは同じ形なので、setup は Qwen3.8-27B の表を使う。
+[MANUAL](MANUAL.ja.md#qwen38-27bdense)。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL`（[unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)。`--model qwen38-27b`） | 17.7 GB | KL 0.0025（1 トークンずつ）/ 0.0019（プロンプト経路） | 全部 VRAM: NextN 下書きあり 131.6 tok/s（採用 82%）、なし 72.7（llama.cpp 72.1）。プロンプト 3,100（v1.3.142）。VRAM 16 / 12 / 8 GB に制限: 下書きあり 71.0 / 28.4 / 15.5、なし 45.2 / 14.1 / 8.4（llama.cpp 38.4 / 13.9 / 8.0）。z-lab の DFlash 2 下書き役（v1.3.171、128K、1,200 トークン）: code 158.4 → 194.1 | **既定**。GPU 12〜32 GB ＋ RAM 32 GB |
+| unsloth のほかのファイル（`--quant UD-IQ2_XXS` / `UD-IQ3_XXS` / `UD-Q6_K` / `Q8_0` など） | 7.21 / 10.93 / 21.98 / 29.05 GB | 同じファイルの llama.cpp との KL 0.0005〜0.0025 | 下書きあり、全部 VRAM / 12 GB / 8 GB: UD-IQ2_XXS 114 / 117 / 81、UD-IQ3_XXS 141 / 140 / 27、UD-Q6_K 110 / 19 / 13、Q8_0 108 / 12 / 11 | setup が GPU に全部載る最大のものを示す |
+| OrcaCyber-Nano-1.0 `Mix-13G` / `Mix-15.7G`（[orcarouter/OrcaCyber-Nano-1.0](https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0)、gated。`--model orcacyber-nano`、`--quant Mix-15.7G`、v1.3.234。[MANUAL](MANUAL.ja.md#まとめてセットアップ)） | 13.0 / 15.7 GB | 未計測 | Mix-13G、全部 VRAM、32K、512 トークン: コード 177.3 tok/s、日本語の文章 128.9（19.4 GB）。専用の DFlash 2 下書き役ありでコード 193.2（+9%、出力は同じ。21.8 GB）（2026-12-01）。Mix-15.7G は未計測 | 防御側のセキュリティ作業。画像は専用のエンコーダー |
+| OrcaSAQ-2-Cyber-27B-Uncensored `SAQ2`（[orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF](https://huggingface.co/orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF)、gated。`--model orcasaq2-cyber-unc`、v1.3.234） | 15.7 GB | 未計測 | 同じ測り方で コード 181.4 tok/s、日本語の文章 123.8（20.9 GB、2026-12-01）。OrcaCyber-Nano の DFlash 2 では速くならない（181.4 → 179.8） | 作者が拒否を取り除いたもの。テキストのみ |
+| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0`（[philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF)。`--model qwen38-27b-cyber`、`--quant Q8_0`、v1.3.243） | 19.0 / 28.6 GB | Abyss のセキュリティ 30 問で 30 問、拒否 0。思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。KL は未計測 | 全部 VRAM、32K、512 トークン、greedy、コード / 日本語: 73.3 / 71.9、55.6 / 56.5 tok/s。v1.3.244 からリポジトリの NextN の別ファイル（1.68 GB）で下書き（採用 71〜74%、出力は同じ）: 102.8 / 116.0（23.8 GB）、79.2 / 93.1（30.1 GB） | 作者が拒否を取り除き、セキュリティ向けに学習したもの。テキストのみ |
+
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 
 prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、ブロックごとの Hadamard の基底で持つモデル（[MANUAL](MANUAL.ja.md#ternary-bonsai-25-27bベータ)）。
@@ -380,6 +457,21 @@ prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、
 | `PTQ1_0`（[prism-ml](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)、MTP ブロックつき） | 6.23 GB | Q2_0 とロジットが同じ（KL 0.000000）。Q8_0 との KL 0.405、上位 1 位の一致 75.6%、nll 2.021（Q8_0 は 1.671）。英語・日本語・コード・ツール呼び出し・推論ありの貪欲の回答は正しい | 生成は MTP ありで 185.3 tok/s（採用 82%）、なしで 125.5。プロンプト 3,162 tok/s。上限 12 / 8 GB で 185.7 / 178.6。prism-ml のカード（自前の実行系）: 約 163〜174 / 305 | **既定**: 8 GB の GPU からすべて VRAM に載る（8K。16 GB で 128K） |
 | `Q2_0`（同じリポジトリ、MTP ブロックなし） | 7.67 GB | PTQ1_0 と同じ重み（全部の値を比べた） | 生成 130.6 tok/s（下書きなし）、プロンプト 3,313 | PTQ1_0 を使わないとき。MTP の下書きなし |
 | 比較用: Qwen3.8-27B unsloth の `UD-Q4_K_XL` | 17.7 GB | Q8_0 との KL 0.0067、96.4% | 137.4 / 76.8 tok/s（MTP あり / なし）。上限 12 / 8 GB で 28.0 / 15.6 | [Qwen3.8-27B](MANUAL.ja.md#qwen38-27bdense) |
+
+### 9B の dense モデル（Qwen3.5-9B の形）
+
+どれも Qwen3.5-9B と同じ形の dense の `qwen35` 経路で動く（SenseNova-Loop-9B はループする形）。テキストのみ、GPU 1 枚。速さは RTX 5090。
+QSA の 3 つは full attention 8 層のうち 7 層を indexer で動かし、品質は同じファイルを dense（`STRATA_Q35_QSA=0`）で動かしたものとの
+128K での比較。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| Qwen3.5-9B QSA `Q4_K_M` / `Q8_0`（[zephel01/Qwen3.5-9B-QSA-GGUF](https://huggingface.co/zephel01/Qwen3.5-9B-QSA-GGUF)、ベータ、v1.3.162。`--model qwen35-9b-qsa`、setup は v1.3.163。[MANUAL](MANUAL.ja.md#qwen35-9b-qsa)） | 5.9 / 9.9 GB | dense との KL 0.032（エージェントの記録を除く。含めて 0.042）。学習に入れていない 8 本のうち 6 本で nll が dense の +2% 以内（日本語 1 本が +3.1%）。125K のニードル 4/4 | Q4_K_M、128K のプロンプト + 256、NextN 下書きあり: 生成 132 → 240 tok/s（dense → QSA）、プロンプト 6,018 → 5,546。11 GB に制限しても 128K で 245 | GPU 11 GB 以上 |
+| Ornith-1.5-9B QSA `Q4_K_M` / `Q8_0`（[zephel01/Ornith-1.5-9B-QSA-GGUF](https://huggingface.co/zephel01/Ornith-1.5-9B-QSA-GGUF)、ベータ。`--model ornith-9b-qsa`、v1.3.166。[MANUAL](MANUAL.ja.md#ornith-15-9b-qsa)） | 5.9 / 9.9 GB | dense との KL 0.141（Q4_K_M）。125K のニードル 4/4 | Q4_K_M、128K、下書きあり: 生成 138.1 → 214.8 tok/s、プロンプト −7.9% | GPU 11 GB 以上 |
+| MiMo-V2.6-Distill-Qwen-9B `Q4_K_M` / `Q8_0`（[bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF](https://huggingface.co/bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF)。`--model mimo-9b`、v1.3.168。[MANUAL](MANUAL.ja.md#mimo-v26-distill-qwen-9b)） | 5.8 / 9.5 GB | 未計測 | Q4_K_M、4K / 32K: n-gram の下書きだけで 217 / 186 tok/s、Qwen3.5-9B の NextN ブロックで下書きして 273 / 228（採用 76〜78%。ファイル自身にはない）。128K は 117.5 / 126.0 | GPU 11 GB 以上 |
+| MiMo-V2.6-Distill-Qwen-9B QSA `Q4_K_M` / `Q8_0`（[zephel01/MiMo-V2.6-Distill-Qwen-9B-QSA-GGUF](https://huggingface.co/zephel01/MiMo-V2.6-Distill-Qwen-9B-QSA-GGUF)、ベータ。`--model mimo-9b-qsa`、v1.3.170。[MANUAL](MANUAL.ja.md#mimo-v26-distill-qwen-9b-qsa)） | 5.9 / 9.6 GB | dense との KL 0.124 / 0.105（Q4_K_M / Q8_0。エージェントの 2 本を除く）。125K のニードル Q4_K_M 4/4、Q8_0 3/4（dense も同じ答え） | 129,872 トークンのプロンプト + 256、借りた下書きブロックあり: Q4_K_M 126.4 → 208.0 tok/s、Q8_0 124.2 → 180.7。32K（QSA）で 287.8 / 226.2 | GPU 11 GB（32K）/ 12 GB（128K） |
+| Cyber-Ornith-1.5-9B-OBLITERATED `i1-Q4_K_M` / `i1-Q6_K`（[mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF](https://huggingface.co/mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF)。`--model cyber-ornith-9b`、`--quant i1-Q6_K`、v1.3.243。[MANUAL](MANUAL.ja.md#まとめてセットアップ)） | 5.6 / 7.4 GB | Abyss のセキュリティ 30 問で 24 問（コードレビュー 12 問のうち CWE を挙げたのは 7 問）、拒否 0。KL は未計測 | 32K、512 トークン、greedy、n-gram の下書き、コード / 日本語: 221.6 / 240.5、178.9 / 207.6 tok/s（11.0 / 12.4 GB、2026-12-03） | 作者が拒否を取り除いたセキュリティ向け。GPU 11 GB 以上 |
+| SenseNova-Loop-9B `Q4_K_M` / `Q3_K_M` / `Q4_0` / `Q8_0`（[guideboardlabs/SenseNova-Loop-9B-GGUF](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF)。`--model sensenova-loop-9b`、v1.3.169。[MANUAL](MANUAL.ja.md#sensenova-loop-9b)） | 5.6 / 4.6 / 5.3 / 9.5 GB | モデル自身の llama.cpp fork との KL（Q4_K_M）: 英語 0.0091、日本語 0.0093、中国語 0.0060、コード 0.0050。日本語の回答に中国語の語がときどき混じる（8 問中 3 問。モデル自身の癖） | Q4_K_M、n-gram の下書き: 4K / 32K / 128K で 102.3 / 96.6 / 62.6 tok/s、プロンプト 5,120 / 5,045 / 3,553。Q4_0 は 4K / 32K で 120.3 / 101.1 | 32K は GPU 10 GB、128K は 14 GB |
 
 ### Qwen3.8-Flash-Next（qwen4exp）
 
@@ -396,6 +488,24 @@ RAM 94 GB、iGPU レーンなし。
 | `12G32G` L448（[zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF)、512 個中 448 個のエキスパート、ベータ） | 67.5 GB | 本ページの尺度では未計測 | 本ページの尺度では未計測 | GPU 12 GB + RAM 32 GB |
 | ISTA-DASLab GSQ-RCO `IQ3_S` | 83.6 GB | llama.cpp との KL 0.026（R9700、v1.3.76） | 5090、コンテキスト 32K: `--bench` 128.5〜129.5（v1.3.87）。プロンプト 8K 2,240〜2,376、32K 3,002〜3,027（v1.3.88） | – |
 | magnitudedev `NVFP4` | 127.8 GB | llama.cpp との KL 0.015 / 0.018（トークン経路 / プロンプト経路） | 5090 + 96 GB: swe 3 問 105.3、32K プロンプト 2,515（v1.3.101） | Blackwell の FP4 でプロンプト経路 |
+
+### Qwen4-35B-A3B（ベータ、v1.3.245）
+
+Qwen の Qwen4-35B-A3B（Apache-2.0、`qwen4exp`。Qwen3.8-Flash-Next と同じ形の小さい版）。テキストのみ。1 層目の n-gram（PLE）テーブル
+（IQ4_NL で 11.5 GB）は VRAM に載せず、RAM に余裕があれば RAM（v1.3.252）、なければ SSD から読む。2 つのリポジトリは 2026-12-07 に
+作り直され、v1.3.258 から新しいコミットに固定（unsloth のファイルは Qwen が更新した MTP ブロック入り、ggml-org は 3 分割）。
+品質: ggml-org の Q8_0（llama.cpp のダンプ）に対する KL（英語・日本語・コード・Markdown 各 512 トークン）。ドラフター（DFlash 2 / MTP /
+n-gram）ごとの表と 16 GB に制限した値は [MANUAL](MANUAL.ja.md#qwen4-35b-a3bベータ)。
+
+| ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL`（[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、shard 1 と `engram/` のテーブル。`--model qwen4-35b`） | 24.7 GB ＋ テーブル 11.5 GB | KL 0.047、1 位の一致 92.9%（v1.3.250） | RTX 5090、全部 VRAM（約 25 GB）、4K のプロンプト + 512、3 回の中央値: 220.9 tok/s（2026-12-04）。v1.3.258（新しいファイル、32K、greedy 512 トークン、3 ラウンドの中央値）: コード n-gram 266.0 / DFlash 2 364.2 / MTP 355.3、日本語 DFlash 2 269.8 / MTP 272.6 | **既定**。32 GB の GPU（setup は DFlash 2 を書く。`--mtp` で MTP） |
+| `UD-IQ2_XXS`（unsloth。`--quant UD-IQ2_XXS`） | 11.9 GB ＋ テーブル 11.5 GB | KL 0.216、82.5%（v1.3.250） | 約 12 GB、同じ測り方で 240.5（2026-12-04）。setup が書く MTP（v1.3.250、前の MTP ブロック、5 回の中央値）: 日本語 264.9、4K のあと 282.1、コード 293.1 | 16 GB の GPU（setup は MTP を書く） |
+| `Q4_K_M`（[ggml-org/Qwen4-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF)、3 分割、テーブルは IQ4_NL。`--model qwen4-35b-ggml`） | 32.9 GB | 未計測 | v1.3.258（新しい 3 分割、2 回ずつ）: コード n-gram 251.0 / DFlash 2 330.8、日本語 245.4 / 251.2、4K のあと 238.0（n-gram、`STRATA_DETERMINISTIC=1`）、4K のプロンプト 3,689 tok/s。以前の 1 ファイル版（36.0 GB）は 222.0、約 23 GB（2026-12-04） | ファイルに MTP ブロックはない（別ファイルを手で入れる） |
+| `Q8_0`（ggml-org。`--quant Q8_0`） | 49.0 GB | KL の基準 | 未計測 | NVFP4 の変換の `--meta` 用 |
+
+v1.3.258 の計測では、unsloth の UD-Q4_K_XL の 4K のプロンプトが 1,028〜1,494 tok/s で、[MANUAL](MANUAL.ja.md#qwen4-35b-a3bベータ) の約 3,600
+（2026-12-04）より遅かった（v1.3.255 でも同じ。原因は未確認）。ggml-org の Q4_K_M は 3,689 で MANUAL どおり。
 
 ## 2. GPU 別の参考ベンチマーク（作者の環境）
 
