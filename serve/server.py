@@ -59,6 +59,7 @@ from serve.frontend import (CALL_START, V41_IMAGE, V41_IMAGE_SENTINEL, ChatTempl
                             openai_to_messages,
                             v41_images_as_text)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
+from serve.radicals import fold_messages  # noqa: E402
 from serve import lang_ban  # noqa: E402
 from serve.update import Updater  # noqa: E402
 
@@ -2629,6 +2630,7 @@ class Service:
         token's text inside them swapped for a sentinel (ContentGuard): that text goes back in as plain text, the
         template's own markers stay special.  v41_images (DeepSeek V4.1): each image is None in the ids, its place."""
         raw = os.environ.get("STRATA_RAW_SPECIALS") == "1"   # the old encode: every special's text a token
+        messages = fold_messages(messages)   # (PDF text's Kangxi / CJK radicals -> the ideographs: serve/radicals.py)
         if self.template.dsv4_0731:   # V4 0731: a Japanese request without a system message gets "answer in Japanese"
             messages = ja_system_prompt(messages)
         messages, shown = (messages, tools) if raw else self.guard.messages(messages, tools)

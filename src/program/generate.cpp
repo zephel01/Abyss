@@ -2698,7 +2698,16 @@ static int glm_pack_generate(const Options& o) {
                                            // read at the next start: it seeds which experts each tier holds, so two
                                            // runs started from different files; and the read-ahead / RAM fill moves
                                            "STRATA_GLM_USAGE", "STRATA_GLM_AHEAD", "STRATA_GLM_RAM_FILL",
-                                           "STRATA_GLM_PRESTAGE_ADAPT"};
+                                           "STRATA_GLM_PRESTAGE_ADAPT",
+                                           // (#56, 2026-12-09) and where the drafted windows go, which followed
+                                           // measured step times: the window-width cost table (static for the whole
+                                           // process) and the DSpark / Qwen4 DFlash 2 gate.  Where a window's columns
+                                           // are not bitwise the single token's (HIP), another placement gave another
+                                           // answer from start to start
+                                           // ... and Qwen4 / Qwen3.8-27B's DFlash 2 width cut (its drafts kept by
+                                           // the tokens a millisecond, from the measured window times: the whole
+                                           // walk to its threshold instead)
+                                           "STRATA_DS4_SPEC_COST", "STRATA_INK_DSPARK_GATE", "STRATA_Q35_DFLASH_CUT"};
         // (2026-11-10) and the prompt path's sums in one order whatever the pool holds: MMQ a tile a block over the
         // whole K (no stream-k split, which follows the launch's tile count) and every routed row in one output window
         // (the window's flushes follow which experts are resident: a token's experts added in another order)
@@ -2708,7 +2717,13 @@ static int glm_pack_generate(const Options& o) {
                                              {"STRATA_Q4X_VERIFY_EXACT", "1"},   // (Qwen3.8's verify GEMVs, #42)
                                              {"STRATA_DS4_VERIFY_EXACT", "1"},   // (DeepSeek V4 / V4.1's, 2026-11-14)
                                              {"STRATA_Q35_VERIFY_EXACT", "1"},   // (Qwen3.8-27B's)
-                                             {"STRATA_GLM_DRAIN_WAIT", "1"}};
+                                             {"STRATA_GLM_DRAIN_WAIT", "1"},
+                                             // (#56) Qwen3.8-27B with both drafters: the NextN block every step, not
+                                             // the timed DFlash 2 / NextN trials (rho)
+                                             {"STRATA_Q35_DFLASH_PICK", "2"},
+                                             // (#56) HIP: the own GEMM - hipBLASLt picks its algorithm per process,
+                                             // so STRATA_HIP_OWN_GEMM=0 changed the prompt's sums from start to start
+                                             {"STRATA_HIP_OWN_GEMM", "1"}};
         std::string kept;
         for (const char* k : kOff) {
             if (std::getenv(k) == nullptr) set_env(k, "0");
@@ -2719,7 +2734,7 @@ static int glm_pack_generate(const Options& o) {
             else kept += std::string(" ") + kv[0] + "=" + std::getenv(kv[0]);
         }
         std::fprintf(stderr, "NOTE: STRATA_DETERMINISTIC: timing-driven choices off (CPU / iGPU lanes, tier moves, the "
-                             "n-gram gate) - slower, for equality tests%s%s\n",
+                             "n-gram gate, the drafters' timed gates and picks) - slower, for equality tests%s%s\n",
                      kept.empty() ? "" : "; kept as set:", kept.c_str());
     }
     // STRATA_DS4_SPEC=<k> (1..3, default 1; 0 off): deepseek4's n-gram speculative decode with k drafted tokens a

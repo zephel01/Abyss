@@ -3915,8 +3915,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         for (int r0 = 0; r0 < ns; r0 += G) {
             const int ng = std::min(G, ns - r0);
             const int32_t* st = Q.steps + (size_t) (nd + r0) * 4;
+            // (#72, sh-Tx2Lym) only the blocks the group's rows reach: the launch went over every block of the
+            // context, ~85% of them returning at once at 256K (the same scores: past the reach nothing was written)
+            const int64_t reach = (pt0 + nd + r0 + ng) / sh.idx_block + 1;
             k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, iq + (size_t) r0 * IH * ID, st, ng, F->q4_max_blocks, sh,
-                                F->q4_pf_scores, (void*) s);
+                                F->q4_pf_scores, (void*) s, reach);
             k::qsa_block_topk(F->q4_pf_scores, st, ng, F->q4_max_blocks, F->q4_cap, sh, F->q4_pf_ids, (void*) s);
             // the group's rows at once, each over its own selection read in place (else a row at a time through a
             // gathered copy)

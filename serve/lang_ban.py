@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -26,6 +27,54 @@ if _TOOLS not in sys.path:
 import token_classes as TC  # noqa: E402
 
 OFF = ("", "off", "none", "0")
+# "ja-auto" (v1.3.261): ja-en for a Japanese request, nothing where the request asks for another script - a translation
+# into Chinese or Korean, Chinese / Korean examples, a quote in the original - or is not Japanese at all.  The rules
+# follow skillbridge's qwen4-ja-clean guard (Apache-2.0, guard/hf_ja_guard.py): a request is Japanese when it has kana
+# or asks for Japanese; what it asks for is read from its words.  Without it a Japanese user's "translate this into
+# Korean" came back without Korean (ja-en bans hangul)
+AUTO = "ja-auto"
+_KANA = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+_ASK_JA = re.compile(r"日本語|和訳|Japanese", re.I)
+_LANGS = (r"(?:中国語|中文|漢語|普通話|広東語|台湾語|韓国語|朝鮮語|ハングル|ロシア語|ウクライナ語|アラビア語|ペルシア語|ペルシャ語|"
+          r"タイ語|ヒンディー語|ヘブライ語|ギリシャ語|ギリシア語|ベトナム語)(?:[（(][^）)]{0,12}[）)])?")   # (中国語（簡体字）に)
+# what the request asks for, not every mention (a pasted article's 「簡体字中国語: 万里长城」 or 「漢詩人」 asks for nothing)
+_WANT_OTHER = re.compile(
+    _LANGS + r"(?:で(?!は|も)|に(?!は|も|相当|当た)|へ|訳|翻訳|版|表記|原文)|" + _LANGS + r"の(?:[「『【〈]|原文|例文|文|表現|単語|言葉|挨拶|あいさつ|発音|ことわざ|"
+    r"詩|歌詞|読み|書き方|綴り|文字|会話|フレーズ|名前|タイトル|意味)|"
+    r"(?:簡体字|繁体字|ピンイン|拼音|ハングル|キリル文字|発音記号|国際音声記号)(?:で|を|も|と|に|付|つき|表記|[（(])|"
+    r"原文(?:で|を|と|も|の|[（(])|"
+    r"\b(?:in|into|to)\s+(?:Chinese|Mandarin|Cantonese|Korean|Russian|Arabic|Thai|Hindi|Hebrew|Greek)\b|"
+    r"\b(?:Chinese|Korean|Russian|Arabic|Thai|Hindi|Hebrew|Greek)\s+(?:translation|characters|script|original|text)\b|"
+    r"\b(?:pinyin|hangul|Cyrillic)\b|[\uac00-\ud7af]", re.I)   # (a request that quotes Korean: the answer quotes it)
+_WANT_IPA = re.compile(r"(?<![A-Za-z])IPA(?![A-Za-z])")
+
+
+def request_text(req: dict) -> str:
+    """The text a request asks with: its system prompt and the last user message (OpenAI or Anthropic shapes)."""
+    parts = []
+    sys_ = req.get("system")
+    for m in [{"role": "system", "content": sys_}] if sys_ else []:
+        parts.append(m)
+    msgs = req.get("messages") or []
+    parts += [m for m in msgs if isinstance(m, dict) and m.get("role") == "system"]
+    users = [m for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+    parts += users[-1:]
+    out = []
+    for m in parts:
+        c = m.get("content")
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, list):
+            out += [b.get("text", "") for b in c if isinstance(b, dict) and isinstance(b.get("text"), str)]
+    return "\n".join(out)
+
+
+def auto_profile(req: dict) -> str:
+    """ja-auto's profile for this request: "ja-en", or "" (nothing banned)."""
+    t = request_text(req)
+    if not (_KANA.search(t) or _ASK_JA.search(t)):
+        return ""
+    return "" if _WANT_OTHER.search(t) or _WANT_IPA.search(t) else "ja-en"
 
 
 def default_profile() -> str:
@@ -44,8 +93,9 @@ def check_request(req: dict, n_vocab: int) -> None:
     """ValueError (-> 400) for a malformed lang / lang_think / logit_bias."""
     lang = req.get("lang")
     if lang is not None:
-        if not isinstance(lang, str) or (lang.strip() not in OFF and lang.strip() not in TC.PROFILES):
-            raise ValueError(f"lang: one of {', '.join(profile_names())}, or \"off\"")
+        if not isinstance(lang, str) or (lang.strip() not in OFF and lang.strip() != AUTO and
+                                         lang.strip() not in TC.PROFILES):
+            raise ValueError(f"lang: one of {', '.join(profile_names())}, {AUTO}, or \"off\"")
     lt = req.get("lang_think")
     if lt is not None and not isinstance(lt, bool):
         raise ValueError("lang_think: true or false")
@@ -98,9 +148,9 @@ class LangBan:
         """(whole output, from the answer on): {id: value} each (value None = banned), None when empty."""
         lang = req.get("lang")
         lang = default_profile() if lang is None else lang.strip()
-        lang = "" if lang in OFF else lang
+        lang = "" if lang in OFF else auto_profile(req) if lang == AUTO else lang
         if lang and lang not in TC.PROFILES:
-            raise ValueError(f"lang {lang!r} (STRATA_LANG?): one of {', '.join(profile_names())}, or off")
+            raise ValueError(f"lang {lang!r} (STRATA_LANG?): one of {', '.join(profile_names())}, {AUTO}, or off")
         think = req.get("lang_think")
         think = default_think() if think is None else think
         bias: dict[int, float | None] = {}

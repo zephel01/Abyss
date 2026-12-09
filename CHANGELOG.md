@@ -7,6 +7,49 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.261 - 2026-12-09
+
+For Japanese users: Japanese answers that stay Japanese, and pasted PDF text the model can read.
+
+- **Setup installs skillbridge's [Qwen4-35B-A3B-ja-clean](https://huggingface.co/satost112/Qwen4-35B-A3B-ja-clean)**
+  (Apache-2.0; `--model qwen4-35b-ja`, `--quant UD-IQ2_XXS` for ~16 GB): Qwen4-35B-A3B with 17 tensors retrained against
+  Chinese / English mixed into Japanese answers (the output layer; layers 34-39's attention and delta-net gate / output
+  projections). The repo has safetensors only: setup downloads the 4 shards holding those tensors (13.0 GB, pinned,
+  SHA-256 checked) and unsloth's file of the same quant, and `tools/q4_overlay.py` writes them over it (Q8_0 where
+  unsloth's tensor is quantized; every other tensor's bytes unchanged, checked; the file setup builds matched a
+  hand-built one tensor for tensor). MTP and `ja-auto` are written into the config. skillbridge's 300 Japanese dev
+  questions, their settings and scorer, UD-Q4_K_XL, RTX 5090:
+
+  | | simplified Chinese | any other script | kana + English (`インtranet`) |
+  |---|---|---|---|
+  | unsloth UD-Q4_K_XL | 44.0% | 47.3% | 17.3% |
+  | ja-clean | 0.7% | 1.3% | 1.3% |
+  | ja-clean + `ja-auto` (setup's config) | 0.3% | 1.0% | 1.3% |
+
+  Their 27 questions asking for Korean / Chinese / English were answered in that script in every row. Speed (32K,
+  512 greedy, n-gram / MTP / DFlash 2): code 257.5 / 342.5 / 333.6 tok/s, Japanese 253.8 / 266.4 / 261.2 (unsloth's
+  261.9 / 353.2 / 359.8, 252.0 / 269.6 / 268.5), ~28 GB of VRAM; UD-IQ2_XXS ~16 GB. KL against Qwen's Q8_0 rises
+  (UD-Q4_K_XL 0.054 -> 0.107, Japanese text 0.093 -> 0.220): the retraining moves the Japanese predictions on purpose.
+- **`"lang": "ja-auto"`** (or `STRATA_LANG=ja-auto`): `ja-en` for a Japanese request, nothing for one that asks for
+  another script (「韓国語に翻訳して」, 「中国語（簡体字）で」, 「中国語の例文」, 「原文で」, "into Korean", IPA) or quotes
+  Korean - `ja-en` alone banned the Korean a Japanese user asked for. A language only mentioned (a pasted article)
+  does not count.
+- **PDF text:** the server maps the 328 Kangxi / CJK radical code points that look like kanji (⼿ for 手, ⼤ for 大 -
+  common in text copied from a PDF; each one three byte tokens to the model) to the ideographs before the template
+  (`serve/radicals.py`; `STRATA_FOLD_RADICALS=0` off). A support e-mail copied from a PDF (22 such characters): 303 ->
+  242 prompt tokens.
+- **#56, `STRATA_DETERMINISTIC=1` with drafters:** the drafters' timed gates and picks are switched off too
+  (`STRATA_DS4_SPEC_COST`, `STRATA_INK_DSPARK_GATE`, the DFlash 2 width cut `STRATA_Q35_DFLASH_CUT`; `STRATA_Q35_DFLASH_PICK=2`) and on HIP the GEMMs are the engine's
+  own (`STRATA_HIP_OWN_GEMM=1`: hipBLASLt chose its kernel per process), so two runs give the same tokens. Checked on an RTX 5090 (Qwen4 UD-Q4_K_XL, 4K prompt, 256 greedy tokens, two
+  starts each, none / n-gram / MTP / DFlash 2): one md5 everywhere, before and after (CUDA's windows are bitwise the
+  single token's); the HIP check on an R9700 is still to come. Thanks to sh-Tx2Lym for tracing both causes.
+- **#72 (sh-Tx2Lym), the QSA prompt:** Qwen4 / Qwen3.8-Flash-Next's prompt scored every block of the context for
+  each 64-row group (no `reach`: ~85% of the launch returned at once); now only the blocks the rows reach - the same
+  scores. RTX 5090, Qwen4 UD-Q4_K_XL, 256K context, deterministic, two rounds: 4K prompt 3,219 -> 3,469 tok/s (+8%),
+  64K 3,162 -> 3,508 (+11%), the same tokens. And on HIP `STRATA_Q4X_QSA_BATCH=1` now runs the batched attention (its
+  buffer was not allocated there, so it fell back to a row at a time with no message); still off by default on HIP
+  until it is checked on our card (sh-Tx2Lym's RX 9070 XT: Qwen4 78K 1,496 -> 2,594 tok/s with `STRATA_Q35_ATTN=1`).
+
 ## v1.3.260 - 2026-12-09
 
 Qwen4-35B-A3B reads images (NVIDIA, one GPU), through Abyss's own encoder - no llama.cpp:
