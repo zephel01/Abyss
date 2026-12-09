@@ -608,7 +608,23 @@ __global__ void conv_silu_step_kernel(float* __restrict__ cs, const float* __res
 }
 // the recurrence over T rows: a block a v head, a thread a state column j held in registers, the rows in order.  The
 // state (S, h_v, S) and the math are gdn_step's (gdn.cu): s *= dec, d = (v - s.k) beta, s += k d, o = s.q
-template <int S>
+// (#73, sh-Tx2Lym) HIP: a scheduling barrier every SB products of the recurrence, and the state column's addresses
+// computed again for the store back (an empty asm on the pointer and the stride) - on gfx1201 the compiler hoisted the
+// shared k / q rows into registers and spilled the state to scratch inside the loop (256 VGPRs + ~1.1 KB a lane), and
+// kept the column's 128 64-bit addresses live from the loads to the store.  The same expressions in the same order:
+// the same bits (SB = 0: the kernel as it was; CUDA: nothing)
+#if defined(STRATA_USE_HIP)
+#define GDN_SB_POINT(SB, i) do { if constexpr ((SB) > 0) { if ((i) % (SB) == (SB) - 1) __builtin_amdgcn_sched_barrier(0); } } while (0)
+template <int SB>
+__device__ __forceinline__ void gdn_col_again(float*& col, size_t& stride) {
+    if constexpr (SB > 0) asm volatile("" : "+v"(col), "+s"(stride));
+}
+#else
+#define GDN_SB_POINT(SB, i) do { } while (0)
+template <int SB>
+__device__ __forceinline__ void gdn_col_again(float*&, size_t&) {}
+#endif
+template <int S, int SB = 0>
 __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, const float* __restrict__ h, int T, int C,
                                                      const float* __restrict__ gate, const float* __restrict__ beta,
                                                      int h_k, int h_v, float* __restrict__ o) {
@@ -616,7 +632,7 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
     // one barrier a row instead of two and no load latency on the chain - the same arithmetic, the same bits)
     __shared__ float ks[2][S], qs[2][S];
     const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;   // (MODULO head pairing, as gdn_step)
-    const size_t stride = (size_t) h_v * S;
+    size_t stride = (size_t) h_v * S;
     float* col = state + (size_t) hv * S + j;
     float st[S];
 #pragma unroll
@@ -650,6 +666,7 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] *= dec;
             sk += st[i] * kk[i];
+            GDN_SB_POINT(SB, i);
         }
         const float d = (v - sk) * b;
         float dot = 0.0f;
@@ -657,9 +674,11 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] += kk[i] * d;
             dot += st[i] * qq[i];
+            GDN_SB_POINT(SB, i);
         }
         o[((size_t) t * h_v + hv) * S + j] = dot;
     }
+    gdn_col_again<SB>(col, stride);
 #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
@@ -667,7 +686,7 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
 // here - gdn_prep_gates_kernel's arithmetic, each block its own copy, nothing written back), the recurrence, then the
 // output norm with the sigmoid gate (gdn.cu's gdn_out_norm_kernel<false>: one warp's sums in its order) and the q8_1
 // of y (quantize_q8_1's) - one launch for four or five, the same bits.  A block a v head, S = 128 threads
-template <int S>
+template <int S, int SB = 0>
 __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, const float* __restrict__ h, int T, int C,
                                                      const float* __restrict__ gate, const float* __restrict__ beta,
                                                      int h_k, int h_v, bool prep, float eps, float qscale,
@@ -679,7 +698,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
     __shared__ double sh[2][4];
     __shared__ float s_inv;
     const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;   // (MODULO head pairing, as gdn_step)
-    const size_t stride = (size_t) h_v * S;
+    size_t stride = (size_t) h_v * S;
     float* col = state + (size_t) hv * S + j;
     float st[S];
 #pragma unroll
@@ -719,6 +738,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] *= dec;
             sk += st[i] * ks[i];
+            GDN_SB_POINT(SB, i);
         }
         const float d = (v - sk) * b;
         float dot = 0.0f;
@@ -726,6 +746,7 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         for (int i = 0; i < S; ++i) {
             st[i] += ks[i] * d;
             dot += st[i] * qs[i];
+            GDN_SB_POINT(SB, i);
         }
         // the output norm of this (row, head): warp 0's lanes sum o[l], o[l + 32], .. in double, then shfl_down
         os[j] = dot;
@@ -742,7 +763,8 @@ __global__ void __launch_bounds__(S) gdn_core_kernel(float* __restrict__ state, 
         y[at] = yv;
         if (yq != nullptr) q81_store_warp(yv, yq + at / 32, j & 31);
     }
-#pragma unroll
+gdn_col_again<SB>(col, stride);
+    #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
 #if !defined(STRATA_USE_HIP)
@@ -2780,6 +2802,17 @@ void gdn_gates_rows(float* alpha, float* beta, const float* dt_bias, const float
     gdn_gates_rows_kernel<<<(n + 255) / 256, 256, 0, s>>>(alpha, beta, dt_bias, ssm_a, n, h_v);
     check("gdn_gates_rows");
 }
+// (#73) the GDN kernels' scheduling barriers: on by default on HIP (STRATA_HIP_GDN_SB=0 / STRATA_HIP_GDN_CORE_SB=0: as
+// before; the same bits either way), never on CUDA
+static bool gdn_hip_sb(const char* name) {
+#if defined(STRATA_USE_HIP)
+    const char* v = std::getenv(name);
+    return v == nullptr || std::atoi(v) != 0;
+#else
+    (void) name;
+    return false;
+#endif
+}
 void gdn_scan(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
               float* o, cudaStream_t s) {
     if (T <= 0 || h_v <= 0) return;
@@ -2787,7 +2820,11 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
         std::fprintf(stderr, "qwen35 gdn_scan: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
     }
-    gdn_scan_kernel<128><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    static const bool sb = gdn_hip_sb("STRATA_HIP_GDN_SB");
+    if (sb)
+        gdn_scan_kernel<128, 16><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+    else
+        gdn_scan_kernel<128><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
     check("gdn_scan");
 }
 void gdn_core(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
@@ -2798,7 +2835,12 @@ void gdn_core(float* state, const float* h, int T, int C, const float* gate, con
         std::fprintf(stderr, "qwen35 gdn_core: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
     }
-    pdl_launch(gdn_core_kernel<128>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps, 1.0f / std::sqrt((float) S),
+    static const bool sb = gdn_hip_sb("STRATA_HIP_GDN_CORE_SB");
+    if (sb)
+        pdl_launch(gdn_core_kernel<128, 16>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps, 1.0f / std::sqrt((float) S),
+                                             dt_bias, ssm_a, z, ssm_norm, out_eps, y, (Q81*) yq);
+    else
+        pdl_launch(gdn_core_kernel<128>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, prep, eps, 1.0f / std::sqrt((float) S),
                                              dt_bias, ssm_a, z, ssm_norm, out_eps, y, (Q81*) yq);
     check("gdn_core");
 }

@@ -7,6 +7,24 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.262 - 2026-12-09
+
+AMD (HIP): sh-Tx2Lym's gfx12 kernel fixes (#73) - registers and LDS only, the same bits:
+- **MLA attention (GLM-5.3, DeepSeek V4 / V4.1) and V4.1's decode indexer, gfx1200 / gfx1201:** the WMMA wrappers
+  (`mla2_wmma`, `iw_wmma`) pick each lane's operands as whole halves (an element-wise pick compiled to ~2,200 selects),
+  and the attention tiles' rows are padded 8 halves (rows 1 KB apart were one LDS bank: a 16-way conflict), the
+  indexer's 16. sh-Tx2Lym's RX 9070 XT, 66K prompt, deterministic: GLM-5.3 879 -> 1,019 tok/s (+16%), V4.1 958 ->
+  1,265 (+32%), the same answers; the indexer 343 -> 107 us at 131K rows.
+- **The delta-net recurrence (Qwen4, Qwen3.8-Flash-Next and the other Qwen3.5-style models), every HIP GPU:** the
+  prompt scan and the token path's core take a scheduling barrier every 16 products, and compute the state column's
+  addresses again for the store back - on gfx1201 the state spilled to scratch inside the loop. sh-Tx2Lym's RX 9070 XT,
+  Qwen4: 5K prompt / decode 1,721 / 82.9 -> 1,888 / 89.5 tok/s; checked here on the Radeon 8060S (gfx1151), Qwen4
+  UD-IQ2_XXS, 4K prompt, deterministic, two rounds: the same md5 with and without, prompt 832 -> 885 tok/s (+6%),
+  decode 53.3 -> 54.5. `STRATA_HIP_GDN_SB=0` / `STRATA_HIP_GDN_CORE_SB=0`: as before. CUDA builds are not changed (the
+  same tokens on an RTX 5090).
+- Not run on our R9700 yet (it is not attached): the gfx1201 numbers are sh-Tx2Lym's. Thanks for the analysis.
+- CI: `tools/env_undocumented.txt` without `STRATA_Q35_DFLASH_CUT` (documented in v1.3.261).
+
 ## v1.3.261 - 2026-12-09
 
 For Japanese users: Japanese answers that stay Japanese, and pasted PDF text the model can read.

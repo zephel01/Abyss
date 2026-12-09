@@ -1358,12 +1358,14 @@ __device__ __forceinline__ mla2_f8 mla2_wmma(mla2_h16 a, mla2_h16 b, mla2_f8 c) 
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1150__) || defined(__gfx1151__)
     return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
 #elif defined(__gfx1200__) || defined(__gfx1201__)
+    // the lane's 8 of the 16 (lanes 16-31 the upper half) picked as whole halves: an element-wise a[k0 + i] with
+    // k0 known only at run time compiled to a select chain per element (~2,200 v_cndmask in mla_attn_wmma2_kernel;
+    // A39, gfx1201, GLM-5.3's attention 25.1 -> 14.4 us a token, hip_mla_attn_parts_bench).  The same operands
     using h8 = _Float16 __attribute__((ext_vector_type(8)));
-    const int k0 = (threadIdx.x & 31) / 16 * 8;
-    h8 aa, bb;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) { aa[i] = a[k0 + i]; bb[i] = b[k0 + i]; }
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(aa, bb, c);
+    const bool up = (threadIdx.x & 31) >= 16;
+    const h8 alo = __builtin_shufflevector(a, a, 0, 1, 2, 3, 4, 5, 6, 7), ahi = __builtin_shufflevector(a, a, 8, 9, 10, 11, 12, 13, 14, 15);
+    const h8 blo = __builtin_shufflevector(b, b, 0, 1, 2, 3, 4, 5, 6, 7), bhi = __builtin_shufflevector(b, b, 8, 9, 10, 11, 12, 13, 14, 15);
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(up ? ahi : alo, up ? bhi : blo, c);
 #else
     __builtin_trap();
     return c;
@@ -1383,11 +1385,15 @@ __device__ __forceinline__ int mla2_wmma_row(int i, int hi) {
 // through WMMA with FP32 accumulation, retaining substantially more precision
 // than a single FP16 attention product. FP16 latents are loaded directly;
 // INT8 records are expanded to the same FP16 tile, shared by QK and PV.
+// A39: sl's rows padded 8 halves (kSlPad) - QK reads 16 rows at one column (a lane a row), and rows 1 KB apart put
+// all 16 on one LDS bank (16-way conflict; gfx1201, GLM-5.3's shape with mla2_wmma's half pick: 14.4 -> 11.0 us a
+// token, alone 25.2 -> 23.5, hip_mla_attn_parts_bench).  The layout only: the same bits
+constexpr int kSlPad = 8;
 __global__ void __launch_bounds__(256) mla_attn_wmma2_kernel(
         const float* __restrict__ q_abs, const uint16_t* __restrict__ lat,
         const int* __restrict__ cells_all, const int* __restrict__ n_sel_arr,
         int n_sel_max, int n_head, float scale, float* __restrict__ ctx, bool q8) {
-    __shared__ __align__(16) _Float16 sl[16][512];
+    __shared__ __align__(16) _Float16 sl[16][512 + kSlPad];
     __shared__ __align__(16) _Float16 ph[16][16], pl[16][16];
     __shared__ float scores[8][16][16], qi[8][16];
     __shared__ float sm[16], denom[16], rescale[16];

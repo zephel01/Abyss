@@ -339,12 +339,14 @@ __device__ __forceinline__ iw_f8 iw_wmma(iw_h16 a, iw_h16 b, iw_f8 c) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1150__) || defined(__gfx1151__)
     return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
 #elif defined(__gfx1200__) || defined(__gfx1201__)
+    // the lane's 8 of the 16 (lanes 16-31 the upper half) picked as whole halves: an element-wise a[k0 + i] with
+    // k0 known only at run time compiled to a select chain per element (~2,200 v_cndmask in mla_attn_wmma2_kernel;
+    // A39, gfx1201, GLM-5.3's attention 25.1 -> 14.4 us a token, hip_mla_attn_parts_bench).  The same operands
     using h8 = _Float16 __attribute__((ext_vector_type(8)));
-    const int k0 = (threadIdx.x & 31) / 16 * 8;
-    h8 aa, bb;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) { aa[i] = a[k0 + i]; bb[i] = b[k0 + i]; }
-    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(aa, bb, c);
+    const bool up = (threadIdx.x & 31) >= 16;
+    const h8 alo = __builtin_shufflevector(a, a, 0, 1, 2, 3, 4, 5, 6, 7), ahi = __builtin_shufflevector(a, a, 8, 9, 10, 11, 12, 13, 14, 15);
+    const h8 blo = __builtin_shufflevector(b, b, 0, 1, 2, 3, 4, 5, 6, 7), bhi = __builtin_shufflevector(b, b, 8, 9, 10, 11, 12, 13, 14, 15);
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(up ? ahi : alo, up ? bhi : blo, c);
 #else
     __builtin_trap();
     return c;
@@ -364,7 +366,9 @@ __global__ void __launch_bounds__(IW_WAVES * 32) idx_score_wmma_kernel(const flo
                                                                        const uint16_t* __restrict__ K,
                                                                        const float* __restrict__ w, int n_vis,
                                                                        float* __restrict__ score) {
-    __shared__ __align__(32) _Float16 s_qh[H][128], s_ql[H][128];
+    // (A39: rows padded 16 halves - the WMMA's B reads 16 heads' rows at one column, and rows 256 B apart put them on
+    // few LDS banks; 16 keeps each row 32-byte aligned.  The layout only: the same bits)
+    __shared__ __align__(32) _Float16 s_qh[H][128 + 16], s_ql[H][128 + 16];
     __shared__ float s_w[H];
     for (int i = threadIdx.x; i < H * 128; i += blockDim.x) {
         const float v = iq[i];
@@ -1652,7 +1656,9 @@ __global__ void __launch_bounds__(256) attend_batch_wmma_kernel(const float* __r
                                                                 const float* __restrict__ sinks, int n_head, int n_rot,
                                                                 Rope rope, int p0, float scale, float* __restrict__ out) {
     constexpr int D = 512;
-    __shared__ __align__(16) _Float16 sl[16][D];
+    // (A39: rows padded 8 halves - QK reads 16 rows at one column, and rows 1 KB apart were one LDS bank: a 16-way
+    // conflict, as glm_batch.cu's mla_attn_wmma2_kernel.  The layout only: the same bits)
+    __shared__ __align__(16) _Float16 sl[16][D + 8];
     __shared__ __align__(16) _Float16 ph[16][16], pl[16][16];
     __shared__ float scores[8][16][16], qi[8][16];
     __shared__ float sm[16], denom[16], rescale[16];

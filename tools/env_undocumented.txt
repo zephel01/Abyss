@@ -4,8 +4,8 @@
 ABYSS_IGPU_DIRECT  # src/igpu/igpu_lane.cpp
 ABYSS_IGPU_DN_LEGACY  # src/igpu/igpu_lane.cpp
 ABYSS_IGPU_FUSED_GRID  # src/igpu/igpu_fused.cu
-ABYSS_IGPU_GU16_4096  # src/kernels/cuda/glm_fast.cu
-ABYSS_IGPU_GU17_LEGACY  # src/kernels/cuda/glm_fast.cu
+ABYSS_IGPU_GU16_4096  # src/igpu/igpu_lane.cpp
+ABYSS_IGPU_GU17_LEGACY  # src/igpu/igpu_lane.cpp
 ABYSS_IGPU_POKE_STAT  # src/igpu/igpu_lane.cpp
 ABYSS_IGPU_Q2K_NR  # src/igpu/igpu_lane.cpp
 ABYSS_IGPU_TEST_STALL  # src/igpu/igpu_lane.cpp
@@ -19,6 +19,9 @@ STRATA_DBG_NAN  # src/core/verify.cpp
 STRATA_DEBUG  # serve/mcp.py
 STRATA_DECODE_TIMING  # src/program/generate.cpp
 STRATA_DEC_BATCH  # src/core/verify.cpp
+STRATA_DS32_DENSE  # src/core/ds32_fast_path.cu
+STRATA_DS32_PREFILL  # src/core/glm_prefill.cu
+STRATA_DS32_TOPK  # src/core/ds32_fast_path.cu
 STRATA_DS41_ENGRAM_PROF  # src/core/dsv41_fast_path.cu
 STRATA_DS41_ENGRAM_THREADS  # src/core/dsv41_fast_path.cu
 STRATA_DS4_ATTN_CHECK  # src/kernels/cuda/dsv4_fast.cu
@@ -31,6 +34,10 @@ STRATA_DS4_IDX_ALL  # src/core/dsv4_fast_path.cu
 STRATA_DS4_OQ_FUSE  # src/kernels/cuda/dsv4_fast.cu
 STRATA_DS4_SPEC_GATE_LEARN  # src/program/generate.cpp
 STRATA_DS4_WIN_TIMING  # src/core/dsv4_verify.cu
+STRATA_ERNIE_DUMP  # src/core/ernie_fast_path.cu
+STRATA_ERNIE_GATE_BF16  # src/core/ernie_fast_path.cu
+STRATA_ERNIE_IDX  # src/core/ernie_fast_path.cu
+STRATA_ERNIE_IDX_DUMP  # src/core/ernie_fast_path.cu
 STRATA_FORCE_AVX2  # src/kernels/cpu/exl3_cpu.cpp
 STRATA_FORCE_NO_VNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_GDN_CONV_SERIAL  # src/prefill/kernels.cu
@@ -44,6 +51,7 @@ STRATA_GLM_AHEAD_TOP  # src/core/glm_fast_path.cu
 STRATA_GLM_BG_IDLE  # src/core/glm_fast_path.cu
 STRATA_GLM_BOUNCE  # src/core/glm_model.cu
 STRATA_GLM_BOUNDARY_SYNC  # src/core/glm_fast_path.cu
+STRATA_GLM_CPU_BAND_CHECK  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_CAL_VERBOSE  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_COLD  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_EXACT_XQ  # src/core/glm_fast_path.cu
@@ -59,6 +67,7 @@ STRATA_GLM_CPU_PLAN  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_SHARED  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_SPLIT  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_WAIT_BLOCKS  # src/kernels/cuda/glm_fast.cu
+STRATA_GLM_CPU_XQ_CHECK  # src/core/glm_fast_path.cu
 STRATA_GLM_DEMOTE_TIES  # src/core/glm_fast_path.cu
 STRATA_GLM_DEV1  # src/core/glm_model.cu
 STRATA_GLM_DEVS  # src/core/glm_model.cu
@@ -69,11 +78,11 @@ STRATA_GLM_DSA_SCORE  # src/kernels/cuda/glm_batch.cu
 STRATA_GLM_EMB_PROBE  # src/core/glm_model.cu
 STRATA_GLM_EXL3_MMA_ROWS  # src/core/glm_prefill.cu
 STRATA_GLM_EXL3_ROT  # src/core/glm_prefill.cu
-STRATA_GLM_EXPERT_HELPER_CHECK  # src/core/glm_fast_path.cu (docs/EXPERT_HELPER.md)
+STRATA_GLM_EXPERT_HELPER_CHECK  # src/core/glm_fast_path.cu
 STRATA_GLM_EXPERT_HELPER_GIB  # src/core/glm_fast_path.cu
-STRATA_GLM_EXPERT_HELPER_PROMOTE  # src/core/glm_fast_path.cu (docs/EXPERT_HELPER.md)
-STRATA_GLM_EXPERT_HELPER_RESYNC  # src/core/glm_fast_path.cu (docs/EXPERT_HELPER.md)
-STRATA_GLM_EXPERT_HELPER_SAME_GPU  # src/core/glm_expert_helper.hpp (docs/EXPERT_HELPER.md)
+STRATA_GLM_EXPERT_HELPER_PROMOTE  # src/core/glm_fast_path.cu
+STRATA_GLM_EXPERT_HELPER_RESYNC  # src/core/glm_fast_path.cu
+STRATA_GLM_EXPERT_HELPER_SAME_GPU  # src/core/glm_expert_helper.hpp
 STRATA_GLM_HC1  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_HC2  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_HC_GRAM  # src/kernels/cuda/glm_fast.cu
@@ -84,7 +93,8 @@ STRATA_GLM_IGPU_POKE  # src/core/glm_fast_path.cu
 STRATA_GLM_KDA_GRAPH  # src/core/glm_fast_path.cu
 STRATA_GLM_KQ  # src/core/glm_prefill.cu
 STRATA_GLM_KV_INT8  # src/core/glm_model.cu
-STRATA_GLM_KV_Q35  # src/core/glm_model.cu (set by --kv on qwen35moe)
+STRATA_GLM_KV_Q35  # src/core/glm_model.cu
+STRATA_GLM_LANE_PROF  # src/core/glm_fast_path.cu
 STRATA_GLM_LEND_DROP  # src/core/glm_prefill.cu
 STRATA_GLM_LOOP_ANSWER  # src/program/generate.cpp
 STRATA_GLM_LOOP_THINK  # src/program/generate.cpp
@@ -93,7 +103,7 @@ STRATA_GLM_MLA_ATTN1  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MLA_F16  # src/core/glm_prefill.cu
 STRATA_GLM_MLA_WMMA  # src/core/glm_prefill.cu
 STRATA_GLM_MTP  # src/core/glm_model.cu
-STRATA_GLM_MTP_CHAIN_H  # src/core/qwen35_fast_path.cu (experiment)
+STRATA_GLM_MTP_CHAIN_H  # src/core/qwen35_fast_path.cu
 STRATA_GLM_MTP_KEEP  # src/core/glm_fast_path.cu
 STRATA_GLM_MTP_MISS  # src/core/glm_fast_path.cu
 STRATA_GLM_MV_GENERIC  # src/kernels/cuda/glm_fast.cu
@@ -123,7 +133,7 @@ STRATA_GLM_PREFILL_LAND  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_LIGHT  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_LIGHT_CHECK  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_LIGHT_LAYER  # src/core/glm_prefill.cu
-STRATA_GLM_PREFILL_MB  # src/core/glm_prefill.cu
+STRATA_GLM_PREFILL_MB  # src/core/glm_fast_path.cu
 STRATA_GLM_PREFILL_MIN  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_POISON  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_PRED_T  # src/core/glm_prefill.cu
@@ -132,6 +142,7 @@ STRATA_GLM_PREFILL_SH_LATE  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_TAIL_SKIP  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_TRACE  # src/core/glm_prefill.cu
 STRATA_GLM_PREFILL_VERBOSE  # src/core/glm_prefill.cu
+STRATA_GLM_PREFILL_XQ_CHECK  # src/core/glm_prefill.cu
 STRATA_GLM_PRESTAGE_ADAPT  # src/core/glm_prefill.cu
 STRATA_GLM_PRESTAGE_CARVE  # src/core/glm_prefill.cu
 STRATA_GLM_PRESTAGE_PIECES  # src/core/glm_prefill.cu
@@ -176,30 +187,47 @@ STRATA_GLM_TOPK_PAR  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_TRACE  # src/core/glm_model.cu
 STRATA_GLM_UNIFORM_SLOTS  # src/core/glm_fast_path.cu
 STRATA_GLM_VISION_LEND_MB  # src/core/glm_fast_path.cu
-STRATA_GLM_WARM_FAULT_TEST  # src/core/glm_fast_path.cu (tests only: fakes the warm-up's GPU fault, #66)
-STRATA_GLM_WARM_RETRY  # src/core/glm_fast_path.cu (set by serve/server.py: the warm-up retry count, #66)
-STRATA_GLM_WINDOW_GROUP  # src/core/dsv4_verify.cu (columns a group of the pipelined GLM window; investigation)
-STRATA_GLM_WINDOW_JUNK  # src/core/dsv4_verify.cu (tests only: random drafts, all rejected)
+STRATA_GLM_WARM_FAULT_TEST  # src/core/glm_fast_path.cu
+STRATA_GLM_WARM_RETRY  # src/core/glm_fast_path.cu
+STRATA_GLM_WINDOW_GROUP  # src/core/dsv4_verify.cu
+STRATA_GLM_WINDOW_JUNK  # src/core/qwen35_fast_path.cu
 STRATA_GROUP_COPY  # src/prefill/prefill.cpp
 STRATA_GR_UNFUSED  # src/prefill/prefill.cpp
 STRATA_HIPBLASLT_VERBOSE  # src/prefill/gemm.cu
+STRATA_HY4_DUMP_CACHE  # src/core/hy4_fast_path.cu
+STRATA_HY4_DUMP_CACHE_AT  # src/core/hy4_fast_path.cu
+STRATA_HY4_ENGRAM  # src/core/hy4_fast_path.cu
+STRATA_HY4_ENG_ROW_EPS  # src/core/hy4_fast_path.cu
+STRATA_HY4_ENG_VFIRST  # src/core/hy4_fast_path.cu
 STRATA_IDX_FP16_CHECK  # src/prefill/prefill.cpp
 STRATA_INDEXER_PER_TOKEN  # src/prefill/prefill.cpp
+STRATA_INK_DFLASH_CTX  # src/core/ink_dflash2.cu
+STRATA_INK_DFLASH_GRAPH  # src/core/ink_dflash2.cu
+STRATA_INK_DFLASH_SPLIT  # src/core/ink_dflash2.cu
+STRATA_INK_DFLASH_TAIL  # src/core/ink_dflash2.cu
+STRATA_INK_DSPARK_DUMP  # src/core/ink_dflash2.cu
+STRATA_INK_DSPARK_PROF  # src/core/ink_dspark.cu
+STRATA_INK_F16  # src/kernels/cuda/inkling_fast.cu
+STRATA_INK_NV_DQ  # src/core/glm_prefill.cu
+STRATA_INK_NV_OWN  # src/core/glm_prefill.cu
+STRATA_INK_PREFILL  # src/core/inkling_fast_path.cu
 STRATA_IO_THREADS  # src/platform/direct_file.cpp
 STRATA_IQ_GATHER  # src/kernels/cpu/iq_avx512.cpp
 STRATA_IQ_PREFETCH  # src/kernels/cpu/iq_avx512.cpp
 STRATA_KV_MAIN_OFF  # src/core/layer.cpp
 STRATA_KV_RING_OFF  # src/core/layer.cpp
 STRATA_KV_STAGE_OWN  # src/prefill/prefill.cpp
+STRATA_MEMT_DUMP  # src/core/memt_path.cu
 STRATA_MOCK_RELOAD_S  # serve/server.py
 STRATA_MTP_BATCH  # src/prefill/prefill.cpp
 STRATA_MTP_BATCH_F16  # src/prefill/prefill.cpp
 STRATA_MTP_PREFILL_SYNC  # src/core/mtp.cpp
 STRATA_NO_AVXVNNI  # src/kernels/cpu/expert_layout.cpp
-STRATA_NO_IQ256  # src/kernels/cpu/native_expert.cpp
+STRATA_NO_IQ256  # src/kernels/cpu/lane_q81.cpp
 STRATA_NO_IQ4NL  # src/kernels/cpu/native_expert.cpp
-STRATA_NO_IQ512  # src/kernels/cpu/native_expert.cpp
+STRATA_NO_IQ512  # src/kernels/cpu/lane_q81.cpp
 STRATA_NO_LARGEPAGES  # src/core/pinned.cu
+STRATA_NO_OWN_AVX2  # src/kernels/cpu/own_dot.cpp
 STRATA_PLE_BATCH  # src/prefill/prefill.cpp
 STRATA_PLE_GGUF  # src/kernels/ple_parity.cpp
 STRATA_POOL_SPIN_US  # src/kernels/cpu/pool.cpp
@@ -216,8 +244,15 @@ STRATA_PROMPT_OWN_DUMP  # src/core/glm_prefill.cu
 STRATA_PROMPT_OWN_DUMP_LAYER  # src/core/glm_prefill.cu
 STRATA_PROMPT_OWN_STATS  # src/prefill/moe_own.cu
 STRATA_PROMPT_OWN_TILE  # src/prefill/moe_own.cu
+STRATA_Q35D_GPU_LAYERS  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_LOAN  # src/core/glm_prefill.cu
+STRATA_Q35D_PIN  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_RAM  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_RESERVE_MB  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_SPLIT_MIN  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_SPLIT_N  # src/core/qwen35_dense_ram.cu
+STRATA_Q35D_THREADS  # src/core/qwen35_dense_ram.cu
 STRATA_Q35_ATTN_CHUNK_MIN  # src/kernels/cuda/qwen35_fast.cu
-STRATA_Q35_DFLASH_CUT  # src/program/generate.cpp
 STRATA_Q35_DFLASH_LAZY  # src/core/dflash2.cu
 STRATA_Q35_DFLASH_MMQ  # src/core/dflash2.cu
 STRATA_Q35_DFLASH_TRACE  # src/program/generate.cpp
@@ -225,8 +260,8 @@ STRATA_Q35_GDN_STEP  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_ARGMAX_MB  # src/core/glm_fast_path.cu
 STRATA_Q4X_DENSE  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_DFLASH_DUMP  # src/core/dflash2.cu
+STRATA_Q4X_DFLASH_LAZY  # src/core/dflash2.cu
 STRATA_Q4X_DFLASH_MASK  # src/core/dflash2.cu
-STRATA_Q4X_DFLASH_LAZY  # src/core/dflash2.cu (debug: 0 commits the Qwen4-35B-A3B drafter's context rows a step, as v1.3.246, instead of when it drafts)
 STRATA_Q4X_GDN_MID_CHECK  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_MTP_DUMP  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_EH  # src/core/q4x_drafter.cu
@@ -265,39 +300,3 @@ STRATA_VERIFY_DEBUG  # src/core/verify.cpp
 STRATA_VERIFY_DEVICE_PLAN  # src/core/verify.cpp
 STRATA_VERIFY_NODES  # src/core/verify.cpp
 STRATA_VERIFY_PROFILE  # src/core/verify.cpp
-STRATA_Q35D_GPU_LAYERS  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_LOAN  # src/core/glm_prefill.cu
-STRATA_Q35D_PIN  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_RAM  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_RESERVE_MB  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_SPLIT_MIN  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_SPLIT_N  # src/core/qwen35_dense_ram.cu
-STRATA_Q35D_THREADS  # src/core/qwen35_dense_ram.cu
-STRATA_GLM_CPU_BAND_CHECK  # src/core/glm_fast_path.cu
-STRATA_GLM_CPU_XQ_CHECK  # src/core/glm_fast_path.cu
-STRATA_GLM_PREFILL_XQ_CHECK  # src/core/glm_prefill.cu
-STRATA_GLM_LANE_PROF  # src/core/glm_fast_path.cu
-STRATA_NO_OWN_AVX2  # src/kernels/cpu/own_dot.cpp (debug: the portable own dots and quantizers instead of the AVX2 ones)
-STRATA_HY4_ENGRAM  # src/core/hy4_fast_path.cu (debug: 0 turns Hy4's Engram lookup off)
-STRATA_HY4_ENG_ROW_EPS  # src/core/hy4_fast_path.cu (debug: the Engram row norm's eps)
-STRATA_HY4_DUMP_CACHE  # src/core/hy4_fast_path.cu (debug: every layer's cache rows into this file at STRATA_HY4_DUMP_CACHE_AT)
-STRATA_HY4_DUMP_CACHE_AT  # src/core/hy4_fast_path.cu (debug: the position STRATA_HY4_DUMP_CACHE writes at)
-STRATA_HY4_ENG_VFIRST  # src/core/hy4_fast_path.cu (debug: the values-first n-gram order, for A/B only)
-STRATA_INK_DFLASH_CTX  # src/core/ink_dflash2.cu (debug: the context positions an Inkling DFlash 2 draft reads, default and at most 2048)
-STRATA_INK_DFLASH_GRAPH  # src/core/ink_dflash2.cu (debug: 0 launches the Inkling DFlash 2 draft kernel by kernel instead of one CUDA graph)
-STRATA_INK_DFLASH_SPLIT  # src/core/ink_dflash2.cu (debug: 0 the draft attention a block a row instead of split over the keys)
-STRATA_INK_DFLASH_TAIL  # src/core/ink_dflash2.cu (debug: 0 the drafts' confidences over the 16 candidates alone, without the vocabulary's tail)
-STRATA_INK_DSPARK_DUMP  # src/core/ink_dspark.cu (debug: the Inkling DSpark drafter writes each step's anchor, drafts and confidences to this file)
-STRATA_INK_DSPARK_PROF  # src/core/ink_dspark.cu (debug: 1 times the drafter's phases on the device and prints the ms a draft at exit)
-STRATA_INK_F16  # src/kernels/cuda/inkling_fast.cu (debug: Inkling's attention with the bias (1) / the scaled q (2) rounded to FP16, an A/B against llama.cpp's flash attention)
-STRATA_INK_PREFILL  # src/core/inkling_fast_path.cu (Inkling's batched prompt path; 0: token by token)
-STRATA_INK_NV_OWN  # src/core/glm_prefill.cu (Inkling prompt: NVFP4 experts on the own int8 GEMM, default 1; 0: MMQ or the FP16 path)
-STRATA_INK_NV_DQ  # src/core/glm_prefill.cu (Inkling prompt: NVFP4 experts the own GEMM does not take through FP16 dequant + cuBLAS, default 1; 0: MMQ)
-STRATA_MEMT_DUMP  # src/core/memt_path.cu (debug: a directory; MemT-1.0-Flash writes its memory layers' inputs and outputs there as .bin files for recipes/memt-flash/ref_block.py)
-STRATA_ERNIE_DUMP  # src/core/ernie_fast_path.cu (debug: a directory; ERNIE-5.5's router scores, latent activations and MLA outputs appended there as .f32 for recipes/ernie55/phaseb)
-STRATA_ERNIE_GATE_BF16  # src/core/ernie_fast_path.cu (debug: 0 leaves ERNIE-5.5's output-gate sigmoid unrounded, as the float64 reference's dumps)
-STRATA_ERNIE_IDX  # src/core/ernie_fast_path.cu (debug: 0 turns ERNIE-5.5's DSA indexer off - dense MLA attention at any length)
-STRATA_ERNIE_IDX_DUMP  # src/core/ernie_fast_path.cu (debug: a directory; ERNIE-5.5's MLA layers' x, mixer output and selection as .bin for recipes/ernie55/idx/ref_dsa.py)
-STRATA_DS32_TOPK  # src/core/ds32_fast_path.cu (debug: deepseek32's indexer keeps this many positions instead of index_topk - a check against recipes/xing41 ref.py --topk)
-STRATA_DS32_DENSE  # src/core/ds32_fast_path.cu (debug: deepseek32's MLA attends every position past index_topk too - a check / timing)
-STRATA_DS32_PREFILL  # src/core/glm_prefill.cu (debug: 0 = deepseek32's prompts through the token path instead of ds32_prefill.cu's batched MLA - a check)
