@@ -3887,13 +3887,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         cudaMemcpyAsync(Q.ipos, hs.data() + (size_t) tn * 4, (size_t) tn * IH * sizeof(int32_t), cudaMemcpyHostToDevice, s);
         sgemm_bf16((const uint16_t*) Ly.q4_ik.q, ID, E, xs, E, Q.kraw, ID, tn, 1.0f);
         const k::QsaIndexerBuffers ib{Ly.q4_tail, Ly.q4_dead, Ly.q4_pooled, Ly.q4_bpos};
-        // STRATA_Q4X_QSA_BATCH (default on for CUDA, off on HIP): the sub-batch's indexer keys in two launches, not
-        // one a row, and below a group's attention in one launch, not two a row; the same bytes either way
-#if defined(STRATA_USE_HIP)
-        static const bool qsa_batch = [] { const char* v = getenv("STRATA_Q4X_QSA_BATCH"); return v != nullptr && std::atoi(v) != 0; }();
-#else
+        // STRATA_Q4X_QSA_BATCH (default on; on HIP from v1.3.263, #72): the sub-batch's indexer keys in two launches,
+        // not one a row, and below a group's attention in one launch, not two a row; the same bytes either way
         static const bool qsa_batch = [] { const char* v = getenv("STRATA_Q4X_QSA_BATCH"); return v == nullptr || std::atoi(v) != 0; }();
-#endif
         if (qsa_batch)
             k::indexer_key_append_rows(Q.kraw, ID, pt0, tn, 0, Ly.q4_ikn, g.norm_eps, ib, sh, F->q4_cos, F->q4_sin,
                                        (void*) s);

@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.263 - 2026-12-09
+
+AMD (HIP): `STRATA_Q4X_QSA_BATCH` on by default, as on NVIDIA (#72).
+- **QSA prompts (Qwen3.8-Flash-Next, Qwen4):** a group's indexer keys in two launches and its attention in one, not a
+  row at a time. sh-Tx2Lym's RX 9070 XT (gfx1201), v1.3.262, `--kv int8`, 256K, prompt tok/s: Flash-Next 5K 794 -> 969
+  (+22%), 78K 1,038 -> 1,431 (+38%); Qwen4 with `STRATA_Q35_ATTN=1` too 5K 2,017 -> 2,879 (+43%), 78K 1,676 -> 2,697
+  (+61%). Deterministic with DFlash 2, two starts each: the same md5 with and without; decode unchanged.
+  `STRATA_Q4X_QSA_BATCH=0`: as before.
+- Qwen4 (8 query heads a KV head): the group's attention is batched only with `STRATA_Q35_ATTN=1`, which also puts the
+  decode attention on the older kernel; without it only the indexer keys are batched (the same on NVIDIA). Not changed
+  here.
+- Checked by sh-Tx2Lym on v1.3.262: #56 (`STRATA_DETERMINISTIC=1` with drafting on gives the same md5 within and across
+  starts on HIP) and #73 (GLM-5.3 / V4.1 66K prompt +17% / +22% with the second SSD and
+  `STRATA_GLM_PREFILL_DENSE_TIER=1`, +3-6% without; the gain grows with the experts the GPU holds during the prompt;
+  GDN +3-4% prompt, +4-7% decode). Thanks.
+
 ## v1.3.262 - 2026-12-09
 
 AMD (HIP): sh-Tx2Lym's gfx12 kernel fixes (#73) - registers and LDS only, the same bits:
