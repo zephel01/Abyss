@@ -83,6 +83,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         if (u == "topk") wide_topk = false;
         else if (u == "hc_pre") wide_hcpre = false;
         else if (u == "hc_gemv") wide_hcgemv = false;
+        else if (u == "down") wide_down = false;
         else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
     if (const char *g = getenv("ABYSS_GDN")) {
@@ -244,7 +245,7 @@ static bool skip_match(const std::string &key, const std::string &s) {
     auto pre = [&](const char *p) { return key.compare(0, strlen(p), p) == 0; };
     if (s == "@gemv") return pre("gemv") || pre("hc_up");
     if (s == "@hcgemv") return pre("hc_up") || pre("gemv_q8_0 8192x") || pre("gemv_q8w_r1s1 8192x");
-    if (s == "@down5") return pre("gemv_q5_k 512x2048 x8");
+    if (s == "@down5") return pre("gemv_q5_k 512x2048 x8") || pre("gemv_q5w_r2s4 512x2048 x8");
     if (s == "@attn") return pre("attn_") || pre("qsa_");
     if (s == "@gdn") return pre("gdn_");
     return key.compare(0, s.size(), s) == 0;
@@ -322,7 +323,12 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     set(4, ids.b ? ids : B(dummy_));
     if (up) [enc_ setBuffer:up->buf offset:up->off atIndex:5];
     const char *kn = up ? gu_kernel(w.type) : gemv_kernel(w.type);
-    const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    // Q5_K: the uint4 loads need 16-byte aligned blocks (176 bytes each)
+    if (!up && wide_down && w.type == T_Q5_K && w.off % 16 == 0 && w.row_bytes % 16 == 0 && a.w_bstride % 16 == 0) {
+        kn = "gemv_q5w_r2s4";
+        rows_tg = 8;
+    }
     std::string tag;
     if (profile) nbytes_ = (double) a.M * w.row_bytes * batch * (up ? 2 : 1) + 4.0 * (xn + yn);
     if (count || profile || !skip.empty() || !dup.empty()) {

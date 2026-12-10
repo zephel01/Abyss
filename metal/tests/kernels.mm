@@ -805,6 +805,18 @@ static void bench_small() {
         for (auto [kn, nr, nsg] : {std::make_tuple("gemv_q8w_r2s4", 2, 4), std::make_tuple("gemv_q8w_r1s4", 1, 4),
                                    std::make_tuple("gemv_q8w_r1s2", 1, 2), std::make_tuple("gemv_q8w_r1s1", 1, 1)})
             printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, bw}, {1, bx}, {2, by}}, &ga, sizeof ga, 3, S1((260 + nr * nsg - 1) / (nr * nsg)), S1(32 * nsg)));
+        {   // the experts' down: Q5_K, 512 -> 2048, 8 experts of 256
+            const QType &q5 = QT[6];
+            std::vector<uint8_t> w5 = qrows(q5, 2048 * 16, 512);
+            std::vector<int> ids = {3, 0, 11, 7, 15, 1, 9, 4};
+            auto x5 = fvec(8 * 512);
+            GemvArgs a5{};
+            a5.K = 512; a5.M = 2048; a5.use_ids = 1; a5.x_bstride = 512; a5.y_bstride = 2048; a5.row_bytes = 352; a5.w_bstride = 352 * 2048;
+            id<MTLBuffer> b5 = vbuf(w5), bx5 = vbuf(x5), bi5 = vbuf(ids), by5 = zbuf(8 * 2048 * 4);
+            printf("SMALL %-14s %.2f us\n", "gemv_q5_k", small_us("gemv_q5_k", {{0, b5}, {1, bx5}, {2, by5}, {4, bi5}}, &a5, sizeof a5, 3, MTLSizeMake(256, 8, 1), S1(128)));
+            for (auto [kn, nr] : {std::make_pair("gemv_q5w_r2s4", 2), std::make_pair("gemv_q5w_r4s4", 4), std::make_pair("gemv_q5w_r1s4", 1)})
+                printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, b5}, {1, bx5}, {2, by5}, {4, bi5}}, &a5, sizeof a5, 3, MTLSizeMake(2048 / (4 * nr), 8, 1), S1(128)));
+        }
         HcUpArgs ua{2048, 4, 256, 1, 256 / 32 * 34};
         id<MTLBuffer> bwu = vbuf(wu), bt = vbuf(t), bxn = vbuf(xn), bxo = zbuf(2048 * 4), binj = zbuf(16);
         printf("SMALL %-14s %.2f us\n", "hc_up_q8_0", small_us("hc_up_q8_0", {{0, bwu}, {1, bt}, {2, bxn}, {3, bxo}, {4, binj}}, &ua, sizeof ua, 5, S1(512), S1(128)));
@@ -1038,6 +1050,24 @@ static void test_q8w(int M, int K) {
         run(kn, {{0, bw}, {1, bx}, {2, y1}}, &ga, sizeof ga, 3, S1((M + nr * nsg - 1) / (nr * nsg)), S1(32 * nsg));
         const size_t bad = bitdiff(rd<float>(y0, M), rd<float>(y1, M));
         report(std::string(kn) + " M " + std::to_string(M) + " K " + std::to_string(K), bad == 0, (double) bad, "bits");
+    }
+}
+static void test_q5w(int K, int M, int nmat, std::vector<int> ids) {
+    const QType &q = QT[6];
+    const int batch = (int) ids.size();
+    const size_t rb = (size_t) K / 256 * 176;
+    std::vector<uint8_t> w = qrows(q, M * nmat, K);
+    auto x = fvec((size_t) batch * K, -2, 2);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.use_ids = 1; a.x_bstride = K; a.y_bstride = M; a.row_bytes = rb; a.w_bstride = rb * M;
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), bi = vbuf(ids), y0 = zbuf(batch * M * 4);
+    run("gemv_q5_k", {{0, bw}, {1, bx}, {2, y0}, {4, bi}}, &a, sizeof a, 3, S1((M + 7) / 8, batch), S1(32 * GEMV_NSG));
+    for (auto [kn, nr, nsg] : {std::make_tuple("gemv_q5w_r2s4", 2, 4), std::make_tuple("gemv_q5w_r4s4", 4, 4),
+                               std::make_tuple("gemv_q5w_r1s4", 1, 4)}) {
+        id<MTLBuffer> y1 = zbuf(batch * M * 4);
+        run(kn, {{0, bw}, {1, bx}, {2, y1}, {4, bi}}, &a, sizeof a, 3, S1((M + nr * nsg - 1) / (nr * nsg), batch), S1(32 * nsg));
+        const size_t bad = bitdiff(rd<float>(y0, batch * M), rd<float>(y1, batch * M));
+        report(std::string(kn) + " K " + std::to_string(K) + " M " + std::to_string(M), bad == 0, (double) bad, "bits");
     }
 }
 static void test_hc_up8(uint32_t has_inject, uint32_t nlo) {
@@ -1308,6 +1338,7 @@ int main(int argc, char **argv) {
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
     if (want("q8w")) { test_q8w(260, 8192); test_q8w(256, 8192); test_q8w(37, 256); test_q8w(2048, 2048); }
+    if (want("q5w")) { test_q5w(512, 2048, 12, {3, 0, 11, 7, 7, 1, 9, 4}); test_q5w(768, 37, 3, {2, 0}); test_q5w(256, 37, 3, {2, 0, 1}); test_q5w(512, 300, 4, {3, 3}); }
     if (want("hc_up8")) for (uint32_t inj : {0u, 1u}) for (uint32_t nlo : {256u, 128u}) test_hc_up8(inj, nlo);
     if (want("topk4")) { test_topk4(256, 8, false); test_topk4(256, 8, true); test_topk4(128, 4, true); test_topk4(250, 8, false); }
     if (want("hc_pre2")) for (uint32_t pend : {0u, 1u, 2u}) test_hc_pre2(pend);
