@@ -132,6 +132,17 @@ struct Runner {
 
     // positions [a, b) without the head, in command buffers of prefill_chunk; no wait
     void prefill(int a, int b) {
+        if (e->ub > 0) {   // G1 (ABYSS_PREFILL=gemm): a command buffer an ubatch, its T columns as GEMMs
+            for (int p = a; p < b;) {
+                const int T = std::min(b - p, e->ub);
+                id<MTLComputeCommandEncoder> enc;
+                id<MTLCommandBuffer> cb = e->begin(enc);
+                e->encode_ub(enc, p, T);
+                e->end(cb, enc);
+                p += T;
+            }
+            return;
+        }
         for (int p = a; p < b;) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
@@ -500,6 +511,7 @@ int main(int argc, char **argv) {
         }
         fprintf(stderr, "abyss-metal: loaded in %.1f s, ctx %d, %.2f GB resident%s\n", (now_ms() - t0) / 1000, e.ctx(),
                 m.tracked_bytes() / 1e9, e.barriers ? ", barriers" : "");
+        if (e.ub) fprintf(stderr, "abyss-metal: prefill as GEMM, ubatch %d\n", e.ub);
         Runner r{&m, &md, &e};
 
         if (mode == "--score") {

@@ -126,12 +126,22 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     const uint64_t E = h.E, hcE = (uint64_t) h.hc * E, F = 4;
     hist_ = m.alloc((ctx_ + 1) * 4, "hist");
     // scratch: NCOL columns, each rounded up to 64 words (MTP 段 4)
-    auto S = [&](uint64_t words, const char *name) {
+    // G1: ABYSS_PREFILL=gemm, ub columns (ABYSS_UBATCH); the concurrent hc path only, no ABYSS_PROFILE
+    {
+        const char *pf = getenv("ABYSS_PREFILL");
+        if (pf && std::string(pf) == "gemm" && fuse_hc && !profile) {
+            ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : 512;
+            // at most 1024: an ubatch is one command buffer, and 2048 columns (p4k) ran into the GPU watchdog
+            ub = std::max(NCOL, std::min(ub, 1024));
+        }
+    }
+    auto S = [&](uint64_t words, const char *name, int ncol = 0) {
         Scr r;
         r.cs = (words + 63) / 64 * 64;
-        r.b = m.alloc(r.cs * NCOL * 4, name);
+        r.b = m.alloc(r.cs * (ncol ? ncol : std::max(NCOL, ub)) * 4, name);
         return r;
     };
+    const int QN = ub ? std::min(ub, (int) QCH) : NCOL;   // the per-query attention scratch's columns
     R_ = S(hcE, "R");
     {   // the RoPE table: (cos, sin) per position and frequency, in double
         rope_ = m.alloc((uint64_t) ctx_ * (h.n_rot / 2) * 8, "rope");
@@ -143,7 +153,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
                 r[((uint64_t) p * (h.n_rot / 2) + i) * 2 + 1] = (float) std::sin(a);
             }
     }
-    logits_ = S(h.n_vocab, "logits");
+    logits_ = S(h.n_vocab, "logits", NCOL);
     out_ = m.alloc(64 * 4, "out");
     ple_ring_ = m.alloc(16 * hcE * F, "ple_ring");
     const int L = (int) md.layers.size();   // the trunk's h.L layers and, with MTP, blk.L
@@ -181,11 +191,11 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     ikraw_ = S((uint64_t) h.ID, "ikraw");
     qr_ = S((uint64_t) h.H * h.D, "qr");
     iqr_ = S((uint64_t) h.IH * h.ID, "iqr");
-    sc_ = S((uint64_t) (ctx_ / h.G), "qsa_sc");
-    sel_ = S((uint64_t) (ctx_ / h.G), "qsa_sel");
-    list_ = S((uint64_t) (ctx_ / h.G + 1), "qsa_list");
-    part_o_ = S((uint64_t) h.H * ATTN_NSEG * h.D, "attn_part_o");
-    part_ml_ = S((uint64_t) h.H * ATTN_NSEG * 2, "attn_part_ml");
+    sc_ = S((uint64_t) (ctx_ / h.G), "qsa_sc", std::max(QN, NCOL));
+    sel_ = S((uint64_t) (ctx_ / h.G), "qsa_sel", std::max(QN, NCOL));
+    list_ = S((uint64_t) (ctx_ / h.G + 1), "qsa_list", std::max(QN, NCOL));
+    part_o_ = S((uint64_t) h.H * ATTN_NSEG * h.D, "attn_part_o", std::max(QN, NCOL));
+    part_ml_ = S((uint64_t) h.H * ATTN_NSEG * 2, "attn_part_ml", std::max(QN, NCOL));
     og_ = S((uint64_t) h.H * h.D, "og");
     rl_ = S((uint64_t) h.n_exp, "router");
     eid_ = S(16, "eid");
@@ -199,8 +209,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     pk_ = S(hcE, "ple_key");
     pv_ = S(E, "ple_val");
     nparts_ = (uint32_t) ((h.n_vocab + chunk_ - 1) / chunk_);
-    apv_ = S(nparts_, "argmax_v");
-    api_ = S(nparts_, "argmax_i");
+    apv_ = S(nparts_, "argmax_v", NCOL);
+    api_ = S(nparts_, "argmax_i", NCOL);
     dummy_ = m.alloc(256, "dummy");
     un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
     union_stat = getenv("ABYSS_UNION_STAT") && atoi(getenv("ABYSS_UNION_STAT")) != 0;
@@ -734,6 +744,15 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
     }
     col_ = c0;
     if (rows_only) return;
+    attn_read(il, p, nc, dense);
+    gemv_n(l.wo, og_, y_, nc);
+}
+
+// attn()'s steps after attn_prep for nc columns from col_ (positions p ..): the indexer's selection and the
+// split-K attention, a step at a time over the columns; the per-query scratch through Bq
+void Engine::attn_read(int il, int p, int nc, bool dense) {
+    const Hparams &h = md_->hp;
+    const int c0 = col_;
     const uint32_t budget = (uint32_t) (h.top_k / h.G);
     auto cells = [&](int c, uint32_t &n, uint32_t &complete, bool &use_sel) {
         n = (uint32_t) (p + c) + 1;
@@ -753,20 +772,20 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
             if (stage == 0) {
                 set(0, B(iqr_));
                 set(1, B(pooled_[il]));
-                setw(2, B(sc_));
+                setw(2, Bq(sc_));
                 bytes(3, qa);
                 dispatch("qsa_score", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
             } else if (stage == 1) {
-                set(0, B(sc_));
-                setw(1, B(sel_));
+                set(0, Bq(sc_));
+                setw(1, Bq(sel_));
                 bytes(2, qa);
                 if (attn_v0)
                     dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
                 else
                     dispatch("qsa_rank_sg", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
             } else {
-                set(0, B(sel_));
-                setw(1, B(list_));
+                set(0, Bq(sel_));
+                setw(1, Bq(list_));
                 bytes(2, qa);
                 dispatch("qsa_list", MTLSizeMake(1, 1, 1), MTLSizeMake(1024, 1, 1));
             }
@@ -786,7 +805,7 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
                 set(0, B(qr_));
                 set(1, B(kc_[il]));
                 set(2, B(vc_[il]));
-                set(3, B(sel_));
+                set(3, Bq(sel_));
                 set(4, B(qg_));
                 setw(5, B(og_));
                 bytes(6, aa);
@@ -800,14 +819,14 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
                 set(0, B(qr_));
                 set(1, B(kc_[il]));
                 set(2, B(vc_[il]));
-                set(3, B(list_));
-                setw(4, B(part_o_));
-                setw(5, B(part_ml_));
+                set(3, Bq(list_));
+                setw(4, Bq(part_o_));
+                setw(5, Bq(part_ml_));
                 bytes(6, sa);
                 dispatch("attn_split", MTLSizeMake(ATTN_NSEG, h.H, 1), MTLSizeMake(256, 1, 1));
             } else {
-                set(0, B(part_o_));
-                set(1, B(part_ml_));
+                set(0, Bq(part_o_));
+                set(1, Bq(part_ml_));
                 set(2, B(qg_));
                 setw(3, B(og_));
                 bytes(4, sa);
@@ -816,7 +835,6 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
         }
     }
     col_ = c0;
-    gemv_n(l.wo, og_, y_, nc);
 }
 
 // MTP 段 5: the kernel a column's expert GEMV would use (gemv / gu_kernel's choice), as its union kernel's stem
@@ -978,20 +996,26 @@ void Engine::moe(int il, int nc) {
     col_ = c0;
 }
 
-void Engine::ple(int il, int p, int nc) {
-    const Hparams &h = md_->hp;
-    const Layer &l = md_->layers[il];
-    const int c0 = col_;
+static PleGatherArgs ple_gather_args(const Model &md) {
+    const Hparams &h = md.hp;
     PleGatherArgs ga{};
     ga.eos = (uint32_t) h.ple_eos;
     ga.hpn = (uint32_t) h.ple_hpn;
     ga.ngram = (uint32_t) h.ngram;
-    ga.row_bytes = md_->ple_table.row_bytes;
+    ga.row_bytes = md.ple_table.row_bytes;
     for (size_t i = 0; i < 4 && i < h.ple_mult.size(); ++i) ga.mult[i] = (uint64_t) h.ple_mult[i];
     for (size_t i = 0; i < 16 && i < h.ple_size.size(); ++i) {
         ga.size[i] = (uint64_t) h.ple_size[i];
         ga.off[i] = (uint64_t) h.ple_off[i];
     }
+    return ga;
+}
+
+void Engine::ple(int il, int p, int nc) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    const int c0 = col_;
+    PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
     for (int c = 0; c < nc; ++c) {
         col_ = c0 + c;
@@ -1005,6 +1029,13 @@ void Engine::ple(int il, int p, int nc) {
     col_ = c0;
     gemv_n(l.ple_key, emb_, pk_, nc);
     gemv_n(l.ple_value, emb_, pv_, nc);
+    ple_mix_cols(il, p, nc);
+}
+
+void Engine::ple_mix_cols(int il, int p, int nc) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    const int c0 = col_;
     for (int c = 0; c < nc; ++c) {   // the ring: column c's row is read by the later columns
         col_ = c0 + c;
         PleMixArgs ma{(uint32_t) (p + c), (uint32_t) h.E, (uint32_t) h.hc, 16, (uint32_t) h.ple_k, (uint32_t) h.ngram,
@@ -1205,6 +1236,304 @@ void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int 
         bytes(2, nv);
         dispatch("copy_f32", MTLSizeMake((nv + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_logits");
     }
+}
+
+
+// ================================================================================================================
+// G1: prefill as GEMM (docs/metal/PREFILL_GEMM.ja.md).  encode_ub encodes positions [p, p + T) (T <= ub) without the
+// head: the dense weights as GEMMs over the T columns (mm.metal, llama.cpp の kernel_mul_mm を参考), the small steps
+// as T-column kernels (ops.metal's _t kernels, the one-token kernels' expressions), GDN as gdn_seq (the T tokens in
+// order in one dispatch).  For now the experts are a GEMV a column (G2: mm_id), and so are the attention's reads
+// (the indexer's selection, split / merge; G3) and the engram's ring (ple_mix).
+
+static const char *mm_kernel(uint32_t type, bool xf32) {
+    const char *n = nullptr;
+    switch (type) {
+    case T_F32: n = "f32"; break;
+    case T_F16: n = "f16"; break;
+    case T_BF16: n = "bf16"; break;
+    case T_Q8_0: n = "q8_0"; break;
+    case T_Q4_K: n = "q4_k"; break;
+    case T_Q5_K: n = "q5_k"; break;
+    case T_Q6_K: n = "q6_k"; break;
+    default: return nullptr;
+    }
+    static std::map<std::string, std::string> names;
+    std::string &r = names[std::string(n) + (xf32 ? "x" : "")];
+    if (r.empty()) r = std::string("mm_") + n + (xf32 ? "_xf32" : "");
+    return r.c_str();
+}
+
+void Engine::tok(int p, int T, std::initializer_list<uint64_t> s, uint32_t n) {
+    TokArgs t{};
+    t.p0 = (uint32_t) p;
+    t.T = (uint32_t) T;
+    t.n = n;
+    int i = 0;
+    for (uint64_t v : s) t.s[i++] = (uint32_t) v;
+    bytes(20, t);
+}
+
+void Engine::mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo, uint64_t yo, bool xf32) {
+    const char *kn = mm_kernel(w.type, xf32);
+    if (!kn || w.ne[2] != 1 || w.ne[0] % 32 != 0) {
+        const int c0 = col_;
+        for (int c = 0; c < T; ++c) {
+            col_ = c0 + c;
+            gemv(w, B(x, xo), B(y, yo));
+        }
+        col_ = c0;
+        return;
+    }
+    MmArgs a{};
+    a.K = (uint32_t) w.ne[0];
+    a.M = (uint32_t) w.ne[1];
+    a.T = (uint32_t) T;
+    a.x_stride = (uint32_t) x.cs;
+    a.y_stride = (uint32_t) y.cs;
+    a.row_bytes = w.row_bytes;
+    [enc_ setBuffer:w.buf offset:w.off atIndex:0];
+    // one range over the T columns (the columns' exact ranges would cost the hazard check T times more)
+    const Buf bx = Bn(x, T, xo), by = Bn(y, T, yo);
+    [enc_ setBuffer:bx.b offset:bx.off atIndex:1];
+    [enc_ setBuffer:by.b offset:by.off atIndex:2];
+    hz_.read((__bridge const void *) x.b, bx.off, bx.off + ((uint64_t) (T - 1) * x.cs + a.K) * 4);
+    hz_.write((__bridge const void *) y.b, by.off, by.off + ((uint64_t) (T - 1) * y.cs + a.M) * 4);
+    bytes(3, a);
+    std::string tag;
+    if (count || !skip.empty() || !dup.empty()) tag = std::string(kn) + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
+    dispatch(kn, MTLSizeMake((a.M + 63) / 64, (T + 31) / 32, 1), MTLSizeMake(128, 1, 1), tag);
+}
+
+// the hc mixer (mix()'s maths): hc_pre2_t (the pending residual write, the norms), t = down . xn, hc_lo_t,
+// u = up . lo, hc_combine_t
+void Engine::mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T) {
+    const Hparams &h = md_->hp;
+    const int pend = pend_;
+    HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
+    setrw(0, Bn(R_, T));
+    [enc_ setBuffer:norm.buf offset:norm.off atIndex:1];
+    setw(2, Bn(xn_, T));
+    set(3, pend == 1 ? Bn(y_, T) : pend == 2 ? Bn(d_, T) : B(dummy_));
+    set(4, pend ? Bn(inj_, T) : B(dummy_));
+    set(5, pend == 2 ? Bn(ewt_, T) : B(dummy_));
+    set(6, pend == 2 ? Bn(sgr_, T) : B(dummy_));
+    bytes(7, pa);
+    tok(0, T, {R_.cs, xn_.cs, pend == 1 ? y_.cs : d_.cs, inj_.cs, ewt_.cs, sgr_.cs});
+    dispatch("hc_pre2_t", MTLSizeMake(h.hc, T, 1), MTLSizeMake(1024, 1, 1));
+    pend_ = 0;
+    mm(down, xn_, t_, T);
+    HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 1u};
+    set(0, Bn(t_, T));
+    setw(1, Bn(lo_, T));
+    setw(2, Bn(inj_, T));
+    bytes(3, ha);
+    tok(0, T, {t_.cs, lo_.cs, inj_.cs});
+    dispatch("hc_lo_t", MTLSizeMake((h.hc_lr + 255) / 256, T, 1), MTLSizeMake(256, 1, 1));
+    mm(up, lo_, u_, T);
+    set(0, Bn(u_, T));
+    set(1, Bn(xn_, T));
+    setw(2, Bn(x_, T));
+    bytes(3, ha);
+    tok(0, T, {u_.cs, xn_.cs, x_.cs});
+    dispatch("hc_combine_t", MTLSizeMake(h.E / 256, T, 1), MTLSizeMake(256, 1, 1));
+}
+
+void Engine::gdn_ub(int il, int p, int T) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    if (!(h.C == (2 * h.HK + h.HV) * h.S && h.HV >= h.HK && h.S == 128)) {   // gdn_seq's shape only
+        gdn(il, p, T);
+        return;
+    }
+    mm(l.qkvz, x_, qkvz_, T);
+    mm(l.ba, x_, ba_, T);
+    const int prev = (p - 1) & 1, cur = (p + T - 1) & 1;
+    GdnArgs ga{(uint32_t) h.C, (uint32_t) h.HK, (uint32_t) h.HV, (uint32_t) h.S, p == 0 ? 1u : 0u, (float) h.eps, 0, 0};
+    [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:0];
+    set(1, Bn(qkvz_, T));
+    set(2, Bn(ba_, T));
+    [enc_ setBuffer:l.ssm_a.buf offset:l.ssm_a.off atIndex:3];
+    [enc_ setBuffer:l.dt_bias.buf offset:l.dt_bias.off atIndex:4];
+    [enc_ setBuffer:l.ssm_norm.buf offset:l.ssm_norm.off atIndex:5];
+    set(6, B(ssm_st_[prev][il]));
+    setw(7, B(ssm_st_[cur][il]));
+    setw(8, Bn(gy_, T));
+    bytes(9, ga);
+    set(10, B(conv_st_[prev][il]));
+    tok(p, T, {qkvz_.cs, ba_.cs, gy_.cs});
+    dispatch("gdn_seq", MTLSizeMake(h.HV, 1, 1), MTLSizeMake(h.S / 4 * 32, 1, 1));
+    set(1, Bn(qkvz_, T));
+    set(10, B(conv_st_[prev][il]));
+    setw(11, B(conv_st_[cur][il]));
+    bytes(9, ga);
+    tok(p, T, {qkvz_.cs});
+    dispatch("gdn_conv_save", MTLSizeMake((h.C + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    mm(l.ssm_out, gy_, y_, T);
+}
+
+void Engine::attn_ub(int il, int p, int T) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    mm(l.wq, x_, qg_, T);
+    mm(l.wk, x_, kraw_, T);
+    mm(l.wv, x_, vraw_, T);
+    mm(l.iq_proj, x_, iqraw_, T);
+    mm(l.ik_proj, x_, ikraw_, T);
+    AttnPrepArgs pa{(uint32_t) p, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.IH, (uint32_t) h.ID,
+                    (uint32_t) h.n_rot, (uint32_t) h.G, (float) h.eps, 0, 0, 0};
+    set(0, Bn(qg_, T));
+    set(1, Bn(kraw_, T));
+    set(2, Bn(vraw_, T));
+    [enc_ setBuffer:l.q_norm.buf offset:l.q_norm.off atIndex:3];
+    [enc_ setBuffer:l.k_norm.buf offset:l.k_norm.off atIndex:4];
+    set(5, B(rope_));
+    setw(6, Bn(qr_, T));
+    setrw(7, B(kc_[il]));
+    setrw(8, B(vc_[il]));
+    set(9, Bn(iqraw_, T));
+    set(10, Bn(ikraw_, T));
+    [enc_ setBuffer:l.iq_norm.buf offset:l.iq_norm.off atIndex:11];
+    [enc_ setBuffer:l.ik_norm.buf offset:l.ik_norm.off atIndex:12];
+    setw(13, Bn(iqr_, T));
+    setrw(14, B(ikc_[il]));
+    set(15, B(pooled_[il]));
+    bytes(16, pa);
+    tok(p, T, {qg_.cs, kraw_.cs, vraw_.cs, qr_.cs, iqraw_.cs, ikraw_.cs, iqr_.cs});
+    dispatch("attn_prep_t", MTLSizeMake(h.H + h.KV + h.IH + 1, T, 1), MTLSizeMake(h.D, 1, 1));
+    // the blocks that close in [p, p + T): their pooled rows, after every ikc row of the ubatch is written
+    const int b_lo = p / h.G, b_hi = (p + T) / h.G;
+    if (b_hi > b_lo) {
+        set(5, B(rope_));
+        [enc_ setBuffer:l.ik_norm.buf offset:l.ik_norm.off atIndex:12];
+        set(14, B(ikc_[il]));
+        setrw(15, B(pooled_[il]));
+        bytes(16, pa);
+        tok(p, T, {});
+        dispatch("pool_ub", MTLSizeMake(b_hi - b_lo, 1, 1), MTLSizeMake(h.D, 1, 1));
+    }
+    // the reads in pieces of QCH columns: attn_read goes over its columns a stage at a time, and the per-query
+    // scratch (sc_, sel_, list_, part_*) holds QCH columns
+    qch_ = QCH;
+    for (int c = 0; c < T; c += QCH) {
+        col_ = c;
+        attn_read(il, p + c, std::min(QCH, T - c), false);
+    }
+    col_ = 0;
+    qch_ = 0;
+    mm(l.wo, og_, y_, T);
+}
+
+void Engine::moe_ub(int il, int T) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    const uint32_t k = (uint32_t) h.n_used, ff = (uint32_t) h.ff_exp, E = (uint32_t) h.E;
+    const int c0 = col_;
+    mm(l.router, x_, rl_, T, 0, 0, true);
+    mm(l.sh_gate_inp, x_, sgr_, T, 0, 0, true);
+    TopkArgs ta{(uint32_t) h.n_exp, k, h.norm_topk ? 1u : 0u, 0};
+    set(0, Bn(rl_, T));
+    setw(1, Bn(eid_, T));
+    setw(2, Bn(ewt_, T));
+    bytes(3, ta);
+    if (h.n_exp <= 256) {
+        tok(0, T, {rl_.cs, eid_.cs, ewt_.cs});
+        dispatch("moe_topk4_t", MTLSizeMake(1, T, 1), MTLSizeMake(1024, 1, 1));
+    } else {
+        for (int c = 0; c < T; ++c) {
+            col_ = c0 + c;
+            set(0, B(rl_));
+            setw(1, B(eid_));
+            setw(2, B(ewt_));
+            bytes(3, ta);
+            dispatch("moe_topk", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+        }
+        col_ = c0;
+    }
+    // the routed experts: a GEMV a column for now (G2: mm_id)
+    const bool fgu = fuse_gu && gu_ok(l.gate_exps, l.up_exps);
+    for (int c = 0; c < T; ++c) {
+        col_ = c0 + c;
+        if (fgu) {
+            gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);
+        } else {
+            gemv(l.gate_exps, B(x_), B(g_), (int) k, B(eid_), 0, ff);
+            gemv(l.up_exps, B(x_), B(up_), (int) k, B(eid_), 0, ff);
+        }
+    }
+    col_ = c0;
+    // the shared expert: gate and up as GEMMs, then swiglu_t (of the routed part too when it was not fused)
+    mm(l.gate_sh, x_, g_, T, 0, (uint64_t) k * ff);
+    mm(l.up_sh, x_, up_, T, 0, (uint64_t) k * ff);
+    const uint64_t so = fgu ? (uint64_t) k * ff : 0;
+    const uint32_t na = fgu ? ff : (k + 1) * ff;
+    set(0, Bn(g_, T, so));
+    set(1, Bn(up_, T, so));
+    setw(2, Bn(act_, T, so));
+    tok(0, T, {g_.cs, up_.cs, act_.cs}, na);
+    dispatch("swiglu_t", MTLSizeMake((na + 255) / 256, T, 1), MTLSizeMake(256, 1, 1));
+    for (int c = 0; c < T; ++c) {
+        col_ = c0 + c;
+        gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
+    }
+    col_ = c0;
+    mm(l.down_sh, act_, d_, T, (uint64_t) k * ff, (uint64_t) k * E);
+    if (!(il + 1 < h.L && md_->layers[il + 1].ple)) {
+        pend_ = 2;
+        return;
+    }
+    CombineArgs ca{E, (uint32_t) h.hc, k, 0};
+    set(0, Bn(d_, T));
+    set(1, Bn(ewt_, T));
+    set(2, Bn(sgr_, T));
+    setrw(3, Bn(R_, T));
+    set(4, Bn(inj_, T));
+    bytes(5, ca);
+    tok(0, T, {d_.cs, ewt_.cs, sgr_.cs, R_.cs, inj_.cs});
+    dispatch("moe_combine_t", MTLSizeMake(E / 256, T, 1), MTLSizeMake(256, 1, 1));
+}
+
+void Engine::ple_ub(int il, int p, int T) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    PleGatherArgs ga = ple_gather_args(*md_);
+    const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
+    set(0, B(hist_));
+    [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
+    setw(2, Bn(emb_, T));
+    bytes(3, ga);
+    tok(p, T, {emb_.cs});
+    dispatch("ple_gather_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+    mm(l.ple_key, emb_, pk_, T);
+    mm(l.ple_value, emb_, pv_, T);
+    ple_mix_cols(il, p, T);   // the ring: a column at a time for now
+}
+
+void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T) {
+    if (prof_slot_ < 0) enc_ = enc;
+    disp_count.clear();
+    hz_.count_from_here();
+    col_ = 0;
+    const Hparams &h = md_->hp;
+    EmbedArgs ea{(uint32_t) p, (uint32_t) h.E, (uint32_t) h.hc, 0, md_->token_embd.row_bytes};
+    [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
+    set(1, B(hist_));
+    setw(2, Bn(R_, T));
+    bytes(3, ea);
+    tok(p, T, {R_.cs});
+    dispatch("embed_iq4nl_t", MTLSizeMake(h.E / 256, T, 1), MTLSizeMake(256, 1, 1));
+    pend_ = 0;
+    for (int il = 0; il < h.L; ++il) {
+        const Layer &l = md_->layers[il];
+        if (l.ple) ple_ub(il, p, T);
+        mix_ub(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, T);
+        if (l.gdn) gdn_ub(il, p, T);
+        else attn_ub(il, p, T);
+        pend_ = 1;
+        mix_ub(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, T);
+        moe_ub(il, T);
+    }
+    pend_ = 0;
 }
 
 }  // namespace abyss

@@ -245,18 +245,29 @@ static inline float rope_at(threadgroup const float *buf, uint i, uint n_rot, de
 // ---- attention layer, before the scores: q / k head norms + RoPE, the K/V cache write, the indexer's q (norm +
 //      RoPE) and k (the raw key kept; a block of G completes: mean -> norm -> RoPE at the block's first cell).
 //      threadgroups: [0, H) q heads, [H, H+KV) k/v heads, [H+KV, H+KV+IH) indexer q heads, the last the indexer k.
-kernel void attn_prep(device const float *qg [[buffer(0)]], device const float *kraw [[buffer(1)]],
-                      device const float *vraw [[buffer(2)]], device const float *q_norm [[buffer(3)]],
-                      device const float *k_norm [[buffer(4)]], device const float2 *rope [[buffer(5)]],
-                      device float *qr [[buffer(6)]], device half *Kc [[buffer(7)]], device half *Vc [[buffer(8)]],
-                      device const float *iqraw [[buffer(9)]], device const float *ikraw [[buffer(10)]],
-                      device const float *iq_norm [[buffer(11)]], device const float *ik_norm [[buffer(12)]],
-                      device float *iqr [[buffer(13)]], device float *ikc [[buffer(14)]],
-                      device float *pooled [[buffer(15)]], constant AttnPrepArgs &a [[buffer(16)]],
-                      uint t [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-                      ushort ntg [[threads_per_threadgroup]]) {
-    threadgroup float buf[256], sh[32];
-    const uint D = a.D, ID = a.ID, p = a.p;
+// the indexer's pooled row of block b: (sum of its first G - 1 ikc rows + v, its last) / G -> norm -> RoPE at bG
+static inline void pool_body(device const float2 *rope, device const float *ik_norm, device const float *ikc,
+                             device float *pooled, constant AttnPrepArgs &a, uint b, float v, ushort tid, ushort ntg,
+                             threadgroup float *buf, threadgroup float *sh) {
+    const uint ID = a.ID;
+    float s = 0.f;
+    for (uint j = 0; j + 1 < a.G; ++j) s += tid < ID ? ikc[(uint64_t) (b * a.G + j) * ID + tid] : 0.f;
+    s += v;
+    const float kb = s / (float) a.G;
+    const float ss = tg_sum(kb * kb, sh, tid, ntg);
+    if (tid < ID) buf[tid] = kb / sqrt(ss / (float) ID + a.eps) * ik_norm[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < ID)
+        pooled[(uint64_t) b * ID + tid] = rope_at(buf, tid, a.n_rot, rope + (uint64_t) (b * a.G) * (a.n_rot / 2));
+}
+static inline void attn_prep_body(device const float *qg, device const float *kraw, device const float *vraw,
+                                  device const float *q_norm, device const float *k_norm, device const float2 *rope,
+                                  device float *qr, device half *Kc, device half *Vc, device const float *iqraw,
+                                  device const float *ikraw, device const float *iq_norm, device const float *ik_norm,
+                                  device float *iqr, device float *ikc, device float *pooled, constant AttnPrepArgs &a,
+                                  uint p, bool pool, uint t, ushort tid, ushort ntg, threadgroup float *buf,
+                                  threadgroup float *sh) {
+    const uint D = a.D, ID = a.ID;
     device const float2 *cs = rope + (uint64_t) p * (a.n_rot / 2);
     if (t < a.H) {
         const float x = qg[t * 2 * D + tid];
@@ -283,20 +294,22 @@ kernel void attn_prep(device const float *qg [[buffer(0)]], device const float *
     } else {
         const float v = tid < ID ? ikraw[tid] : 0.f;
         if (tid < ID) ikc[(uint64_t) p * ID + tid] = v;
-        if ((p + 1) % a.G == 0) {
-            const uint b = p / a.G;
-            float s = 0.f;
-            for (uint j = 0; j + 1 < a.G; ++j) s += tid < ID ? ikc[(uint64_t) (b * a.G + j) * ID + tid] : 0.f;
-            s += v;
-            const float kb = s / (float) a.G;
-            const float ss = tg_sum(kb * kb, sh, tid, ntg);
-            if (tid < ID) buf[tid] = kb / sqrt(ss / (float) ID + a.eps) * ik_norm[tid];
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (tid < ID)
-                pooled[(uint64_t) b * ID + tid] =
-                    rope_at(buf, tid, a.n_rot, rope + (uint64_t) (b * a.G) * (a.n_rot / 2));
-        }
+        if (pool && (p + 1) % a.G == 0) pool_body(rope, ik_norm, ikc, pooled, a, p / a.G, v, tid, ntg, buf, sh);
     }
+}
+kernel void attn_prep(device const float *qg [[buffer(0)]], device const float *kraw [[buffer(1)]],
+                      device const float *vraw [[buffer(2)]], device const float *q_norm [[buffer(3)]],
+                      device const float *k_norm [[buffer(4)]], device const float2 *rope [[buffer(5)]],
+                      device float *qr [[buffer(6)]], device half *Kc [[buffer(7)]], device half *Vc [[buffer(8)]],
+                      device const float *iqraw [[buffer(9)]], device const float *ikraw [[buffer(10)]],
+                      device const float *iq_norm [[buffer(11)]], device const float *ik_norm [[buffer(12)]],
+                      device float *iqr [[buffer(13)]], device float *ikc [[buffer(14)]],
+                      device float *pooled [[buffer(15)]], constant AttnPrepArgs &a [[buffer(16)]],
+                      uint t [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                      ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float buf[256], sh[32];
+    attn_prep_body(qg, kraw, vraw, q_norm, k_norm, rope, qr, Kc, Vc, iqraw, ikraw, iq_norm, ik_norm, iqr, ikc, pooled,
+                   a, a.p, true, t, tid, ntg, buf, sh);
 }
 
 // ---- QSA: a block's score = sum_heads relu(iq_h . pooled_b) / sqrt(ID)   (a simdgroup a block; ID = 128)
@@ -530,13 +543,9 @@ kernel void moe_topk(device const float *logits [[buffer(0)]], device int *ids [
 
 // ---- moe_topk over 1024 threads: threads < 256 do moe_topk's softmax (the same sums), then 4 threads an expert
 //      count the rank over a quarter of the experts each; the 4 counts (integers) are added.  The same bits.
-kernel void moe_topk4(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
-                      device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],
-                      ushort tid [[thread_index_in_threadgroup]]) {
-    threadgroup float sh[8], wsel[16];
-    threadgroup float4 p4[64];
-    threadgroup uint rk[4][256];
-    threadgroup int isel[16];
+static inline void moe_topk4_body(device const float *logits, device int *ids, device float *wt, constant TopkArgs &a,
+                                  ushort tid, threadgroup float *sh, threadgroup float *wsel, threadgroup float4 *p4,
+                                  threadgroup uint (*rk)[256], threadgroup int *isel) {
     threadgroup float *p_sh = (threadgroup float *) p4;
     const ushort e = tid & 255, q = tid >> 8;
     const float l = e < a.n ? logits[e] : -INFINITY;
@@ -581,6 +590,15 @@ kernel void moe_topk4(device const float *logits [[buffer(0)]], device int *ids 
             wt[r] = a.norm ? wsel[r] / sum : wsel[r];
         }
     }
+}
+kernel void moe_topk4(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
+                      device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],
+                      ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh[8], wsel[16];
+    threadgroup float4 p4[64];
+    threadgroup uint rk[4][256];
+    threadgroup int isel[16];
+    moe_topk4_body(logits, ids, wt, a, tid, sh, wsel, p4, rk, isel);
 }
 
 // ---- a = silu(g) * u
@@ -633,12 +651,10 @@ kernel void hc_pre(device float *R [[buffer(0)]], device const float *w [[buffer
 // ---- hc_pre with 1024 threads a stream: the pending write and the final scaling spread over 4x the threads, the
 //      sum of squares in hc_pre's order (logical thread t < 256 adds i = t, t + 256, ... from threadgroup memory,
 //      then the simdgroups 0..7 in order), so the bits are hc_pre's.  E <= 4096, ntg 1024.
-kernel void hc_pre2(device float *R [[buffer(0)]], device const float *w [[buffer(1)]], device float *xn [[buffer(2)]],
-                    device const float *y [[buffer(3)]], device const float *inj [[buffer(4)]],
-                    device const float *wt [[buffer(5)]], device const float *sgr [[buffer(6)]],
-                    constant HcPreArgs &a [[buffer(7)]], uint c [[threadgroup_position_in_grid]],
-                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
-    threadgroup float xs[4096], sh[8];
+static inline void hc_pre2_body(device float *R, device const float *w, device float *xn, device const float *y,
+                                device const float *inj, device const float *wt, device const float *sgr,
+                                constant HcPreArgs &a, uint c, ushort tid, ushort ntg, threadgroup float *xs,
+                                threadgroup float *sh) {
     device float *x = R + c * a.E;
     xn += c * a.E;
     w += c * a.E;
@@ -669,14 +685,19 @@ kernel void hc_pre2(device float *R [[buffer(0)]], device const float *w [[buffe
     const float sc = 1.0f / sqrt(ss / (float) a.E + a.eps);
     for (uint i = tid; i < a.E; i += ntg) xn[i] = xs[i] * sc * w[i];
 }
+kernel void hc_pre2(device float *R [[buffer(0)]], device const float *w [[buffer(1)]], device float *xn [[buffer(2)]],
+                    device const float *y [[buffer(3)]], device const float *inj [[buffer(4)]],
+                    device const float *wt [[buffer(5)]], device const float *sgr [[buffer(6)]],
+                    constant HcPreArgs &a [[buffer(7)]], uint c [[threadgroup_position_in_grid]],
+                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float xs[4096], sh[8];
+    hc_pre2_body(R, w, xn, y, inj, wt, sgr, a, c, tid, ntg, xs, sh);
+}
 
 // ---- PLE: the token's n-gram hash rows (history before the start, or before an eos in the window, is eos),
 //      dequantized from the IQ4_NL table: one head a threadgroup, a thread an element
-kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
-                       device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
-                       uint hh [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
-                       ushort ntg [[threads_per_threadgroup]]) {
-    const int p = (int) a.p;
+static inline void ple_gather_body(device const int *hist, device const uchar *tab, device float *emb,
+                                   constant PleGatherArgs &a, int p, uint hh, ushort tid, ushort ntg) {
     uint64_t sh[4];
     for (uint s = 0; s < a.ngram; ++s) {
         const int src = p - (int) s;
@@ -697,20 +718,24 @@ kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar 
     device const uchar *r = tab + row * a.row_bytes;
     for (uint i = tid; i < 128; i += ntg) emb[hh * 128 + i] = dq_iq4nl(r, i);
 }
+kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
+                       device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                       uint hh [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                       ushort ntg [[threads_per_threadgroup]]) {
+    ple_gather_body(hist, tab, emb, a, (int) a.p, hh, tid, ntg);
+}
 
 // ---- PLE: key / query norms, the per-stream gate, the gated value, its norm into the history ring, the dilated
 //      depthwise conv over the ring, R += gated + silu(conv).  One stream a threadgroup.
-kernel void ple_mix(device float *R [[buffer(0)]], device const float *key [[buffer(1)]],
-                    device const float *val [[buffer(2)]], device const float *nk [[buffer(3)]],
-                    device const float *nq [[buffer(4)]], device const float *nc [[buffer(5)]],
-                    device const half *convw [[buffer(6)]], device float *ring [[buffer(7)]],
-                    constant PleMixArgs &a [[buffer(8)]], uint c [[threadgroup_position_in_grid]],
-                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
-    threadgroup float sh[32];
-    const uint E = a.E, HE = a.hc * E, base = c * E;
+// the front of ple_mix (stream c): rv = R, gv = the gated value, nm = its norm (the ring's row); E / ntg elements
+static inline void ple_mix_front(device const float *R, device const float *key, device const float *val,
+                                 device const float *nk, device const float *nq, device const float *nc,
+                                 constant PleMixArgs &a, uint c, ushort tid, ushort ntg, threadgroup float *sh,
+                                 thread float *rv, thread float *gv, thread float *nm) {
+    const uint E = a.E, base = c * E;
     const float invE = 1.0f / (float) E;
     // each thread: elements tid, tid + ntg, ... (E / ntg of them, <= 4)
-    float kv[4], rv[4], qn[4], gv[4];
+    float kv[4], qn[4];
     const uint per = E / ntg;
     float kss = 0.f, rss = 0.f;
     for (uint e = 0; e < per; ++e) {
@@ -741,10 +766,22 @@ kernel void ple_mix(device float *R [[buffer(0)]], device const float *key [[buf
     }
     gss = tg_sum(gss, sh, tid, ntg);
     const float gs = 1.0f / sqrt(gss * invE + a.eps);
+    for (uint e = 0; e < per; ++e) nm[e] = gv[e] * gs * nc[base + tid + e * ntg];
+}
+kernel void ple_mix(device float *R [[buffer(0)]], device const float *key [[buffer(1)]],
+                    device const float *val [[buffer(2)]], device const float *nk [[buffer(3)]],
+                    device const float *nq [[buffer(4)]], device const float *nc [[buffer(5)]],
+                    device const half *convw [[buffer(6)]], device float *ring [[buffer(7)]],
+                    constant PleMixArgs &a [[buffer(8)]], uint c [[threadgroup_position_in_grid]],
+                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sh[32];
+    const uint E = a.E, HE = a.hc * E, base = c * E, per = E / ntg;
+    float rv[4], gv[4], nm[4];
+    ple_mix_front(R, key, val, nk, nq, nc, a, c, tid, ntg, sh, rv, gv, nm);
     const uint p = a.p;
     for (uint e = 0; e < per; ++e) {
         const uint i = tid + e * ntg, ch = base + i;
-        const float normed = gv[e] * gs * nc[ch];
+        const float normed = nm[e];
         ring[(uint64_t) (p % a.ring) * HE + ch] = normed;
         float conv = 0.f;
         for (uint k = 0; k < a.kconv; ++k) {
@@ -889,4 +926,247 @@ kernel void read_ids(device const uint4 *W [[buffer(0)]], device uint *out [[buf
     for (uint i = ti; i < a.M && tg.x * a.M + i < a.K; i += nt) s ^= w[i];
     const uint r = s.x ^ s.y ^ s.z ^ s.w;
     if (r == 0x12345678u) out[0] = r;
+}
+
+// ================================================================================================================
+// G1 (prefill as GEMM, docs/metal/PREFILL_GEMM.ja.md): T token columns in one dispatch (grid.y = the token), the
+// same expressions as the one-token kernels above, so a column's bits are the one-token kernel's.  TokArgs at 20.
+
+// s: R
+kernel void embed_iq4nl_t(device const uchar *W [[buffer(0)]], device const int *hist [[buffer(1)]],
+                          device float *R [[buffer(2)]], constant EmbedArgs &a [[buffer(3)]],
+                          constant TokArgs &t [[buffer(20)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    if (i >= a.E) return;
+    R += (uint64_t) tok * t.s[0];
+    const int id = hist[t.p0 + tok];
+    const float v = dq_iq4nl(W + (uint64_t) id * a.row_bytes, i);
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
+}
+
+// s: t, lo, inj
+kernel void hc_lo_t(device const float *tt [[buffer(0)]], device float *lo [[buffer(1)]], device float *inj [[buffer(2)]],
+                    constant HcArgs &a [[buffer(3)]], constant TokArgs &t [[buffer(20)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    tt += (uint64_t) tok * t.s[0];
+    lo += (uint64_t) tok * t.s[1];
+    inj += (uint64_t) tok * t.s[2];
+    const float hc = (float) a.hc;
+    if (i < a.nlo) lo[i] = silu_f(tt[i] / hc);
+    if (a.has_inject && i < a.hc) inj[i] = 2.0f * sigm(tt[a.nlo + i] / hc);
+}
+
+// s: u, xn, x
+kernel void hc_combine_t(device const float *u [[buffer(0)]], device const float *xn [[buffer(1)]],
+                         device float *x [[buffer(2)]], constant HcArgs &a [[buffer(3)]],
+                         constant TokArgs &t [[buffer(20)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    if (i >= a.E) return;
+    u += (uint64_t) tok * t.s[0];
+    xn += (uint64_t) tok * t.s[1];
+    x += (uint64_t) tok * t.s[2];
+    float s = 0.f;
+    for (uint c = 0; c < a.hc; ++c) s += sigm(u[c * a.E + i]) * xn[c * a.E + i];
+    x[i] = s / (float) a.hc;
+}
+
+// s: g, u, o (n elements a column)
+kernel void swiglu_t(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]],
+                     device float *o [[buffer(2)]], constant TokArgs &t [[buffer(20)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    if (i < t.n) o[(uint64_t) tok * t.s[2] + i] = silu_f(g[(uint64_t) tok * t.s[0] + i]) * u[(uint64_t) tok * t.s[1] + i];
+}
+
+// s: d, wt, sgr, R, inj
+kernel void moe_combine_t(device const float *d [[buffer(0)]], device const float *wt [[buffer(1)]],
+                          device const float *sgr [[buffer(2)]], device float *R [[buffer(3)]],
+                          device const float *inj [[buffer(4)]], constant CombineArgs &a [[buffer(5)]],
+                          constant TokArgs &t [[buffer(20)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    if (i >= a.E) return;
+    d += (uint64_t) tok * t.s[0];
+    wt += (uint64_t) tok * t.s[1];
+    sgr += (uint64_t) tok * t.s[2];
+    R += (uint64_t) tok * t.s[3];
+    inj += (uint64_t) tok * t.s[4];
+    float y = 0.f;
+    for (uint r = 0; r < a.k; ++r) y += wt[r] * d[r * a.E + i];
+    y += sigm(sgr[0]) * d[a.k * a.E + i];
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] += inj[c] * y;
+}
+
+// s: R, xn, y, inj, wt, sgr   (threadgroup (stream, token))
+kernel void hc_pre2_t(device float *R [[buffer(0)]], device const float *w [[buffer(1)]], device float *xn [[buffer(2)]],
+                      device const float *y [[buffer(3)]], device const float *inj [[buffer(4)]],
+                      device const float *wt [[buffer(5)]], device const float *sgr [[buffer(6)]],
+                      constant HcPreArgs &a [[buffer(7)]], constant TokArgs &t [[buffer(20)]],
+                      uint2 tg [[threadgroup_position_in_grid]], uint2 tid2 [[thread_position_in_threadgroup]],
+                      uint2 ntg2 [[threads_per_threadgroup]]) {
+    const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
+    threadgroup float xs[4096], sh[8];
+    const uint64_t tok = tg.y;
+    hc_pre2_body(R + tok * t.s[0], w, xn + tok * t.s[1], y + tok * t.s[2], inj + tok * t.s[3], wt + tok * t.s[4],
+                 sgr + tok * t.s[5], a, tg.x, tid, ntg, xs, sh);
+}
+
+// s: logits, ids, wt   (moe_topk4's code, a threadgroup a token)
+kernel void moe_topk4_t(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
+                        device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],
+                        constant TokArgs &t [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
+                        uint2 tid2 [[thread_position_in_threadgroup]]) {
+    const ushort tid = (ushort) tid2.x;
+    threadgroup float sh[8], wsel[16];
+    threadgroup float4 p4[64];
+    threadgroup uint rk[4][256];
+    threadgroup int isel[16];
+    const uint64_t tok = tg.y;
+    moe_topk4_body(logits + tok * t.s[0], ids + tok * t.s[1], wt + tok * t.s[2], a, tid, sh, wsel, p4, rk, isel);
+}
+
+// s: emb   (threadgroup (head, token); position p0 + token)
+kernel void ple_gather_t(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
+                         device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                         constant TokArgs &t [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
+                         uint2 tid2 [[thread_position_in_threadgroup]], uint2 ntg2 [[threads_per_threadgroup]]) {
+    const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
+    ple_gather_body(hist, tab, emb + (uint64_t) tg.y * t.s[0], a, (int) (t.p0 + tg.y), tg.x, tid, ntg);
+}
+
+// s: qg, kraw, vraw, qr, iqraw, ikraw, iqr   (threadgroup (as attn_prep's, token); position p0 + token).  The
+// indexer's pooled rows are not written here: pool_ub writes them after every row of the ubatch is in ikc.
+kernel void attn_prep_t(device const float *qg [[buffer(0)]], device const float *kraw [[buffer(1)]],
+                        device const float *vraw [[buffer(2)]], device const float *q_norm [[buffer(3)]],
+                        device const float *k_norm [[buffer(4)]], device const float2 *rope [[buffer(5)]],
+                        device float *qr [[buffer(6)]], device half *Kc [[buffer(7)]], device half *Vc [[buffer(8)]],
+                        device const float *iqraw [[buffer(9)]], device const float *ikraw [[buffer(10)]],
+                        device const float *iq_norm [[buffer(11)]], device const float *ik_norm [[buffer(12)]],
+                        device float *iqr [[buffer(13)]], device float *ikc [[buffer(14)]],
+                        device float *pooled [[buffer(15)]], constant AttnPrepArgs &a [[buffer(16)]],
+                        constant TokArgs &t [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
+                        uint2 tid2 [[thread_position_in_threadgroup]], uint2 ntg2 [[threads_per_threadgroup]]) {
+    const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
+    threadgroup float buf[256], sh[32];
+    const uint64_t tok = tg.y;
+    attn_prep_body(qg + tok * t.s[0], kraw + tok * t.s[1], vraw + tok * t.s[2], q_norm, k_norm, rope,
+                   qr + tok * t.s[3], Kc, Vc, iqraw + tok * t.s[4], ikraw + tok * t.s[5], iq_norm, ik_norm,
+                   iqr + tok * t.s[6], ikc, pooled, a, t.p0 + (uint) tok, false, tg.x, tid, ntg, buf, sh);
+}
+
+// the indexer's pooled rows of the blocks that close in [p0, p0 + T): block b = p0 / G + threadgroup; the sum in
+// attn_prep's order (ikc rows bG .. bG + G - 2, then row bG + G - 1, which attn_prep_t wrote from ikraw's value)
+kernel void pool_ub(device const float2 *rope [[buffer(5)]], device const float *ik_norm [[buffer(12)]],
+                    device float *ikc [[buffer(14)]], device float *pooled [[buffer(15)]],
+                    constant AttnPrepArgs &a [[buffer(16)]], constant TokArgs &t [[buffer(20)]],
+                    uint bt [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                    ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float buf[256], sh[32];
+    const uint b = t.p0 / a.G + bt;
+    const float v = tid < a.ID ? ikc[(uint64_t) (b * a.G + a.G - 1) * a.ID + tid] : 0.f;
+    pool_body(rope, ik_norm, ikc, pooled, a, b, v, tid, ntg, buf, sh);
+}
+
+// GDN over T tokens in order (gdn_t<4>'s code a token; the state m stays in registers between tokens): the conv
+// window from the previous conv state (or zeros at position 0) and the T columns of qkvz.  Reads the states of
+// p0 - 1 (M_prev, cst_prev) and writes the ssm state of p0 + T - 1 (M_new; may be M_prev's buffer: a thread reads
+// its own float4s once, first, and writes them once, last).  The conv state is gdn_conv_save's.
+// s: qkvz, ba, y.  ggml の kernel_gated_delta_net を参考.
+kernel void gdn_seq(device const float *conv_w [[buffer(0)]], device const float *qkvz [[buffer(1)]],
+                    device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
+                    device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
+                    device const float4 *M_prev [[buffer(6)]], device float4 *M_new [[buffer(7)]],
+                    device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
+                    device const float *cst_prev [[buffer(10)]], constant TokArgs &t [[buffer(20)]],
+                    uint j [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr uint S = 128, NC = 4, NSG = S / NC;
+    threadgroup float4 qs[S / 4], ks[S / 4];
+    threadgroup float vs[S], red[NSG];
+    const uint kh = j % a.HK;
+    const uint part = tid / S, cc = tid % S;
+    const uint ch = part == 0 ? kh * S + cc : part == 1 ? a.HK * S + kh * S + cc : 2 * a.HK * S + j * S + cc;
+    float win[4], cw[4];
+    if (part < 3) {
+        for (uint k = 0; k < 3; ++k) win[k] = a.first ? 0.f : cst_prev[k * a.C + ch];
+        for (uint k = 0; k < 4; ++k) cw[k] = conv_w[ch * 4 + k];
+    }
+    const float ssa = ssm_a[j], dtb = dt_bias[j];
+    const uint64_t base = (uint64_t) j * S * (S / 4);
+    float4 m[NC];
+    for (uint r = 0; r < NC; ++r) {
+        const uint64_t at = base + (uint64_t) (sg * NC + r) * (S / 4) + lane;
+        m[r] = a.first ? float4(0.f) : M_prev[at];
+    }
+    for (uint tok = 0; tok < t.T; ++tok) {
+        device const float *qz = qkvz + (uint64_t) tok * t.s[0];
+        device const float *bt = ba + (uint64_t) tok * t.s[1];
+        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs, ks, vs, red of the token before
+        float val = 0.f;
+        if (part < 3) {   // gdn_conv1's expressions
+            win[3] = qz[ch];
+            float s = 0.f;
+            for (uint k = 0; k < 4; ++k) s += cw[k] * win[k];
+            val = silu_f(s);
+            for (uint k = 0; k < 3; ++k) win[k] = win[k + 1];
+        }
+        const float sq = simd_sum(val * val);
+        if (lane == 0 && sg < 8) red[sg] = sq;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (part < 2) {
+            const uint b = part * (S / 32);
+            float ss = 0.f;
+            for (uint s = 0; s < S / 32; ++s) ss += red[b + s];
+            const float x = part == 0 ? val / sqrt(ss + 1e-6f) / sqrt((float) S) : val / sqrt(ss + 1e-6f);
+            threadgroup float *dst = part == 0 ? (threadgroup float *) qs : (threadgroup float *) ks;
+            dst[cc] = x;
+        } else if (part == 2) {
+            vs[cc] = val;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const float beta = sigm(bt[j]);
+        const float g = ssa * softplus_f(bt[a.HV + j] + dtb);
+        const float eg = exp(g);
+        const float4 q4 = qs[lane], k4 = ks[lane];
+        const bool zero = a.first && tok == 0;
+        float o[NC];
+        float oss = 0.f;
+        for (uint r = 0; r < NC; ++r) {
+            const uint c = sg * NC + r;
+            float4 mm = zero ? float4(0.f) : m[r] * eg;
+            const float kS = simd_sum(dot(mm, k4));
+            const float delta = (vs[c] - kS) * beta;
+            mm += k4 * delta;
+            m[r] = mm;
+            o[r] = simd_sum(dot(mm, q4));
+            oss += o[r] * o[r];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);   // red is reused
+        if (lane == 0) red[sg] = oss;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float tot = 0.f;
+        for (uint s = 0; s < NSG; ++s) tot += red[s];
+        const float sc = 1.0f / sqrt(tot / (float) S + a.eps);
+        if (lane < NC) {
+            float ov = o[0];
+            for (uint r = 1; r < NC; ++r) ov = lane == (ushort) r ? o[r] : ov;
+            const uint c = sg * NC + lane;
+            y[(uint64_t) tok * t.s[2] + j * S + c] = ov * sc * ssm_norm[c] * sigm(qz[a.C + j * S + c]);
+        }
+    }
+    for (uint r = 0; r < NC; ++r) M_new[base + (uint64_t) (sg * NC + r) * (S / 4) + lane] = m[r];
+}
+
+// the conv state after T tokens: the last 3 of (the state of p0 - 1 (zeros at position 0), x_0 .. x_T-1); a thread
+// a channel, reading before writing (end may be prev's buffer).  s: qkvz
+kernel void gdn_conv_save(device const float *qkvz [[buffer(1)]], device const float *prev [[buffer(10)]],
+                          device float *end [[buffer(11)]], constant GdnArgs &a [[buffer(9)]],
+                          constant TokArgs &t [[buffer(20)]], uint ch [[thread_position_in_grid]]) {
+    if (ch >= a.C) return;
+    float v[3];
+    for (uint k = 0; k < 3; ++k) {
+        const int i = (int) t.T - 3 + (int) k;   // index into x; < 0: the old state's element 3 + i
+        v[k] = i >= 0 ? qkvz[(uint64_t) i * t.s[0] + ch] : (a.first ? 0.f : prev[(uint) (3 + i) * a.C + ch]);
+    }
+    for (uint k = 0; k < 3; ++k) end[k * a.C + ch] = v[k];
 }

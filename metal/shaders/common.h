@@ -71,6 +71,9 @@ struct PleGatherArgs {
     uint64_t off[16];
 };
 struct PleMixArgs { uint32_t p, E, hc, ring; uint32_t kconv, dil; float eps; uint32_t pad; };
+// G1 (prefill as GEMM): the _t kernels take T token columns, token tok = the grid's y (or z); s[i]: the column stride
+// (elements) of the kernel's i-th column buffer, as each kernel's comment lists them; p0: the first token's position
+struct TokArgs { uint32_t p0, T, n, pad; uint32_t s[8]; };
 struct ArgmaxArgs { uint32_t n, chunk, nparts, p; uint32_t write_hist, pad0, pad1, pad2; };
 
 #ifdef __METAL_VERSION__

@@ -27,6 +27,11 @@ public:
     void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot, int save_r = -1,
                 int nc = 1);
     static constexpr int NCOL = 8;   // scratch columns
+    // G1 (docs/metal/PREFILL_GEMM.ja.md): ABYSS_PREFILL=gemm, the prefill ubatch positions [p, p + T) at once, the
+    // dense weights as GEMMs over the T columns (mm_<type>); ub is the largest T (ABYSS_UBATCH, 512, at most 1024), 0: off
+    int ub = 0;
+    void encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T);
+    static constexpr int QCH = 64;   // the per-query attention scratch (sc, sel, list, part_*) columns in encode_ub
     // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
     // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
     // K / V row at p (a position whose next token is already known: the prompt, an accepted non-last column)
@@ -126,6 +131,22 @@ private:
     Buf Bn(const Scr &s, int nc, uint64_t off_floats = 0) {
         return Buf{s.b, ((uint64_t) col_ * s.cs + off_floats) * 4, ((uint64_t) col_ + nc) * s.cs * 4};
     }
+    // the per-query attention scratch: column col_ % qch_ in encode_ub (the hazards order the reuse), else col_
+    Buf Bq(const Scr &s) {
+        const uint64_t c = qch_ ? (uint64_t) (col_ % qch_) : (uint64_t) col_;
+        return Buf{s.b, c * s.cs * 4, (c + 1) * s.cs * 4};
+    }
+    int qch_ = 0;
+    // G1: y (T columns, offset yo) = w . x (offset xo); mm_<type> (xf32: the float-x kernel), else a GEMV a column
+    void mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo = 0, uint64_t yo = 0, bool xf32 = false);
+    void mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T);
+    void gdn_ub(int il, int p, int T);
+    void attn_ub(int il, int p, int T);
+    void attn_read(int il, int p, int nc, bool dense);   // attn()'s steps after attn_prep, a column at a time
+    void moe_ub(int il, int T);
+    void ple_ub(int il, int p, int T);
+    void ple_mix_cols(int il, int p, int nc);
+    void tok(int p, int T, std::initializer_list<uint64_t> s, uint32_t n = 0);   // TokArgs at 20
 
     void gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2);
     void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0,

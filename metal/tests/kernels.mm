@@ -1550,6 +1550,222 @@ static void test_nc_hc_up8(uint32_t has_inject, uint32_t nlo, int nc) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// ---------------------------------------------------------------- G1: the T-column kernels against the one-token
+// kernels a token at a time (bits: the same expressions, a token's column at its stride)
+static id<MTLBuffer> tokbuf(uint32_t p0, uint32_t T, std::vector<uint32_t> st, uint32_t n = 0) {
+    TokArgs t{};
+    t.p0 = p0;
+    t.T = T;
+    t.n = n;
+    for (size_t i = 0; i < st.size(); ++i) t.s[i] = st[i];
+    return buf(&t, sizeof t);
+}
+static void test_t_small(int T) {
+    const uint32_t E = 2048, hc = 4, k = 8, HE = hc * E;
+    const std::string sfx = " T" + std::to_string(T);
+    {   // embed_iq4nl_t: R at stride cs, tokens hist[p0 + tok]
+        const QType &q = QT[4];
+        const int V = 50, p0 = 2;
+        std::vector<uint8_t> w = qrows(q, V, E);
+        std::vector<int> hist(p0 + T);
+        for (auto &v : hist) v = (int) (rnd() % V);
+        const uint32_t cs = HE + 64;
+        id<MTLBuffer> bw = vbuf(w), bh = vbuf(hist), b1 = zbuf((size_t) T * cs * 4), b2 = zbuf((size_t) T * cs * 4);
+        EmbedArgs a{0, E, hc, 0, (uint64_t) E / 32 * 18};
+        for (int t = 0; t < T; ++t) {
+            a.p = p0 + t;
+            run("embed_iq4nl", {{0, bw}, {1, bh}, {2, b1, (uint64_t) t * cs * 4}}, &a, sizeof a, 3, S1(E / 256), S1(256));
+        }
+        run("embed_iq4nl_t", {{0, bw}, {1, bh}, {2, b2}, {20, tokbuf(p0, T, {cs})}}, &a, sizeof a, 3, S1(E / 256, T), S1(256));
+        const size_t bad = bitdiff(rd<float>(b1, (size_t) T * cs), rd<float>(b2, (size_t) T * cs));
+        report("embed_iq4nl_t" + sfx, bad == 0, (double) bad, "bits");
+    }
+    {   // hc_lo_t, hc_combine_t
+        const uint32_t nlo = 300, ct = 320, cl = 384, ci = 64, cu = HE + 32, cx = E + 64;
+        auto t_ = fvec((size_t) T * ct, -4, 4), u = fvec((size_t) T * cu, -3, 3), xn = fvec((size_t) T * cu);
+        id<MTLBuffer> bt = vbuf(t_), bu = vbuf(u), bxn = vbuf(xn);
+        id<MTLBuffer> l1 = zbuf((size_t) T * cl * 4), l2 = zbuf((size_t) T * cl * 4), i1 = zbuf((size_t) T * ci * 4),
+                      i2 = zbuf((size_t) T * ci * 4), x1 = zbuf((size_t) T * cx * 4), x2 = zbuf((size_t) T * cx * 4);
+        HcArgs a{E, hc, nlo, 1};
+        for (int t = 0; t < T; ++t) {
+            run("hc_lo", {{0, bt, (uint64_t) t * ct * 4}, {1, l1, (uint64_t) t * cl * 4}, {2, i1, (uint64_t) t * ci * 4}},
+                &a, sizeof a, 3, S1((nlo + 255) / 256), S1(256));
+            run("hc_combine", {{0, bu, (uint64_t) t * cu * 4}, {1, bxn, (uint64_t) t * cu * 4}, {2, x1, (uint64_t) t * cx * 4}},
+                &a, sizeof a, 3, S1(E / 256), S1(256));
+        }
+        run("hc_lo_t", {{0, bt}, {1, l2}, {2, i2}, {20, tokbuf(0, T, {ct, cl, ci})}}, &a, sizeof a, 3,
+            S1((nlo + 255) / 256, T), S1(256));
+        run("hc_combine_t", {{0, bu}, {1, bxn}, {2, x2}, {20, tokbuf(0, T, {cu, cu, cx})}}, &a, sizeof a, 3, S1(E / 256, T), S1(256));
+        size_t bad = bitdiff(rd<float>(l1, (size_t) T * cl), rd<float>(l2, (size_t) T * cl)) +
+                     bitdiff(rd<float>(i1, (size_t) T * ci), rd<float>(i2, (size_t) T * ci));
+        report("hc_lo_t" + sfx, bad == 0, (double) bad, "bits");
+        bad = bitdiff(rd<float>(x1, (size_t) T * cx), rd<float>(x2, (size_t) T * cx));
+        report("hc_combine_t" + sfx, bad == 0, (double) bad, "bits");
+    }
+    {   // swiglu_t (n elements at an offset), moe_combine_t
+        const uint32_t n = 9 * 512 + 77, cg = n + 64, off = 128;
+        auto g = fvec((size_t) T * cg, -6, 6), u = fvec((size_t) T * cg);
+        id<MTLBuffer> bg = vbuf(g), bu = vbuf(u), o1 = zbuf((size_t) T * cg * 4), o2 = zbuf((size_t) T * cg * 4);
+        const uint32_t nn = n - off;
+        for (int t = 0; t < T; ++t) {
+            const uint64_t o = ((uint64_t) t * cg + off) * 4;
+            run("swiglu", {{0, bg, o}, {1, bu, o}, {2, o1, o}}, &nn, 4, 3, S1((nn + 255) / 256), S1(256));
+        }
+        run("swiglu_t", {{0, bg, off * 4}, {1, bu, off * 4}, {2, o2, off * 4}, {20, tokbuf(0, T, {cg, cg, cg}, nn)}},
+            nullptr, 0, 0, S1((nn + 255) / 256, T), S1(256));
+        size_t bad = bitdiff(rd<float>(o1, (size_t) T * cg), rd<float>(o2, (size_t) T * cg));
+        report("swiglu_t" + sfx, bad == 0, (double) bad, "bits");
+
+        const uint32_t cd = (k + 1) * E + 64, cw = 64, cR = HE + 64;
+        auto d = fvec((size_t) T * cd), wt = fvec((size_t) T * cw, 0, 1), sgr = fvec((size_t) T * cw, -2, 2),
+             R = fvec((size_t) T * cR), inj = fvec((size_t) T * cw, 0, 2);
+        id<MTLBuffer> bd = vbuf(d), bwt = vbuf(wt), bsg = vbuf(sgr), binj = vbuf(inj), R1 = vbuf(R), R2 = vbuf(R);
+        CombineArgs a{E, hc, k, 0};
+        for (int t = 0; t < T; ++t)
+            run("moe_combine", {{0, bd, (uint64_t) t * cd * 4}, {1, bwt, (uint64_t) t * cw * 4}, {2, bsg, (uint64_t) t * cw * 4},
+                                {3, R1, (uint64_t) t * cR * 4}, {4, binj, (uint64_t) t * cw * 4}}, &a, sizeof a, 5, S1(E / 256), S1(256));
+        run("moe_combine_t", {{0, bd}, {1, bwt}, {2, bsg}, {3, R2}, {4, binj}, {20, tokbuf(0, T, {cd, cw, cw, cR, cw})}},
+            &a, sizeof a, 5, S1(E / 256, T), S1(256));
+        bad = bitdiff(rd<float>(R1, (size_t) T * cR), rd<float>(R2, (size_t) T * cR));
+        report("moe_combine_t" + sfx, bad == 0, (double) bad, "bits");
+    }
+    for (uint32_t pend : {0u, 1u, 2u}) {   // hc_pre2_t
+        const uint32_t cR = HE + 64, cy = (k + 1) * E + 64, cw = 64;
+        auto R = fvec((size_t) T * cR, -3, 3), nw = fvec(HE, 0.5f, 1.5f), y = fvec((size_t) T * cy),
+             wt = fvec((size_t) T * cw, 0, 1), sgr = fvec((size_t) T * cw, -2, 2), inj = fvec((size_t) T * cw, 0, 2);
+        id<MTLBuffer> bnw = vbuf(nw), by = vbuf(y), bwt = vbuf(wt), bsg = vbuf(sgr), binj = vbuf(inj);
+        id<MTLBuffer> R1 = vbuf(R), R2 = vbuf(R), x1 = zbuf((size_t) T * cR * 4), x2 = zbuf((size_t) T * cR * 4);
+        HcPreArgs pa{E, hc, pend, k, 1e-6f, 0, 0, 0};
+        for (int t = 0; t < T; ++t)
+            run("hc_pre2", {{0, R1, (uint64_t) t * cR * 4}, {1, bnw}, {2, x1, (uint64_t) t * cR * 4}, {3, by, (uint64_t) t * cy * 4},
+                            {4, binj, (uint64_t) t * cw * 4}, {5, bwt, (uint64_t) t * cw * 4}, {6, bsg, (uint64_t) t * cw * 4}},
+                &pa, sizeof pa, 7, S1(hc), S1(1024));
+        run("hc_pre2_t", {{0, R2}, {1, bnw}, {2, x2}, {3, by}, {4, binj}, {5, bwt}, {6, bsg},
+                          {20, tokbuf(0, T, {cR, cR, cy, cw, cw, cw})}}, &pa, sizeof pa, 7, S1(hc, T), S1(1024));
+        const size_t bad = bitdiff(rd<float>(R1, (size_t) T * cR), rd<float>(R2, (size_t) T * cR)) +
+                           bitdiff(rd<float>(x1, (size_t) T * cR), rd<float>(x2, (size_t) T * cR));
+        report("hc_pre2_t pend " + std::to_string(pend) + sfx, bad == 0, (double) bad, "bits");
+    }
+    {   // moe_topk4_t
+        const uint32_t n = 256, cl = 320, ci = 64;
+        auto lg = fvec((size_t) T * cl, -4, 4);
+        for (auto &v : lg) v = std::round(v * 2) / 2;   // ties
+        id<MTLBuffer> bl = vbuf(lg), i1 = zbuf((size_t) T * ci * 4), i2 = zbuf((size_t) T * ci * 4),
+                      w1 = zbuf((size_t) T * ci * 4), w2 = zbuf((size_t) T * ci * 4);
+        TopkArgs a{n, k, 1, 0};
+        for (int t = 0; t < T; ++t)
+            run("moe_topk4", {{0, bl, (uint64_t) t * cl * 4}, {1, i1, (uint64_t) t * ci * 4}, {2, w1, (uint64_t) t * ci * 4}},
+                &a, sizeof a, 3, S1(1), S1(1024));
+        run("moe_topk4_t", {{0, bl}, {1, i2}, {2, w2}, {20, tokbuf(0, T, {cl, ci, ci})}}, &a, sizeof a, 3, S1(1, T), S1(1024));
+        const size_t bad = bitdiff(rd<int>(i1, (size_t) T * ci), rd<int>(i2, (size_t) T * ci)) +
+                           bitdiff(rd<float>(w1, (size_t) T * ci), rd<float>(w2, (size_t) T * ci));
+        report("moe_topk4_t" + sfx, bad == 0, (double) bad, "bits");
+    }
+    {   // ple_gather_t
+        const QType &q = QT[4];
+        const uint32_t eos = 9, hpn = 8, ngram = 3, nh = hpn * (ngram - 1), p0 = 3, ce = nh * 128 + 64;
+        PleGatherArgs a{};
+        a.eos = eos; a.hpn = hpn; a.ngram = ngram; a.row_bytes = 128 / 32 * 18;
+        for (int i = 0; i < 4; ++i) a.mult[i] = rnd() | 1;
+        uint64_t off = 0;
+        for (uint32_t i = 0; i < nh; ++i) { a.size[i] = 53 + 7 * i; a.off[i] = off; off += a.size[i]; }
+        std::vector<uint8_t> tab = qrows(q, (int) off, 128);
+        std::vector<int> hist(p0 + T);
+        for (auto &v : hist) v = (int) (rnd() % 12);   // some eos
+        id<MTLBuffer> bh = vbuf(hist), bt = vbuf(tab), e1 = zbuf((size_t) T * ce * 4), e2 = zbuf((size_t) T * ce * 4);
+        for (int t = 0; t < T; ++t) {
+            a.p = p0 + t;
+            run("ple_gather", {{0, bh}, {1, bt}, {2, e1, (uint64_t) t * ce * 4}}, &a, sizeof a, 3, S1(nh), S1(128));
+        }
+        run("ple_gather_t", {{0, bh}, {1, bt}, {2, e2}, {20, tokbuf(p0, T, {ce})}}, &a, sizeof a, 3, S1(nh, T), S1(128));
+        const size_t bad = bitdiff(rd<float>(e1, (size_t) T * ce), rd<float>(e2, (size_t) T * ce));
+        report("ple_gather_t" + sfx, bad == 0, (double) bad, "bits");
+    }
+}
+
+// attn_prep_t + pool_ub against attn_prep a position at a time over [p0, p0 + T) (the pooled rows of the blocks
+// that close there, a block that began before p0 included)
+static void test_attn_prep_t(int p0, int T) {
+    const uint32_t H = 4, KV = 2, D = 256, IH = 2, ID = 128, n_rot = 64, G = 4, ctx = 64;
+    const uint32_t cq = 2 * H * D + 64, ck = KV * D + 64, cr = H * D + 64, ci = IH * ID + 64, cik = ID + 64;
+    auto qg = fvec((size_t) T * cq), kraw = fvec((size_t) T * ck), vraw = fvec((size_t) T * ck), qn = fvec(D, .5f, 1.5f),
+         kn = fvec(D, .5f, 1.5f), iqraw = fvec((size_t) T * ci), ikraw = fvec((size_t) T * cik), iqn = fvec(ID, .5f, 1.5f),
+         ikn = fvec(ID, .5f, 1.5f), ikc = fvec((size_t) ctx * ID);
+    auto rope = rope_table(ctx, n_rot);
+    id<MTLBuffer> bqg = vbuf(qg), bkr = vbuf(kraw), bvr = vbuf(vraw), bqn = vbuf(qn), bkn = vbuf(kn), brope = vbuf(rope),
+                  biq = vbuf(iqraw), bik = vbuf(ikraw), biqn = vbuf(iqn), bikn = vbuf(ikn);
+    id<MTLBuffer> qr[2], Kc[2], Vc[2], iqr[2], ikcb[2], pool[2];
+    for (int v = 0; v < 2; ++v) {
+        qr[v] = zbuf((size_t) T * cr * 4);
+        Kc[v] = zbuf((size_t) ctx * KV * D * 2);
+        Vc[v] = zbuf((size_t) ctx * KV * D * 2);
+        iqr[v] = zbuf((size_t) T * ci * 4);
+        ikcb[v] = vbuf(ikc);
+        pool[v] = zbuf((size_t) ctx / G * ID * 4);
+    }
+    AttnPrepArgs a{0, H, KV, D, IH, ID, n_rot, G, 1e-6f, 0, 0, 0};
+    for (int t = 0; t < T; ++t) {
+        a.p = p0 + t;
+        run("attn_prep", {{0, bqg, (uint64_t) t * cq * 4}, {1, bkr, (uint64_t) t * ck * 4}, {2, bvr, (uint64_t) t * ck * 4},
+                          {3, bqn}, {4, bkn}, {5, brope}, {6, qr[0], (uint64_t) t * cr * 4}, {7, Kc[0]}, {8, Vc[0]},
+                          {9, biq, (uint64_t) t * ci * 4}, {10, bik, (uint64_t) t * cik * 4}, {11, biqn}, {12, bikn},
+                          {13, iqr[0], (uint64_t) t * ci * 4}, {14, ikcb[0]}, {15, pool[0]}},
+            &a, sizeof a, 16, S1(H + KV + IH + 1), S1(D));
+    }
+    a.p = p0;
+    id<MTLBuffer> tb = tokbuf(p0, T, {cq, ck, ck, cr, ci, cik, ci});
+    run("attn_prep_t", {{0, bqg}, {1, bkr}, {2, bvr}, {3, bqn}, {4, bkn}, {5, brope}, {6, qr[1]}, {7, Kc[1]}, {8, Vc[1]},
+                        {9, biq}, {10, bik}, {11, biqn}, {12, bikn}, {13, iqr[1]}, {14, ikcb[1]}, {15, pool[1]}, {20, tb}},
+        &a, sizeof a, 16, S1(H + KV + IH + 1, T), S1(D));
+    const int b_lo = p0 / G, b_hi = (p0 + T) / G;
+    if (b_hi > b_lo)
+        run("pool_ub", {{5, brope}, {12, bikn}, {14, ikcb[1]}, {15, pool[1]}, {20, tb}}, &a, sizeof a, 16, S1(b_hi - b_lo), S1(D));
+    size_t bad = bitdiff(rd<float>(qr[0], (size_t) T * cr), rd<float>(qr[1], (size_t) T * cr)) +
+                 bitdiff(rd<f16>(Kc[0], (size_t) ctx * KV * D), rd<f16>(Kc[1], (size_t) ctx * KV * D)) +
+                 bitdiff(rd<f16>(Vc[0], (size_t) ctx * KV * D), rd<f16>(Vc[1], (size_t) ctx * KV * D)) +
+                 bitdiff(rd<float>(iqr[0], (size_t) T * ci), rd<float>(iqr[1], (size_t) T * ci)) +
+                 bitdiff(rd<float>(ikcb[0], (size_t) ctx * ID), rd<float>(ikcb[1], (size_t) ctx * ID));
+    report("attn_prep_t p0 " + std::to_string(p0) + " T" + std::to_string(T), bad == 0, (double) bad, "bits");
+    bad = bitdiff(rd<float>(pool[0], (size_t) ctx / G * ID), rd<float>(pool[1], (size_t) ctx / G * ID));
+    report("pool_ub p0 " + std::to_string(p0) + " T" + std::to_string(T), bad == 0, (double) bad, "bits");
+}
+
+// gdn_seq + gdn_conv_save against gdn_t4 a token at a time (ping-pong states), from position 0 or a random state;
+// the T tokens' y, the last ssm state and the last conv state.  T even: gdn_seq's M_new and gdn_conv_save's end are
+// the buffers they read (prev), as encode_ub binds them.
+static void test_gdn_seq(int HK, int HV, int T, bool first) {
+    const uint32_t S = 128, C = 2 * HK * S + HV * S, cq = C + HV * S + 64, cb = 64, cy = HV * S + 64;
+    const size_t nS = (size_t) HV * S * S;
+    auto w = fvec(C * 4), st = fvec(3 * C), ssm_a = fvec(HV, -2, -0.1f), dtb = fvec(HV), nrm = fvec(S, 0.5f, 1.5f),
+         Sp = fvec(nS, -0.5f, 0.5f), qkvz = fvec((size_t) T * cq, -2, 2), ba = fvec((size_t) T * cb, -2, 2);
+    id<MTLBuffer> bw = vbuf(w), bsa = vbuf(ssm_a), bdt = vbuf(dtb), bn = vbuf(nrm), bq = vbuf(qkvz), bba = vbuf(ba);
+    id<MTLBuffer> Sa[2] = {vbuf(Sp), zbuf(nS * 4)}, ca[2] = {vbuf(st), zbuf(3 * C * 4)};
+    id<MTLBuffer> y1 = zbuf((size_t) T * cy * 4), y2 = zbuf((size_t) T * cy * 4);
+    for (int t = 0; t < T; ++t) {
+        const int a0 = t & 1, a1 = a0 ^ 1;
+        GdnArgs a{C, (uint32_t) HK, (uint32_t) HV, S, first && t == 0 ? 1u : 0u, 1e-6f, 0, 0};
+        run("gdn_t4", {{0, bw}, {1, bq, (uint64_t) t * cq * 4}, {2, bba, (uint64_t) t * cb * 4}, {3, bsa}, {4, bdt}, {5, bn},
+                       {6, Sa[a0]}, {7, Sa[a1]}, {8, y1, (uint64_t) t * cy * 4}, {10, ca[a0]}, {11, ca[a1]}},
+            &a, sizeof a, 9, S1(HV), S1(S / 4 * 32));
+    }
+    const int last = T & 1;   // gdn_t4's last state
+    id<MTLBuffer> Sb[2] = {vbuf(Sp), zbuf(nS * 4)}, cb2[2] = {vbuf(st), zbuf(3 * C * 4)};
+    const int out = (T - 1) & 1 ? 1 : 0;   // encode_ub: prev = 0 here, cur = (T - 1) & 1
+    GdnArgs a{C, (uint32_t) HK, (uint32_t) HV, S, first ? 1u : 0u, 1e-6f, 0, 0};
+    id<MTLBuffer> tb = tokbuf(0, T, {cq, cb, cy});
+    run("gdn_seq", {{0, bw}, {1, bq}, {2, bba}, {3, bsa}, {4, bdt}, {5, bn}, {6, Sb[0]}, {7, Sb[out]}, {8, y2}, {10, cb2[0]},
+                    {20, tb}}, &a, sizeof a, 9, S1(HV), S1(S / 4 * 32));
+    run("gdn_conv_save", {{1, bq}, {10, cb2[0]}, {11, cb2[out]}, {20, tb}}, &a, sizeof a, 9, S1((C + 255) / 256), S1(256));
+    const std::string name = "gdn_seq HK " + std::to_string(HK) + " HV " + std::to_string(HV) + " T" + std::to_string(T) +
+                             (first ? " first" : "");
+    size_t bad = bitdiff(rd<float>(y1, (size_t) T * cy), rd<float>(y2, (size_t) T * cy));
+    report(name + " y", bad == 0, (double) bad, "bits");
+    bad = bitdiff(rd<float>(Sa[last], nS), rd<float>(Sb[out], nS));
+    report(name + " state", bad == 0, (double) bad, "bits");
+    bad = bitdiff(rd<float>(ca[last], 3 * C), rd<float>(cb2[out], 3 * C));
+    report(name + " conv", bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -1716,6 +1932,15 @@ int main(int argc, char **argv) {
             test_mm(QT[1], 512, 96, 40, xf);                                        // F16
             test_mm(QT[0], 2048, 256, 33, xf);                                      // F32 (the router's)
         }
+    }
+    if (want("g1")) {
+        for (int T : {1, 5, 33}) test_t_small(T);
+        for (auto [p0, T] : {std::make_pair(0, 1), std::make_pair(0, 9), std::make_pair(2, 13), std::make_pair(5, 3),
+                             std::make_pair(6, 1), std::make_pair(7, 40)})
+            test_attn_prep_t(p0, T);
+        for (bool first : {true, false})
+            for (int T : {1, 2, 3, 8}) test_gdn_seq(2, 4, T, first);
+        test_gdn_seq(16, 32, 5, false);
     }
     printf("%s: %d passed, %d failed\n", n_fail ? "FAIL" : "OK", n_pass, n_fail);
     return n_fail != 0;
