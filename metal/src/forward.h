@@ -54,6 +54,9 @@ public:
     bool fuse_conv = true;
     //   router 3e: the router and the shared expert's gate as two GEMVs instead of gemv_rg
     bool fuse_router = true;
+    // the GDN kernel (ABYSS_GDN): 4 or 8 = gdn_t4 / gdn_t8, the transposed state (columns a simdgroup); 0 = old,
+    // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
+    int gdn_nc = 4;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:

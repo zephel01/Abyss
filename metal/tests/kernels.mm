@@ -1,6 +1,7 @@
 // kernels.mm - every kernel against a CPU reference (double precision, written from ref/qwen4.py's semantics and
 // ggml's dequantizers, not from the kernels).  Floats: max |gpu - ref| / max |ref| <= 1e-5 (GEMV: per row, over
 // sum |w x|); ids, ranks, selections and copies: exact.  Run before and after a kernel is replaced (STAGE1 2a).
+#include <tuple>
 #include "forward.h"
 
 #include "../shaders/common.h"
@@ -997,6 +998,65 @@ static void test_conv_step(bool first, int HK, int HV) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// ---------------------------------------------------------------- gdn_t4 / gdn_t8 (the transposed state) against
+// gdn_conv_step over 3 steps (the first from a random state or from zero); y and the state within a tolerance (the
+// sums' order differs), the conv state bit-equal, and the same kernel twice bit-equal
+static void test_gdn_t(int NC, int HK, int HV, bool first) {
+    const int S = 128, C = 2 * HK * S + HV * S, T = 3;
+    const size_t nS = (size_t) HV * S * S;
+    auto w = fvec(C * 4), st = fvec(3 * C), ssm_a = fvec(HV, -2, -0.1f), dtb = fvec(HV), nrm = fvec(S, 0.5f, 1.5f),
+         Sp = fvec(nS, -0.5f, 0.5f);
+    std::vector<float> Spt(nS);
+    for (int j = 0; j < HV; ++j)
+        for (int i = 0; i < S; ++i)
+            for (int c = 0; c < S; ++c) Spt[(size_t) j * S * S + c * S + i] = Sp[(size_t) j * S * S + i * S + c];
+    id<MTLBuffer> bw = vbuf(w), bsa = vbuf(ssm_a), bdt = vbuf(dtb), bn = vbuf(nrm);
+    id<MTLBuffer> So[2] = {vbuf(Sp), zbuf(nS * 4)}, Sn[2] = {vbuf(Spt), zbuf(nS * 4)}, Sr[2] = {vbuf(Spt), zbuf(nS * 4)};
+    id<MTLBuffer> co[2] = {vbuf(st), zbuf(3 * C * 4)}, cn[2] = {vbuf(st), zbuf(3 * C * 4)}, cr[2] = {vbuf(st), zbuf(3 * C * 4)};
+    id<MTLBuffer> yo = zbuf(HV * S * 4), yn = zbuf(HV * S * 4), yr = zbuf(HV * S * 4);
+    char kn[16];
+    snprintf(kn, sizeof kn, "gdn_t%d", NC);
+    double e_y = 0, e_s = 0;
+    size_t bad_c = 0, bad_r = 0;
+    for (int t = 0; t < T; ++t) {
+        const int a0 = t & 1, a1 = a0 ^ 1;
+        auto qkvz = fvec(C + HV * S, -2, 2), ba = fvec(2 * HV, -2, 2);
+        id<MTLBuffer> bq = vbuf(qkvz), bba = vbuf(ba);
+        GdnArgs a{(uint32_t) C, (uint32_t) HK, (uint32_t) HV, S, first && t == 0 ? 1u : 0u, 1e-6f, 0, 0};
+        run("gdn_conv_step", {{0, bw}, {1, bq}, {2, bba}, {3, bsa}, {4, bdt}, {5, bn}, {6, So[a0]}, {7, So[a1]}, {8, yo},
+                              {10, co[a0]}, {11, co[a1]}}, &a, sizeof a, 9, S1(HV), S1(S));
+        for (auto [Sx, cx, yx] : {std::make_tuple(Sn, cn, yn), std::make_tuple(Sr, cr, yr)})
+            run(kn, {{0, bw}, {1, bq}, {2, bba}, {3, bsa}, {4, bdt}, {5, bn}, {6, Sx[a0]}, {7, Sx[a1]}, {8, yx},
+                     {10, cx[a0]}, {11, cx[a1]}}, &a, sizeof a, 9, S1(HV), S1(S / NC * 32));
+        auto y0 = rd<float>(yo, HV * S), y1 = rd<float>(yn, HV * S);
+        double my = 1e-30, ms = 1e-30;
+        for (int i = 0; i < HV * S; ++i) my = std::max(my, (double) std::fabs(y0[i]));
+        double ey = 0;
+        for (int i = 0; i < HV * S; ++i) ey = std::max(ey, (double) std::fabs(y1[i] - y0[i]));
+        auto s0 = rd<float>(So[a1], nS), s1 = rd<float>(Sn[a1], nS);
+        double es = 0;
+        for (int j = 0; j < HV; ++j)
+            for (int i = 0; i < S; ++i)
+                for (int c = 0; c < S; ++c) {
+                    const float r = s0[(size_t) j * S * S + i * S + c], g = s1[(size_t) j * S * S + c * S + i];
+                    ms = std::max(ms, (double) std::fabs(r));
+                    es = std::max(es, (double) std::fabs(g - r));
+                }
+        e_y = std::max(e_y, ey / my);
+        e_s = std::max(e_s, es / ms);
+        bad_c += bitdiff(rd<float>(co[a1], 3 * C), rd<float>(cn[a1], 3 * C));
+        bad_r += bitdiff(s1, rd<float>(Sr[a1], nS)) + bitdiff(y1, rd<float>(yr, HV * S)) +
+                 bitdiff(rd<float>(cn[a1], 3 * C), rd<float>(cr[a1], 3 * C));
+    }
+    char name[80];
+    snprintf(name, sizeof name, "%s HK %d HV %d%s y", kn, HK, HV, first ? " first" : "");
+    report(name, e_y <= 2e-5, e_y);
+    snprintf(name, sizeof name, "%s HK %d HV %d%s state", kn, HK, HV, first ? " first" : "");
+    report(name, e_s <= 2e-5, e_s);
+    snprintf(name, sizeof name, "%s HK %d HV %d%s conv/rerun", kn, HK, HV, first ? " first" : "");
+    report(name, bad_c + bad_r == 0, (double) (bad_c + bad_r), "bits");
+}
+
 // ---------------------------------------------------------------- 3e: gemv_rg against two gemv
 static void test_rg(const QType &q, const char *kn, int K, int M) {
     const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
@@ -1054,6 +1114,13 @@ int main(int argc, char **argv) {
         test_conv_step(false, 16, 32);   // the model's heads
         test_conv_step(false, 3, 3);
     }
+    if (want("gdn_t"))
+        for (int nc : {4, 8}) {
+            test_gdn_t(nc, 16, 32, true);
+            test_gdn_t(nc, 16, 32, false);
+            test_gdn_t(nc, 2, 4, false);
+            test_gdn_t(nc, 3, 3, false);
+        }
     if (want("attn")) {
         test_attn_prep(6);
         test_attn_prep(7);

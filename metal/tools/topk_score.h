@@ -43,6 +43,7 @@ struct TopkScore {
     size_t n = 0, hits = 0, nll_n = 0;
     double kl = 0.0, kl_max = 0.0, nll = 0.0;
     std::vector<double> kls;    // per row, for percentiles
+    std::vector<char> hitv;     // per row: the top-1 hit
     std::vector<int32_t> rid;
     std::vector<float> rlp;
     std::vector<double> ls;
@@ -99,6 +100,7 @@ struct TopkScore {
             kl_max = std::max(kl_max, kk);
             kls.push_back(kk);
             hits += (size_t) rid[0] == am;
+            hitv.push_back((size_t) rid[0] == am);
             ++n;
         }
     }
@@ -112,6 +114,14 @@ struct TopkScore {
                       n, hits, n, 100.0 * (double) hits / (double) std::max<size_t>(1, n), kl / (double) std::max<size_t>(1, n),
                       p50, p99, kl_max, nll / (double) std::max<size_t>(1, nll_n));
         return b;
+    }
+
+    // per row "index kl hit" (the position-split KL, STAGE1 GDN rebuild)
+    bool write_rows(const char* path) const {
+        std::FILE* f = std::fopen(path, "w");
+        if (!f) return false;
+        for (size_t i = 0; i < kls.size(); ++i) std::fprintf(f, "%zu %.9g %d\n", i, kls[i], (int) hitv[i]);
+        return std::fclose(f) == 0;
     }
 
     void close() {

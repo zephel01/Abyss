@@ -154,6 +154,86 @@ kernel void gdn_conv_step(device const float *conv_w [[buffer(0)]], device const
     gdn_core(qv, kv, vv, qkvz, ba, ssm_a, dt_bias, ssm_norm, S_prev, S_new, y, a, j, c, ntg, qs, ks, sh);
 }
 
+// ---- GDN, the transposed layout (ABYSS_GDN=new, the default).  ggml の kernel_gated_delta_net を参考: the state is
+//      stored transposed, M[c][i] = S[i][c] (value column c, key i), so a column is contiguous; a simdgroup owns NC
+//      columns and each lane 4 keys of every one of them (a float4), and k.S and q.S are simd_sums over the keys.
+//      One threadgroup a value head (S / NC simdgroups), so the output RMS norm over the head's S columns stays a
+//      threadgroup reduction.  The conv (gdn_conv1) is computed first, threads 0..3S-1 one channel each (q, k of
+//      key head kh, v of value head j; only j < HK writes the q, k conv state, as in gdn_conv_step).
+//      Same maths as gdn_core; only the order of the sums differs.  Every sum has a fixed order (simd_sum, then the
+//      simdgroup partials in index order), so a run is reproducible.  The state stays fp32.  S must be 128.
+template <int NC>
+kernel void gdn_t(device const float *conv_w [[buffer(0)]], device const float *qkvz [[buffer(1)]],
+                  device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
+                  device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
+                  device const float4 *M_prev [[buffer(6)]], device float4 *M_new [[buffer(7)]],
+                  device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
+                  device const float *cst_prev [[buffer(10)]], device float *cst_new [[buffer(11)]],
+                  uint j [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                  ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr uint S = 128, NSG = S / NC;
+    threadgroup float4 qs[S / 4], ks[S / 4];
+    threadgroup float vs[S], red[NSG];
+    const uint kh = j % a.HK;
+    // the conv: q (sg 0..3), k (sg 4..7), v (sg 8..11)
+    float val = 0.f;
+    const uint part = tid / S, cc = tid % S;
+    if (part < 3) {
+        const uint ch = part == 0 ? kh * S + cc : part == 1 ? a.HK * S + kh * S + cc : 2 * a.HK * S + j * S + cc;
+        val = gdn_conv1(ch, qkvz, conv_w, cst_prev, cst_new, a, part == 2 || j < a.HK);
+    }
+    const float sq = simd_sum(val * val);
+    if (lane == 0 && sg < 8) red[sg] = sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (part < 2) {
+        const uint b = part * (S / 32);
+        float ss = 0.f;
+        for (uint s = 0; s < S / 32; ++s) ss += red[b + s];
+        const float x = part == 0 ? val / sqrt(ss + 1e-6f) / sqrt((float) S) : val / sqrt(ss + 1e-6f);
+        threadgroup float *dst = part == 0 ? (threadgroup float *) qs : (threadgroup float *) ks;
+        dst[cc] = x;
+    } else if (part == 2) {
+        vs[cc] = val;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float beta = sigm(ba[j]);
+    const float g = ssm_a[j] * softplus_f(ba[a.HV + j] + dt_bias[j]);
+    const float eg = exp(g);
+    const float4 q4 = qs[lane], k4 = ks[lane];
+    const uint64_t base = (uint64_t) j * S * (S / 4);
+    float o[NC];
+    float oss = 0.f;
+    for (int r = 0; r < NC; ++r) {
+        const uint c = sg * NC + r;
+        const uint64_t at = base + (uint64_t) c * (S / 4) + lane;
+        float4 m = a.first ? float4(0.f) : M_prev[at] * eg;
+        const float kS = simd_sum(dot(m, k4));
+        const float delta = (vs[c] - kS) * beta;
+        m += k4 * delta;
+        M_new[at] = m;
+        o[r] = simd_sum(dot(m, q4));
+        oss += o[r] * o[r];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);   // red is reused
+    if (lane == 0) red[sg] = oss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot = 0.f;
+    for (uint s = 0; s < NSG; ++s) tot += red[s];
+    const float sc = 1.0f / sqrt(tot / (float) S + a.eps);
+    if (lane < NC) {
+        float ov = o[0];
+        for (int r = 1; r < NC; ++r) ov = lane == (ushort) r ? o[r] : ov;
+        const uint c = sg * NC + lane;
+        y[j * S + c] = ov * sc * ssm_norm[c] * sigm(qkvz[a.C + j * S + c]);
+    }
+}
+template [[host_name("gdn_t4")]] kernel void gdn_t<4>(device const float *, device const float *, device const float *,
+    device const float *, device const float *, device const float *, device const float4 *, device float4 *,
+    device float *, constant GdnArgs &, device const float *, device float *, uint, ushort, ushort, ushort);
+template [[host_name("gdn_t8")]] kernel void gdn_t<8>(device const float *, device const float *, device const float *,
+    device const float *, device const float *, device const float *, device const float4 *, device float4 *,
+    device float *, constant GdnArgs &, device const float *, device float *, uint, ushort, ushort, ushort);
+
 // NEOX RoPE of element i of a head held in buf (the first n_rot dims rotate; cs: (cos, sin) of the position)
 static inline float rope_at(threadgroup const float *buf, uint i, uint n_rot, device const float2 *cs) {
     const uint half_ = n_rot / 2;

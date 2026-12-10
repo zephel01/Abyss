@@ -1,7 +1,7 @@
 // main.mm - abyss-metal: load, then one of
 //   --tensors                                  the tensor table (name type dims bytes), sorted
-//   --score --ids F --from C [--ref R] [--out O]   each position from C-1 on, scored against ref/*.top20
-//   --gen N --ids F --from C [--runs K]        greedy from the first C ids: md5 of the tokens, tok/s
+//   --score --ids F --from C [--ref R] [--out O] [--rows W]   each position from C-1 on, scored against ref/*.top20
+//   --gen N --ids F --from C [--runs K] [--toks T]   greedy from the first C ids: md5 of the tokens, tok/s
 //   --serve                                    the server.py wire (READY / GEN / T / DONE / STOP / QUIT)
 #include "forward.h"
 #include "topk_score.h"
@@ -187,7 +187,7 @@ static void print_tensors(const Gguf &g) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        std::string model, table, ids_path, ref, outp, mode;
+        std::string model, table, ids_path, ref, outp, mode, rows_path, toks_path;
         int ctx = 0, from = 0, gen_n = 0, runs = 1;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -199,6 +199,8 @@ int main(int argc, char **argv) {
             else if (a == "--from") from = atoi(nxt().c_str());
             else if (a == "--ref") ref = nxt();
             else if (a == "--out") outp = nxt();
+            else if (a == "--rows") rows_path = nxt();
+            else if (a == "--toks") toks_path = nxt();
             else if (a == "--runs") runs = atoi(nxt().c_str());
             else if (a == "--tensors" || a == "--score" || a == "--serve") mode = a;
             else if (a == "--gen") { mode = a; gen_n = atoi(nxt().c_str()); }
@@ -261,6 +263,7 @@ int main(int argc, char **argv) {
                 sc.row(e.logits(), md.hp.n_vocab, ids[p + 1]);
             }
             sc.close();
+            if (!rows_path.empty() && !sc.write_rows(rows_path.c_str())) fprintf(stderr, "abyss-metal: cannot write %s\n", rows_path.c_str());
             printf("%s | %.1f s\n", sc.summary().c_str(), (now_ms() - ts) / 1000);
             return 0;
         }
@@ -282,6 +285,11 @@ int main(int argc, char **argv) {
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "");
                 fflush(stdout);
+                if (k == 0 && !toks_path.empty())
+                    if (FILE *f = fopen(toks_path.c_str(), "w")) {
+                        for (int32_t t : toks) fprintf(f, "%d\n", t);
+                        fclose(f);
+                    }
                 if (e.profile) {
                     r.prof_print(k);
                     r.prof_reset();

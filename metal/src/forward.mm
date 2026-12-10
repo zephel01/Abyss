@@ -77,6 +77,13 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (u == "router") fuse_router = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
     }
+    if (const char *g = getenv("ABYSS_GDN")) {
+        const std::string v = g;
+        if (v == "old") gdn_nc = 0;
+        else if (v == "t4" || v == "new") gdn_nc = 4;
+        else if (v == "t8") gdn_nc = 8;
+        else if (err.empty()) err = "ABYSS_GDN: old, new, t4 or t8";
+    }
     // every weight's type has a kernel
     auto chk = [&](const WRef &w, const char *what) {
         if (w.ok() && !gemv_kernel(w.type) && err.empty()) err = std::string(what) + ": " + type_name(w.type) + " not handled";
@@ -413,7 +420,26 @@ void Engine::gdn(int il, int p) {
     gemv(l.qkvz, B(x_), B(qkvz_));
     gemv(l.ba, B(x_), B(ba_));
     GdnArgs ga{(uint32_t) h.C, (uint32_t) h.HK, (uint32_t) h.HV, (uint32_t) h.S, p == 0 ? 1u : 0u, (float) h.eps, 0, 0};
-    if (fuse_conv && h.C == (2 * h.HK + h.HV) * h.S && h.HV >= h.HK) {
+    const bool conv_in = h.C == (2 * h.HK + h.HV) * h.S && h.HV >= h.HK;
+    if (gdn_nc && conv_in && h.S == 128) {
+        // the transposed state: gdn_t4 / gdn_t8 (ggml の kernel_gated_delta_net を参考)
+        [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:0];
+        set(1, B(qkvz_));
+        set(2, B(ba_));
+        [enc_ setBuffer:l.ssm_a.buf offset:l.ssm_a.off atIndex:3];
+        [enc_ setBuffer:l.dt_bias.buf offset:l.dt_bias.off atIndex:4];
+        [enc_ setBuffer:l.ssm_norm.buf offset:l.ssm_norm.off atIndex:5];
+        set(6, B(ssm_st_[prev][il]));
+        setw(7, B(ssm_st_[cur][il]));
+        setw(8, B(gy_));
+        bytes(9, ga);
+        set(10, B(conv_st_[prev][il]));
+        setw(11, B(conv_st_[cur][il]));
+        dispatch(gdn_nc == 8 ? "gdn_t8" : "gdn_t4", MTLSizeMake(h.HV, 1, 1), MTLSizeMake(h.S / gdn_nc * 32, 1, 1));
+        gemv(l.ssm_out, B(gy_), B(y_));
+        return;
+    }
+    if (fuse_conv && conv_in) {
         // 3d: the conv inside the step
         [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:0];
         set(1, B(qkvz_));

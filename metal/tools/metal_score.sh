@@ -9,6 +9,6 @@ o=$1; shift; mkdir -p $o
 # --from: the first scored row predicts ids[from]; kl: 528 ids, 511 rows -> 17; gen: the prompt length
 for t in kl_code:17 kl_en:17 kl_ja:17 kl_md:17 gen_ja:64 gen_code:77 gen_p4k:4028; do
   n=${t%%:*}; c=${t##*:}
-  r=$($B/abyss-metal --model $M --ple $E --score --ids $R/$n.ids --from $c --ref $R/$n.top20 --out $o/$n.top20 "$@" 2>$o/$n.err)
+  r=$($B/abyss-metal --model $M --ple $E --score --ids $R/$n.ids --from $c --ref $R/$n.top20 --out $o/$n.top20 --rows $o/$n.rows "$@" 2>$o/$n.err)
   echo "$n $r" | tee -a $o/summary.txt
 done
