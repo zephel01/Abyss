@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include "model.h"
+#include "hazard.h"
 
 namespace abyss {
 
@@ -31,6 +32,10 @@ public:
     std::vector<std::string> dup;   // ABYSS_DUP=a,b: run those dispatches twice (timing only; for idempotent kernels)
     std::vector<std::string> skip;  // ABYSS_SKIP=a,b: leave out dispatches whose key starts with a or b (timing only)
     bool barriers = false;   // a buffer barrier after every dispatch (ABYSS_BARRIER=1: a check of the ordering)
+    // step 3: each fusion can be turned off, ABYSS_UNFUSE=a,b (STAGE1 手順 3):
+    //   conc  3a: the serial encoder (a barrier between every two dispatches) instead of the concurrent one
+    bool fuse_conc = true;
+    int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:
     Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4}; }
@@ -42,7 +47,15 @@ private:
     void moe(int il);
     void ple(int il, int p);
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
-    void set(int i, Buf b) { [enc_ setBuffer:b.b offset:b.off atIndex:i]; }
+    // bindings of engine buffers: set = read, setw = written, setrw = both (3a's hazards; the range is [off, end))
+    void set(int i, Buf b) { bind(i, b, true, false); }
+    void setw(int i, Buf b) { bind(i, b, false, true); }
+    void setrw(int i, Buf b) { bind(i, b, true, true); }
+    void bind(int i, Buf b, bool r, bool w) {
+        [enc_ setBuffer:b.b offset:b.off atIndex:i];
+        if (r) hz_.read((__bridge const void *) b.b, b.off, b.b.length);
+        if (w) hz_.write((__bridge const void *) b.b, b.off, b.b.length);
+    }
     template <typename T> void bytes(int i, const T &v) { [enc_ setBytes:&v length:sizeof(T) atIndex:i]; }
 
     Mtl *m_ = nullptr;
@@ -50,6 +63,7 @@ private:
     int ctx_ = 0;
     id<MTLComputeCommandEncoder> enc_ = nil;
     uint64_t ev_ = 0;
+    Hazards hz_;
 
     // persistent state
     id<MTLBuffer> hist_, R_, rope_, logits_, out_, ple_ring_;

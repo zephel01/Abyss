@@ -820,6 +820,83 @@ static void bench_attn(int n) {
            10 * (t_prep + t_score + t_rank + t_dec));
 }
 
+
+// ---------------------------------------------------------------- 3a: barriers on the concurrent encoder
+static void test_hazards() {
+    int a = 0, b = 0;   // two buffers (identity only)
+    auto one = [](std::vector<Range> rs, std::vector<Range> ws, std::vector<Range> r2, std::vector<Range> w2) {
+        Hazards h;
+        h.reset();
+        for (auto &r : rs) h.read(r.buf, r.lo, r.hi);
+        for (auto &w : ws) h.write(w.buf, w.lo, w.hi);
+        h.commit();
+        for (auto &r : r2) h.read(r.buf, r.lo, r.hi);
+        for (auto &w : w2) h.write(w.buf, w.lo, w.hi);
+        return h.commit();
+    };
+    struct C { const char *name; bool got, want; };
+    C cs[] = {
+        {"RAW", one({}, {{&a, 0, 64}}, {{&a, 32, 40}}, {}), true},
+        {"WAR", one({{&a, 0, 64}}, {}, {}, {{&a, 60, 64}}), true},
+        {"WAW", one({}, {{&a, 0, 64}}, {}, {{&a, 0, 4}}), true},
+        {"read after read", one({{&a, 0, 64}}, {}, {{&a, 0, 64}}, {}), false},
+        {"disjoint writes, one buffer", one({}, {{&a, 0, 64}}, {}, {{&a, 64, 128}}), false},
+        {"other buffer", one({{&a, 0, 64}}, {{&a, 0, 64}}, {{&b, 0, 64}}, {{&b, 0, 64}}), false},
+    };
+    for (auto &c : cs) report(std::string("hazard ") + c.name, c.got == c.want, c.got, "barrier");
+    // after a barrier only the new dispatch's ranges count
+    Hazards h;
+    h.reset();
+    h.write(&a, 0, 64); h.commit();
+    h.read(&a, 0, 64); h.write(&b, 0, 64); bool b1 = h.commit();     // RAW on a: barrier
+    h.read(&a, 0, 64); bool b2 = h.commit();                         // a's write is behind the barrier now
+    h.write(&a, 0, 4); bool b3 = h.commit();                         // WAR on a (both reads)
+    report("hazard after a barrier", b1 && !b2 && b3 && h.groups() == 3, h.groups(), "groups");
+
+    // on the GPU: three accumulators, 24 resid_adds each, interleaved; the concurrent encoder with the barriers of
+    // Hazards against the serial encoder, bit for bit, and the groups (one a round: the three are independent)
+    const uint32_t E = 2048, hc = 4, n = E * hc, rounds = 24;
+    std::vector<float> R0 = fvec(n), y = fvec(E), inj = fvec(hc, 0, 2);
+    id<MTLBuffer> by = vbuf(y), bi = vbuf(inj);
+    HcArgs ha{E, hc, 0, 1};
+    std::vector<float> out[2];
+    int groups = 0;
+    for (int conc = 0; conc < 2; ++conc) {
+        id<MTLBuffer> R[3] = {vbuf(R0), vbuf(R0), vbuf(R0)};
+        id<MTLCommandBuffer> cb = [M.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc =
+            [cb computeCommandEncoderWithDispatchType:conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+        [enc setComputePipelineState:M.pso("resid_add")];
+        Hazards hz;
+        hz.reset();
+        for (uint32_t r = 0; r < rounds; ++r)
+            for (int j = 0; j < 3; ++j) {
+                hz.read((__bridge const void *) R[j], 0, n * 4);
+                hz.write((__bridge const void *) R[j], 0, n * 4);
+                hz.read((__bridge const void *) by, 0, E * 4);
+                hz.read((__bridge const void *) bi, 0, hc * 4);
+                if (hz.commit() && conc) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                [enc setBuffer:R[j] offset:0 atIndex:0];
+                [enc setBuffer:by offset:0 atIndex:1];
+                [enc setBuffer:bi offset:0 atIndex:2];
+                [enc setBytes:&ha length:sizeof ha atIndex:3];
+                [enc dispatchThreadgroups:S1(n / 256) threadsPerThreadgroup:S1(256)];
+            }
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        for (int j = 0; j < 3; ++j) {
+            auto v = rd<float>(R[j], n);
+            out[conc].insert(out[conc].end(), v.begin(), v.end());
+        }
+        groups = hz.groups();
+    }
+    size_t bad = 0;
+    for (size_t i = 0; i < out[0].size(); ++i) bad += memcmp(&out[0][i], &out[1][i], 4) != 0;
+    report("concurrent + barriers == serial", bad == 0 && groups == (int) rounds, (double) bad, "diff");
+    printf("     (%d groups for %u dispatches)\n", groups, rounds * 3);
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -881,6 +958,7 @@ int main(int argc, char **argv) {
         test_ple_mix(2);
         test_ple_mix(20);
     }
+    if (want("hazard")) test_hazards();
     if (want("argmax")) {
         test_argmax(248320, "plain", [](std::vector<float> &) {});
         test_argmax(248320, "tie (lower id)", [](std::vector<float> &x) { x[200001] = x[77777] = x[5000] = 50.f; });

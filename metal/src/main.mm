@@ -237,7 +237,7 @@ int main(int argc, char **argv) {
                         fprintf(stderr, "DISPATCH %-14s %d\n", kv.first.c_str(), kv.second);
                         tot += kv.second;
                     }
-                    fprintf(stderr, "DISPATCH total %d\n", tot);
+                    fprintf(stderr, "DISPATCH total %d groups %d\n", tot, e.groups());
                 }
             }
             return 0;
