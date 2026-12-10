@@ -1290,6 +1290,108 @@ static void test_rg(const QType &q, const char *kn, int K, int M) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// ---------------------------------------------------------------- MTP 段 4: the NC-column kernels against the one-column
+// kernel run on each column (bits)
+static void test_nc_gemv(const QType &q, int K, int M, int nc) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    const uint32_t xs = K + 64, ys = M + 40;   // column strides with gaps
+    std::vector<uint8_t> w = qrows(q, M, K);
+    auto x = fvec((size_t) nc * xs, -2, 2);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), y0 = zbuf((size_t) nc * ys * 4), y1 = zbuf((size_t) nc * ys * 4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = rb;
+    const uint32_t rt = GEMV_NSG * GEMV_NR;
+    for (int c = 0; c < nc; ++c)
+        run(gemv_name(q.t), {{0, bw}, {1, bx, (uint64_t) c * xs * 4}, {2, y0, (uint64_t) c * ys * 4}, {4, zbuf(16)}}, &a,
+            sizeof a, 3, S1((M + rt - 1) / rt), S1(32 * GEMV_NSG));
+    GemvArgs an = a;
+    an.x_bstride = xs; an.y_bstride = ys;
+    const std::string kn = std::string(gemv_name(q.t)) + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, y1}}, &an, sizeof an, 3, S1((M + rt - 1) / rt), S1(32 * GEMV_NSG));
+    const size_t bad = bitdiff(rd<float>(y0, (size_t) nc * ys), rd<float>(y1, (size_t) nc * ys));
+    report(kn + " " + std::to_string(K) + "x" + std::to_string(M), bad == 0, (double) bad, "bits");
+}
+static void test_nc_rg(const QType &q, int K, int M, int nc) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    const uint32_t xs = K + 32, ys = M + 8, gs = 4;
+    std::vector<uint8_t> w = qrows(q, M, K), w2 = qrows(q, 1, K);
+    auto x = fvec((size_t) nc * xs);
+    id<MTLBuffer> bw = vbuf(w), bw2 = vbuf(w2), bx = vbuf(x), y0 = zbuf(nc * ys * 4), g0 = zbuf(nc * gs * 4),
+                  y1 = zbuf(nc * ys * 4), g1 = zbuf(nc * gs * 4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = rb;
+    const uint32_t rt = GEMV_NSG * GEMV_NR;
+    const std::string k1 = std::string("gemv_rg_") + q.name;
+    for (int c = 0; c < nc; ++c)
+        run(k1.c_str(), {{0, bw}, {1, bx, (uint64_t) c * xs * 4}, {2, y0, (uint64_t) c * ys * 4}, {5, bw2}, {6, g0, (uint64_t) c * gs * 4}},
+            &a, sizeof a, 3, S1((M + 1 + rt - 1) / rt), S1(32 * GEMV_NSG));
+    GemvArgs an = a;
+    an.x_bstride = xs; an.y_bstride = ys; an.pad = gs;
+    const std::string kn = k1 + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, y1}, {5, bw2}, {6, g1}}, &an, sizeof an, 3, S1((M + 1 + rt - 1) / rt), S1(32 * GEMV_NSG));
+    const size_t bad = bitdiff(rd<float>(y0, nc * ys), rd<float>(y1, nc * ys)) + bitdiff(rd<float>(g0, nc * gs), rd<float>(g1, nc * gs));
+    report(kn + " " + std::to_string(K) + "x" + std::to_string(M) + "+1", bad == 0, (double) bad, "bits");
+}
+static void test_nc_gu(const QType &q, int K, int M, int nc) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    const uint32_t xs = K + 32, ys = M + 24;
+    std::vector<uint8_t> wg = qrows(q, M, K), wu = qrows(q, M, K);
+    auto x = fvec((size_t) nc * xs);
+    id<MTLBuffer> bg = vbuf(wg), bu = vbuf(wu), bx = vbuf(x), y0 = zbuf(nc * ys * 4), y1 = zbuf(nc * ys * 4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = rb;
+    const uint32_t rt = GEMV_NSG * GEMV_NR;
+    const std::string k1 = std::string("gemv_gu_") + q.name;
+    for (int c = 0; c < nc; ++c)
+        run(k1.c_str(), {{0, bg}, {1, bx, (uint64_t) c * xs * 4}, {2, y0, (uint64_t) c * ys * 4}, {4, zbuf(16)}, {5, bu}}, &a,
+            sizeof a, 3, S1((M + rt - 1) / rt), S1(32 * GEMV_NSG));
+    GemvArgs an = a;
+    an.x_bstride = xs; an.y_bstride = ys;
+    const std::string kn = k1 + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bg}, {1, bx}, {2, y1}, {5, bu}}, &an, sizeof an, 3, S1((M + rt - 1) / rt), S1(32 * GEMV_NSG));
+    const size_t bad = bitdiff(rd<float>(y0, nc * ys), rd<float>(y1, nc * ys));
+    report(kn + " " + std::to_string(K) + "x" + std::to_string(M), bad == 0, (double) bad, "bits");
+}
+static void test_nc_q8w1(int K, int M, int nc) {
+    const QType &q = QT[3];
+    const uint64_t rb = (uint64_t) K / 32 * 34;
+    const uint32_t xs = K + 32, ys = M + 4;
+    std::vector<uint8_t> w = qrows(q, M, K);
+    auto x = fvec((size_t) nc * xs, -2, 2);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), y0 = zbuf(nc * ys * 4), y1 = zbuf(nc * ys * 4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = rb;
+    for (int c = 0; c < nc; ++c)
+        run("gemv_q8w_r1s1", {{0, bw}, {1, bx, (uint64_t) c * xs * 4}, {2, y0, (uint64_t) c * ys * 4}}, &a, sizeof a, 3, S1(M), S1(32));
+    GemvArgs an = a;
+    an.x_bstride = xs; an.y_bstride = ys;
+    const std::string kn = "gemv_q8w_r1s1_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, y1}}, &an, sizeof an, 3, S1(M), S1(32));
+    const size_t bad = bitdiff(rd<float>(y0, nc * ys), rd<float>(y1, nc * ys));
+    report(kn + " " + std::to_string(K) + "x" + std::to_string(M), bad == 0, (double) bad, "bits");
+}
+static void test_nc_hc_up8(uint32_t has_inject, uint32_t nlo, int nc) {
+    const uint32_t E = 2048, hc = 4;
+    const uint32_t ts = 1024, xns = hc * E + 64, xs = E + 64, is = 16;
+    const QType &q = QT[3];
+    auto xn = fvec((size_t) nc * xns, -3, 3), inj = fvec(nc * is, 0, 2), t = fvec(nc * ts, -4, 4);
+    std::vector<uint8_t> w = qrows(q, hc * E, nlo);
+    const uint64_t rb = nlo / 32 * 34;
+    id<MTLBuffer> bw = vbuf(w), bxn = vbuf(xn), bt = vbuf(t), x0 = zbuf(nc * xs * 4), inj0 = vbuf(inj), x1 = zbuf(nc * xs * 4),
+                  inj1 = vbuf(inj);
+    HcUpArgs ua{E, hc, nlo, has_inject, rb};
+    for (int c = 0; c < nc; ++c)
+        run("hc_up8_a4", {{0, bw}, {1, bt, (uint64_t) c * ts * 4}, {2, bxn, (uint64_t) c * xns * 4}, {3, x0, (uint64_t) c * xs * 4},
+                          {4, inj0, (uint64_t) c * is * 4}}, &ua, sizeof ua, 5, S1(E / 16), S1(128));
+    HcUpNArgs un{E, hc, nlo, has_inject, rb, ts, xns, xs, is};
+    const std::string kn = "hc_up8_a4_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bt}, {2, bxn}, {3, x1}, {4, inj1}}, &un, sizeof un, 5, S1(E / 16), S1(128));
+    const size_t bad = bitdiff(rd<float>(x0, nc * xs), rd<float>(x1, nc * xs)) + bitdiff(rd<float>(inj0, nc * is), rd<float>(inj1, nc * is));
+    char name[80];
+    snprintf(name, sizeof name, "%s nlo %u inject %u", kn.c_str(), nlo, has_inject);
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -1397,6 +1499,24 @@ int main(int argc, char **argv) {
         test_argmax(248320, "NaN", [](std::vector<float> &x) { x[3] = NAN; x[100] = NAN; x[9999] = 40.f; });
         test_argmax(5000, "all -inf", [](std::vector<float> &x) { for (auto &v : x) v = -INFINITY; });
         test_argmax(4097, "one past a chunk", [](std::vector<float> &x) { x[4096] = 99.f; });
+    }
+    if (want("ncol")) {
+        for (int nc : {2, 3, 4, 8}) {
+            test_nc_gemv(QT[3], 2048, 1003, nc);    // Q8_0, a ragged M
+            test_nc_gemv(QT[3], 4096, 64, nc);
+            test_nc_gemv(QT[2], 2048, 128, nc);     // BF16 (the indexer's)
+            test_nc_gemv(QT[0], 512, 37, nc);
+            test_nc_gemv(QT[7], 2048, 1003, nc);    // Q6_K (the output's type)
+            test_nc_gemv(QT[7], 768, 3, nc);
+            test_nc_rg(QT[0], 2048, 256, nc);
+            test_nc_rg(QT[0], 2048, 255, nc);
+            test_nc_gu(QT[3], 2048, 512, nc);
+            test_nc_gu(QT[3], 2048, 37, nc);
+            test_nc_q8w1(8192, 260, nc);
+            test_nc_q8w1(256, 37, nc);
+            for (uint32_t inj : {0u, 1u}) test_nc_hc_up8(inj, 256, nc);
+            test_nc_hc_up8(1, 128, nc);
+        }
     }
     printf("%s: %d passed, %d failed\n", n_fail ? "FAIL" : "OK", n_pass, n_fail);
     return n_fail != 0;

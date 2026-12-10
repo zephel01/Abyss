@@ -812,6 +812,12 @@ kernel void copy_f32(device const float *x [[buffer(0)]], device float *y [[buff
     if (i < n) y[i] = x[i];
 }
 
+// ---- MTP 段 4 (ABYSS_MTP_EIDS, measurement only): y = x (n uint32, the experts chosen by moe_topk)
+kernel void copy_u32(device const uint *x [[buffer(0)]], device uint *y [[buffer(1)]], constant uint &n [[buffer(2)]],
+                     uint i [[thread_position_in_grid]]) {
+    if (i < n) y[i] = x[i];
+}
+
 // ---- MTP: the eh_proj input, a row a stream c: [en | hn_c] (en: E floats, hn: hc x E; a.E, a.hc)
 kernel void mtp_cat(device const float *en [[buffer(0)]], device const float *hn [[buffer(1)]],
                     device float *cat [[buffer(2)]], constant HcArgs &a [[buffer(3)]],

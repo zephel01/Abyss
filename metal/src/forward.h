@@ -7,7 +7,10 @@
 
 namespace abyss {
 
-struct Buf { id<MTLBuffer> b = nil; uint64_t off = 0; };
+// end: the end of the range a binding declares to the hazard tracker (0: the buffer's end)
+struct Buf { id<MTLBuffer> b = nil; uint64_t off = 0; uint64_t end = 0; };
+// MTP 段 4: a scratch buffer of NCOL columns (tokens), cs floats (4-byte words) apart
+struct Scr { id<MTLBuffer> b = nil; uint64_t cs = 0; };
 
 class Engine {
 public:
@@ -18,17 +21,25 @@ public:
     // the argmax (written to out[slot] and, with write_hist, to hist[p + 1])
     // save_r >= 0: the final residual R (every stream, the pending residual write applied) also copied to Rsave
     // slot save_r (MTP's hidden input)
-    void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot, int save_r = -1);
+    // nc > 1 (MTP 段 4): nc columns, positions p .. p + nc - 1, through each layer together (the shared weights' GEMVs
+    // as one NC-column dispatch, the rest a column at a time); column c's argmax to out[slot + c], its R to Rsave
+    // slot save_r + c.  The bits of each column are those of encode() with nc = 1 at its position.
+    void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot, int save_r = -1,
+                int nc = 1);
+    static constexpr int NCOL = 8;   // scratch columns
     // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
     // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
     // K / V row at p (a position whose next token is already known: the prompt, an accepted non-last column)
     void encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist);
     bool has_mtp() const { return md_ && md_->has_mtp; }
+    // ABYSS_MTP_EIDS=1 (measurement only): the experts each column of the last encode chose, [layer][column][n_used]
+    bool eid_log = false;
+    const int32_t *eids() const { return eidlog_ ? (const int32_t *) eidlog_.contents : nullptr; }
     bool mtp_keep_logits = false;   // ABYSS_MTP_CONF=1: the draft's logits kept (mtp_logits()) for its confidence
     const float *mtp_logits() const { return mtp_logits_ ? (const float *) mtp_logits_.contents : nullptr; }
 
     int32_t *hist() { return (int32_t *) hist_.contents; }
-    const float *logits() const { return (const float *) logits_.contents; }
+    const float *logits() const { return (const float *) logits_.b.contents; }
     int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
@@ -81,18 +92,34 @@ public:
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:
-    Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4}; }
+    Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4, 0}; }
+    // column col_ of a scratch buffer (its hazard range: that column only)
+    Buf B(const Scr &s, uint64_t off_floats = 0) {
+        return Buf{s.b, ((uint64_t) col_ * s.cs + off_floats) * 4, ((uint64_t) col_ + 1) * s.cs * 4};
+    }
+    // columns col_ .. col_ + nc - 1 (an NC-column dispatch's binding)
+    Buf Bn(const Scr &s, int nc, uint64_t off_floats = 0) {
+        return Buf{s.b, ((uint64_t) col_ * s.cs + off_floats) * 4, ((uint64_t) col_ + nc) * s.cs * 4};
+    }
 
     void gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2);
     void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0,
               const WRef *up = nullptr);   // up: 3c, gate and up with SwiGLU (y = act)
-    void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject);   // R -> x_ (and inj_)
-    void gdn(int il, int p);
-    void attn(int il, int p, bool dense = false, bool rows_only = false);   // dense: every cell (MTP's attention)
-    void head(int p, bool write_hist, int slot);   // the output GEMV and the argmax (to hist[p + 1], out[slot])
-    void save_r(int slot);   // R -> Rsave slot
-    void moe(int il);
-    void ple(int il, int p);
+    // MTP 段 4: y = W . x for columns col_ .. col_ + nc - 1 (x and y at xo / yo floats in each column); one
+    // _c{nc} dispatch where the kernel exists, else gemv() a column at a time (the same bits either way)
+    void gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t xo = 0, uint64_t yo = 0,
+                const WRef *up = nullptr);
+    void gemv_rg_n(const WRef &w, const WRef &w2, const Scr &x, const Scr &y, const Scr &y2, int nc);
+    void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject, int nc = 1);   // R -> x_ (and inj_)
+    void hc_pre_col(const WRef &norm, int pend);   // 3b: column col_'s pending residual write and the norm
+    void gdn(int il, int p, int nc = 1);
+    // dense: every cell (MTP's attention)
+    void attn(int il, int p, int nc = 1, bool dense = false, bool rows_only = false);
+    // the output GEMV and the argmax (to hist[p + c + 1], out[slot + c])
+    void head(int p, bool write_hist, int slot, int nc = 1);
+    void save_r(int slot);   // column col_'s R -> Rsave slot
+    void moe(int il, int nc = 1);
+    void ple(int il, int p, int nc = 1);
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
     // bindings of engine buffers: set = read, setw = written, setrw = both (3a's hazards; the range is [off, end))
     void set(int i, Buf b) { bind(i, b, true, false); }
@@ -100,8 +127,9 @@ private:
     void setrw(int i, Buf b) { bind(i, b, true, true); }
     void bind(int i, Buf b, bool r, bool w) {
         [enc_ setBuffer:b.b offset:b.off atIndex:i];
-        if (r) hz_.read((__bridge const void *) b.b, b.off, b.b.length);
-        if (w) hz_.write((__bridge const void *) b.b, b.off, b.b.length);
+        const uint64_t e = b.end ? b.end : b.b.length;
+        if (r) hz_.read((__bridge const void *) b.b, b.off, e);
+        if (w) hz_.write((__bridge const void *) b.b, b.off, e);
     }
     template <typename T> void bytes(int i, const T &v) { [enc_ setBytes:&v length:sizeof(T) atIndex:i]; }
 
@@ -124,14 +152,17 @@ private:
     int pend_ = 0;   // 3b: the residual write left for the next hc_pre (0 none, 1 attention / GDN y_, 2 the MoE's d_)
 
     // persistent state
-    id<MTLBuffer> hist_, R_, rope_, logits_, out_, ple_ring_;
+    id<MTLBuffer> hist_, rope_, out_, ple_ring_;
     std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
     // MTP: the trunk's final R a verify column (Rsave, RSAVE_N slots) and the draft block's input scratch
     static constexpr int RSAVE_N = 4;
+    id<MTLBuffer> eidlog_ = nil;
     id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
-    // scratch (one token, reused by every layer)
-    id<MTLBuffer> xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
-        sc_, sel_, list_, part_o_, part_ml_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_, dummy_;
+    // scratch (a token a column, reused by every layer); R_ (the residual streams) is a token's too
+    Scr R_, logits_, xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
+        sc_, sel_, list_, part_o_, part_ml_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_;
+    id<MTLBuffer> dummy_;
+    int col_ = 0;   // the column B(Scr) binds
     uint32_t nparts_ = 0, chunk_ = 4096;
 };
 

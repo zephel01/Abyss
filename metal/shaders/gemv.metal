@@ -557,3 +557,278 @@ template [[host_name("gemv_q6_k")]] kernel void gemv_q6k_t<GEMV_NR, GEMV_NSG>(
     constant GemvArgs &a [[buffer(3)]], device const int *ids [[buffer(4)]],
     uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
     ushort lane [[thread_index_in_simdgroup]]);
+
+// ---- MTP 段 4: NC columns (tokens) through one weight read.  Each column's row sum is the one-column kernel's: the
+//      same lanes, units, unit dots (the same dot32 on the column's x) and simd_sum, so each column's bits equal the
+//      one-column kernel's; the weight bytes come from memory once (a column after the first reads them from cache).
+//      Columns: x + c x_bstride, y + c y_bstride (floats).  NC is a template parameter (instantiated 2, 3, 4, 8).
+template <typename Q, int NC>
+kernel void gemv_nc(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                    device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                    uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                    ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float acc[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        for (int c = 0; c < NC; ++c) {
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+            float sx = 0.f;
+            for (int i = 0; i < 8; ++i) {
+                xv[i] = xp[i];
+                sx += sum4(xv[i]);
+            }
+            for (int r = 0; r < GEMV_NR; ++r)
+                if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+        }
+    }
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float s = simd_sum(acc[c][r]);
+            if (lane == 0 && r0 + r < a.M) y[c * a.y_bstride + r0 + r] = s;
+        }
+}
+#define GEMV_NC_INST(name, Q, NC)                                                                                 \
+    template [[host_name(name)]] kernel void gemv_nc<Q, NC>(                                                      \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                            \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+#define GEMV_NC_ALL(t, Q)                                                                                         \
+    GEMV_NC_INST("gemv_" t "_c2", Q, 2) GEMV_NC_INST("gemv_" t "_c3", Q, 3) GEMV_NC_INST("gemv_" t "_c4", Q, 4)  \
+    GEMV_NC_INST("gemv_" t "_c8", Q, 8)
+GEMV_NC_ALL("f32", DqF32)
+GEMV_NC_ALL("f16", DqF16)
+GEMV_NC_ALL("bf16", DqBF16)
+GEMV_NC_ALL("q8_0", DqQ8_0)
+
+// the router and the shared expert's gate (gemv_rg_t's rows), NC columns; y2 + c a.pad
+template <typename Q, int NC>
+kernel void gemv_rg_nc(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                       device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                       device const uchar *W2 [[buffer(5)]], device float *y2 [[buffer(6)]],
+                       uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                       ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float acc[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        for (int c = 0; c < NC; ++c) {
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+            float sx = 0.f;
+            for (int i = 0; i < 8; ++i) {
+                xv[i] = xp[i];
+                sx += sum4(xv[i]);
+            }
+            for (int r = 0; r < GEMV_NR; ++r) {
+                const uint row = r0 + r;
+                if (row < a.M) acc[c][r] += Q::dot32(W + (uint64_t) row * a.row_bytes, u, xv, sx);
+                else if (row == a.M) acc[c][r] += Q::dot32(W2, u, xv, sx);
+            }
+        }
+    }
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float s = simd_sum(acc[c][r]);
+            const uint row = r0 + r;
+            if (lane == 0 && row < a.M) y[c * a.y_bstride + row] = s;
+            else if (lane == 0 && row == a.M) y2[c * a.pad] = s;
+        }
+}
+#define GEMV_RG_NC_INST(name, Q, NC)                                                                              \
+    template [[host_name(name)]] kernel void gemv_rg_nc<Q, NC>(                                                   \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], device const uchar *W2 [[buffer(5)]], device float *y2 [[buffer(6)]], \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+#define GEMV_RG_NC_ALL(t, Q)                                                                                      \
+    GEMV_RG_NC_INST("gemv_rg_" t "_c2", Q, 2) GEMV_RG_NC_INST("gemv_rg_" t "_c3", Q, 3)                         \
+    GEMV_RG_NC_INST("gemv_rg_" t "_c4", Q, 4) GEMV_RG_NC_INST("gemv_rg_" t "_c8", Q, 8)
+GEMV_RG_NC_ALL("f32", DqF32)
+GEMV_RG_NC_ALL("f16", DqF16)
+GEMV_RG_NC_ALL("bf16", DqBF16)
+GEMV_RG_NC_ALL("q8_0", DqQ8_0)
+
+// gate + up + SwiGLU (gemv_gu_t's rows, one matrix: the shared expert), NC columns
+template <typename Q, int NC>
+kernel void gemv_gu_nc(device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]],
+                       device float *act [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                       device const uchar *Wu [[buffer(5)]], uint3 tg [[threadgroup_position_in_grid]],
+                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float ag[NC][GEMV_NR], au[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) ag[c][r] = au[c][r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        for (int c = 0; c < NC; ++c) {
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+            float sx = 0.f;
+            for (int i = 0; i < 8; ++i) {
+                xv[i] = xp[i];
+                sx += sum4(xv[i]);
+            }
+            for (int r = 0; r < GEMV_NR; ++r)
+                if (r0 + r < a.M) {
+                    ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                    au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                }
+        }
+    }
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float g = simd_sum(ag[c][r]), v = simd_sum(au[c][r]);
+            if (lane == 0 && r0 + r < a.M) act[c * a.y_bstride + r0 + r] = silu_f(g) * v;
+        }
+}
+#define GU_NC_INST(name, Q, NC)                                                                                   \
+    template [[host_name(name)]] kernel void gemv_gu_nc<Q, NC>(                                                   \
+        device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]], device float *act [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], device const uchar *Wu [[buffer(5)]],                                 \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+#define GU_NC_ALL(t, Q)                                                                                           \
+    GU_NC_INST("gemv_gu_" t "_c2", Q, 2) GU_NC_INST("gemv_gu_" t "_c3", Q, 3) GU_NC_INST("gemv_gu_" t "_c4", Q, 4) \
+    GU_NC_INST("gemv_gu_" t "_c8", Q, 8)
+GU_NC_ALL("q8_0", DqQ8_0)
+GU_NC_ALL("q4_k", DqQ4_K)
+GU_NC_ALL("q5_k", DqQ5_K)
+
+// the hc down GEMV (gemv_q8w's rows: a row a 32-thread threadgroup), NC columns
+template <int NC>
+kernel void gemv_q8w1_nc(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                         device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                         uint3 tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = tg.x;
+    const uint nu = a.K / 32;
+    float acc[NC];
+    for (int c = 0; c < NC; ++c) acc[c] = 0.f;
+    for (uint u = lane; u < nu; u += 32)
+        for (int c = 0; c < NC; ++c) {
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+            for (int i = 0; i < 8; ++i) xv[i] = xp[i];
+            if (r0 < a.M) acc[c] += dot32_q8w(W + (uint64_t) r0 * a.row_bytes, u, xv);
+        }
+    for (int c = 0; c < NC; ++c) {
+        const float s = simd_sum(acc[c]);
+        if (lane == 0 && r0 < a.M) y[c * a.y_bstride + r0] = s;
+    }
+}
+#define Q8W1_NC_INST(name, NC)                                                                                    \
+    template [[host_name(name)]] kernel void gemv_q8w1_nc<NC>(                                                    \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                            \
+        ushort lane [[thread_index_in_simdgroup]]);
+Q8W1_NC_INST("gemv_q8w_r1s1_c2", 2)
+Q8W1_NC_INST("gemv_q8w_r1s1_c3", 3)
+Q8W1_NC_INST("gemv_q8w_r1s1_c4", 4)
+Q8W1_NC_INST("gemv_q8w_r1s1_c8", 8)
+
+// hc_up8, NC columns: t, xn, x, inj of column c at c a.ts, c a.xns, c a.xs, c a.is (floats)
+template <int NSG, int NC>
+kernel void hc_up8_nc(device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]],
+                      device const float *xn [[buffer(2)]], device float *x [[buffer(3)]], device float *inj [[buffer(4)]],
+                      constant HcUpNArgs &a [[buffer(5)]], uint tg [[threadgroup_position_in_grid]],
+                      ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                      ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float lo[NC][256];
+    const float hc = (float) a.hc;
+    for (int c = 0; c < NC; ++c) {
+        for (uint j = tid; j < a.nlo; j += 32 * NSG) lo[c][j] = silu_f(t[c * a.ts + j] / hc);
+        if (tg == 0 && a.has_inject && tid < a.hc) inj[c * a.is + tid] = 2.0f * sigm(t[c * a.ts + a.nlo + tid] / hc);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint q = lane / 8, u = lane % 8;
+    const uint i = (tg * NSG + sg) * 4 + q;
+    const uint nu = a.nlo / 32;
+    for (int c = 0; c < NC; ++c) {
+        float acc[HC_MAX];
+        for (int s = 0; s < HC_MAX; ++s) acc[s] = 0.f;
+        if (u < nu && i < a.E) {
+            float4 xv[8];
+            threadgroup const float4 *xp = (threadgroup const float4 *) (lo[c] + u * 32);
+            for (int k = 0; k < 8; ++k) xv[k] = xp[k];
+            for (uint s = 0; s < a.hc; ++s) acc[s] = 0.f + dot32_q8w(W + (uint64_t) (s * a.E + i) * a.row_bytes, u, xv);
+        }
+        float o = 0.f;
+        for (uint s = 0; s < a.hc; ++s) {
+            float v = acc[s];
+            v += simd_shuffle_xor(v, 1);
+            v += simd_shuffle_xor(v, 2);
+            v += simd_shuffle_xor(v, 4);
+            if (i < a.E) o += sigm(v) * xn[c * a.xns + s * a.E + i];
+        }
+        if (u == 0 && i < a.E) x[c * a.xs + i] = o / hc;
+    }
+}
+#define HC_UP8_NC_INST(name, NSG, NC)                                                                             \
+    template [[host_name(name)]] kernel void hc_up8_nc<NSG, NC>(                                                  \
+        device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]], device const float *xn [[buffer(2)]], \
+        device float *x [[buffer(3)]], device float *inj [[buffer(4)]], constant HcUpNArgs &a [[buffer(5)]],       \
+        uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],                       \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+HC_UP8_NC_INST("hc_up8_a4_c2", 4, 2)
+HC_UP8_NC_INST("hc_up8_a4_c3", 4, 3)
+HC_UP8_NC_INST("hc_up8_a4_c4", 4, 4)
+HC_UP8_NC_INST("hc_up8_a4_c8", 4, 8)
+
+// Q6_K (gemv_q6k_t's work layout and sums), NC columns
+template <int NR, int NSG, int NC>
+kernel void gemv_q6k_nc(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                        device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                        ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * NSG + sg) * NR;
+    const uint nb = a.K / 256;
+    const uint tid = lane / 2, ix = lane % 2, ip = tid / 8, l0 = 4 * (tid % 8);
+    const uint is = 8 * ip + l0 / 16;
+    float acc[NC][NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < NR; ++r) acc[c][r] = 0.f;
+    device const uchar *rows[NR];
+    for (int r = 0; r < NR; ++r) rows[r] = W + (uint64_t) min(r0 + r, a.M - 1) * a.row_bytes;
+    for (uint i = ix; i < nb; i += 2) {
+        for (int c = 0; c < NC; ++c) {
+            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + i * 256 + 128 * ip + l0);
+            const float4 y0 = xp[0], y1 = xp[8], y2 = xp[16], y3 = xp[24];
+            const float s0 = sum4(y0), s1 = sum4(y1), s2 = sum4(y2), s3 = sum4(y3);
+            for (int r = 0; r < NR; ++r) {
+                device const uchar *blk = rows[r] + i * 210;
+                const uint q1 = ld4(blk + 64 * ip + l0), q2 = ld4(blk + 64 * ip + l0 + 32);
+                const uint qh = ld4(blk + 128 + 32 * ip + l0);
+                device const char *sc = (device const char *) (blk + 192 + is);
+                const float d = (float) *(device const half *) (blk + 208);
+                const uint A = (q1 & 0x0F0F0F0Fu) | ((qh & 0x03030303u) << 4);
+                const uint B = (q2 & 0x0F0F0F0Fu) | ((qh & 0x0C0C0C0Cu) << 2);
+                const uint C = ((q1 >> 4) & 0x0F0F0F0Fu) | (qh & 0x30303030u);
+                const uint D = ((q2 >> 4) & 0x0F0F0F0Fu) | ((qh & 0xC0C0C0C0u) >> 2);
+                const float t0 = dot(y0, float4(as_type<uchar4>(A))) - 32.f * s0;
+                const float t1 = dot(y1, float4(as_type<uchar4>(B))) - 32.f * s1;
+                const float t2 = dot(y2, float4(as_type<uchar4>(C))) - 32.f * s2;
+                const float t3 = dot(y3, float4(as_type<uchar4>(D))) - 32.f * s3;
+                acc[c][r] += d * (((float) sc[0] * t0 + (float) sc[2] * t1) + ((float) sc[4] * t2 + (float) sc[6] * t3));
+            }
+        }
+    }
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < NR; ++r) {
+            const float s = simd_sum(acc[c][r]);
+            if (lane == 0 && r0 + r < a.M) y[c * a.y_bstride + r0 + r] = s;
+        }
+}
+#define Q6K_NC_INST(name, NC)                                                                                     \
+    template [[host_name(name)]] kernel void gemv_q6k_nc<GEMV_NR, GEMV_NSG, NC>(                                  \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                            \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+Q6K_NC_INST("gemv_q6_k_c2", 2)
+Q6K_NC_INST("gemv_q6_k_c3", 3)
+Q6K_NC_INST("gemv_q6_k_c4", 4)
+Q6K_NC_INST("gemv_q6_k_c8", 8)

@@ -7,6 +7,7 @@
 #include "topk_score.h"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -23,6 +24,16 @@ using namespace abyss;
 
 static double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// the host clock in seconds on the time base of MTLCommandBuffer.GPUStartTime (mach_absolute_time)
+static double host_s() {
+    static mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t t;
+        mach_timebase_info(&t);
+        return t;
+    }();
+    return (double) mach_absolute_time() * tb.numer / tb.denom / 1e9;
 }
 
 static std::string md5_of(const std::vector<int32_t> &t) {
@@ -44,6 +55,22 @@ struct Runner {
     Engine *e;
     int prefill_chunk = 32;   // positions a command buffer while no logits are needed
     double gpu_dec_ms = 0;    // the last generate()'s GPU time over the decoded tokens after the first
+    // MTP 段 4: where the time of a unit (a token, or an MTP iteration) goes, summed over the units after the first
+    //   enc   the CPU encoding (and committing) the unit's command buffer(s)
+    //   wait  the CPU blocked in waitUntilCompleted
+    //   gpu   the GPU busy (GPUEndTime - GPUStartTime, every buffer of the unit)
+    //   gap   the GPU idle in front of the unit (its first buffer's start - the last buffer's end)
+    //   wake  the last buffer's end -> the CPU running again
+    struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0; };
+    Tm tm;
+    void tm_print(const char *what, double dec_ms) const {
+        if (tm.n == 0) return;
+        const double k = 1.0 / tm.n;
+        printf("TIME %s n %d wall %.3f enc %.3f wait %.3f gpu %.3f gap %.3f wake %.3f", what, tm.n, dec_ms * k, tm.enc * k,
+               tm.wait * k, tm.gpu * k, tm.gap * k, tm.wake * k);
+        if (tm.draft > 0) printf(" draft %.3f verify %.3f", tm.draft * k, tm.verify * k);
+        printf(" ms/unit\n");
+    }
 
     // ABYSS_PROFILE: decode tokens [prof_a, prof_b) summed by key
     int prof_a = 2, prof_b = 18, prof_n = 0;
@@ -140,17 +167,28 @@ struct Runner {
             return cb;
         };
         id<MTLCommandBuffer> cur = submit(0), next = nil;
-        double t1 = 0;
+        double t1 = 0, prev_end = 0;
         gpu_dec_ms = 0;
+        tm = Tm{};
         for (int t = 0; t < max_new; ++t) {
+            const double ta = now_ms();
             next = t + 1 < max_new ? submit(t + 1) : nil;
+            const double tb = now_ms();
             if (!wait_ok(cur, err)) return false;
+            const double tc = now_ms(), hw = host_s();
             if (t == 0) {
                 t1 = now_ms();
                 pp_ms = t1 - t0;
             } else {
                 gpu_dec_ms += (cur.GPUEndTime - cur.GPUStartTime) * 1e3;
+                ++tm.n;
+                tm.enc += tb - ta;
+                tm.wait += tc - tb;
+                tm.gpu += (cur.GPUEndTime - cur.GPUStartTime) * 1e3;
+                tm.gap += (cur.GPUStartTime - prev_end) * 1e3;
+                tm.wake += (hw - cur.GPUEndTime) * 1e3;
             }
+            prev_end = cur.GPUEndTime;
             if (e->profile && t >= prof_a && t < prof_b) prof_add(t & 1, (cur.GPUEndTime - cur.GPUStartTime) * 1e3);
             const int tok = e->out(t & 1);
             ++n_gen;
@@ -172,6 +210,11 @@ struct Runner {
     // emitted and the trunk's R at q is in Rsave slot rs; MTP's K / V rows < q are written.
     int mtp_drafts = 0, mtp_accepted = 0, mtp_iters = 0;
     int mtp_conf_n = 0, mtp_conf_acc = 0;   // ABYSS_MTP_CONF: the drafts with softmax p >= 0.75 (CUDA's MIN), accepted
+    // ABYSS_MTP_CONF: drafts and accepted by the draft's softmax p: < 0.3, 0.3-0.5, 0.5-0.75, >= 0.75
+    int conf_n[4] = {0, 0, 0, 0}, conf_acc[4] = {0, 0, 0, 0};
+    // ABYSS_MTP_EIDS: over the verifies' trunk layers, the experts chosen by column 0, column 1, and their union
+    double eid_c0 = 0, eid_c1 = 0, eid_un = 0;
+    int eid_layers = 0;
     static double top_prob(const float *l, int n) {
         float mx = l[0];
         for (int i = 1; i < n; ++i) mx = std::max(mx, l[i]);
@@ -186,6 +229,15 @@ struct Runner {
         n_gen = 0;
         stopped = false;
         mtp_drafts = mtp_accepted = mtp_iters = mtp_conf_n = mtp_conf_acc = 0;
+        for (int b = 0; b < 4; ++b) conf_n[b] = conf_acc[b] = 0;
+        eid_c0 = eid_c1 = eid_un = 0;
+        eid_layers = 0;
+        tm = Tm{};
+        // 段 4: the verify's 2 columns in one encode (nc = 2); ABYSS_MTP_SEQ=1 a column at a time (段 1-3);
+        // ABYSS_MTP_SPLIT=1 the draft in a command buffer of its own (its GPU time apart from the verify's)
+        const bool seq = getenv("ABYSS_MTP_SEQ") && atoi(getenv("ABYSS_MTP_SEQ")) != 0;
+        const bool split = getenv("ABYSS_MTP_SPLIT") && atoi(getenv("ABYSS_MTP_SPLIT")) != 0;
+        double prev_end = 0;
         if (!e->has_mtp()) {
             err = "ABYSS_MTP: the GGUF has no MTP block";
             return false;
@@ -234,21 +286,75 @@ struct Runner {
         }
         for (int it = 0;; ++it) {
             const int c0 = (it & 1) * 2, c1 = c0 + 1;   // the window's Rsave slots (not the ones this buffer reads)
+            const double ta = now_ms();
             id<MTLComputeCommandEncoder> enc;
-            id<MTLCommandBuffer> cb = e->begin(enc);
-            if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
-            e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
-            e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
-            e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
+            id<MTLCommandBuffer> cbd = nil;
+            if (split) {
+                cbd = e->begin(enc);
+                if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
+                e->encode_mtp(enc, q, rs, 2, false, true);
+                e->end(cbd, enc);
+            }
+            const bool prof_it = e->profile && !split && it >= prof_a && it < prof_b;
+            id<MTLCommandBuffer> cb = e->begin(enc, prof_it ? 0 : -1);
+            if (!split) {
+                if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
+                e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
+            }
+            if (seq) {
+                e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
+                e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
+            } else {
+                e->encode(enc, q + 1, true, false, 0, c0, 2);   // a0 and a1, the 2 columns together
+            }
             e->end(cb, enc);
+            const double tb = now_ms();
             if (!wait_ok(cb, err)) return false;
-            gpu_dec_ms += (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+            const double tc = now_ms(), hw = host_s();
+            if (cbd && !wait_ok(cbd, err)) return false;
+            id<MTLCommandBuffer> first = cbd ? cbd : cb;
+            const double g = (cb.GPUEndTime - cb.GPUStartTime) * 1e3, gd = cbd ? (cbd.GPUEndTime - cbd.GPUStartTime) * 1e3 : 0;
+            gpu_dec_ms += g + gd;
+            if (it > 0) {
+                ++tm.n;
+                tm.enc += tb - ta;
+                tm.wait += tc - tb;
+                tm.gpu += g + gd;
+                tm.gap += (first.GPUStartTime - prev_end) * 1e3 + (cbd ? (cb.GPUStartTime - cbd.GPUEndTime) * 1e3 : 0);
+                tm.wake += (hw - cb.GPUEndTime) * 1e3;
+                tm.draft += gd;
+                tm.verify += cbd ? g : 0;
+            }
+            if (prof_it) prof_add(0, g);
+            prev_end = cb.GPUEndTime;
             ++mtp_iters;
             ++mtp_drafts;
+            if (e->eids() && !seq) {
+                const int k = md->hp.n_used;
+                for (int il = 0; il < md->hp.L; ++il) {
+                    const int32_t *x0 = e->eids() + ((size_t) il * Engine::NCOL + 0) * k, *x1 = x0 + k;
+                    int un = k;
+                    for (int j = 0; j < k; ++j) {
+                        bool in0 = false;
+                        for (int i = 0; i < k; ++i) in0 |= x1[j] == x0[i];
+                        un += !in0;
+                    }
+                    eid_c0 += k;
+                    eid_c1 += k;
+                    eid_un += un;
+                    ++eid_layers;
+                }
+            }
             const int a0 = e->out(0), a1 = e->out(1), d = e->out(2);
-            if (e->mtp_logits() && top_prob(e->mtp_logits(), md->hp.n_vocab) >= 0.75) {
-                ++mtp_conf_n;
-                mtp_conf_acc += a0 == d;
+            if (e->mtp_logits()) {
+                const double pr = top_prob(e->mtp_logits(), md->hp.n_vocab);
+                if (pr >= 0.75) {
+                    ++mtp_conf_n;
+                    mtp_conf_acc += a0 == d;
+                }
+                const int b = pr < 0.3 ? 0 : pr < 0.5 ? 1 : pr < 0.75 ? 2 : 3;
+                ++conf_n[b];
+                conf_acc[b] += a0 == d;
             }
             if (a0 == d) {
                 ++mtp_accepted;
@@ -389,7 +495,7 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "abyss-metal: %s\n", err.c_str());
                     return 1;
                 }
-                char extra[256] = "";
+                char extra[512] = "";
                 if (mtp)
                     snprintf(extra, sizeof extra, " mtp accepted %d/%d (%.3f) iters %d gpu %.3f ms/iter", r.mtp_accepted,
                              r.mtp_drafts, r.mtp_drafts ? (double) r.mtp_accepted / r.mtp_drafts : 0.0, r.mtp_iters,
@@ -398,10 +504,40 @@ int main(int argc, char **argv) {
                     snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " conf>=0.75 %d/%d accepted %d (%.3f)",
                              r.mtp_conf_n, r.mtp_drafts, r.mtp_conf_acc,
                              r.mtp_conf_n ? (double) r.mtp_conf_acc / r.mtp_conf_n : 0.0);
+                if (mtp && e.mtp_keep_logits)
+                    snprintf(extra + strlen(extra), sizeof extra - strlen(extra),
+                             " buckets <0.3 %d/%d 0.3-0.5 %d/%d 0.5-0.75 %d/%d >=0.75 %d/%d", r.conf_acc[0], r.conf_n[0],
+                             r.conf_acc[1], r.conf_n[1], r.conf_acc[2], r.conf_n[2], r.conf_acc[3], r.conf_n[3]);
                 printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s gpu %.3f ms/tok therm %d%s%s\n",
                        k, ng, md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "", extra);
+                if (mtp && r.eid_layers) {
+                    // the bytes a column reads: the weights of layers 0..L-1 apart from the routed experts, the head, and
+                    // the routed experts it chose (n_used an expert-layer); 2 columns: the union of the experts
+                    auto nb = [](const WRef &w) { return (double) (w.ok() ? w.nbytes : 0); };
+                    double other = 0, expl = 0;
+                    for (int il = 0; il < md.hp.L; ++il) {
+                        const Layer &l = md.layers[il];
+                        for (const WRef *w : {&l.hc_attn_norm, &l.hc_attn_di, &l.hc_attn_up, &l.hc_ffn_norm, &l.hc_ffn_di,
+                                              &l.hc_ffn_up, &l.qkvz, &l.ba, &l.ssm_a, &l.dt_bias, &l.ssm_norm, &l.conv1d,
+                                              &l.ssm_out, &l.wq, &l.wk, &l.wv, &l.wo, &l.q_norm, &l.k_norm, &l.iq_proj,
+                                              &l.ik_proj, &l.iq_norm, &l.ik_norm, &l.router, &l.sh_gate_inp, &l.gate_sh,
+                                              &l.up_sh, &l.down_sh, &l.ple_key, &l.ple_value, &l.ple_conv, &l.ple_nk,
+                                              &l.ple_nq, &l.ple_nc})
+                            other += nb(*w);
+                        expl += (nb(l.gate_exps) + nb(l.up_exps) + nb(l.down_exps)) / md.hp.n_exp;
+                    }
+                    const double head = nb(md.output) + nb(md.out_hc_norm) + nb(md.out_hc_down) + nb(md.out_hc_up);
+                    const double ex1 = expl / md.hp.L;   // an expert of a layer (the mean over the layers)
+                    const double per_un = r.eid_un / r.eid_layers;
+                    printf("BYTES other %.1f MB head %.1f MB expert %.3f MB (x%d x%d layers = %.1f MB) union %.2f/%d "
+                           "-> 1 col %.1f MB, 2 col %.1f MB (+%.1f MB)\n",
+                           other / 1e6, head / 1e6, ex1 / 1e6, md.hp.n_used, md.hp.L, ex1 * md.hp.n_used * md.hp.L / 1e6,
+                           per_un, md.hp.n_used, (other + head + ex1 * md.hp.n_used * md.hp.L) / 1e6,
+                           (other + head + ex1 * per_un * md.hp.L) / 1e6, ex1 * (per_un - md.hp.n_used) * md.hp.L / 1e6);
+                }
+                r.tm_print(mtp ? "iter" : "tok", dec * r.tm.n / std::max(1, mtp ? r.mtp_iters : ng - 1));
                 fflush(stdout);
                 if (k == 0 && !toks_path.empty())
                     if (FILE *f = fopen(toks_path.c_str(), "w")) {
