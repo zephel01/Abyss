@@ -1,0 +1,379 @@
+// forward.mm - see forward.h.  The order of the steps is ref/qwen4.py's forward().
+#include "forward.h"
+
+#include "../shaders/common.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+namespace abyss {
+
+static const char *gemv_kernel(uint32_t type) {
+    switch (type) {
+    case T_F32: return "gemv_f32";
+    case T_F16: return "gemv_f16";
+    case T_BF16: return "gemv_bf16";
+    case T_Q8_0: return "gemv_q8_0";
+    case T_IQ4_NL: return "gemv_iq4_nl";
+    case T_Q4_K: return "gemv_q4_k";
+    case T_Q5_K: return "gemv_q5_k";
+    case T_Q6_K: return "gemv_q6_k";
+    default: return nullptr;
+    }
+}
+
+bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
+    m_ = &m;
+    md_ = &md;
+    const Hparams &h = md.hp;
+    ctx_ = (ctx + h.G - 1) / h.G * h.G;
+    barriers = getenv("ABYSS_BARRIER") && atoi(getenv("ABYSS_BARRIER")) != 0;
+    // every weight's type has a kernel
+    auto chk = [&](const WRef &w, const char *what) {
+        if (w.ok() && !gemv_kernel(w.type) && err.empty()) err = std::string(what) + ": " + type_name(w.type) + " not handled";
+    };
+    for (const Layer &l : md.layers) {
+        chk(l.hc_attn_di, "hc"); chk(l.hc_attn_up, "hc"); chk(l.hc_ffn_di, "hc"); chk(l.hc_ffn_up, "hc");
+        chk(l.qkvz, "qkvz"); chk(l.ba, "ba"); chk(l.ssm_out, "ssm_out");
+        chk(l.wq, "wq"); chk(l.wk, "wk"); chk(l.wv, "wv"); chk(l.wo, "wo"); chk(l.iq_proj, "iq"); chk(l.ik_proj, "ik");
+        chk(l.router, "router"); chk(l.sh_gate_inp, "sh_gate_inp"); chk(l.gate_exps, "gate_exps"); chk(l.up_exps, "up_exps");
+        chk(l.down_exps, "down_exps"); chk(l.gate_sh, "gate_sh"); chk(l.up_sh, "up_sh"); chk(l.down_sh, "down_sh");
+        chk(l.ple_key, "ple_key"); chk(l.ple_value, "ple_value");
+        if (l.gdn && (l.conv1d.type != T_F32 || l.ssm_a.type != T_F32 || l.dt_bias.type != T_F32 || l.ssm_norm.type != T_F32))
+            err = "GDN small tensors: F32 expected";
+        if (l.ple && l.ple_conv.type != T_F16) err = "ple_conv1d: F16 expected";
+    }
+    chk(md.output, "output"); chk(md.out_hc_down, "out_hc_down"); chk(md.out_hc_up, "out_hc_up");
+    if (!err.empty()) return false;
+    if (h.ff_exp != h.ff_sh) { err = "expert and shared expert widths differ"; return false; }
+
+    const uint64_t E = h.E, hcE = (uint64_t) h.hc * E, F = 4;
+    hist_ = m.alloc((ctx_ + 1) * 4, "hist");
+    R_ = m.alloc(hcE * F, "R");
+    {   // the RoPE table: (cos, sin) per position and frequency, in double
+        rope_ = m.alloc((uint64_t) ctx_ * (h.n_rot / 2) * 8, "rope");
+        float *r = (float *) rope_.contents;
+        for (int p = 0; p < ctx_; ++p)
+            for (int i = 0; i < h.n_rot / 2; ++i) {
+                const double inv = std::pow(h.base, -2.0 * i / h.n_rot), a = p * inv;
+                r[((uint64_t) p * (h.n_rot / 2) + i) * 2] = (float) std::cos(a);
+                r[((uint64_t) p * (h.n_rot / 2) + i) * 2 + 1] = (float) std::sin(a);
+            }
+    }
+    logits_ = m.alloc((uint64_t) h.n_vocab * F, "logits");
+    out_ = m.alloc(64 * 4, "out");
+    ple_ring_ = m.alloc(16 * hcE * F, "ple_ring");
+    const int L = h.L;
+    kc_.resize(L); vc_.resize(L); ikc_.resize(L); pooled_.resize(L);
+    conv_st_[0].resize(L); conv_st_[1].resize(L); ssm_st_[0].resize(L); ssm_st_[1].resize(L);
+    for (int il = 0; il < L; ++il) {
+        if (md.layers[il].gdn) {
+            for (int f = 0; f < 2; ++f) {
+                conv_st_[f][il] = m.alloc((uint64_t) (h.d_conv - 1) * h.C * F, "conv_state");
+                ssm_st_[f][il] = m.alloc((uint64_t) h.HV * h.S * h.S * F, "ssm_state");
+            }
+        } else {
+            kc_[il] = m.alloc((uint64_t) ctx_ * h.KV * h.D * 2, "K");
+            vc_[il] = m.alloc((uint64_t) ctx_ * h.KV * h.D * 2, "V");
+            ikc_[il] = m.alloc((uint64_t) ctx_ * h.ID * F, "ik");
+            pooled_[il] = m.alloc((uint64_t) (ctx_ / h.G) * h.ID * F, "pooled");
+        }
+    }
+    const uint64_t k = h.n_used, ff = h.ff_exp;
+    xn_ = m.alloc(hcE * F, "xn");
+    t_ = m.alloc(1024 * F, "t");
+    lo_ = m.alloc(1024 * F, "lo");
+    inj_ = m.alloc(16 * F, "inj");
+    u_ = m.alloc(hcE * F, "u");
+    x_ = m.alloc(E * F, "x");
+    y_ = m.alloc(E * F, "y");
+    qkvz_ = m.alloc((uint64_t) (h.C + h.V) * F, "qkvz");
+    ba_ = m.alloc((uint64_t) 2 * h.HV * F, "ba");
+    h_ = m.alloc((uint64_t) h.C * F, "h");
+    gy_ = m.alloc((uint64_t) std::max(h.V, h.H * h.D) * F, "gy");
+    qg_ = m.alloc((uint64_t) 2 * h.H * h.D * F, "qg");
+    kraw_ = m.alloc((uint64_t) h.KV * h.D * F, "kraw");
+    vraw_ = m.alloc((uint64_t) h.KV * h.D * F, "vraw");
+    iqraw_ = m.alloc((uint64_t) h.IH * h.ID * F, "iqraw");
+    ikraw_ = m.alloc((uint64_t) h.ID * F, "ikraw");
+    qr_ = m.alloc((uint64_t) h.H * h.D * F, "qr");
+    iqr_ = m.alloc((uint64_t) h.IH * h.ID * F, "iqr");
+    sc_ = m.alloc((uint64_t) (ctx_ / h.G) * F, "qsa_sc");
+    sel_ = m.alloc((uint64_t) (ctx_ / h.G) * 4, "qsa_sel");
+    og_ = m.alloc((uint64_t) h.H * h.D * F, "og");
+    rl_ = m.alloc((uint64_t) h.n_exp * F, "router");
+    eid_ = m.alloc(16 * 4, "eid");
+    ewt_ = m.alloc(16 * F, "ewt");
+    g_ = m.alloc((k + 1) * ff * F, "g");
+    up_ = m.alloc((k + 1) * ff * F, "up");
+    act_ = m.alloc((k + 1) * ff * F, "act");
+    d_ = m.alloc((k + 1) * E * F, "d");
+    sgr_ = m.alloc(16, "sgr");
+    emb_ = m.alloc(16 * 128 * F, "ple_emb");
+    pk_ = m.alloc(hcE * F, "ple_key");
+    pv_ = m.alloc(E * F, "ple_val");
+    nparts_ = (uint32_t) ((h.n_vocab + chunk_ - 1) / chunk_);
+    apv_ = m.alloc(nparts_ * F, "argmax_v");
+    api_ = m.alloc(nparts_ * 4, "argmax_i");
+    dummy_ = m.alloc(256, "dummy");
+    return true;
+}
+
+id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc) {
+    id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
+    [cb encodeWaitForEvent:m_->event value:ev_];
+    enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+    return cb;
+}
+
+void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
+    [enc endEncoding];
+    [cb encodeSignalEvent:m_->event value:++ev_];
+    [cb commit];
+}
+
+void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg) {
+    [enc_ setComputePipelineState:m_->pso(k)];
+    [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
+    if (barriers) [enc_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
+}
+
+void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs, uint32_t y_bs) {
+    GemvArgs a{};
+    a.K = (uint32_t) w.ne[0];
+    a.M = (uint32_t) w.ne[1];
+    a.use_ids = ids.b != nil;
+    a.x_bstride = x_bs;
+    a.y_bstride = y_bs;
+    a.row_bytes = w.row_bytes;
+    a.w_bstride = w.ne[2] > 1 ? w.nbytes / (uint64_t) w.ne[2] : 0;
+    [enc_ setBuffer:w.buf offset:w.off atIndex:0];
+    set(1, x);
+    set(2, y);
+    bytes(3, a);
+    set(4, ids.b ? ids : B(dummy_));
+    const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    dispatch(gemv_kernel(w.type), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
+}
+
+// the hyper-connection mixer: xn = per-stream rms(R) w; t = [down | inject] . xn; lo = silu(t / hc);
+// u = up . lo; x = mean_c sigmoid(u_c) xn_c; inj = 2 sigmoid(t_inject / hc)
+void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject) {
+    const Hparams &h = md_->hp;
+    RmsArgs ra{(uint32_t) h.E, (uint32_t) h.E, (float) h.eps, 0};
+    set(0, B(R_));
+    [enc_ setBuffer:norm.buf offset:norm.off atIndex:1];
+    set(2, B(xn_));
+    bytes(3, ra);
+    dispatch("rms_rows", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(down, B(xn_), B(t_));
+    HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u};
+    set(0, B(t_));
+    set(1, B(lo_));
+    set(2, B(inj_));
+    bytes(3, ha);
+    dispatch("hc_lo", MTLSizeMake((h.hc_lr + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(up, B(lo_), B(u_));
+    set(0, B(u_));
+    set(1, B(xn_));
+    set(2, B(x_));
+    bytes(3, ha);
+    dispatch("hc_combine", MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
+}
+
+void Engine::gdn(int il, int p) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    const int cur = p & 1, prev = cur ^ 1;
+    gemv(l.qkvz, B(x_), B(qkvz_));
+    gemv(l.ba, B(x_), B(ba_));
+    GdnArgs ga{(uint32_t) h.C, (uint32_t) h.HK, (uint32_t) h.HV, (uint32_t) h.S, p == 0 ? 1u : 0u, (float) h.eps, 0, 0};
+    set(0, B(qkvz_));
+    [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:1];
+    set(2, B(conv_st_[prev][il]));
+    set(3, B(conv_st_[cur][il]));
+    set(4, B(h_));
+    bytes(5, ga);
+    dispatch("gdn_conv", MTLSizeMake((h.C + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    set(0, B(h_));
+    set(1, B(qkvz_));
+    set(2, B(ba_));
+    [enc_ setBuffer:l.ssm_a.buf offset:l.ssm_a.off atIndex:3];
+    [enc_ setBuffer:l.dt_bias.buf offset:l.dt_bias.off atIndex:4];
+    [enc_ setBuffer:l.ssm_norm.buf offset:l.ssm_norm.off atIndex:5];
+    set(6, B(ssm_st_[prev][il]));
+    set(7, B(ssm_st_[cur][il]));
+    set(8, B(gy_));
+    bytes(9, ga);
+    dispatch("gdn_step", MTLSizeMake(h.HV, 1, 1), MTLSizeMake(h.S, 1, 1));
+    gemv(l.ssm_out, B(gy_), B(y_));
+}
+
+void Engine::attn(int il, int p) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    gemv(l.wq, B(x_), B(qg_));
+    gemv(l.wk, B(x_), B(kraw_));
+    gemv(l.wv, B(x_), B(vraw_));
+    gemv(l.iq_proj, B(x_), B(iqraw_));
+    gemv(l.ik_proj, B(x_), B(ikraw_));
+    AttnPrepArgs pa{(uint32_t) p, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.IH, (uint32_t) h.ID,
+                    (uint32_t) h.n_rot, (uint32_t) h.G, (float) h.eps, 0, 0, 0};
+    set(0, B(qg_));
+    set(1, B(kraw_));
+    set(2, B(vraw_));
+    [enc_ setBuffer:l.q_norm.buf offset:l.q_norm.off atIndex:3];
+    [enc_ setBuffer:l.k_norm.buf offset:l.k_norm.off atIndex:4];
+    set(5, B(rope_));
+    set(6, B(qr_));
+    set(7, B(kc_[il]));
+    set(8, B(vc_[il]));
+    set(9, B(iqraw_));
+    set(10, B(ikraw_));
+    [enc_ setBuffer:l.iq_norm.buf offset:l.iq_norm.off atIndex:11];
+    [enc_ setBuffer:l.ik_norm.buf offset:l.ik_norm.off atIndex:12];
+    set(13, B(iqr_));
+    set(14, B(ikc_[il]));
+    set(15, B(pooled_[il]));
+    bytes(16, pa);
+    dispatch("attn_prep", MTLSizeMake(h.H + h.KV + h.IH + 1, 1, 1), MTLSizeMake(h.D, 1, 1));
+    const uint32_t n = (uint32_t) p + 1, complete = n / h.G, budget = (uint32_t) (h.top_k / h.G);
+    const bool use_sel = complete > budget;
+    if (use_sel) {
+        QsaArgs qa{complete, budget, (uint32_t) h.ID, (uint32_t) h.IH};
+        set(0, B(iqr_));
+        set(1, B(pooled_[il]));
+        set(2, B(sc_));
+        bytes(3, qa);
+        dispatch("qsa_score", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
+        set(0, B(sc_));
+        set(1, B(sel_));
+        bytes(2, qa);
+        dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    }
+    AttnArgs aa{n, complete, use_sel ? 1u : 0u, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.G,
+                (float) (1.0 / std::sqrt((double) h.D))};
+    set(0, B(qr_));
+    set(1, B(kc_[il]));
+    set(2, B(vc_[il]));
+    set(3, B(sel_));
+    set(4, B(qg_));
+    set(5, B(og_));
+    bytes(6, aa);
+    dispatch("attn_decode", MTLSizeMake(h.H, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(l.wo, B(og_), B(y_));
+}
+
+void Engine::moe(int il) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    const uint32_t k = (uint32_t) h.n_used, ff = (uint32_t) h.ff_exp, E = (uint32_t) h.E;
+    gemv(l.router, B(x_), B(rl_));
+    TopkArgs ta{(uint32_t) h.n_exp, k, h.norm_topk ? 1u : 0u, 0};
+    set(0, B(rl_));
+    set(1, B(eid_));
+    set(2, B(ewt_));
+    bytes(3, ta);
+    dispatch("moe_topk", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(l.gate_exps, B(x_), B(g_), (int) k, B(eid_), 0, ff);
+    gemv(l.up_exps, B(x_), B(up_), (int) k, B(eid_), 0, ff);
+    gemv(l.gate_sh, B(x_), B(g_, k * ff));
+    gemv(l.up_sh, B(x_), B(up_, k * ff));
+    const uint32_t na = (k + 1) * ff;
+    set(0, B(g_));
+    set(1, B(up_));
+    set(2, B(act_));
+    bytes(3, na);
+    dispatch("swiglu", MTLSizeMake((na + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
+    gemv(l.down_sh, B(act_, k * ff), B(d_, (uint64_t) k * E));
+    gemv(l.sh_gate_inp, B(x_), B(sgr_));
+    CombineArgs ca{E, (uint32_t) h.hc, k, 0};
+    set(0, B(d_));
+    set(1, B(ewt_));
+    set(2, B(sgr_));
+    set(3, B(R_));
+    set(4, B(inj_));
+    bytes(5, ca);
+    dispatch("moe_combine", MTLSizeMake(E / 256, 1, 1), MTLSizeMake(256, 1, 1));
+}
+
+void Engine::ple(int il, int p) {
+    const Hparams &h = md_->hp;
+    const Layer &l = md_->layers[il];
+    PleGatherArgs ga{};
+    ga.p = (uint32_t) p;
+    ga.eos = (uint32_t) h.ple_eos;
+    ga.hpn = (uint32_t) h.ple_hpn;
+    ga.ngram = (uint32_t) h.ngram;
+    ga.row_bytes = md_->ple_table.row_bytes;
+    for (size_t i = 0; i < 4 && i < h.ple_mult.size(); ++i) ga.mult[i] = (uint64_t) h.ple_mult[i];
+    for (size_t i = 0; i < 16 && i < h.ple_size.size(); ++i) {
+        ga.size[i] = (uint64_t) h.ple_size[i];
+        ga.off[i] = (uint64_t) h.ple_off[i];
+    }
+    const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
+    set(0, B(hist_));
+    [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
+    set(2, B(emb_));
+    bytes(3, ga);
+    dispatch("ple_gather", MTLSizeMake(nh, 1, 1), MTLSizeMake(128, 1, 1));
+    gemv(l.ple_key, B(emb_), B(pk_));
+    gemv(l.ple_value, B(emb_), B(pv_));
+    PleMixArgs ma{(uint32_t) p, (uint32_t) h.E, (uint32_t) h.hc, 16, (uint32_t) h.ple_k, (uint32_t) h.ngram, (float) h.eps, 0};
+    set(0, B(R_));
+    set(1, B(pk_));
+    set(2, B(pv_));
+    [enc_ setBuffer:l.ple_nk.buf offset:l.ple_nk.off atIndex:3];
+    [enc_ setBuffer:l.ple_nq.buf offset:l.ple_nq.off atIndex:4];
+    [enc_ setBuffer:l.ple_nc.buf offset:l.ple_nc.off atIndex:5];
+    [enc_ setBuffer:l.ple_conv.buf offset:l.ple_conv.off atIndex:6];
+    set(7, B(ple_ring_));
+    bytes(8, ma);
+    dispatch("ple_mix", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(1024, 1, 1));
+}
+
+void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot) {
+    enc_ = enc;
+    const Hparams &h = md_->hp;
+    const uint32_t hcE = (uint32_t) (h.hc * h.E);
+    EmbedArgs ea{(uint32_t) p, (uint32_t) h.E, (uint32_t) h.hc, 0, md_->token_embd.row_bytes};
+    [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
+    set(1, B(hist_));
+    set(2, B(R_));
+    bytes(3, ea);
+    dispatch("embed_iq4nl", MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 1};
+    for (int il = 0; il < h.L; ++il) {
+        const Layer &l = md_->layers[il];
+        if (l.ple) ple(il, p);
+        mix(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, true);
+        if (l.gdn) gdn(il, p);
+        else attn(il, p);
+        set(0, B(R_));
+        set(1, B(y_));
+        set(2, B(inj_));
+        bytes(3, ha);
+        dispatch("resid_add", MTLSizeMake((hcE + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+        mix(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, true);
+        moe(il);
+    }
+    if (!head) return;
+    mix(md_->out_hc_norm, md_->out_hc_down, md_->out_hc_up, false);
+    gemv(md_->output, B(x_), B(logits_));
+    ArgmaxArgs aa{(uint32_t) h.n_vocab, chunk_, nparts_, (uint32_t) p, write_hist ? 1u : 0u, 0, 0, 0};
+    set(0, B(logits_));
+    set(1, B(apv_));
+    set(2, B(api_));
+    bytes(3, aa);
+    dispatch("argmax_part", MTLSizeMake(nparts_, 1, 1), MTLSizeMake(1024, 1, 1));
+    set(0, B(apv_));
+    set(1, B(api_));
+    set(2, B(hist_));
+    [enc_ setBuffer:out_ offset:(uint64_t) slot * 4 atIndex:3];
+    bytes(4, aa);
+    dispatch("argmax_final", MTLSizeMake(1, 1, 1), MTLSizeMake(32, 1, 1));
+}
+
+}  // namespace abyss

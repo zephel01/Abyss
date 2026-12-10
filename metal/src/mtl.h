@@ -1,0 +1,37 @@
+// mtl.h - the Metal device, queue, kernels (abyss.metallib), no-copy wraps of mapped files, the residency set.
+#pragma once
+#import <Metal/Metal.h>
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace abyss {
+
+class Mtl {
+public:
+    bool init(std::string &err);
+    id<MTLDevice> dev = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLLibrary> lib = nil;
+    id<MTLSharedEvent> event = nil;
+
+    id<MTLComputePipelineState> pso(const std::string &name);   // created on first use, then cached
+
+    // a no-copy MTLBuffer over [ptr, ptr + len): ptr page-aligned, len a multiple of the page
+    id<MTLBuffer> wrap(void *ptr, uint64_t len, std::string &err);
+    // an engine-owned buffer (shared storage: the CPU reads tokens / logits / debug values directly)
+    id<MTLBuffer> alloc(uint64_t len, const char *label);
+
+    // every buffer above goes into one residency set; commit() makes it resident (the weights' page-in)
+    void track(id<MTLBuffer> b) { tracked_.push_back(b); }
+    bool make_resident(std::string &err);
+    uint64_t tracked_bytes() const;
+
+private:
+    std::map<std::string, id<MTLComputePipelineState>> psos_;
+    std::vector<id<MTLBuffer>> tracked_;
+    id<MTLResidencySet> rset_ = nil;
+};
+
+}  // namespace abyss

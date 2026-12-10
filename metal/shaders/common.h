@@ -1,0 +1,85 @@
+// common.h - argument structs shared by the host (C++) and the kernels (Metal), and kernel-side helpers.
+#pragma once
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+#else
+#include <cstdint>
+#endif
+
+#define GEMV_NSG 4      // simdgroups a threadgroup
+#define GEMV_NR 2       // rows a simdgroup
+
+struct GemvArgs {
+    uint32_t K, M;            // y[M] = W[M, K] . x[K]
+    uint32_t use_ids;         // batch b reads matrix ids[b] (routed experts), else matrix b
+    uint32_t x_bstride;       // floats between the batch's inputs (0: one shared x)
+    uint32_t y_bstride;       // floats between the batch's outputs
+    uint32_t pad;
+    uint64_t row_bytes;       // bytes of one row of W
+    uint64_t w_bstride;       // bytes between the matrices of a stacked tensor
+};
+
+struct EmbedArgs { uint32_t p, E, hc, pad; uint64_t row_bytes; };
+struct RmsArgs { uint32_t n, w_stride; float eps; uint32_t pad; };
+struct HcArgs { uint32_t E, hc, nlo, has_inject; };
+struct GdnArgs { uint32_t C, HK, HV, S; uint32_t first; float eps; uint32_t pad0, pad1; };
+struct AttnPrepArgs {
+    uint32_t p, H, KV, D;        // position, q heads, kv heads, head dim
+    uint32_t IH, ID, n_rot, G;   // indexer heads, indexer dim, rope dims, compress ratio
+    float eps; uint32_t pad0, pad1, pad2;
+};
+struct QsaArgs { uint32_t nblk, budget, ID, IH; };
+struct AttnArgs { uint32_t n, complete, use_sel, H; uint32_t KV, D, G; float scale; };
+struct TopkArgs { uint32_t n, k, norm, pad; };
+struct CombineArgs { uint32_t E, hc, k, pad; };
+struct PleGatherArgs {
+    uint32_t p, eos, hpn, ngram;
+    uint64_t row_bytes;
+    uint64_t mult[4];
+    uint64_t size[16];
+    uint64_t off[16];
+};
+struct PleMixArgs { uint32_t p, E, hc, ring; uint32_t kconv, dil; float eps; uint32_t pad; };
+struct ArgmaxArgs { uint32_t n, chunk, nparts, p; uint32_t write_hist, pad0, pad1, pad2; };
+
+#ifdef __METAL_VERSION__
+
+static inline float sigm(float x) { return 1.0f / (1.0f + exp(-x)); }
+static inline float silu_f(float x) { return x * sigm(x); }
+
+// the sum of v over the threadgroup, the same on every thread (fixed order: deterministic)
+static inline float tg_sum(float v, threadgroup float *sh, ushort tid, ushort ntg) {
+    float s = simd_sum(v);
+    const ushort sg = tid / 32, lane = tid % 32, nsg = (ntg + 31) / 32;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) sh[sg] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float t = 0.0f;
+    for (ushort i = 0; i < nsg; ++i) t += sh[i];
+    return t;
+}
+static inline float tg_max(float v, threadgroup float *sh, ushort tid, ushort ntg) {
+    float s = simd_max(v);
+    const ushort sg = tid / 32, lane = tid % 32, nsg = (ntg + 31) / 32;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == 0) sh[sg] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float t = sh[0];
+    for (ushort i = 1; i < nsg; ++i) t = max(t, sh[i]);
+    return t;
+}
+
+constant float kvalues_iq4nl[16] = {-127.f, -104.f, -83.f, -65.f, -49.f, -35.f, -22.f, -10.f,
+                                    1.f,    13.f,   25.f,  38.f,  53.f,  69.f,  89.f,  113.f};
+
+// element i of an IQ4_NL row
+static inline float dq_iq4nl(device const uchar *row, uint i) {
+    device const uchar *b = row + (i / 32) * 18;
+    const float d = (float) *(device const half *) b;
+    const uint j = i % 32;
+    const uchar q = b[2 + (j & 15)];
+    return d * kvalues_iq4nl[j < 16 ? (q & 15) : (q >> 4)];
+}
+
+#endif

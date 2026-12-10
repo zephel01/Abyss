@@ -1,0 +1,60 @@
+// model.h - a qwen4exp GGUF (+ its engram table file) as no-copy Metal buffers, and where each weight is.
+#pragma once
+#include "gguf.h"
+#include "mtl.h"
+
+#include <memory>
+
+namespace abyss {
+
+// a weight: its buffer (the whole mapped file), byte offset, type and shape (ne[0] = the input length)
+struct WRef {
+    id<MTLBuffer> buf = nil;
+    uint64_t off = 0, nbytes = 0, row_bytes = 0;
+    uint32_t type = 0;
+    int64_t ne[4] = {1, 1, 1, 1};
+    bool ok() const { return buf != nil; }
+};
+
+struct Layer {
+    bool gdn = false, ple = false;
+    WRef hc_attn_norm, hc_attn_di, hc_attn_up, hc_ffn_norm, hc_ffn_di, hc_ffn_up;
+    // gated delta net
+    WRef qkvz, ba, ssm_a, dt_bias, ssm_norm, conv1d, ssm_out;
+    // QSA attention
+    WRef wq, wk, wv, wo, q_norm, k_norm, iq_proj, ik_proj, iq_norm, ik_norm;
+    // MoE
+    WRef router, sh_gate_inp, gate_exps, up_exps, down_exps, gate_sh, up_sh, down_sh;
+    // PLE
+    WRef ple_key, ple_value, ple_conv, ple_nk, ple_nq, ple_nc;
+};
+
+struct Hparams {
+    int E = 0, L = 0, n_block = 0, H = 0, KV = 0, D = 0, n_rot = 0, hc = 0, hc_lr = 0;
+    double base = 1e7, eps = 1e-6;
+    int IH = 0, ID = 0, top_k = 0, G = 4;
+    int d_conv = 0, S = 0, HK = 0, HV = 0, V = 0, C = 0;
+    int n_exp = 0, n_used = 0, ff_exp = 0, ff_sh = 0;
+    bool norm_topk = true;
+    int ple_layer = -1, ngram = 0, ple_hpn = 0, ple_k = 0, ple_eos = 0;
+    std::vector<int64_t> ple_mult, ple_off, ple_size;
+    int n_vocab = 0, eos = -1;
+    std::vector<int> stop_ids;
+};
+
+class Model {
+public:
+    bool load(Mtl &m, const std::string &path, const std::string &table, std::string &err);
+    Hparams hp;
+    std::vector<Layer> layers;
+    WRef token_embd, output, out_hc_norm, out_hc_down, out_hc_up, ple_table;
+    Gguf &main_file() { return *main_; }
+    Gguf *table_file() { return table_.get(); }
+
+private:
+    WRef ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool required, std::string &err);
+    std::unique_ptr<Gguf> main_, table_;
+    id<MTLBuffer> main_buf_ = nil, table_buf_ = nil;
+};
+
+}  // namespace abyss

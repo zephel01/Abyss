@@ -1,0 +1,291 @@
+// main.mm - abyss-metal: load, then one of
+//   --tensors                                  the tensor table (name type dims bytes), sorted
+//   --score --ids F --from C [--ref R] [--out O]   each position from C-1 on, scored against ref/*.top20
+//   --gen N --ids F --from C [--runs K]        greedy from the first C ids: md5 of the tokens, tok/s
+//   --serve                                    the server.py wire (READY / GEN / T / DONE / STOP / QUIT)
+#include "forward.h"
+#include "topk_score.h"
+
+#include <CommonCrypto/CommonDigest.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace abyss;
+
+static double now_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static std::string md5_of(const std::vector<int32_t> &t) {
+    std::string s;
+    for (size_t i = 0; i < t.size(); ++i) s += (i ? "," : "") + std::to_string(t[i]);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    unsigned char d[CC_MD5_DIGEST_LENGTH];
+    CC_MD5(s.data(), (CC_LONG) s.size(), d);
+#pragma clang diagnostic pop
+    char hex[33];
+    for (int i = 0; i < 16; ++i) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    return hex;
+}
+
+struct Runner {
+    Mtl *m;
+    Model *md;
+    Engine *e;
+    int prefill_chunk = 32;   // positions a command buffer while no logits are needed
+
+    // positions [a, b) without the head, in command buffers of prefill_chunk; no wait
+    void prefill(int a, int b) {
+        for (int p = a; p < b;) {
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            const int q = std::min(b, p + prefill_chunk);
+            for (; p < q; ++p) e->encode(enc, p, false, false, 0);
+            e->end(cb, enc);
+        }
+    }
+    static bool wait_ok(id<MTLCommandBuffer> cb, std::string &err) {
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusError) {
+            err = "command buffer failed: " + std::string(cb.error ? cb.error.localizedDescription.UTF8String : "?");
+            return false;
+        }
+        return true;
+    }
+    bool is_stop(int t) const {
+        return std::find(md->hp.stop_ids.begin(), md->hp.stop_ids.end(), t) != md->hp.stop_ids.end();
+    }
+
+    // greedy: hist = prompt; on_token(t) false stops.  Pipeline depth 2: the next token's buffer is committed before
+    // this one's token is read (its input, hist[p + 1], is written by the GPU).
+    template <typename F>
+    bool generate(const std::vector<int32_t> &prompt, int max_new, F on_token, double &pp_ms, double &dec_ms,
+                  int &n_gen, bool &stopped, std::string &err) {
+        const int n0 = (int) prompt.size();
+        n_gen = 0;
+        stopped = false;
+        if (n0 < 1 || n0 + max_new > e->ctx()) {
+            err = "prompt + max_new exceeds the context";
+            return false;
+        }
+        memcpy(e->hist(), prompt.data(), n0 * 4);
+        const double t0 = now_ms();
+        prefill(0, n0 - 1);
+        auto submit = [&](int t) {
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            e->encode(enc, n0 - 1 + t, true, true, t & 1);
+            e->end(cb, enc);
+            return cb;
+        };
+        id<MTLCommandBuffer> cur = submit(0), next = nil;
+        double t1 = 0;
+        for (int t = 0; t < max_new; ++t) {
+            next = t + 1 < max_new ? submit(t + 1) : nil;
+            if (!wait_ok(cur, err)) return false;
+            if (t == 0) {
+                t1 = now_ms();
+                pp_ms = t1 - t0;
+            }
+            const int tok = e->out(t & 1);
+            ++n_gen;
+            const bool stop = is_stop(tok);
+            if (!on_token(tok) || stop) {
+                stopped = stop;
+                if (next) [next waitUntilCompleted];
+                break;
+            }
+            cur = next;
+        }
+        dec_ms = now_ms() - t1;
+        return true;
+    }
+};
+
+static int usage() {
+    fprintf(stderr,
+            "usage: abyss-metal --model M.gguf --ple T.gguf_file [--max-context N]\n"
+            "         (--tensors | --score --ids F --from C [--ref R] [--out O] | --gen N --ids F --from C [--runs K]"
+            " | --serve)\n");
+    return 2;
+}
+
+static void print_tensors(const Gguf &g) {
+    std::vector<const Tensor *> v;
+    for (const Tensor &t : g.tensors()) v.push_back(&t);
+    std::sort(v.begin(), v.end(), [](const Tensor *a, const Tensor *b) { return a->name < b->name; });
+    for (const Tensor *t : v) {
+        std::string dims;
+        for (int i = 0; i < t->n_dims; ++i) dims += (i ? "x" : "") + std::to_string(t->ne[i]);
+        printf("%s %s %s %llu\n", t->name.c_str(), type_name(t->type), dims.c_str(), (unsigned long long) t->nbytes);
+    }
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        std::string model, table, ids_path, ref, outp, mode;
+        int ctx = 0, from = 0, gen_n = 0, runs = 1;
+        for (int i = 1; i < argc; ++i) {
+            std::string a = argv[i];
+            auto nxt = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+            if (a == "--model") model = nxt();
+            else if (a == "--ple" || a == "--shard") table = nxt();
+            else if (a == "--max-context") ctx = atoi(nxt().c_str());
+            else if (a == "--ids") ids_path = nxt();
+            else if (a == "--from") from = atoi(nxt().c_str());
+            else if (a == "--ref") ref = nxt();
+            else if (a == "--out") outp = nxt();
+            else if (a == "--runs") runs = atoi(nxt().c_str());
+            else if (a == "--tensors" || a == "--score" || a == "--serve") mode = a;
+            else if (a == "--gen") { mode = a; gen_n = atoi(nxt().c_str()); }
+            else return usage();
+        }
+        if (model.empty() || mode.empty()) return usage();
+        std::vector<int32_t> ids;
+        if (mode == "--score" || mode == "--gen") {
+            ids = read_ids(ids_path);
+            if (ids.empty() || from < 1 || from > (int) ids.size()) {
+                fprintf(stderr, "abyss-metal: --ids / --from\n");
+                return 2;
+            }
+            const int need = mode == "--score" ? (int) ids.size() : from + gen_n;
+            ctx = std::max(ctx, need);
+        }
+        if (ctx <= 0) ctx = 32768;
+
+        const double t0 = now_ms();
+        std::string err;
+        Mtl m;
+        Model md;
+        if (!m.init(err) || !md.load(m, model, table, err)) {
+            printf("ERR %s\n", err.c_str());
+            return 1;
+        }
+        if (mode == "--tensors") {
+            print_tensors(md.main_file());
+            if (md.table_file()) print_tensors(*md.table_file());
+            return 0;
+        }
+        Engine e;
+        if (!e.init(m, md, ctx, err) || !m.make_resident(err)) {
+            printf("ERR %s\n", err.c_str());
+            return 1;
+        }
+        fprintf(stderr, "abyss-metal: loaded in %.1f s, ctx %d, %.2f GB resident%s\n", (now_ms() - t0) / 1000, e.ctx(),
+                m.tracked_bytes() / 1e9, e.barriers ? ", barriers" : "");
+        Runner r{&m, &md, &e};
+
+        if (mode == "--score") {
+            TopkScore sc;
+            if (!sc.open(ref.c_str(), outp.c_str(), err)) {
+                fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                return 1;
+            }
+            const int n = (int) ids.size();
+            memcpy(e.hist(), ids.data(), n * 4);
+            const double ts = now_ms();
+            r.prefill(0, from - 1);
+            for (int p = from - 1; p <= n - 2; ++p) {
+                id<MTLComputeCommandEncoder> enc;
+                id<MTLCommandBuffer> cb = e.begin(enc);
+                e.encode(enc, p, true, false, 0);
+                e.end(cb, enc);
+                if (!Runner::wait_ok(cb, err)) {
+                    fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                    return 1;
+                }
+                sc.row(e.logits(), md.hp.n_vocab, ids[p + 1]);
+            }
+            sc.close();
+            printf("%s | %.1f s\n", sc.summary().c_str(), (now_ms() - ts) / 1000);
+            return 0;
+        }
+
+        if (mode == "--gen") {
+            std::vector<int32_t> prompt(ids.begin(), ids.begin() + from);
+            for (int k = 0; k < runs; ++k) {
+                std::vector<int32_t> toks;
+                double pp = 0, dec = 0;
+                int ng = 0;
+                bool stopped = false;
+                if (!r.generate(prompt, gen_n, [&](int t) { toks.push_back(t); return true; }, pp, dec, ng, stopped,
+                                err)) {
+                    fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                    return 1;
+                }
+                printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s%s\n", k, ng,
+                       md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
+                       ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, stopped ? " (stop)" : "");
+                fflush(stdout);
+            }
+            return 0;
+        }
+
+        // --serve
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+        printf("INFO engine=abyss-metal ctx=%d\n", e.ctx());
+        printf("READY %d stop\n", e.ctx());
+        char *line = nullptr;
+        size_t cap = 0;
+        while (getline(&line, &cap, stdin) > 0) {
+            std::string s(line);
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+            if (s == "QUIT") break;
+            if (s == "STOP" || s.empty()) continue;
+            if (s.compare(0, 4, "GEN ") != 0) {
+                printf("ERR unknown command\n");
+                continue;
+            }
+            std::istringstream in(s.substr(4));
+            int max_new = 0;
+            in >> max_new;
+            std::string tok, ids_s;
+            while (in >> tok) ids_s = tok;   // k=v options before the ids: v0 is greedy only
+            std::vector<int32_t> prompt;
+            {
+                std::stringstream ss(ids_s);
+                std::string x;
+                while (std::getline(ss, x, ','))
+                    if (!x.empty()) prompt.push_back(atoi(x.c_str()));
+            }
+            if (prompt.empty() || max_new <= 0) {
+                printf("ERR empty prompt\n");
+                continue;
+            }
+            max_new = std::min(max_new, e.ctx() - (int) prompt.size());
+            bool stop_req = false;
+            auto on_tok = [&](int t) {
+                printf("T %d\n", t);
+                struct pollfd pf{0, POLLIN, 0};
+                if (poll(&pf, 1, 0) > 0) {   // a STOP line while generating
+                    ssize_t k = getline(&line, &cap, stdin);
+                    if (k > 0 && strncmp(line, "STOP", 4) == 0) stop_req = true;
+                    if (k > 0 && strncmp(line, "QUIT", 4) == 0) exit(0);
+                }
+                return !stop_req;
+            };
+            double pp = 0, dec = 0;
+            int ng = 0;
+            bool stopped = false;
+            printf("PP 0 %zu 0 0\n", prompt.size());
+            if (!r.generate(prompt, max_new, on_tok, pp, dec, ng, stopped, err)) {
+                printf("ERR %s\n", err.c_str());
+                continue;
+            }
+            printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
+            printf("DONE %d %zu %.1f %.1f %s 0 0 0\n", ng, prompt.size(), pp, dec,
+                   stopped ? "stop" : stop_req ? "stopped" : "length");
+        }
+        free(line);
+        return 0;
+    }
+}

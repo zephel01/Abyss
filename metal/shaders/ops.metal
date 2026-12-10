@@ -1,0 +1,445 @@
+// ops.metal - every non-GEMV step of a Qwen4 (qwen4exp) token, v0: one op a dispatch, no fusion beyond what an op
+// is by itself.  Semantics: ref/qwen4.py.  No atomics; every reduction has a fixed order.
+#include "common.h"
+
+// ---- the token's embedding (IQ4_NL row hist[p]) copied into the hc streams
+kernel void embed_iq4nl(device const uchar *W [[buffer(0)]], device const int *hist [[buffer(1)]],
+                        device float *R [[buffer(2)]], constant EmbedArgs &a [[buffer(3)]],
+                        uint i [[thread_position_in_grid]]) {
+    if (i >= a.E) return;
+    const int tok = hist[a.p];
+    const float v = dq_iq4nl(W + (uint64_t) tok * a.row_bytes, i);
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
+}
+
+// ---- y_row = x_row / rms(x_row) * w_row  (one threadgroup a row)
+kernel void rms_rows(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
+                     device float *y [[buffer(2)]], constant RmsArgs &a [[buffer(3)]],
+                     uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                     ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sh[32];
+    x += row * a.n;
+    y += row * a.n;
+    w += row * a.w_stride;
+    float ss = 0.f;
+    for (uint i = tid; i < a.n; i += ntg) ss += x[i] * x[i];
+    ss = tg_sum(ss, sh, tid, ntg);
+    const float sc = 1.0f / sqrt(ss / (float) a.n + a.eps);
+    for (uint i = tid; i < a.n; i += ntg) y[i] = x[i] * sc * w[i];
+}
+
+// ---- the hyper-connection mixer's middle: lo = silu(t / hc), inj = 2 sigmoid(t_inject / hc)
+kernel void hc_lo(device const float *t [[buffer(0)]], device float *lo [[buffer(1)]], device float *inj [[buffer(2)]],
+                  constant HcArgs &a [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const float hc = (float) a.hc;
+    if (i < a.nlo) lo[i] = silu_f(t[i] / hc);
+    if (a.has_inject && i < a.hc) inj[i] = 2.0f * sigm(t[a.nlo + i] / hc);
+}
+
+// ---- x = mean_c sigmoid(u_c) * xn_c
+kernel void hc_combine(device const float *u [[buffer(0)]], device const float *xn [[buffer(1)]],
+                       device float *x [[buffer(2)]], constant HcArgs &a [[buffer(3)]],
+                       uint i [[thread_position_in_grid]]) {
+    if (i >= a.E) return;
+    float s = 0.f;
+    for (uint c = 0; c < a.hc; ++c) s += sigm(u[c * a.E + i]) * xn[c * a.E + i];
+    x[i] = s / (float) a.hc;
+}
+
+// ---- R_c += inj_c * y
+kernel void resid_add(device float *R [[buffer(0)]], device const float *y [[buffer(1)]],
+                      device const float *inj [[buffer(2)]], constant HcArgs &a [[buffer(3)]],
+                      uint idx [[thread_position_in_grid]]) {
+    if (idx >= a.E * a.hc) return;
+    const uint c = idx / a.E, i = idx % a.E;
+    R[idx] += inj[c] * y[i];
+}
+
+// ---- GDN: the causal depthwise conv (window of 4, oldest first) + silu; the state keeps the last 3 inputs
+kernel void gdn_conv(device const float *qkv [[buffer(0)]], device const float *w [[buffer(1)]],
+                     device const float *st_prev [[buffer(2)]], device float *st_new [[buffer(3)]],
+                     device float *h [[buffer(4)]], constant GdnArgs &a [[buffer(5)]],
+                     uint ch [[thread_position_in_grid]]) {
+    if (ch >= a.C) return;
+    float win[4];
+    for (uint t = 0; t < 3; ++t) win[t] = a.first ? 0.f : st_prev[t * a.C + ch];
+    win[3] = qkv[ch];
+    float s = 0.f;
+    for (uint t = 0; t < 4; ++t) s += w[ch * 4 + t] * win[t];
+    h[ch] = silu_f(s);
+    for (uint t = 0; t < 3; ++t) st_new[t * a.C + ch] = win[t + 1];
+}
+
+static inline float softplus_f(float x) { return x > 20.f ? x : log(1.0f + exp(x)); }
+
+// ---- GDN: one value head j a threadgroup, a thread a state column c.  q, k L2-normalized (q also / sqrt(S));
+//      S = S exp(g); delta = (v - k.S) beta; S += k (x) delta; o = q.S; y = rms(o) * ssm_norm * sigmoid(z)
+kernel void gdn_step(device const float *h [[buffer(0)]], device const float *qkvz [[buffer(1)]],
+                     device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
+                     device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
+                     device const float *S_prev [[buffer(6)]], device float *S_new [[buffer(7)]],
+                     device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
+                     uint j [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]],
+                     ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float qs[128], ks[128], sh[32];
+    const uint S = a.S, kh = j % a.HK;
+    float qv = h[kh * S + c];
+    float kv = h[a.HK * S + kh * S + c];
+    const float qss = tg_sum(qv * qv, sh, c, ntg);
+    const float kss = tg_sum(kv * kv, sh, c, ntg);
+    qv = qv / sqrt(qss + 1e-6f) / sqrt((float) S);
+    kv = kv / sqrt(kss + 1e-6f);
+    qs[c] = qv;
+    ks[c] = kv;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float vv = h[2 * a.HK * S + j * S + c];
+    const float beta = sigm(ba[j]);
+    const float g = ssm_a[j] * softplus_f(ba[a.HV + j] + dt_bias[j]);
+    const float eg = exp(g);
+    device const float *Sp = S_prev + (uint64_t) j * S * S;
+    device float *Sn = S_new + (uint64_t) j * S * S;
+    float kS = 0.f;
+    if (!a.first)
+        for (uint i = 0; i < S; ++i) kS += ks[i] * (Sp[i * S + c] * eg);
+    const float delta = (vv - kS) * beta;
+    float o = 0.f;
+    for (uint i = 0; i < S; ++i) {
+        const float s = (a.first ? 0.f : Sp[i * S + c] * eg) + ks[i] * delta;
+        Sn[i * S + c] = s;
+        o += qs[i] * s;
+    }
+    const float oss = tg_sum(o * o, sh, c, ntg);
+    const float z = qkvz[a.C + j * S + c];
+    y[j * S + c] = o / sqrt(oss / (float) S + a.eps) * ssm_norm[c] * sigm(z);
+}
+
+// NEOX RoPE of element i of a head held in buf (the first n_rot dims rotate; cs: (cos, sin) of the position)
+static inline float rope_at(threadgroup const float *buf, uint i, uint n_rot, device const float2 *cs) {
+    const uint half_ = n_rot / 2;
+    if (i < half_) return buf[i] * cs[i].x - buf[i + half_] * cs[i].y;
+    if (i < n_rot) return buf[i] * cs[i - half_].x + buf[i - half_] * cs[i - half_].y;
+    return buf[i];
+}
+
+// ---- attention layer, before the scores: q / k head norms + RoPE, the K/V cache write, the indexer's q (norm +
+//      RoPE) and k (the raw key kept; a block of G completes: mean -> norm -> RoPE at the block's first cell).
+//      threadgroups: [0, H) q heads, [H, H+KV) k/v heads, [H+KV, H+KV+IH) indexer q heads, the last the indexer k.
+kernel void attn_prep(device const float *qg [[buffer(0)]], device const float *kraw [[buffer(1)]],
+                      device const float *vraw [[buffer(2)]], device const float *q_norm [[buffer(3)]],
+                      device const float *k_norm [[buffer(4)]], device const float2 *rope [[buffer(5)]],
+                      device float *qr [[buffer(6)]], device half *Kc [[buffer(7)]], device half *Vc [[buffer(8)]],
+                      device const float *iqraw [[buffer(9)]], device const float *ikraw [[buffer(10)]],
+                      device const float *iq_norm [[buffer(11)]], device const float *ik_norm [[buffer(12)]],
+                      device float *iqr [[buffer(13)]], device float *ikc [[buffer(14)]],
+                      device float *pooled [[buffer(15)]], constant AttnPrepArgs &a [[buffer(16)]],
+                      uint t [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                      ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float buf[256], sh[32];
+    const uint D = a.D, ID = a.ID, p = a.p;
+    device const float2 *cs = rope + (uint64_t) p * (a.n_rot / 2);
+    if (t < a.H) {
+        const float x = qg[t * 2 * D + tid];
+        const float ss = tg_sum(x * x, sh, tid, ntg);
+        buf[tid] = x / sqrt(ss / (float) D + a.eps) * q_norm[tid];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        qr[t * D + tid] = rope_at(buf, tid, a.n_rot, cs);
+    } else if (t < a.H + a.KV) {
+        const uint kh = t - a.H;
+        const float x = kraw[kh * D + tid];
+        const float ss = tg_sum(x * x, sh, tid, ntg);
+        buf[tid] = x / sqrt(ss / (float) D + a.eps) * k_norm[tid];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint64_t at = ((uint64_t) p * a.KV + kh) * D + tid;
+        Kc[at] = (half) rope_at(buf, tid, a.n_rot, cs);
+        Vc[at] = (half) vraw[kh * D + tid];
+    } else if (t < a.H + a.KV + a.IH) {
+        const uint ih = t - a.H - a.KV;
+        const float x = tid < ID ? iqraw[ih * ID + tid] : 0.f;
+        const float ss = tg_sum(x * x, sh, tid, ntg);
+        if (tid < ID) buf[tid] = x / sqrt(ss / (float) ID + a.eps) * iq_norm[tid];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < ID) iqr[ih * ID + tid] = rope_at(buf, tid, a.n_rot, cs);
+    } else {
+        const float v = tid < ID ? ikraw[tid] : 0.f;
+        if (tid < ID) ikc[(uint64_t) p * ID + tid] = v;
+        if ((p + 1) % a.G == 0) {
+            const uint b = p / a.G;
+            float s = 0.f;
+            for (uint j = 0; j + 1 < a.G; ++j) s += tid < ID ? ikc[(uint64_t) (b * a.G + j) * ID + tid] : 0.f;
+            s += v;
+            const float kb = s / (float) a.G;
+            const float ss = tg_sum(kb * kb, sh, tid, ntg);
+            if (tid < ID) buf[tid] = kb / sqrt(ss / (float) ID + a.eps) * ik_norm[tid];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (tid < ID)
+                pooled[(uint64_t) b * ID + tid] =
+                    rope_at(buf, tid, a.n_rot, rope + (uint64_t) (b * a.G) * (a.n_rot / 2));
+        }
+    }
+}
+
+// ---- QSA: a block's score = sum_heads relu(iq_h . pooled_b) / sqrt(ID)   (a simdgroup a block; ID = 128)
+kernel void qsa_score(device const float *iqr [[buffer(0)]], device const float *pooled [[buffer(1)]],
+                      device float *sc [[buffer(2)]], constant QsaArgs &a [[buffer(3)]],
+                      uint gid [[simdgroup_index_in_threadgroup]], uint tgi [[threadgroup_position_in_grid]],
+                      uint lane [[thread_index_in_simdgroup]], uint nsg [[simdgroups_per_threadgroup]]) {
+    const uint b = tgi * nsg + gid;
+    if (b >= a.nblk) return;
+    device const float4 *pk = (device const float4 *) (pooled + (uint64_t) b * a.ID);
+    const uint per = a.ID / 4;     // float4s a head
+    float tot = 0.f;
+    for (uint hh = 0; hh < a.IH; ++hh) {
+        device const float4 *q = (device const float4 *) (iqr + hh * a.ID);
+        float d = 0.f;
+        for (uint i = lane; i < per; i += 32) d += dot(q[i], pk[i]);
+        tot += max(simd_sum(d), 0.f);
+    }
+    if (lane == 0) sc[b] = tot / sqrt((float) a.ID);
+}
+
+// ---- QSA: block b is kept when fewer than budget blocks rank before it (higher score; ties: the lower block)
+kernel void qsa_rank(device const float *sc [[buffer(0)]], device uint *sel [[buffer(1)]],
+                     constant QsaArgs &a [[buffer(2)]], uint b [[thread_position_in_grid]]) {
+    if (b >= a.nblk) return;
+    const float s = sc[b];
+    uint rank = 0;
+    for (uint j = 0; j < a.nblk; ++j) {
+        const float o = sc[j];
+        rank += (o > s || (o == s && j < b)) ? 1u : 0u;
+    }
+    sel[b] = rank < a.budget ? 1u : 0u;
+}
+
+// ---- gated attention over the kept cells, one q head a threadgroup of 8 simdgroups (a simdgroup every 8th cell,
+//      online softmax), merged in simdgroup order; out = o * sigmoid(gate).  D = 256: a lane holds 8 dims.
+kernel void attn_decode(device const float *qr [[buffer(0)]], device const half *Kc [[buffer(1)]],
+                        device const half *Vc [[buffer(2)]], device const uint *sel [[buffer(3)]],
+                        device const float *qg [[buffer(4)]], device float *og [[buffer(5)]],
+                        constant AttnArgs &a [[buffer(6)]], uint h [[threadgroup_position_in_grid]],
+                        uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]], uint nsg [[simdgroups_per_threadgroup]]) {
+    threadgroup float m_sh[32], l_sh[32];
+    threadgroup float o_sh[8][256];
+    const uint D = a.D, kvh = h / (a.H / a.KV);
+    float q[8], o[8];
+    for (int i = 0; i < 8; ++i) {
+        q[i] = qr[h * D + lane * 8 + i];
+        o[i] = 0.f;
+    }
+    float m = -INFINITY, l = 0.f;
+    const uint sel_end = a.complete * a.G;
+    for (uint cell = sg; cell < a.n; cell += nsg) {
+        if (a.use_sel && cell < sel_end && sel[cell / a.G] == 0) continue;
+        const uint64_t at = ((uint64_t) cell * a.KV + kvh) * D + lane * 8;
+        float d = 0.f;
+        for (int i = 0; i < 8; ++i) d += q[i] * (float) Kc[at + i];
+        const float s = simd_sum(d) * a.scale;
+        const float mn = max(m, s);
+        const float corr = exp(m - mn), pe = exp(s - mn);
+        l = l * corr + pe;
+        for (int i = 0; i < 8; ++i) o[i] = o[i] * corr + pe * (float) Vc[at + i];
+        m = mn;
+    }
+    for (int i = 0; i < 8; ++i) o_sh[sg][lane * 8 + i] = o[i];
+    if (lane == 0) {
+        m_sh[sg] = m;
+        l_sh[sg] = l;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float M = -INFINITY;
+    for (uint s = 0; s < nsg; ++s) M = max(M, m_sh[s]);
+    float L = 0.f, O = 0.f;
+    for (uint s = 0; s < nsg; ++s) {
+        if (m_sh[s] == -INFINITY) continue;
+        const float f = exp(m_sh[s] - M);
+        L += l_sh[s] * f;
+        O += o_sh[s][tid] * f;
+    }
+    og[h * D + tid] = O / L * sigm(qg[h * 2 * D + D + tid]);
+}
+
+// ---- MoE router: softmax over the experts, the top k (ties: the lower expert), renormalized
+kernel void moe_topk(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
+                     device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],
+                     ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sh[32], p_sh[256], wsel[16];
+    threadgroup int isel[16];
+    const float l = tid < a.n ? logits[tid] : -INFINITY;
+    const float M = tg_max(l, sh, tid, ntg);
+    const float e = tid < a.n ? exp(l - M) : 0.f;
+    const float S = tg_sum(e, sh, tid, ntg);
+    const float pr = e / S;
+    if (tid < a.n) p_sh[tid] = pr;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < a.n) {
+        uint rank = 0;
+        for (uint j = 0; j < a.n; ++j) {
+            const float pj = p_sh[j];
+            rank += (pj > pr || (pj == pr && j < tid)) ? 1u : 0u;
+        }
+        if (rank < a.k) {
+            isel[rank] = (int) tid;
+            wsel[rank] = pr;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float sum = 0.f;
+        for (uint r = 0; r < a.k; ++r) sum += wsel[r];
+        for (uint r = 0; r < a.k; ++r) {
+            ids[r] = isel[r];
+            wt[r] = a.norm ? wsel[r] / sum : wsel[r];
+        }
+    }
+}
+
+// ---- a = silu(g) * u
+kernel void swiglu(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]],
+                   device float *o [[buffer(2)]], constant uint &n [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    if (i < n) o[i] = silu_f(g[i]) * u[i];
+}
+
+// ---- y = sum_r wt_r d_r + sigmoid(sg) d_shared;  R_c += inj_c y
+kernel void moe_combine(device const float *d [[buffer(0)]], device const float *wt [[buffer(1)]],
+                        device const float *sgr [[buffer(2)]], device float *R [[buffer(3)]],
+                        device const float *inj [[buffer(4)]], constant CombineArgs &a [[buffer(5)]],
+                        uint i [[thread_position_in_grid]]) {
+    if (i >= a.E) return;
+    float y = 0.f;
+    for (uint r = 0; r < a.k; ++r) y += wt[r] * d[r * a.E + i];
+    y += sigm(sgr[0]) * d[a.k * a.E + i];
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] += inj[c] * y;
+}
+
+// ---- PLE: the token's n-gram hash rows (history before the start, or before an eos in the window, is eos),
+//      dequantized from the IQ4_NL table: one head a threadgroup, a thread an element
+kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
+                       device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                       uint hh [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                       ushort ntg [[threads_per_threadgroup]]) {
+    const int p = (int) a.p;
+    uint64_t sh[4];
+    for (uint s = 0; s < a.ngram; ++s) {
+        const int src = p - (int) s;
+        uint64_t v;
+        if (src < 0) {
+            v = a.eos;
+        } else {
+            v = (uint64_t) (uint) hist[src];
+            for (int j = src; j < p; ++j)
+                if ((uint) hist[j] == a.eos) { v = a.eos; break; }
+        }
+        sh[s] = v;
+    }
+    const uint n = hh / a.hpn + 2;
+    uint64_t mixed = sh[0] * a.mult[0];
+    for (uint j = 1; j < n; ++j) mixed ^= sh[j] * a.mult[j];
+    const uint64_t row = mixed % a.size[hh] + a.off[hh];
+    device const uchar *r = tab + row * a.row_bytes;
+    for (uint i = tid; i < 128; i += ntg) emb[hh * 128 + i] = dq_iq4nl(r, i);
+}
+
+// ---- PLE: key / query norms, the per-stream gate, the gated value, its norm into the history ring, the dilated
+//      depthwise conv over the ring, R += gated + silu(conv).  One stream a threadgroup.
+kernel void ple_mix(device float *R [[buffer(0)]], device const float *key [[buffer(1)]],
+                    device const float *val [[buffer(2)]], device const float *nk [[buffer(3)]],
+                    device const float *nq [[buffer(4)]], device const float *nc [[buffer(5)]],
+                    device const half *convw [[buffer(6)]], device float *ring [[buffer(7)]],
+                    constant PleMixArgs &a [[buffer(8)]], uint c [[threadgroup_position_in_grid]],
+                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sh[32];
+    const uint E = a.E, HE = a.hc * E, base = c * E;
+    const float invE = 1.0f / (float) E;
+    // each thread: elements tid, tid + ntg, ... (E / ntg of them, <= 4)
+    float kv[4], rv[4], qn[4], gv[4];
+    const uint per = E / ntg;
+    float kss = 0.f, rss = 0.f;
+    for (uint e = 0; e < per; ++e) {
+        const uint i = tid + e * ntg;
+        kv[e] = key[base + i];
+        rv[e] = R[base + i];
+        kss += kv[e] * kv[e];
+        rss += rv[e] * rv[e];
+    }
+    kss = tg_sum(kss, sh, tid, ntg);
+    rss = tg_sum(rss, sh, tid, ntg);
+    const float ks = 1.0f / sqrt(kss * invE + a.eps), rs = 1.0f / sqrt(rss * invE + a.eps);
+    float dt = 0.f;
+    for (uint e = 0; e < per; ++e) {
+        const uint i = tid + e * ntg;
+        const float kn = kv[e] * ks * nk[base + i];
+        qn[e] = rv[e] * rs * nq[base + i];
+        dt += kn * qn[e];
+    }
+    dt = tg_sum(dt, sh, tid, ntg);
+    float gt = dt / sqrt((float) E);
+    gt = sign(gt) * sqrt(max(fabs(gt), 1e-6f));
+    const float sgt = sigm(gt);
+    float gss = 0.f;
+    for (uint e = 0; e < per; ++e) {
+        gv[e] = sgt * val[tid + e * ntg];
+        gss += gv[e] * gv[e];
+    }
+    gss = tg_sum(gss, sh, tid, ntg);
+    const float gs = 1.0f / sqrt(gss * invE + a.eps);
+    const uint p = a.p;
+    for (uint e = 0; e < per; ++e) {
+        const uint i = tid + e * ntg, ch = base + i;
+        const float normed = gv[e] * gs * nc[ch];
+        ring[(uint64_t) (p % a.ring) * HE + ch] = normed;
+        float conv = 0.f;
+        for (uint k = 0; k < a.kconv; ++k) {
+            const uint back = (a.kconv - 1 - k) * a.dil;
+            if (p < back) continue;
+            const float hv = back == 0 ? normed : ring[(uint64_t) ((p - back) % a.ring) * HE + ch];
+            conv += (float) convw[ch * a.kconv + k] * hv;
+        }
+        R[ch] = rv[e] + gv[e] + silu_f(conv);
+    }
+}
+
+// ---- argmax over the logits: per-chunk partials, then the final pick (ties: the lower id; NaN never wins).
+//      The final writes the token to out[0] and, past the prompt, to hist[p + 1] (the next step's input).
+static inline bool better(float v, uint i, float bv, uint bi) { return v > bv || (v == bv && i < bi); }
+
+kernel void argmax_part(device const float *x [[buffer(0)]], device float *pv [[buffer(1)]],
+                        device uint *pi [[buffer(2)]], constant ArgmaxArgs &a [[buffer(3)]],
+                        uint part [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                        ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sv[1024];
+    threadgroup uint si[1024];
+    const uint lo = part * a.chunk, hi = min(lo + a.chunk, a.n);
+    float bv = -INFINITY;
+    uint bi = 0xffffffffu;
+    for (uint i = lo + tid; i < hi; i += ntg) {
+        const float v = x[i];
+        if (better(v, i, bv, bi)) { bv = v; bi = i; }
+    }
+    sv[tid] = bv;
+    si[tid] = bi;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = ntg / 2; s > 0; s >>= 1) {
+        if (tid < s && better(sv[tid + s], si[tid + s], sv[tid], si[tid])) {
+            sv[tid] = sv[tid + s];
+            si[tid] = si[tid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        pv[part] = sv[0];
+        pi[part] = si[0];
+    }
+}
+
+kernel void argmax_final(device const float *pv [[buffer(0)]], device const uint *pi [[buffer(1)]],
+                         device int *hist [[buffer(2)]], device int *out [[buffer(3)]],
+                         constant ArgmaxArgs &a [[buffer(4)]], uint tid [[thread_position_in_grid]]) {
+    if (tid != 0) return;
+    float bv = -INFINITY;
+    uint bi = 0xffffffffu;
+    for (uint k = 0; k < a.nparts; ++k)
+        if (better(pv[k], pi[k], bv, bi)) { bv = pv[k]; bi = pi[k]; }
+    if (bi == 0xffffffffu) bi = 0;
+    out[0] = (int) bi;
+    if (a.write_hist) hist[a.p + 1] = (int) bi;
+}

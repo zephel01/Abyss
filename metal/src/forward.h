@@ -1,0 +1,56 @@
+// forward.h - one Qwen4 (qwen4exp) token as Metal dispatches (v0: one op a dispatch), its state and buffers.
+#pragma once
+#include "model.h"
+
+namespace abyss {
+
+struct Buf { id<MTLBuffer> b = nil; uint64_t off = 0; };
+
+class Engine {
+public:
+    bool init(Mtl &m, Model &md, int ctx, std::string &err);
+    int ctx() const { return ctx_; }
+
+    // the token at position p (its id in hist[p]) through every layer; head: also the output mixer, the logits and
+    // the argmax (written to out[slot] and, with write_hist, to hist[p + 1])
+    void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot);
+
+    int32_t *hist() { return (int32_t *) hist_.contents; }
+    const float *logits() const { return (const float *) logits_.contents; }
+    int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
+
+    // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
+    id<MTLCommandBuffer> begin(id<MTLComputeCommandEncoder> __strong &enc);
+    void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc);
+
+    bool barriers = false;   // a buffer barrier after every dispatch (ABYSS_BARRIER=1: a check of the ordering)
+
+private:
+    Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4}; }
+
+    void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0);
+    void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject);   // R -> x_ (and inj_)
+    void gdn(int il, int p);
+    void attn(int il, int p);
+    void moe(int il);
+    void ple(int il, int p);
+    void dispatch(const char *k, MTLSize grid_tg, MTLSize tg);
+    void set(int i, Buf b) { [enc_ setBuffer:b.b offset:b.off atIndex:i]; }
+    template <typename T> void bytes(int i, const T &v) { [enc_ setBytes:&v length:sizeof(T) atIndex:i]; }
+
+    Mtl *m_ = nullptr;
+    Model *md_ = nullptr;
+    int ctx_ = 0;
+    id<MTLComputeCommandEncoder> enc_ = nil;
+    uint64_t ev_ = 0;
+
+    // persistent state
+    id<MTLBuffer> hist_, R_, rope_, logits_, out_, ple_ring_;
+    std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
+    // scratch (one token, reused by every layer)
+    id<MTLBuffer> xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
+        sc_, sel_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_, dummy_;
+    uint32_t nparts_ = 0, chunk_ = 4096;
+};
+
+}  // namespace abyss
