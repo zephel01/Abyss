@@ -64,6 +64,8 @@ public:
     bool wide_hcgemv = true;
     //   down   Q5_K GEMVs as gemv_q5_k instead of gemv_q5w_r2s4 (the q / qh bytes as uint4, gemv_q5_k's sums)
     bool wide_down = true;
+    //   gu     the experts' Q5_K gate and up as gemv_gu_q5_k instead of gemv_guq5w_r2s4 (the blocks read as in gemv_q5w)
+    bool wide_gu = true;
     // the GDN kernel (ABYSS_GDN): 4 or 8 = gdn_t4 / gdn_t8, the transposed state (columns a simdgroup); 0 = old,
     // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
     int gdn_nc = 4;

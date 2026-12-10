@@ -403,6 +403,54 @@ GEMV_Q5W_INST("gemv_q5w_r2s4", 2, 4)
 GEMV_Q5W_INST("gemv_q5w_r4s4", 4, 4)
 GEMV_Q5W_INST("gemv_q5w_r1s4", 1, 4)
 
+// ---- the experts' gate and up for Q5_K (gemv_gu_q5_k's rows and sums, the blocks read by dot32_q5w): NR gate rows and
+//      NR up rows a simdgroup, act = silu(g) u
+template <int NR, int NSG>
+kernel void gemv_guq5w(device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]],
+                       device float *act [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                       device const int *ids [[buffer(4)]], device const uchar *Wu [[buffer(5)]],
+                       uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                       ushort lane [[thread_index_in_simdgroup]]) {
+    const uint b = tg.y;
+    const uint e = a.use_ids ? (uint) ids[b] : b;
+    Wg += (uint64_t) e * a.w_bstride;
+    Wu += (uint64_t) e * a.w_bstride;
+    x += b * a.x_bstride;
+    act += b * a.y_bstride;
+    const uint r0 = (tg.x * NSG + sg) * NR;
+    const uint nu = a.K / 32;
+    float ag[NR], au[NR];
+    for (int r = 0; r < NR; ++r) ag[r] = au[r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        float4 xv[8];
+        device const float4 *xp = (device const float4 *) (x + u * 32);
+        float sx = 0.f;
+        for (int i = 0; i < 8; ++i) {
+            xv[i] = xp[i];
+            sx += sum4(xv[i]);
+        }
+        for (int r = 0; r < NR; ++r)
+            if (r0 + r < a.M) {
+                ag[r] += dot32_q5w(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                au[r] += dot32_q5w(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+            }
+    }
+    for (int r = 0; r < NR; ++r) {
+        const float g = simd_sum(ag[r]), v = simd_sum(au[r]);
+        if (lane == 0 && r0 + r < a.M) act[r0 + r] = silu_f(g) * v;
+    }
+}
+#define GUQ5W_INST(name, NR, NSG)                                                                                 \
+    template [[host_name(name)]] kernel void gemv_guq5w<NR, NSG>(                                                 \
+        device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]], device float *act [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], device const int *ids [[buffer(4)]], device const uchar *Wu [[buffer(5)]], \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+GUQ5W_INST("gemv_guq5w_r2s4", 2, 4)
+GUQ5W_INST("gemv_guq5w_r1s4", 1, 4)
+GUQ5W_INST("gemv_guq5w_r4s4", 4, 4)
+GUQ5W_INST("gemv_guq5w_r1s2", 1, 2)
+
 
 // ---- hc_up with 8 lanes an i: K = nlo <= 256 is at most 8 units, so hc_up_t leaves 24 lanes of 32 empty.  Here a
 //      simdgroup takes 4 i (lanes 8q..8q+7 for i_q), lane 8q + u the unit u; the 8 sums are added in the order

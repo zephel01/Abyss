@@ -84,6 +84,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (u == "hc_pre") wide_hcpre = false;
         else if (u == "hc_gemv") wide_hcgemv = false;
         else if (u == "down") wide_down = false;
+        else if (u == "gu") wide_gu = false;
         else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
     if (const char *g = getenv("ABYSS_GDN")) {
@@ -327,6 +328,11 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     // Q5_K: the uint4 loads need 16-byte aligned blocks (176 bytes each)
     if (!up && wide_down && w.type == T_Q5_K && w.off % 16 == 0 && w.row_bytes % 16 == 0 && a.w_bstride % 16 == 0) {
         kn = "gemv_q5w_r2s4";
+        rows_tg = 8;
+    }
+    if (up && wide_gu && w.type == T_Q5_K && up->type == T_Q5_K && w.off % 16 == 0 && up->off % 16 == 0 &&
+        w.row_bytes % 16 == 0 && a.w_bstride % 16 == 0) {
+        kn = "gemv_guq5w_r2s4";
         rows_tg = 8;
     }
     std::string tag;

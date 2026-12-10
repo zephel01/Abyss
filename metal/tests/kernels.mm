@@ -816,6 +816,16 @@ static void bench_small() {
             printf("SMALL %-14s %.2f us\n", "gemv_q5_k", small_us("gemv_q5_k", {{0, b5}, {1, bx5}, {2, by5}, {4, bi5}}, &a5, sizeof a5, 3, MTLSizeMake(256, 8, 1), S1(128)));
             for (auto [kn, nr] : {std::make_pair("gemv_q5w_r2s4", 2), std::make_pair("gemv_q5w_r4s4", 4), std::make_pair("gemv_q5w_r1s4", 1)})
                 printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, b5}, {1, bx5}, {2, by5}, {4, bi5}}, &a5, sizeof a5, 3, MTLSizeMake(2048 / (4 * nr), 8, 1), S1(128)));
+            // the experts' gate and up: Q5_K, 2048 -> 512, 8 experts of 256
+            std::vector<uint8_t> wg = qrows(q5, 512 * 16, 2048), wu = qrows(q5, 512 * 16, 2048);
+            auto xg = fvec(2048);
+            GemvArgs ag{};
+            ag.K = 2048; ag.M = 512; ag.use_ids = 1; ag.y_bstride = 512; ag.row_bytes = 1408; ag.w_bstride = 1408 * 512;
+            id<MTLBuffer> bg = vbuf(wg), bu = vbuf(wu), bxg = vbuf(xg), byg = zbuf(8 * 512 * 4);
+            printf("SMALL %-14s %.2f us\n", "gemv_gu_q5_k", small_us("gemv_gu_q5_k", {{0, bg}, {1, bxg}, {2, byg}, {4, bi5}, {5, bu}}, &ag, sizeof ag, 3, MTLSizeMake(64, 8, 1), S1(128)));
+            for (auto [kn, nr, nsg] : {std::make_tuple("gemv_guq5w_r2s4", 2, 4), std::make_tuple("gemv_guq5w_r1s4", 1, 4),
+                                       std::make_tuple("gemv_guq5w_r4s4", 4, 4), std::make_tuple("gemv_guq5w_r1s2", 1, 2)})
+                printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, bg}, {1, bxg}, {2, byg}, {4, bi5}, {5, bu}}, &ag, sizeof ag, 3, MTLSizeMake(512 / (nr * nsg), 8, 1), S1(32 * nsg)));
         }
         HcUpArgs ua{2048, 4, 256, 1, 256 / 32 * 34};
         id<MTLBuffer> bwu = vbuf(wu), bt = vbuf(t), bxn = vbuf(xn), bxo = zbuf(2048 * 4), binj = zbuf(16);
@@ -1150,6 +1160,34 @@ static void test_gu(const QType &q, const char *kn, int K, int Mr, int nmat, std
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// gemv_guq5w against gemv_gu_q5_k (bits); NR x NSG rows a threadgroup
+static void test_guq5w(int K, int Mr, int nmat, std::vector<int> ids, uint32_t y_bs) {
+    const QType &q = QT[6];
+    const int batch = (int) ids.size();
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    std::vector<uint8_t> wg = qrows(q, Mr * nmat, K), wu = qrows(q, Mr * nmat, K);
+    auto x = fvec(K);
+    const size_t ny = (size_t) (batch - 1) * y_bs + Mr;
+    id<MTLBuffer> bg = vbuf(wg), bu = vbuf(wu), bx = vbuf(x), bi = vbuf(ids), a0 = zbuf(ny * 4);
+    GemvArgs a{};
+    a.K = K; a.M = Mr; a.use_ids = 1; a.y_bstride = y_bs; a.row_bytes = rb; a.w_bstride = rb * Mr;
+    run("gemv_gu_q5_k", {{0, bg}, {1, bx}, {2, a0}, {4, bi}, {5, bu}}, &a, sizeof a, 3,
+        S1((Mr + GEMV_NSG * GEMV_NR - 1) / (GEMV_NSG * GEMV_NR), batch), S1(32 * GEMV_NSG));
+    auto r0 = rd<float>(a0, ny);
+    for (auto [kn, nr, nsg] : {std::make_tuple("gemv_guq5w_r2s4", 2, 4), std::make_tuple("gemv_guq5w_r1s4", 1, 4),
+                               std::make_tuple("gemv_guq5w_r4s4", 4, 4), std::make_tuple("gemv_guq5w_r1s2", 1, 2)}) {
+        id<MTLBuffer> a1 = zbuf(ny * 4);
+        run(kn, {{0, bg}, {1, bx}, {2, a1}, {4, bi}, {5, bu}}, &a, sizeof a, 3, S1((Mr + nr * nsg - 1) / (nr * nsg), batch), S1(32 * nsg));
+        auto r1 = rd<float>(a1, ny);
+        size_t bad = 0;
+        for (int b = 0; b < batch; ++b)
+            for (int r = 0; r < Mr; ++r) bad += memcmp(&r0[b * y_bs + r], &r1[b * y_bs + r], 4) != 0;
+        char name[80];
+        snprintf(name, sizeof name, "%s %dx%d x%d", kn, K, Mr, batch);
+        report(name, bad == 0, (double) bad, "bits");
+    }
+}
+
 // ---------------------------------------------------------------- 3d: gdn_conv_step against gdn_conv, gdn_step
 static void test_conv_step(bool first, int HK, int HV) {
     const int S = 128, C = 2 * HK * S + HV * S;
@@ -1337,6 +1375,7 @@ int main(int argc, char **argv) {
         test_rg(QT[1], "gemv_rg_f16", 1024, 64);
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
+    if (want("guq5w")) { test_guq5w(2048, 512, 12, {3, 0, 11, 7, 7, 1, 9, 4}, 512); test_guq5w(768, 37, 3, {2, 0}, 40); }
     if (want("q8w")) { test_q8w(260, 8192); test_q8w(256, 8192); test_q8w(37, 256); test_q8w(2048, 2048); }
     if (want("q5w")) { test_q5w(512, 2048, 12, {3, 0, 11, 7, 7, 1, 9, 4}); test_q5w(768, 37, 3, {2, 0}); test_q5w(256, 37, 3, {2, 0, 1}); test_q5w(512, 300, 4, {3, 3}); }
     if (want("hc_up8")) for (uint32_t inj : {0u, 1u}) for (uint32_t nlo : {256u, 128u}) test_hc_up8(inj, nlo);
