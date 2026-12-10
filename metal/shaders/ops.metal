@@ -627,3 +627,6 @@ kernel void argmax_final(device const float *pv [[buffer(0)]], device const uint
     out[0] = (int) bi;
     if (a.write_hist) hist[a.p + 1] = (int) bi;
 }
+
+// ABYSS_SKIP (timing only): stands in for a skipped dispatch; reads and writes nothing
+kernel void nop() {}

@@ -44,6 +44,56 @@ struct Runner {
     int prefill_chunk = 32;   // positions a command buffer while no logits are needed
     double gpu_dec_ms = 0;    // the last generate()'s GPU time over the decoded tokens after the first
 
+    // ABYSS_PROFILE: decode tokens [prof_a, prof_b) summed by key
+    int prof_a = 2, prof_b = 18, prof_n = 0;
+    struct Agg { double calls = 0, ns = 0, bytes = 0; size_t order = 0; };
+    std::map<std::string, Agg> prof;
+    double prof_kernel_ns = 0, prof_gap_ns = 0, prof_span_ns = 0, prof_cb_ms = 0;
+    void prof_add(int slot, double cb_ms) {
+        Engine::ProfOut o;
+        if (!e->prof_take(slot, o) || o.t.empty()) return;
+        const size_t n = o.recs.size();
+        for (size_t i = 0; i < n; ++i) {
+            const double ns = (double) (o.t[2 * i + 1] - o.t[2 * i]);
+            Agg &a = prof[o.recs[i].key];
+            if (a.calls == 0 && a.ns == 0) a.order = prof.size();
+            a.calls += 1;
+            a.ns += ns;
+            a.bytes += o.recs[i].bytes;
+            prof_kernel_ns += ns;
+            if (i + 1 < n) prof_gap_ns += (double) o.t[2 * i + 2] - (double) o.t[2 * i + 1];
+        }
+        prof_span_ns += (double) (o.t[2 * n - 1] - o.t[0]);
+        prof_cb_ms += cb_ms;
+        ++prof_n;
+    }
+    void prof_print(int run) {
+        if (prof_n == 0) return;
+        const double k = 1.0 / prof_n;
+        std::vector<std::pair<std::string, Agg>> v(prof.begin(), prof.end());
+        std::sort(v.begin(), v.end(), [](auto &a, auto &b) { return a.second.ns > b.second.ns; });
+        printf("PROF run %d tokens %d (decode %d..%d)\n", run, prof_n, prof_a, prof_b - 1);
+        printf("PROF %-28s %8s %10s %9s %10s %8s\n", "key", "calls", "ms/tok", "us/call", "MB/tok", "GB/s");
+        for (auto &kv : v) {
+            const Agg &a = kv.second;
+            char bw[32] = "-", mb[32] = "-";
+            if (a.bytes > 0) {
+                snprintf(bw, sizeof bw, "%.0f", a.bytes / a.ns);
+                snprintf(mb, sizeof mb, "%.2f", a.bytes * k / 1e6);
+            }
+            printf("PROF %-28s %8.0f %10.4f %9.2f %10s %8s\n", kv.first.c_str(), a.calls * k, a.ns * k / 1e6,
+                   a.ns / a.calls / 1e3, mb, bw);
+        }
+        printf("PROFSUM kernels %.3f ms gaps %.3f ms span %.3f ms cb %.3f ms\n", prof_kernel_ns * k / 1e6,
+               prof_gap_ns * k / 1e6, prof_span_ns * k / 1e6, prof_cb_ms * k);
+        fflush(stdout);
+    }
+    void prof_reset() {
+        prof.clear();
+        prof_n = 0;
+        prof_kernel_ns = prof_gap_ns = prof_span_ns = prof_cb_ms = 0;
+    }
+
     // positions [a, b) without the head, in command buffers of prefill_chunk; no wait
     void prefill(int a, int b) {
         for (int p = a; p < b;) {
@@ -83,7 +133,7 @@ struct Runner {
         prefill(0, n0 - 1);
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
-            id<MTLCommandBuffer> cb = e->begin(enc);
+            id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
             e->encode(enc, n0 - 1 + t, true, true, t & 1);
             e->end(cb, enc);
             return cb;
@@ -100,6 +150,7 @@ struct Runner {
             } else {
                 gpu_dec_ms += (cur.GPUEndTime - cur.GPUStartTime) * 1e3;
             }
+            if (e->profile && t >= prof_a && t < prof_b) prof_add(t & 1, (cur.GPUEndTime - cur.GPUStartTime) * 1e3);
             const int tok = e->out(t & 1);
             ++n_gen;
             const bool stop = is_stop(tok);
@@ -231,6 +282,10 @@ int main(int argc, char **argv) {
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "");
                 fflush(stdout);
+                if (e.profile) {
+                    r.prof_print(k);
+                    r.prof_reset();
+                }
                 if (e.count && k == 0) {
                     int tot = 0;
                     for (auto &kv : e.disp_count) {

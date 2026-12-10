@@ -43,6 +43,29 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     split("ABYSS_SKIP", skip);
     split("ABYSS_DUP", dup);
     count = getenv("ABYSS_COUNT") && atoi(getenv("ABYSS_COUNT")) != 0;
+    profile = getenv("ABYSS_PROFILE") && atoi(getenv("ABYSS_PROFILE")) != 0;
+    if (profile) {
+        id<MTLCounterSet> ts = nil;
+        for (id<MTLCounterSet> cs in m.dev.counterSets)
+            if ([cs.name isEqualToString:MTLCommonCounterSetTimestamp]) ts = cs;
+        if (!ts || ![m.dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+            err = "ABYSS_PROFILE: no timestamps at the stage boundary";
+            return false;
+        }
+        MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
+        d.counterSet = ts;
+        d.storageMode = MTLStorageModeShared;
+        d.sampleCount = 2 * PROF_MAX;
+        for (int i = 0; i < 2; ++i) {
+            NSError *e = nil;
+            psb_[i] = [m.dev newCounterSampleBufferWithDescriptor:d error:&e];
+            if (!psb_[i]) {
+                err = "ABYSS_PROFILE: " + std::string(e ? e.localizedDescription.UTF8String : "no sample buffer");
+                return false;
+            }
+        }
+        pfence_ = [m.dev newFence];
+    }
     attn_v0 = getenv("ABYSS_ATTN_V0") && atoi(getenv("ABYSS_ATTN_V0")) != 0;
     std::vector<std::string> unfuse;
     split("ABYSS_UNFUSE", unfuse);
@@ -148,36 +171,104 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     return true;
 }
 
-id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc) {
+id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
     [cb encodeWaitForEvent:m_->event value:ev_];
-    enc = [cb computeCommandEncoderWithDispatchType:fuse_conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+    cb_ = cb;
+    prof_slot_ = profile && prof_slot >= 0 ? prof_slot : -1;
+    if (prof_slot_ >= 0) {
+        precs_[prof_slot_].clear();
+        enc = prof_encoder();
+    } else {
+        enc = [cb computeCommandEncoderWithDispatchType:fuse_conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+    }
+    enc_ = enc;
     hz_.reset();
     return cb;
 }
 
+// ABYSS_PROFILE: the encoder for dispatch n = precs_.size(), timed into samples 2n (its start) and 2n + 1 (its end).
+// The buffers are untracked, so the fence orders the encoders (each waits for the one before it).
+id<MTLComputeCommandEncoder> Engine::prof_encoder() {
+    const size_t n = precs_[prof_slot_].size();
+    MTLComputePassDescriptor *d = [MTLComputePassDescriptor computePassDescriptor];
+    d.dispatchType = MTLDispatchTypeSerial;
+    if (n < (size_t) PROF_MAX) {
+        MTLComputePassSampleBufferAttachmentDescriptor *a = d.sampleBufferAttachments[0];
+        a.sampleBuffer = psb_[prof_slot_];
+        a.startOfEncoderSampleIndex = 2 * n;
+        a.endOfEncoderSampleIndex = 2 * n + 1;
+    }
+    id<MTLComputeCommandEncoder> e = [cb_ computeCommandEncoderWithDescriptor:d];
+    if (n > 0) [e waitForFence:pfence_];
+    return e;
+}
+
+bool Engine::prof_take(int slot, ProfOut &o) {
+    o.recs = precs_[slot];
+    const size_t n = std::min(o.recs.size(), (size_t) PROF_MAX);
+    o.recs.resize(n);
+    o.t.clear();
+    if (n == 0) return true;
+    NSData *d = [psb_[slot] resolveCounterRange:NSMakeRange(0, 2 * n)];
+    if (!d || d.length < 2 * n * sizeof(MTLCounterResultTimestamp)) return false;
+    const MTLCounterResultTimestamp *r = (const MTLCounterResultTimestamp *) d.bytes;
+    o.t.resize(2 * n);
+    for (size_t i = 0; i < 2 * n; ++i) o.t[i] = r[i].timestamp;
+    return true;
+}
+
 void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
-    [enc endEncoding];
+    (void) enc;
+    [enc_ endEncoding];   // with ABYSS_PROFILE the last of the encoders (an empty one)
     [cb encodeSignalEvent:m_->event value:++ev_];
     [cb commit];
 }
 
+static bool skip_match(const std::string &key, const std::string &s) {
+    auto pre = [&](const char *p) { return key.compare(0, strlen(p), p) == 0; };
+    if (s == "@gemv") return pre("gemv") || pre("hc_up_");
+    if (s == "@hcgemv") return pre("hc_up_") || pre("gemv_q8_0 8192x");
+    if (s == "@down5") return pre("gemv_q5_k 512x2048 x8");
+    if (s == "@attn") return pre("attn_") || pre("qsa_");
+    if (s == "@gdn") return pre("gdn_");
+    return key.compare(0, s.size(), s) == 0;
+}
+
 void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag) {
     int times = 1;
-    if (count || !skip.empty() || !dup.empty()) {
-        const std::string key = tag.empty() ? std::string(k) : tag;
+    bool nop = false;
+    const double nb = nbytes_;
+    nbytes_ = 0;
+    std::string key;
+    if (count || profile || !skip.empty() || !dup.empty()) {
+        key = tag.empty() ? std::string(k) : tag;
         if (count) disp_count[key]++;
         for (auto &s : skip)
-            if (key.compare(0, s.size(), s) == 0) { hz_.drop(); return; }
+            if (skip_match(key, s)) nop = true;
         for (auto &s : dup)
             if (key.compare(0, s.size(), s) == 0) times = 2;
     }
     // 3a: on the concurrent encoder a barrier goes in only in front of a dispatch that touches what the group so far
-    // wrote (or writes what it read); the serial encoder orders every dispatch itself
-    if (!fuse_conc) hz_.drop();
+    // wrote (or writes what it read); the serial encoder orders every dispatch itself.  A skipped dispatch keeps its
+    // barrier (ABYSS_SKIP measures the rest as it runs).
+    if (!fuse_conc || prof_slot_ >= 0) hz_.drop();
     else if (hz_.commit()) [enc_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
-    [enc_ setComputePipelineState:m_->pso(k)];
-    for (int i = 0; i < times; ++i) [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
+    if (nop) {
+        [enc_ setComputePipelineState:m_->pso("nop")];
+        [enc_ dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    } else {
+        [enc_ setComputePipelineState:m_->pso(k)];
+        for (int i = 0; i < times; ++i) [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
+    }
+    if (prof_slot_ >= 0) {
+        // one encoder a dispatch: the next one's bindings go to a new encoder, which waits for this one
+        precs_[prof_slot_].push_back({key, nb});
+        [enc_ updateFence:pfence_];
+        [enc_ endEncoding];
+        enc_ = prof_encoder();
+        return;
+    }
     if (barriers) [enc_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
     if (barriers || !fuse_conc) hz_.barrier();
 }
@@ -218,7 +309,8 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     const char *kn = up ? gu_kernel(w.type) : gemv_kernel(w.type);
     const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
     std::string tag;
-    if (count || !skip.empty() || !dup.empty()) {
+    if (profile) nbytes_ = (double) a.M * w.row_bytes * batch * (up ? 2 : 1) + 4.0 * (xn + yn);
+    if (count || profile || !skip.empty() || !dup.empty()) {
         char t[96];
         snprintf(t, sizeof t, "%s %ux%u%s", kn, a.K, a.M, batch > 1 ? " x8" : "");
         tag = t;
@@ -257,6 +349,7 @@ void Engine::gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2) {
     hz_.write((__bridge const void *) y2.b, y2.off, y2.off + 4);
     bytes(3, a);
     const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    if (profile) nbytes_ = (double) (a.M + 1) * w.row_bytes + 4.0 * (a.K + a.M + 1);
     dispatch(rg_kernel(w.type), MTLSizeMake((a.M + 1 + rows_tg - 1) / rows_tg, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
 }
 
@@ -294,6 +387,8 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         setw(3, B(x_));
         setw(4, B(inj_));
         bytes(5, ua);
+        // the up weights, xn (hc x E) and x
+        if (profile) nbytes_ = (double) up.nbytes + 4.0 * ((double) h.hc * h.E + h.E);
         dispatch("hc_up_q8_0", MTLSizeMake((h.E + GEMV_NSG - 1) / GEMV_NSG, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
         return;
     }

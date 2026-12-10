@@ -23,14 +23,25 @@ public:
     int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
-    id<MTLCommandBuffer> begin(id<MTLComputeCommandEncoder> __strong &enc);
+    // prof_slot >= 0 (with profile): this buffer is timed into slot prof_slot (0 or 1, the pipeline's two buffers)
+    id<MTLCommandBuffer> begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot = -1);
     void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc);
 
     bool attn_v0 = false;    // ABYSS_ATTN_V0=1: v0's attention (qsa_rank, attn_decode) instead of step 2.5's split-K
     std::map<std::string, int> disp_count;  // dispatches of the last encode() by kernel (ABYSS_COUNT=1)
     bool count = false;
     std::vector<std::string> dup;   // ABYSS_DUP=a,b: run those dispatches twice (timing only; for idempotent kernels)
-    std::vector<std::string> skip;  // ABYSS_SKIP=a,b: leave out dispatches whose key starts with a or b (timing only)
+    // ABYSS_SKIP=a,b (timing only, the output is garbage): dispatches whose key starts with a or b run the kernel nop
+    // (1 threadgroup, reads and writes nothing) in their place; the barriers stay where they were.  Groups:
+    //   @gemv every GEMV (gemv_*, hc_up_q8_0), @hcgemv the hyper-connection's (hc_up_q8_0, gemv_q8_0 8192x*),
+    //   @down5 the experts' Q5_K down, @attn the attention (attn_*, qsa_*), @gdn the GDN (gdn_*)
+    std::vector<std::string> skip;
+    // ABYSS_PROFILE=1: each decode command buffer gets one compute encoder a dispatch (serial, ordered by a fence) with
+    // a timestamp at its start and end (MTLCounterSampleBuffer); prof_take() reads a finished buffer's times
+    bool profile = false;
+    struct ProfRec { std::string key; double bytes; };
+    struct ProfOut { std::vector<ProfRec> recs; std::vector<uint64_t> t; };   // t: start, end per dispatch (ns)
+    bool prof_take(int slot, ProfOut &o);
     bool barriers = false;   // a buffer barrier after every dispatch (ABYSS_BARRIER=1: a check of the ordering)
     // step 3: each fusion can be turned off, ABYSS_UNFUSE=a,b (STAGE1 手順 3):
     //   conc  3a: the serial encoder (a barrier between every two dispatches) instead of the concurrent one
@@ -67,6 +78,16 @@ private:
         if (w) hz_.write((__bridge const void *) b.b, b.off, b.b.length);
     }
     template <typename T> void bytes(int i, const T &v) { [enc_ setBytes:&v length:sizeof(T) atIndex:i]; }
+
+    // ABYSS_PROFILE
+    id<MTLComputeCommandEncoder> prof_encoder();
+    id<MTLCommandBuffer> cb_ = nil;
+    int prof_slot_ = -1;
+    id<MTLCounterSampleBuffer> psb_[2] = {nil, nil};
+    id<MTLFence> pfence_ = nil;
+    std::vector<ProfRec> precs_[2];
+    double nbytes_ = 0;   // the next dispatch's bytes read and written (GEMVs; 0: not counted)
+    static constexpr int PROF_MAX = 2000;   // dispatches a timed buffer
 
     Mtl *m_ = nullptr;
     Model *md_ = nullptr;
