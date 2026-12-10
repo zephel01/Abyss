@@ -147,6 +147,27 @@ p4k の生成が v0 で 46 tok/s（短い文脈は 58 tok/s）。attention を 1
 
 手順 2・2.5 の後、手順 3（小さい演算をまとめる）に進む。
 
+### 手順 3：小さい演算をまとめる（設計、2026-12-10）
+
+**ねらい**：GPU 16.2 ms/tok（ja）を合格ライン 12.8 ms に近づける。測った内訳（[STRATA_SURVEY.ja.md](STRATA_SURVEY.ja.md) 2a）：小さい演算 8 種 433 本で 1.8〜2.6 ms、hyper-connection の GEMV 161 本で約 1.3 ms。ディスパッチは 1133 本、serial encoder なのでバリアの区切りも 1133。
+
+**約束**：まとめても、足し算の順番と式は今と同じにする。だから **出力の md5 は手順 2.5（`1b5fed7`）と一致する** のを終わりの条件にする（KL や一致率で見るより厳しい）。Strata のコードは写さない。考え方を参考にした箇所は、コメントに「Strata の〇〇を参考」と書く。
+
+| # | 作るもの | 減る本数 | 参考 |
+|---|---|---|---|
+| 3a | concurrent encoder ＋ 依存があるところだけバリア。各ディスパッチが読む／書くバッファを宣言し、書かれたばかりのバッファを読むときだけ `memoryBarrier` を入れる（自動）。`ABYSS_BARRIER=1` は今と同じ全部バリア（確認用） | 区切り 1133 → 約 750 | Strata の nb_ とバリアの区切り |
+| 3b | hyper-connection の読みを 5 本 → 3 本：`hc_pre`（保留中の書き込み R_c += inj_c·y を適用してから RMSnorm、y は attention の出力か MoE の結合 Σ wt_r d_r ＋ σ(sg) d_sh）、down の GEMV（今のまま）、`hc_up`（threadgroup の中で lo = silu(t/hc) を作り、up の GEMV、σ(u)·xn の平均で x、inj も書く）。resid_add と moe_combine は無くなる（engram の層の直前だけ moe_combine を残す） | −322 | Strata の gr_norm2（書き込みを遅らせて適用）、gr_up |
+| 3c | 専門家の gate＋up＋SwiGLU を 1 本（同じ専門家の gate 行と up 行を同じ simdgroup で計算して act を書く。Q4_K・Q5_K・Q8_0）。共有専門家の gate＋up も 1 本（Q8_0） | −120 | Strata の moe_gu、gemv_pair |
+| 3d | conv を gdn_step に入れる（値ヘッドの threadgroup が、その q・k・v の窓を自分で計算する。conv の状態はキーヘッドごとに 1 つの threadgroup だけが書く） | −30 | Strata の gdn_step |
+| 3e | ルーター（F32 2048→256）と共有専門家のゲート（2048→1）を 1 本の GEMV に | −40 | |
+| 3f | 計測：`ABYSS_COUNT`、ja / code / p4k の 3 巡の中央値（熱の記録つき）、7 本の KL | | |
+
+- 合計で 1133 → 約 620 本。見込みは 1.5〜2.2 ms（まとめた分）＋ 0.5〜1 ms（同時に走る GEMV）で、13〜14 ms。12.8 ms に届かない分は、3f の内訳を見て、hyper-connection の GEMV（Strata でも 111 GB/s しか出ていない）と専門家 GEMV の読み方を次に詰める。
+- 3a を最初にやる。並べ方を変えるだけで計算は変わらないので、md5 一致の確認が簡単で、3b〜3e の土台になる。
+- 窓の組み立てを使い回す（Strata の wcache_）のは、CPU の積み込みが GPU より遅いと分かったときだけ。今はトークンの境目が 0.29 ms で、積み込みは隠れている。
+- 各項目の終わりの条件：新しいカーネルは単体テストで、まとめる前のカーネルを順に走らせた結果とビット単位で一致。全体で、ja / code / p4k の 512 トークンの md5 が `1b5fed7` と一致、7 本の一致率と KL が変わらない。速さを記録する。
+- 手順 3 の後は、MTP（段階 3：CUDA 版の `src/core/q4x_drafter.cu` を Metal に移す。GGUF の blk.40 を使い、出力は MTP なしと一致させる）、その後にプロンプトをまとめて処理する経路（段階 4）。
+
 ## 手順 1 の結果（2026-12-10）
 
 v0（1 演算 1 ディスパッチ、`metal/src/forward.mm`）で全 40 層を通した。テンソル表は `stage0/tensors.txt` と一致（engram の表 1 行が増えるだけ）。読み込みから READY まで 0.6〜1.6 s。GEN プロトコルで 2 往復できた（最初の 8 トークンは CUDA 版の生成と一致）。

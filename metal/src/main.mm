@@ -226,11 +226,19 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "abyss-metal: %s\n", err.c_str());
                     return 1;
                 }
-                printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s gpu %.3f ms/tok%s\n",
+                printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s gpu %.3f ms/tok therm %d%s\n",
                        k, ng, md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
-                       stopped ? " (stop)" : "");
+                       (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "");
                 fflush(stdout);
+                if (e.count && k == 0) {
+                    int tot = 0;
+                    for (auto &kv : e.disp_count) {
+                        fprintf(stderr, "DISPATCH %-14s %d\n", kv.first.c_str(), kv.second);
+                        tot += kv.second;
+                    }
+                    fprintf(stderr, "DISPATCH total %d\n", tot);
+                }
             }
             return 0;
         }

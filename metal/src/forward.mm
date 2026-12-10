@@ -29,6 +29,20 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     const Hparams &h = md.hp;
     ctx_ = (ctx + h.G - 1) / h.G * h.G;
     barriers = getenv("ABYSS_BARRIER") && atoi(getenv("ABYSS_BARRIER")) != 0;
+    auto split = [](const char *env, std::vector<std::string> &out) {
+        const char *sk = getenv(env);
+        if (!sk) return;
+        std::string all = sk;
+        for (size_t a = 0; a <= all.size();) {
+            size_t b = all.find(',', a);
+            if (b == std::string::npos) b = all.size();
+            if (b > a) out.push_back(all.substr(a, b - a));
+            a = b + 1;
+        }
+    };
+    split("ABYSS_SKIP", skip);
+    split("ABYSS_DUP", dup);
+    count = getenv("ABYSS_COUNT") && atoi(getenv("ABYSS_COUNT")) != 0;
     attn_v0 = getenv("ABYSS_ATTN_V0") && atoi(getenv("ABYSS_ATTN_V0")) != 0;
     // every weight's type has a kernel
     auto chk = [&](const WRef &w, const char *what) {
@@ -137,9 +151,18 @@ void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
     [cb commit];
 }
 
-void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg) {
+void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag) {
+    int times = 1;
+    if (count || !skip.empty() || !dup.empty()) {
+        const std::string key = tag.empty() ? std::string(k) : tag;
+        if (count) disp_count[key]++;
+        for (auto &s : skip)
+            if (key.compare(0, s.size(), s) == 0) return;
+        for (auto &s : dup)
+            if (key.compare(0, s.size(), s) == 0) times = 2;
+    }
     [enc_ setComputePipelineState:m_->pso(k)];
-    [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
+    for (int i = 0; i < times; ++i) [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
     if (barriers) [enc_ memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
@@ -158,7 +181,14 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     bytes(3, a);
     set(4, ids.b ? ids : B(dummy_));
     const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
-    dispatch(gemv_kernel(w.type), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
+    std::string tag;
+    if (count || !skip.empty() || !dup.empty()) {
+        char t[96];
+        snprintf(t, sizeof t, "%s %ux%u%s", gemv_kernel(w.type), a.K, a.M, batch > 1 ? " x8" : "");
+        tag = t;
+    }
+    dispatch(gemv_kernel(w.type), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1),
+             tag);
 }
 
 // the hyper-connection mixer: xn = per-stream rms(R) w; t = [down | inject] . xn; lo = silu(t / hc);
@@ -369,6 +399,7 @@ void Engine::ple(int il, int p) {
 
 void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot) {
     enc_ = enc;
+    disp_count.clear();
     const Hparams &h = md_->hp;
     const uint32_t hcE = (uint32_t) (h.hc * h.E);
     EmbedArgs ea{(uint32_t) p, (uint32_t) h.E, (uint32_t) h.hc, 0, md_->token_embd.row_bytes};

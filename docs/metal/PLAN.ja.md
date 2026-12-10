@@ -54,9 +54,11 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 - 専門家 GEMV（形式ごと）、ルーター・top-k、GDN、full attention（10 層）、hyper-connection、engram の参照を、層ごとにまとめる。
 - 1 トークン＝コマンドバッファ 1 本、起動回数を数えて減らす。
 
+- 手順 3（小さい演算をまとめる）の設計は [STAGE1.ja.md](STAGE1.ja.md)。比べる相手として測った Strata の数字と、参考にする考え方は [STRATA_SURVEY.ja.md](STRATA_SURVEY.ja.md)（Strata には依存しない。コードは写さない）。
+
 ### 段階 3：MTP の投機
 
-- 確認窓（最大 K+1 行）をまとめて計算するカーネル。決定論モードで、投機あり / なしの md5 一致を確かめる（CUDA 版の約束と同じ）。
+- CUDA 版 Abyss の MTP（`src/core/q4x_drafter.cu`、ja の採択率 57%）を移す。MTP の層は GGUF の blk.40。確認窓（最大 K+1 行）をまとめて計算するカーネル。各行は 1 行の窓とビット単位で同じ順番で足す（Strata では p4k で一致しなかった、STRATA_SURVEY.ja.md 1d）。決定論モードで、投機あり / なしの md5 一致を確かめる（CUDA 版の約束と同じ）。
 
 ### 段階 4：プロンプトをまとめて処理する経路（段階 1・2 では作らない）
 

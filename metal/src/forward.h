@@ -1,5 +1,7 @@
 // forward.h - one Qwen4 (qwen4exp) token as Metal dispatches (v0: one op a dispatch), its state and buffers.
 #pragma once
+#include <map>
+#include <string>
 #include "model.h"
 
 namespace abyss {
@@ -24,6 +26,10 @@ public:
     void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc);
 
     bool attn_v0 = false;    // ABYSS_ATTN_V0=1: v0's attention (qsa_rank, attn_decode) instead of step 2.5's split-K
+    std::map<std::string, int> disp_count;  // dispatches of the last encode() by kernel (ABYSS_COUNT=1)
+    bool count = false;
+    std::vector<std::string> dup;   // ABYSS_DUP=a,b: run those dispatches twice (timing only; for idempotent kernels)
+    std::vector<std::string> skip;  // ABYSS_SKIP=a,b: leave out dispatches whose key starts with a or b (timing only)
     bool barriers = false;   // a buffer barrier after every dispatch (ABYSS_BARRIER=1: a check of the ordering)
 
 private:
@@ -35,7 +41,7 @@ private:
     void attn(int il, int p);
     void moe(int il);
     void ple(int il, int p);
-    void dispatch(const char *k, MTLSize grid_tg, MTLSize tg);
+    void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
     void set(int i, Buf b) { [enc_ setBuffer:b.b offset:b.off atIndex:i]; }
     template <typename T> void bytes(int i, const T &v) { [enc_ setBytes:&v length:sizeof(T) atIndex:i]; }
 
