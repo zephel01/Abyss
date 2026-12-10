@@ -1,3 +1,5 @@
+#include <CommonCrypto/CommonDigest.h>
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // forward.mm - see forward.h.  The order of the steps is ref/qwen4.py's forward().
 #include "forward.h"
 
@@ -85,8 +87,10 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (u == "hc_gemv") wide_hcgemv = false;
         else if (u == "down") wide_down = false;
         else if (u == "gu") wide_gu = false;
+        else if (u == "union") union_exps = false;
         else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
+    if (const char *g = getenv("ABYSS_UNION_MIN")) union_min = std::max(2, atoi(g));
     if (const char *g = getenv("ABYSS_GDN")) {
         const std::string v = g;
         if (v == "old") gdn_nc = 0;
@@ -198,6 +202,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     apv_ = S(nparts_, "argmax_v");
     api_ = S(nparts_, "argmax_i");
     dummy_ = m.alloc(256, "dummy");
+    un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
     if (md.has_mtp) {
         Rsave_ = m.alloc(RSAVE_N * hcE * F, "Rsave");
         mtp_e_ = m.alloc(E * F, "mtp_e");
@@ -770,6 +775,64 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
     gemv_n(l.wo, og_, y_, nc);
 }
 
+// MTP 段 5: the kernel a column's expert GEMV would use (gemv / gu_kernel's choice), as its union kernel's stem
+static const char *un_stem(const WRef &w, const WRef *up, bool wide_down, bool wide_gu) {
+    const bool al = w.off % 16 == 0 && w.row_bytes % 16 == 0 && (w.nbytes / (uint64_t) w.ne[2]) % 16 == 0;
+    if (up) {
+        if (up->type != w.type) return nullptr;
+        switch (w.type) {
+        case T_Q8_0: return "gemv_gu_un_q8_0";
+        case T_Q4_K: return "gemv_gu_un_q4_k";
+        case T_Q5_K: return wide_gu && al && up->off % 16 == 0 ? "gemv_gu_un_q5w" : "gemv_gu_un_q5_k";
+        default: return nullptr;
+        }
+    }
+    switch (w.type) {
+    case T_Q8_0: return "gemv_un_q8_0";
+    case T_Q4_K: return "gemv_un_q4_k";
+    case T_Q5_K: return wide_down && al ? "gemv_un_q5w" : "gemv_un_q5_k";
+    case T_Q6_K: return "gemv_un_q6_k";
+    default: return nullptr;
+    }
+}
+
+bool Engine::gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, uint32_t yss, int nc, const WRef *up) {
+    const char *stem = un_stem(w, up, wide_down, wide_gu);
+    if (!stem) return false;
+    const Hparams &h = md_->hp;
+    UnArgs a{};
+    a.K = (uint32_t) w.ne[0];
+    a.M = (uint32_t) w.ne[1];
+    a.xcs = (uint32_t) x.cs;
+    a.ycs = (uint32_t) y.cs;
+    a.xss = xss;
+    a.yss = yss;
+    a.row_bytes = w.row_bytes;
+    a.w_bstride = w.nbytes / (uint64_t) w.ne[2];
+    const uint32_t k = (uint32_t) h.n_used;
+    const Buf bx = B(x), by = B(y);
+    [enc_ setBuffer:w.buf offset:w.off atIndex:0];
+    [enc_ setBuffer:bx.b offset:bx.off atIndex:1];
+    [enc_ setBuffer:by.b offset:by.off atIndex:2];
+    // each column's exact ranges: its k slots of x (one x: K floats) and of y
+    const uint64_t xn = (uint64_t) (xss ? (uint64_t) xss * (k - 1) : 0) + a.K, yn = (uint64_t) yss * (k - 1) + a.M;
+    for (int c = 0; c < nc; ++c) {
+        hz_.read((__bridge const void *) x.b, bx.off + c * x.cs * 4, bx.off + c * x.cs * 4 + xn * 4);
+        hz_.write((__bridge const void *) y.b, by.off + c * y.cs * 4, by.off + c * y.cs * 4 + yn * 4);
+    }
+    bytes(3, a);
+    set(4, B(un_));
+    if (up) [enc_ setBuffer:up->buf offset:up->off atIndex:5];
+    const std::string kn = std::string(stem) + "_c" + std::to_string(nc);
+    if (profile) nbytes_ = (double) a.M * w.row_bytes * (up ? 2 : 1) * k * nc + 4.0 * nc * k * (a.K + a.M);
+    std::string tag;
+    if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
+    const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    dispatch(kn.c_str(), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, (uint32_t) nc * k, 1),
+             MTLSizeMake(32 * GEMV_NSG, 1, 1), tag);
+    return true;
+}
+
 void Engine::moe(int il, int nc) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
@@ -794,12 +857,26 @@ void Engine::moe(int il, int nc) {
             dispatch("copy_u32", MTLSizeMake(1, 1, 1), MTLSizeMake(32, 1, 1), "eids");
         }
     }
-    if (fuse_gu && gu_ok(l.gate_exps, l.up_exps) && gu_ok(l.gate_sh, l.up_sh) && l.gate_sh.ne[1] == ff) {
+    col_ = c0;
+    const bool fgu = fuse_gu && gu_ok(l.gate_exps, l.up_exps) && gu_ok(l.gate_sh, l.up_sh) && l.gate_sh.ne[1] == ff;
+    // MTP 段 5: the columns' experts as their union (an expert's rows read once for every column that chose it)
+    const bool un = union_exps && fgu && nc >= union_min && nc_kernel(nc) && (uint32_t) nc * k <= MOE_UMAX && k < 15 &&
+                    h.n_exp <= 256 && un_stem(l.gate_exps, &l.up_exps, wide_down, wide_gu) &&
+                    un_stem(l.down_exps, nullptr, wide_down, wide_gu);
+    if (un) {
+        UnionArgs ua{(uint32_t) nc, k, (uint32_t) eid_.cs, (uint32_t) h.n_exp};
+        set(0, Bn(eid_, nc));
+        setw(1, B(un_));
+        bytes(2, ua);
+        dispatch("moe_union", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+    }
+    if (fgu) {
         // 3c: gate + up + SwiGLU, the routed experts and the shared one
-        for (int c = 0; c < nc; ++c) {
-            col_ = c0 + c;
-            gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);
-        }
+        if (!un || !gemv_un(l.gate_exps, x_, 0, act_, ff, nc, &l.up_exps))
+            for (int c = 0; c < nc; ++c) {
+                col_ = c0 + c;
+                gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);
+            }
         col_ = c0;
         gemv_n(l.gate_sh, x_, act_, nc, 0, (uint64_t) k * ff, &l.up_sh);
     } else {
@@ -822,10 +899,11 @@ void Engine::moe(int il, int nc) {
         }
         col_ = c0;
     }
-    for (int c = 0; c < nc; ++c) {
-        col_ = c0 + c;
-        gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
-    }
+    if (!un || !gemv_un(l.down_exps, act_, ff, d_, E, nc))
+        for (int c = 0; c < nc; ++c) {
+            col_ = c0 + c;
+            gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
+        }
     col_ = c0;
     gemv_n(l.down_sh, act_, d_, nc, (uint64_t) k * ff, (uint64_t) k * E);
     if (!rg) gemv_n(l.sh_gate_inp, x_, sgr_, nc);
@@ -958,6 +1036,25 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
         col_ = 0;
     }
     head(p, write_hist, slot, nc);
+}
+
+std::string Engine::state_md5() const {
+    auto one = [](const std::vector<id<MTLBuffer>> &v) {
+        CC_MD5_CTX cx;
+        CC_MD5_Init(&cx);
+        for (id<MTLBuffer> b : v)
+            if (b) CC_MD5_Update(&cx, b.contents, (CC_LONG) b.length);
+        unsigned char d[CC_MD5_DIGEST_LENGTH];
+        CC_MD5_Final(d, &cx);
+        char hex[9];
+        for (int i = 0; i < 4; ++i) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+        return std::string(hex);
+    };
+    std::vector<id<MTLBuffer>> ssm(ssm_st_[0]), conv(conv_st_[0]);
+    ssm.insert(ssm.end(), ssm_st_[1].begin(), ssm_st_[1].end());
+    conv.insert(conv.end(), conv_st_[1].begin(), conv_st_[1].end());
+    return "k " + one(kc_) + " v " + one(vc_) + " ik " + one(ikc_) + " pooled " + one(pooled_) + " ssm " + one(ssm) +
+           " conv " + one(conv) + " ple " + one({ple_ring_});
 }
 
 void Engine::save_r(int slot) {

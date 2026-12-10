@@ -827,3 +827,52 @@ kernel void mtp_cat(device const float *en [[buffer(0)]], device const float *hn
     const uint c = i / (2 * E), j = i % (2 * E);
     cat[i] = j < E ? en[j] : hn[c * E + (j - E)];
 }
+
+// ---- MTP 段 5: the union of the experts nc columns chose (eid: column c's top-k at c a.cs).  A table over the
+//      experts holds each one's slots (4 bits a column, 15 = not chosen; a column's experts are distinct, so the
+//      atomic AND of each (column, slot) touches its own 4 bits); then the chosen experts, in expert order, by a prefix
+//      sum over the simdgroups.  256 threads, n_exp <= 256, nc k <= MOE_UMAX, nc <= 8.
+kernel void moe_union(device const int *eid [[buffer(0)]], device uint *un [[buffer(1)]],
+                      constant UnionArgs &a [[buffer(2)]], ushort t [[thread_index_in_threadgroup]],
+                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup atomic_uint tbl[256];
+    threadgroup uint ssum[8];
+    atomic_store_explicit(&tbl[t], 0xFFFFFFFFu, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < a.nc * a.k) {
+        const uint c = t / a.k, j = t % a.k;
+        const uint e = (uint) eid[c * a.cs + j];
+        atomic_fetch_and_explicit(&tbl[e], ~(0xFu << (4 * c)) | (j << (4 * c)), memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint v = t < a.n_exp ? atomic_load_explicit(&tbl[t], memory_order_relaxed) : 0xFFFFFFFFu;
+    const uint f = v != 0xFFFFFFFFu ? 1u : 0u;
+    const uint p = simd_prefix_exclusive_sum(f);
+    const uint tot = simd_sum(f);
+    if (lane == 0) ssum[sg] = tot;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint off = 0, all = 0;
+    for (ushort s = 0; s < 8; ++s) {
+        if (s < sg) off += ssum[s];
+        all += ssum[s];
+    }
+    if (f) {
+        un[1 + off + p] = t;
+        un[1 + MOE_UMAX + off + p] = v;
+    }
+    if (t == 0) un[0] = all;
+}
+
+// bench only (--bench-exp): the routed experts' weight bytes read with uint4 loads and nothing else (the read
+// ceiling for the expert GEMVs: the same matrices, ids[tg.y], no dequant).  a.K: uint4s a matrix; a.M: uint4s a
+// threadgroup; a.w_bstride: bytes between matrices
+kernel void read_ids(device const uint4 *W [[buffer(0)]], device uint *out [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                     device const int32_t *ids [[buffer(4)]], uint2 tg [[threadgroup_position_in_grid]],
+                     uint2 tid [[thread_position_in_threadgroup]], uint2 ntg [[threads_per_threadgroup]]) {
+    const uint ti = tid.x, nt = ntg.x;
+    device const uint4 *w = W + (uint64_t) ids[tg.y] * (a.w_bstride / 16) + (uint64_t) tg.x * a.M;
+    uint4 s = 0;
+    for (uint i = ti; i < a.M && tg.x * a.M + i < a.K; i += nt) s ^= w[i];
+    const uint r = s.x ^ s.y ^ s.z ^ s.w;
+    if (r == 0x12345678u) out[0] = r;
+}

@@ -40,6 +40,13 @@ struct AttnSplitArgs {
     uint32_t nsel; float scale; uint32_t pad0, pad1;   // blocks in the list
 };
 struct TopkArgs { uint32_t n, k, norm, pad; };
+// MTP 段 5: the experts NC columns chose, as their union.  un[0] = the union's size n, un[1 + i] = its expert i,
+// un[1 + MOE_UMAX + i] = the slots: bits 4c..4c+3 the expert's place in column c's top-k (15: column c did not choose
+// it).  The union GEMVs read an expert's rows once for every column that chose it.
+#define MOE_UMAX 64
+struct UnionArgs { uint32_t nc, k, cs, n_exp; };
+// xcs / ycs: floats between the columns of x / y; xss / yss: floats between the slots of a column (0: one x)
+struct UnArgs { uint32_t K, M, xcs, ycs, xss, yss, pad0, pad1; uint64_t row_bytes, w_bstride; };
 struct CombineArgs { uint32_t E, hc, k, pad; };
 // step 3b: hc_pre (pend: 0 none, 1 R_c += inj_c y, 2 the same with y = sum_r wt_r d_r + sigmoid(sg) d_shared)
 struct HcPreArgs { uint32_t E, hc, pend, k; float eps; uint32_t pad0, pad1, pad2; };

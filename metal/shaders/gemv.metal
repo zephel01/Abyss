@@ -363,6 +363,12 @@ static inline float dot32_q5w(device const uchar *row, uint u, thread const floa
     }
     return d * sc * s - dmin * m * sx;
 }
+// dot32_q5w as a Q (the union kernels' gemv_q5w / gemv_guq5w rows)
+struct DqQ5W {
+    static float dot32(device const uchar *row, uint u, thread const float4 *xv, float sx) {
+        return dot32_q5w(row, u, xv, sx);
+    }
+};
 template <int NR, int NSG>
 kernel void gemv_q5w(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
                      device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
@@ -832,3 +838,179 @@ Q6K_NC_INST("gemv_q6_k_c2", 2)
 Q6K_NC_INST("gemv_q6_k_c3", 3)
 Q6K_NC_INST("gemv_q6_k_c4", 4)
 Q6K_NC_INST("gemv_q6_k_c8", 8)
+
+// ---- MTP 段 5: the routed experts of NC columns as their union (un: moe_union's table).  Threadgroup row tg.y takes
+//      union expert tg.y (none past un[0]) and computes its rows for every column that chose it: column c, slot j reads
+//      x + c xcs + j xss and writes y + c ycs + j yss.  A column's sums are the one-column kernel's (gemv_t / gemv_q5w /
+//      gemv_gu_t / gemv_guq5w / gemv_q6k_t with GEMV_NR x GEMV_NSG: the same lanes, units, dot32 and simd_sum), so its
+//      bits are the same; the expert's bytes come from memory once.
+template <typename Q, int NC>
+kernel void gemv_un(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                    device float *y [[buffer(2)]], constant UnArgs &a [[buffer(3)]],
+                    device const uint *un [[buffer(4)]], uint3 tg [[threadgroup_position_in_grid]],
+                    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    if (tg.y >= un[0]) return;
+    const uint e = un[1 + tg.y], sl = un[1 + MOE_UMAX + tg.y];
+    W += (uint64_t) e * a.w_bstride;
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float acc[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        for (int c = 0; c < NC; ++c) {
+            const uint j = (sl >> (4 * c)) & 15;
+            if (j == 15) continue;
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
+            float sx = 0.f;
+            for (int i = 0; i < 8; ++i) {
+                xv[i] = xp[i];
+                sx += sum4(xv[i]);
+            }
+            for (int r = 0; r < GEMV_NR; ++r)
+                if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+        }
+    }
+    for (int c = 0; c < NC; ++c) {
+        const uint j = (sl >> (4 * c)) & 15;
+        if (j == 15) continue;
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float s = simd_sum(acc[c][r]);
+            if (lane == 0 && r0 + r < a.M) y[c * a.ycs + j * a.yss + r0 + r] = s;
+        }
+    }
+}
+#define GEMV_UN_INST(name, Q, NC)                                                                                 \
+    template [[host_name(name)]] kernel void gemv_un<Q, NC>(                                                      \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant UnArgs &a [[buffer(3)]], device const uint *un [[buffer(4)]],                                    \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+#define GEMV_UN_ALL(t, Q)                                                                                         \
+    GEMV_UN_INST("gemv_un_" t "_c2", Q, 2) GEMV_UN_INST("gemv_un_" t "_c3", Q, 3)                                 \
+    GEMV_UN_INST("gemv_un_" t "_c4", Q, 4) GEMV_UN_INST("gemv_un_" t "_c8", Q, 8)
+GEMV_UN_ALL("q8_0", DqQ8_0)
+GEMV_UN_ALL("q4_k", DqQ4_K)
+GEMV_UN_ALL("q5_k", DqQ5_K)
+GEMV_UN_ALL("q5w", DqQ5W)
+
+// gate + up + SwiGLU of the union's experts (gemv_gu_t / gemv_guq5w's rows)
+template <typename Q, int NC>
+kernel void gemv_gu_un(device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]],
+                       device float *act [[buffer(2)]], constant UnArgs &a [[buffer(3)]],
+                       device const uint *un [[buffer(4)]], device const uchar *Wu [[buffer(5)]],
+                       uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                       ushort lane [[thread_index_in_simdgroup]]) {
+    if (tg.y >= un[0]) return;
+    const uint e = un[1 + tg.y], sl = un[1 + MOE_UMAX + tg.y];
+    Wg += (uint64_t) e * a.w_bstride;
+    Wu += (uint64_t) e * a.w_bstride;
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float ag[NC][GEMV_NR], au[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) ag[c][r] = au[c][r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        for (int c = 0; c < NC; ++c) {
+            const uint j = (sl >> (4 * c)) & 15;
+            if (j == 15) continue;
+            float4 xv[8];
+            device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
+            float sx = 0.f;
+            for (int i = 0; i < 8; ++i) {
+                xv[i] = xp[i];
+                sx += sum4(xv[i]);
+            }
+            for (int r = 0; r < GEMV_NR; ++r)
+                if (r0 + r < a.M) {
+                    ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                    au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                }
+        }
+    }
+    for (int c = 0; c < NC; ++c) {
+        const uint j = (sl >> (4 * c)) & 15;
+        if (j == 15) continue;
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float g = simd_sum(ag[c][r]), v = simd_sum(au[c][r]);
+            if (lane == 0 && r0 + r < a.M) act[c * a.ycs + j * a.yss + r0 + r] = silu_f(g) * v;
+        }
+    }
+}
+#define GU_UN_INST(name, Q, NC)                                                                                   \
+    template [[host_name(name)]] kernel void gemv_gu_un<Q, NC>(                                                   \
+        device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]], device float *act [[buffer(2)]], \
+        constant UnArgs &a [[buffer(3)]], device const uint *un [[buffer(4)]], device const uchar *Wu [[buffer(5)]], \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+#define GU_UN_ALL(t, Q)                                                                                           \
+    GU_UN_INST("gemv_gu_un_" t "_c2", Q, 2) GU_UN_INST("gemv_gu_un_" t "_c3", Q, 3)                               \
+    GU_UN_INST("gemv_gu_un_" t "_c4", Q, 4) GU_UN_INST("gemv_gu_un_" t "_c8", Q, 8)
+GU_UN_ALL("q8_0", DqQ8_0)
+GU_UN_ALL("q4_k", DqQ4_K)
+GU_UN_ALL("q5_k", DqQ5_K)
+GU_UN_ALL("q5w", DqQ5W)
+
+// Q6_K of the union's experts (gemv_q6k_t's work layout and sums)
+template <int NC>
+kernel void gemv_q6k_un(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                        device float *y [[buffer(2)]], constant UnArgs &a [[buffer(3)]],
+                        device const uint *un [[buffer(4)]], uint3 tg [[threadgroup_position_in_grid]],
+                        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    if (tg.y >= un[0]) return;
+    const uint e = un[1 + tg.y], sl = un[1 + MOE_UMAX + tg.y];
+    W += (uint64_t) e * a.w_bstride;
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nb = a.K / 256;
+    const uint tid = lane / 2, ix = lane % 2, ip = tid / 8, l0 = 4 * (tid % 8);
+    const uint is = 8 * ip + l0 / 16;
+    float acc[NC][GEMV_NR];
+    for (int c = 0; c < NC; ++c)
+        for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
+    device const uchar *rows[GEMV_NR];
+    for (int r = 0; r < GEMV_NR; ++r) rows[r] = W + (uint64_t) min(r0 + r, a.M - 1) * a.row_bytes;
+    for (uint i = ix; i < nb; i += 2) {
+        for (int c = 0; c < NC; ++c) {
+            const uint jj = (sl >> (4 * c)) & 15;
+            if (jj == 15) continue;
+            device const float4 *xp = (device const float4 *) (x + c * a.xcs + jj * a.xss + i * 256 + 128 * ip + l0);
+            const float4 y0 = xp[0], y1 = xp[8], y2 = xp[16], y3 = xp[24];
+            const float s0 = sum4(y0), s1 = sum4(y1), s2 = sum4(y2), s3 = sum4(y3);
+            for (int r = 0; r < GEMV_NR; ++r) {
+                device const uchar *blk = rows[r] + i * 210;
+                const uint q1 = ld4(blk + 64 * ip + l0), q2 = ld4(blk + 64 * ip + l0 + 32);
+                const uint qh = ld4(blk + 128 + 32 * ip + l0);
+                device const char *sc = (device const char *) (blk + 192 + is);
+                const float d = (float) *(device const half *) (blk + 208);
+                const uint A = (q1 & 0x0F0F0F0Fu) | ((qh & 0x03030303u) << 4);
+                const uint B = (q2 & 0x0F0F0F0Fu) | ((qh & 0x0C0C0C0Cu) << 2);
+                const uint C = ((q1 >> 4) & 0x0F0F0F0Fu) | (qh & 0x30303030u);
+                const uint D = ((q2 >> 4) & 0x0F0F0F0Fu) | ((qh & 0xC0C0C0C0u) >> 2);
+                const float t0 = dot(y0, float4(as_type<uchar4>(A))) - 32.f * s0;
+                const float t1 = dot(y1, float4(as_type<uchar4>(B))) - 32.f * s1;
+                const float t2 = dot(y2, float4(as_type<uchar4>(C))) - 32.f * s2;
+                const float t3 = dot(y3, float4(as_type<uchar4>(D))) - 32.f * s3;
+                acc[c][r] += d * (((float) sc[0] * t0 + (float) sc[2] * t1) + ((float) sc[4] * t2 + (float) sc[6] * t3));
+            }
+        }
+    }
+    for (int c = 0; c < NC; ++c) {
+        const uint jj = (sl >> (4 * c)) & 15;
+        if (jj == 15) continue;
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const float s = simd_sum(acc[c][r]);
+            if (lane == 0 && r0 + r < a.M) y[c * a.ycs + jj * a.yss + r0 + r] = s;
+        }
+    }
+}
+#define Q6K_UN_INST(name, NC)                                                                                     \
+    template [[host_name(name)]] kernel void gemv_q6k_un<NC>(                                                     \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant UnArgs &a [[buffer(3)]], device const uint *un [[buffer(4)]],                                    \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+Q6K_UN_INST("gemv_un_q6_k_c2", 2)
+Q6K_UN_INST("gemv_un_q6_k_c3", 3)
+Q6K_UN_INST("gemv_un_q6_k_c4", 4)
+Q6K_UN_INST("gemv_un_q6_k_c8", 8)

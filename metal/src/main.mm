@@ -54,6 +54,14 @@ struct Runner {
     Model *md;
     Engine *e;
     int prefill_chunk = 32;   // positions a command buffer while no logits are needed
+    // batch prefill: positions through encode() prefill_nc columns at a time (the shared weights read once for the
+    // columns, the experts as their union); ABYSS_PREFILL_NC=1 is a position at a time
+    int prefill_nc = getenv("ABYSS_PREFILL_NC") ? std::max(1, std::min(8, atoi(getenv("ABYSS_PREFILL_NC")))) : 8;
+    // the columns for the next step of the prefill: the widest kernel count (8, 4, 3, 2) not past the rest
+    int step_nc(int rest) const {
+        const int w = std::min(rest, prefill_nc);
+        return w >= 8 ? 8 : w >= 4 ? 4 : w;
+    }
     double gpu_dec_ms = 0;    // the last generate()'s GPU time over the decoded tokens after the first
     // MTP 段 4: where the time of a unit (a token, or an MTP iteration) goes, summed over the units after the first
     //   enc   the CPU encoding (and committing) the unit's command buffer(s)
@@ -128,9 +136,20 @@ struct Runner {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             const int q = std::min(b, p + prefill_chunk);
-            for (; p < q; ++p) e->encode(enc, p, false, false, 0);
+            while (p < q) {
+                const int nc = step_nc(q - p);
+                e->encode(enc, p, false, false, 0, -1, nc);
+                p += nc;
+            }
             e->end(cb, enc);
         }
+    }
+    void print_state() {
+        id<MTLComputeCommandEncoder> enc;
+        id<MTLCommandBuffer> cb = e->begin(enc);
+        e->end(cb, enc);
+        [cb waitUntilCompleted];
+        printf("STATE %s\n", e->state_md5().c_str());
     }
     static bool wait_ok(id<MTLCommandBuffer> cb, std::string &err) {
         [cb waitUntilCompleted];
@@ -159,6 +178,7 @@ struct Runner {
         memcpy(e->hist(), prompt.data(), n0 * 4);
         const double t0 = now_ms();
         prefill(0, n0 - 1);
+        if (getenv("ABYSS_STATE_MD5")) print_state();
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
@@ -254,9 +274,12 @@ struct Runner {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             const int b = std::min(n0 - 1, p + prefill_chunk);
-            for (; p < b; ++p) {
-                e->encode(enc, p, false, false, 0, 0);
-                e->encode_mtp(enc, p, 0, 0, true, false);
+            while (p < b) {
+                // the trunk's columns save their R in Rsave 0 .. nc - 1; MTP's K / V rows a column at a time after
+                const int nc = step_nc(b - p);
+                e->encode(enc, p, false, false, 0, 0, nc);
+                for (int c = 0; c < nc; ++c) e->encode_mtp(enc, p + c, c, 0, true, false);
+                p += nc;
             }
             e->end(cb, enc);
         }
@@ -268,6 +291,7 @@ struct Runner {
             e->end(cb, enc);
             if (!wait_ok(cb, err)) return false;
         }
+        if (getenv("ABYSS_STATE_MD5")) print_state();
         const double t1 = now_ms();
         pp_ms = t1 - t0;
         gpu_dec_ms = 0;

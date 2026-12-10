@@ -38,6 +38,9 @@ public:
     bool mtp_keep_logits = false;   // ABYSS_MTP_CONF=1: the draft's logits kept (mtp_logits()) for its confidence
     const float *mtp_logits() const { return mtp_logits_ ? (const float *) mtp_logits_.contents : nullptr; }
 
+    // ABYSS_STATE_MD5=1 (checking the batch prefill): md5 of the state that crosses positions, by kind (K, V,
+    // indexer K, pooled, GDN ssm, conv, PLE ring), whole buffers; the GPU must be idle
+    std::string state_md5() const;
     int32_t *hist() { return (int32_t *) hist_.contents; }
     const float *logits() const { return (const float *) logits_.b.contents; }
     int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
@@ -86,6 +89,12 @@ public:
     bool wide_down = true;
     //   gu     the experts' Q5_K gate and up as gemv_gu_q5_k instead of gemv_guq5w_r2s4 (the blocks read as in gemv_q5w)
     bool wide_gu = true;
+    //   union  MTP 段 5: nc > 1 columns' routed experts a column at a time instead of as their union (moe_union and the
+    //          _un GEMVs: an expert's rows read once for the columns that chose it)
+    bool union_exps = true;
+    // ABYSS_UNION_MIN: the union only from this many columns.  9 (off) until measured: at nc=2 (MTP verify) no gain,
+    // the columns share about 4 of 8 experts but each column still dequantizes the shared ones (gemv_un)
+    int union_min = 9;
     // the GDN kernel (ABYSS_GDN): 4 or 8 = gdn_t4 / gdn_t8, the transposed state (columns a simdgroup); 0 = old,
     // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
     int gdn_nc = 4;
@@ -119,6 +128,9 @@ private:
     void head(int p, bool write_hist, int slot, int nc = 1);
     void save_r(int slot);   // column col_'s R -> Rsave slot
     void moe(int il, int nc = 1);
+    // MTP 段 5: the routed experts' GEMV over the union un_ for columns col_ .. col_ + nc - 1: column c's slot j reads
+    // x at j xss (floats) in its column and writes y at yo + j yss; up: gate + up + SwiGLU
+    bool gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, uint32_t yss, int nc, const WRef *up = nullptr);
     void ple(int il, int p, int nc = 1);
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
     // bindings of engine buffers: set = read, setw = written, setrw = both (3a's hazards; the range is [off, end))
@@ -155,8 +167,9 @@ private:
     id<MTLBuffer> hist_, rope_, out_, ple_ring_;
     std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
     // MTP: the trunk's final R a verify column (Rsave, RSAVE_N slots) and the draft block's input scratch
-    static constexpr int RSAVE_N = 4;
+    static constexpr int RSAVE_N = 8;   // 4 for the verify windows; 8 for the batch prefill's columns
     id<MTLBuffer> eidlog_ = nil;
+    id<MTLBuffer> un_ = nil;   // moe_union's table (common.h MOE_UMAX)
     id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
     // scratch (a token a column, reused by every layer); R_ (the residual streams) is a token's too
     Scr R_, logits_, xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,

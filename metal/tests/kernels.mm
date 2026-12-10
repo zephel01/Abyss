@@ -847,6 +847,50 @@ static void bench_small() {
     }
 }
 
+// ---------------------------------------------------------------- bench: the routed experts' GEMVs, one column (8
+// experts of 256, the model's shapes): us a call and the weight bytes read / us; read_ids reads the same bytes with
+// uint4 loads and no dequant (the read ceiling)
+static void bench_exp() {
+    const int ne = 256, k = 8, NS = 16;   // NS steps a round, each its own 8 (16 for gate + up) experts: no cache reuse
+    std::vector<id<MTLBuffer>> bis;
+    for (int st = 0; st < NS; ++st) {
+        std::vector<int> ids;
+        for (int j = 0; j < 2 * k; ++j) ids.push_back((st * 2 * k + j * 37) % ne);
+        bis.push_back(vbuf(ids));
+    }
+    struct G { const QType *q; const char *kn; int nr, nsg; bool gu; int K, M; };
+    const G gs[] = {{&QT[5], "gemv_gu_q4_k", GEMV_NR, GEMV_NSG, true, 2048, 512},
+                    {&QT[6], "gemv_guq5w_r2s4", 2, 4, true, 2048, 512},
+                    {&QT[6], "gemv_gu_q5_k", GEMV_NR, GEMV_NSG, true, 2048, 512},
+                    {&QT[6], "gemv_q5w_r2s4", 2, 4, false, 512, 2048},
+                    {&QT[7], "gemv_q6_k", GEMV_NR, GEMV_NSG, false, 512, 2048},
+                    {&QT[5], "gemv_q4_k", GEMV_NR, GEMV_NSG, false, 512, 2048}};
+    for (const G &g : gs) {
+        const uint64_t rb = (uint64_t) g.K / g.q->blk * g.q->bytes, mb = rb * g.M;
+        std::vector<uint8_t> w = qrows(*g.q, g.M * ne, g.K), wu;
+        if (g.gu) wu = qrows(*g.q, g.M * ne, g.K);
+        auto x = fvec((size_t) k * g.K);
+        GemvArgs a{};
+        a.K = g.K; a.M = g.M; a.use_ids = 1; a.x_bstride = g.gu ? 0 : g.K; a.y_bstride = g.M; a.row_bytes = rb; a.w_bstride = mb;
+        id<MTLBuffer> bw = vbuf(w), bu = g.gu ? vbuf(wu) : zbuf(16), bx = vbuf(x), by = zbuf((size_t) k * g.M * 4);
+        const uint32_t rt = g.nr * g.nsg;
+        const int mats = g.gu ? 2 : 1;
+        GemvArgs r{};
+        r.K = (uint32_t) (mb / 16); r.M = 1024; r.w_bstride = mb;
+        std::vector<SmallStep> sg, sr;
+        for (int st = 0; st < NS; ++st) {
+            std::vector<Bind> bs = {{0, bw}, {1, bx}, {2, by}, {4, bis[st]}};
+            if (g.gu) bs.push_back({5, bu});
+            sg.push_back({g.kn, bs, MTLSizeMake((g.M + rt - 1) / rt, k, 1), S1(32 * g.nsg)});
+            sr.push_back({"read_ids", {{0, bw}, {2, zbuf(16)}, {4, bis[st]}}, MTLSizeMake((r.K + r.M - 1) / r.M, k * mats, 1), S1(256)});
+        }
+        const double us = small_us(sg, &a, sizeof a, 3, 20) / NS, ro = small_us(sr, &r, sizeof r, 3, 20) / NS;
+        const double bytes = (double) k * mats * mb;
+        printf("EXP %-16s %4dx%-4d x%d  %7.2f us %6.1f GB/s | read only %7.2f us %6.1f GB/s | %.0f%%\n", g.kn, g.K, g.M, k,
+               us, bytes / us / 1e3, ro, bytes / ro / 1e3, 100 * ro / us);
+    }
+}
+
 // ---------------------------------------------------------------- bench: one attention layer at position n-1
 // (the model's sizes: H16 KV2 D256, indexer 4 x 128, top_k 2048 = 512 blocks of G4); the median GPU time of each kernel
 static double med_ms(std::function<double()> f, int iters = 50) {
@@ -1352,6 +1396,60 @@ static void test_nc_gu(const QType &q, int K, int M, int nc) {
     const size_t bad = bitdiff(rd<float>(y0, nc * ys), rd<float>(y1, nc * ys));
     report(kn + " " + std::to_string(K) + "x" + std::to_string(M), bad == 0, (double) bad, "bits");
 }
+// ---------------------------------------------------------------- MTP 段 5: moe_union and the union GEMVs against the
+// one-column kernels run on each column's top-k (bits).  gu: gate + up + SwiGLU (x one a column, y k slots of M);
+// else the down (x k slots of K, y k slots of M).  The columns' top-k drawn from n_exp experts (overlapping).
+static void test_union(const QType &q, int K, int M, int n_exp, int nc, int k, bool gu, const char *k1, const char *stem) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    const uint32_t ecs = 16, xss = gu ? 0 : K, yss = M;
+    const uint32_t xcs = (gu ? K : (uint32_t) k * K) + 32, ycs = (uint32_t) k * M + 24;
+    std::vector<uint8_t> wg = qrows(q, M * n_exp, K), wu = qrows(q, M * n_exp, K);
+    std::vector<int> eid((size_t) nc * ecs, -1);
+    for (int c = 0; c < nc; ++c) {
+        std::vector<int> pool(n_exp);
+        for (int i = 0; i < n_exp; ++i) pool[i] = i;
+        for (int j = 0; j < k; ++j) {
+            const int r = j + (int) (rnd() % (uint64_t) (n_exp - j));
+            std::swap(pool[j], pool[r]);
+            eid[(size_t) c * ecs + j] = pool[j];
+        }
+    }
+    auto x = fvec((size_t) nc * xcs, -2, 2);
+    id<MTLBuffer> bg = vbuf(wg), bu = vbuf(wu), bx = vbuf(x), be = vbuf(eid), bun = zbuf((1 + 2 * MOE_UMAX) * 4),
+                  y0 = zbuf((size_t) nc * ycs * 4), y1 = zbuf((size_t) nc * ycs * 4);
+    // the union table against the CPU's
+    UnionArgs ua{(uint32_t) nc, (uint32_t) k, ecs, (uint32_t) n_exp};
+    run("moe_union", {{0, be}, {1, bun}}, &ua, sizeof ua, 2, S1(1), S1(256));
+    auto un = rd<uint32_t>(bun, 1 + 2 * MOE_UMAX);
+    std::vector<uint32_t> ids, sl;
+    for (int e = 0; e < n_exp; ++e) {
+        uint32_t v = 0xFFFFFFFFu;
+        for (int c = 0; c < nc; ++c)
+            for (int j = 0; j < k; ++j)
+                if (eid[(size_t) c * ecs + j] == e) v = (v & ~(0xFu << (4 * c))) | ((uint32_t) j << (4 * c));
+        if (v != 0xFFFFFFFFu) { ids.push_back(e); sl.push_back(v); }
+    }
+    size_t tbad = un[0] != ids.size();
+    for (size_t i = 0; i < ids.size() && !tbad; ++i) tbad += un[1 + i] != ids[i] || un[1 + MOE_UMAX + i] != sl[i];
+    char nm[128];
+    snprintf(nm, sizeof nm, "moe_union nc%d k%d n_exp%d (%zu experts)", nc, k, n_exp, ids.size());
+    report(nm, tbad == 0, (double) tbad, "wrong");
+    // each column with the one-column kernel (batch k, its ids)
+    GemvArgs a{};
+    a.K = K; a.M = M; a.use_ids = 1; a.x_bstride = xss; a.y_bstride = yss; a.row_bytes = rb; a.w_bstride = rb * M;
+    const uint32_t rt = GEMV_NSG * GEMV_NR;
+    for (int c = 0; c < nc; ++c)
+        run(k1, {{0, bg}, {1, bx, (uint64_t) c * xcs * 4}, {2, y0, (uint64_t) c * ycs * 4}, {4, be, (uint64_t) c * ecs * 4}, {5, bu}},
+            &a, sizeof a, 3, S1((M + rt - 1) / rt, k), S1(32 * GEMV_NSG));
+    UnArgs b{};
+    b.K = K; b.M = M; b.xcs = xcs; b.ycs = ycs; b.xss = xss; b.yss = yss; b.row_bytes = rb; b.w_bstride = rb * M;
+    const std::string kn = std::string(stem) + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bg}, {1, bx}, {2, y1}, {4, bun}, {5, bu}}, &b, sizeof b, 3, S1((M + rt - 1) / rt, nc * k),
+        S1(32 * GEMV_NSG));
+    const size_t bad = bitdiff(rd<float>(y0, (size_t) nc * ycs), rd<float>(y1, (size_t) nc * ycs));
+    snprintf(nm, sizeof nm, "%s %dx%d k%d n_exp%d", kn.c_str(), K, M, k, n_exp);
+    report(nm, bad == 0, (double) bad, "bits");
+}
 static void test_nc_q8w1(int K, int M, int nc) {
     const QType &q = QT[3];
     const uint64_t rb = (uint64_t) K / 32 * 34;
@@ -1397,6 +1495,10 @@ int main(int argc, char **argv) {
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
         for (int i = 2; i < argc; ++i) bench_output(argv[i], 50);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--bench-exp")) {
+        bench_exp();
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "--bench-small")) {
@@ -1500,6 +1602,23 @@ int main(int argc, char **argv) {
         test_argmax(5000, "all -inf", [](std::vector<float> &x) { for (auto &v : x) v = -INFINITY; });
         test_argmax(4097, "one past a chunk", [](std::vector<float> &x) { x[4096] = 99.f; });
     }
+    if (want("union")) {
+        for (int nc : {2, 3, 4, 8}) {
+            const int ne = nc == 8 ? 40 : 12;
+            test_union(QT[5], 2048, 512, ne, nc, 8, true, "gemv_gu_q4_k", "gemv_gu_un_q4_k");
+            test_union(QT[6], 2048, 512, ne, nc, 8, true, "gemv_gu_q5_k", "gemv_gu_un_q5_k");
+            test_union(QT[6], 2048, 512, ne, nc, 8, true, "gemv_guq5w_r2s4", "gemv_gu_un_q5w");
+            test_union(QT[3], 2048, 37, ne, nc, 8, true, "gemv_gu_q8_0", "gemv_gu_un_q8_0");
+            test_union(QT[6], 512, 2048, ne, nc, 8, false, "gemv_q5w_r2s4", "gemv_un_q5w");
+            test_union(QT[6], 512, 2048, ne, nc, 8, false, "gemv_q5_k", "gemv_un_q5_k");
+            test_union(QT[7], 512, 2048, ne, nc, 8, false, "gemv_q6_k", "gemv_un_q6_k");
+            test_union(QT[7], 768, 37, ne, nc, 8, false, "gemv_q6_k", "gemv_un_q6_k");
+            test_union(QT[5], 512, 2048, ne, nc, 8, false, "gemv_q4_k", "gemv_un_q4_k");
+            test_union(QT[3], 512, 300, ne, nc, 8, false, "gemv_q8_0", "gemv_un_q8_0");
+        }
+        test_union(QT[7], 512, 64, 256, 8, 8, false, "gemv_q6_k", "gemv_un_q6_k");   // 256 experts, little overlap
+        test_union(QT[6], 512, 64, 9, 4, 8, false, "gemv_q5w_r2s4", "gemv_un_q5w");    // nearly all shared
+    }
     if (want("ncol")) {
         for (int nc : {2, 3, 4, 8}) {
             test_nc_gemv(QT[3], 2048, 1003, nc);    // Q8_0, a ragged M
@@ -1512,6 +1631,9 @@ int main(int argc, char **argv) {
             test_nc_rg(QT[0], 2048, 255, nc);
             test_nc_gu(QT[3], 2048, 512, nc);
             test_nc_gu(QT[3], 2048, 37, nc);
+            test_nc_gu(QT[5], 2048, 512, nc);       // Q4_K
+            test_nc_gu(QT[6], 2048, 512, nc);       // Q5_K
+            test_nc_gu(QT[5], 2048, 37, nc);
             test_nc_q8w1(8192, 260, nc);
             test_nc_q8w1(256, 37, nc);
             for (uint32_t inj : {0u, 1u}) test_nc_hc_up8(inj, 256, nc);
