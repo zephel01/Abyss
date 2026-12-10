@@ -8,7 +8,7 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - 最初の対象：**Qwen4-35B-A3B**（qwen4exp、40 層・専門家 256・活性 3B、engram 20.5B、MTP あり）。ja-clean の GGUF も同じ構造。
 - 開発機：M3 / M4 Pro・Max、32 GB 以上。
-- 目標：生成（decode）で llama.cpp の **1.3 倍以上**、同じ出力（KL が CUDA 版 Abyss と同程度）、決定論モードで md5 一致。
+- 目標：生成（decode）で llama.cpp の **1.3 倍以上**、正しさは 同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が 93% 以上・上位 20 個の外を 1 つにまとめた KL が llama.cpp（Metal）を同じ方法で比べた値と同程度。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。
 
 ## 方針：エンジンだけ別バイナリ、サーバーは共用
 
@@ -45,9 +45,9 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - `abyss-metal`：C++ と Objective-C++（metal-cpp は使わない）。GGUF（または Abyss の pack）を mmap して、コピーせずに MTLBuffer にする。設計は [STAGE1.ja.md](STAGE1.ja.md)。
 - 1 トークン＝コマンドバッファ 1 本、先行投入。間接コマンドバッファは使わない（encode が GPU より遅いと分かってから考える）。
-- 正しさの基準は CUDA 版 Abyss から作る（トークン列と各位置の上位 20 個の (id, logit)、argmax は同点なら小さい ID）。届くまでは ggml の Metal の greedy 出力と比べる。
+- 正しさの基準は `~/abyss-bench/ref/`（CUDA 版 Abyss の各位置の上位 20 個の log 確率、README.ja.md）。同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が 93% 以上・上位 20 個の外を 1 つにまとめた KL が llama.cpp（Metal）を同じ方法で比べた値と同程度。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。greedy の出力が CUDA 版・llama.cpp と一致することは求めない（エンジンが違うと 1 位と 2 位が近い位置で入れ替わり、そこから先は別の文章になる。llama.cpp と CUDA 版でも 12〜85 トークン目で分かれる）。
 - 標準入出力の約束事、トークナイザーはサーバー側にあるので不要。
-- まず遅くてよいので全層を通し、ロジットを CUDA 版 Abyss（`--score` 相当）か llama.cpp と比べる。KL の測り方は Abyss-tools の `bench/q4kl` と同じ 4 文書 × 511 トークン。
+- まず遅くてよいので全層を通し、スコアのモード（正解のトークンを与えて 1 トークンずつ）で ref と比べる。kl の 4 文書 × 511 行と、生成 3 本（ja／code／p4k）の 512 行。
 
 ### 段階 2：生成の速さ
 
@@ -76,7 +76,7 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - 速度は 3 周を交互に回した中央値。条件（量子化、文脈、プロンプト、ドラフター）を必ず書く。
 - 速くなった主張には、同じ Mac・同じ GGUF での llama.cpp の値を並べる。
-- 出力の正しさは KL と md5。速さのために出力が変わる変更は、既定にしない。
+- 出力の正しさは ref に対する 1 位の一致率と KL、Metal 版どうしの md5。速さのために KL が悪くなる変更は、既定にしない。
 
 ## 関連
 

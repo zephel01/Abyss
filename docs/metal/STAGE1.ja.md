@@ -98,16 +98,16 @@ DONE を出す
 | 出力 | `DONE <generated> <prompt_tokens> <prompt_ms> <decode_ms> <finish>` | `finish` は `stop`、`length`、`cancel` のいずれか |
 | 出力 | `ERR <msg>` | 失敗したとき |
 
-検証用の別モード（サーバーは使わない）：`abyss-metal --dump <out> --model ... --ple ... --ids <file> [--gen N]`。トークン列と、各位置の上位 20 個の (id, logit) を書き出す。CUDA 版から届く正しさの基準と同じ形にする。
+検証用のスコアのモード（サーバーは使わない）：`abyss-metal --score --model ... --ple ... --ids <file> --from <c> [--ref <ref.top20>] [--out <own.top20>]`。正解のトークンを 1 つずつ与え、位置 c-1 から末尾の 1 つ前までを採点する。ref と比べた 1 位の一致率と KL を 1 行で出し、自分の上位 20 個を ref と同じ形（`STRATA_GLM_SCORE_TOPK`）で書き出す。計算は `metal/tools/topk_score.h`（CUDA 版 `generate.cpp` の `STRATA_GLM_SCORE_TOPK` と同じ式）。llama.cpp（Metal）は同じヘッダーを使う `metal/tools/llama_score.cpp` で同じように計る。
 
 ## 正しさの確かめ方
 
 1. **カーネルごと**：CPU の参照（ggml の各形式の展開を C++ で書いたもの。Abyss の `src/kernels/*_parity.cpp`（GDN、hc4、ルーター、QSA の indexer・top-k、PLE）があるものはそれを使う）と、各カーネルの出力を比べる単体テスト（`metal/tests/`）。
-2. **全体（CUDA 版の基準が届くまで）**：ggml の Metal（`llama-completion`、greedy）と、ja／code／p4k のトークン列を比べる。
-   - 512 トークンが一致すれば合格とする。
-   - 途中で分かれた場合は、その位置で abyss-metal の上位 2 個の logit の差が小さい（同点に近い）ことを確かめる。浮動小数の足し順の違いで分かれたのか、本当の誤りかを見分けるため。
-3. **CUDA 版の基準が届いたら**：kl と speed のプロンプトで、トークン列と各位置の上位 20 個の (id, logit) を比べる。argmax は「同点なら小さい ID」で揃える。
-4. **決定論**：atomics を使った足し合わせはせず、足す順を固定する。同じ入力を 3 回流して md5 が一致することを確かめる。
+2. **全体（2026-12-10 に基準を変更）**：`~/abyss-bench/ref/`（CUDA 版 Abyss、README.ja.md）の 7 本（kl_code／en／ja／md の 511 行、gen_ja／code／p4k の 512 行）を、スコアのモードで同じトークン列を与えて比べる。
+   - 1 位の一致率が **93% 以上**（ref の README で、llama.cpp と CUDA 版 Abyss が 92.4〜96.9%）。
+   - 上位 20 個の外を 1 つにまとめた KL が、llama.cpp（Metal）を同じ方法で比べた値と同程度。
+   - greedy の出力（md5）が CUDA 版・llama.cpp と一致することは求めない。1 位と 2 位が近い位置で選ぶトークンが入れ替わると、そこから先は別の文章になるため。
+3. **決定論**：atomics を使った足し合わせはせず、足す順を固定する。同じ入力を 3 回流して md5 が一致することを確かめる（Metal 版どうし）。
 
 ## 手順 1・2 の実装計画
 
@@ -120,7 +120,7 @@ DONE を出す
 | 1a | `metal/` の CMake、GGUF の読み込み（ヘッダ・メタデータ・テンソル表）、mmap → no-copy、常駐 | テンソル表が `stage0/tensors.txt` と一致する。読み込みから READY まで 10 s 以内（ページキャッシュに載っている状態で） |
 | 1b | v0 のカーネル（1 演算 1 ディスパッチ、素直な書き方）：埋め込み、engram の行の引き当て（IQ4_NL）、RMSNorm、行列×ベクトル（F32・BF16・Q8_0・Q4_K・Q5_K・Q6_K）、hc の pre/post、conv1d＋GDN、rope、indexer＋top-k、attention、ルーター＋top-8、専門家の行列×ベクトル（専門家 ID は GPU のバッファから読む。CPU に戻さない）、SwiGLU、argmax | 各カーネルが単体テストで CPU の参照と一致する（相対誤差 1e-5 程度、argmax は完全一致） |
 | 1c | 1 トークンの順伝播、2 面の GDN の状態、先行投入のループ、GEN プロトコル、`--dump` | `serve/server.py` から起動して 1 往復できる |
-| 1d | 正しさ：上の「全体」の比べ方 | ja／code／p4k で 512 トークンが一致する（分かれる場合は同点に近いことを示す）。決定論で md5 が一致する |
+| 1d | 正しさ：上の「全体」の比べ方 | 7 本すべてで 1 位の一致率 93% 以上、KL が llama.cpp（Metal）と同程度。決定論で、Metal 版どうしの md5 が一致する |
 | 1e | 速さを計る（STAGE0 と同じ条件で 3 周の中央値） | 数字を記録する。v0 なので llama.cpp より遅くてよい |
 
 ### 手順 2：大きい Q8_0／Q6_K の GEMV
@@ -129,6 +129,6 @@ DONE を出す
 |---|---|---|
 | 2a | STAGE0 の d の Q8_0 カーネル（383 GB/s）を、qkv_gate・attn_q・ssm_out・attn_output に入れる | 単体テストで一致。マイクロベンチで 370 GB/s 以上 |
 | 2b | output（Q6_K 2048→248320）を同じ作りにし、argmax と 1 本にまとめる（logits を書き戻さない） | 380 GB/s 以上。argmax が v0 と一致する |
-| 2c | 1d と同じ比べ方、1e と同じ計り方 | 生成したトークン列の md5 が手順 1 と一致する。短縮した ms を記録する |
+| 2c | 1d と同じ比べ方、1e と同じ計り方 | 1d の基準を満たす（GEMV の足し順が変わるので、手順 1 との md5 の一致は求めない）。短縮した ms を記録する |
 
 手順 1・2 だけでは、まだ llama.cpp より遅い見込み（小さい演算のまとめは手順 3 から）。手順 1 の終わりで速さと正しさの数字を一度報告する。
