@@ -43,7 +43,9 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 ### 段階 1：骨組みと正しさ
 
-- `abyss-metal`：C++ / Objective-C++ と metal-cpp。GGUF（または Abyss の pack）を mmap して読む。
+- `abyss-metal`：C++ と Objective-C++（metal-cpp は使わない）。GGUF（または Abyss の pack）を mmap して、コピーせずに MTLBuffer にする。設計は [STAGE1.ja.md](STAGE1.ja.md)。
+- 1 トークン＝コマンドバッファ 1 本、先行投入。間接コマンドバッファは使わない（encode が GPU より遅いと分かってから考える）。
+- 正しさの基準は CUDA 版 Abyss から作る（トークン列と各位置の上位 20 個の (id, logit)、argmax は同点なら小さい ID）。届くまでは ggml の Metal の greedy 出力と比べる。
 - 標準入出力の約束事、トークナイザーはサーバー側にあるので不要。
 - まず遅くてよいので全層を通し、ロジットを CUDA 版 Abyss（`--score` 相当）か llama.cpp と比べる。KL の測り方は Abyss-tools の `bench/q4kl` と同じ 4 文書 × 511 トークン。
 
@@ -63,6 +65,12 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 ### 段階 5：setup とサーバー
 
 - `setup.py` に macOS の経路（ビルド、モデルのダウンロード、engram のリンク）。サーバーに `--engine metal` を足す。
+
+### 段階 6：16 GB の Mac（UD-IQ2_XXS）
+
+- 専門家の **IQ2_XXS の GEMV**（格子のコードブックを threadgroup メモリか定数に置く形）。今は作らない。段階 2 の Q4_K／Q5_K／Q6_K の専門家 GEMV と同じ作りで足す。
+- engram（11.5 GB）は 16 GB の Mac では常駐できない。行を CPU で引いて小さいバッファに渡すか、SSD から読む形を、そのとき決める。
+- 計測は段階 0 と同じ条件（UD-IQ2_XXS は段階 0 で未計測）。
 
 ## 計測と確認の約束（CUDA 版と同じ）
 

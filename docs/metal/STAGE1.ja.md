@@ -1,0 +1,134 @@
+# Abyss Metal 段階 1：骨組みと正しさ（設計）
+
+作成 2026-12-10。計画書は [PLAN.ja.md](PLAN.ja.md)、基準と内訳は [STAGE0.ja.md](STAGE0.ja.md)。
+
+## 決めたこと
+
+| 項目 | 決定 | 理由 |
+|---|---|---|
+| 言語 | **C++17＋Objective-C++（`.mm`、ARC）**。Metal に触るのは数ファイルの `.mm` だけにし、残りは C++ で書く | 外部ヘッダが要らない（metal-cpp は取り込みと手動の参照カウントが要る）。`MTLResidencySet` などの新しい API をそのまま使える。ggml の Metal と同じ作り |
+| ビルド | `metal/CMakeLists.txt`（ルートの CUDA 用 CMake とは別）。`.metal` はビルド時に `xcrun metal` → `metallib` で `abyss.metallib` にする | Xcode があることを確認済み（`/Applications/Xcode.app`）。読み込み時にソースからコンパイルしないので、起動が速い |
+| 実行ファイル | `build-metal/abyss-metal` | サーバーからは CUDA 版と同じ `--serve` で起動する |
+| 1 トークン | **コマンドバッファ 1 本。間接コマンドバッファは使わない** | encode は 1 ディスパッチ 0.07〜0.3 µs で、GPU（依存つき 1.1〜1.3 µs）より 4〜15 倍速い（STAGE0 の追記）。間接コマンドバッファは、encode が GPU より遅いと分かってから考える |
+| エンコーダ | 1 本のコマンドバッファの中に、serial dispatch のコンピュートエンコーダを 1 本置く。依存のない演算を並べる区間だけ concurrent＋バリアにする | serial が一番安い（1.11 µs、バリアは 1.27 µs） |
+| 先行投入 | トークン N の GPU が終わる前に、N+1 のコマンドバッファを encode して投入する | 境目の CPU 1.2 ms を GPU の裏に隠す |
+
+## GGUF を mmap して、コピーせずに MTLBuffer にする
+
+試した結果（`~/abyss-bench/stage0/chain/mm.swift`）：
+
+| 項目 | 値 |
+|---|---|
+| `maxBufferLength` | 41.7 GB（モデル 24.7 GB、engram 11.5 GB のどちらも 1 本に入る） |
+| `recommendedMaxWorkingSetSize` | 55.7 GB |
+| `mmap(PROT_READ, MAP_SHARED)` → `newBufferWithBytesNoCopy` | 2 ファイルで 1.3 ms。`contents()` は mmap の先頭と同じアドレス |
+| `MTLResidencySet` に 2 本を入れて `requestResidency` | 6.5 s（ページキャッシュに載っている状態で）、36.2 GB |
+| GPU から末尾付近の 64 か所を読み、CPU と比べた | 一致 |
+
+作り：
+
+1. ファイルごとに `open` → `mmap(nullptr, len, PROT_READ, MAP_SHARED, fd, 0)` で全体を map する。`len` はファイルサイズを 16 KiB（ページ）に切り上げた値。
+   - mmap の先頭はページ境界なので、no-copy の条件（先頭と長さがページの倍数）を満たす。
+   - 末尾の端数ページのうちファイルの外側は GPU が読まない（テンソルはファイルの中にある）。
+2. `newBufferWithBytesNoCopy:length:options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:nil` でバッファにする。
+3. テンソルは「(バッファ番号, オフセット)」で持ち、カーネルには `setBuffer:offset:` で渡す。GGUF のデータ領域は 32 バイト境界に揃っている。
+4. 重み・engram・作業用バッファ（活性、KV、GDN の状態）を 1 つの `MTLResidencySet` に入れて、コマンドキューに付ける。エンコーダごとの `useResource` は要らない。
+5. 分割 GGUF（`-0000N-of-0000M`）は、ファイルごとにバッファ 1 本。手元の UD-Q4_K_XL は 1 ファイル（24.7 GB）。
+
+メモリ：重み＋engram で 36.2 GB が常駐する（64 GB の Mac で余裕あり）。engram は 1 トークンで数行しか読まないが、GPU で引き当てるには常駐が要る。16 GB・24 GB の Mac で engram を常駐させない作りは、後の段階で考える。
+
+## 1 トークンの流れと先行投入
+
+GPU 側のバッファ：
+
+| バッファ | 置き場 | 中身 |
+|---|---|---|
+| `hist` | shared | トークン列（プロンプト＋生成）。位置 p の入力は `hist[p]` |
+| 活性・KV・GDN の状態 | private | 1 トークン分の作業領域、full attention 10 層の KV と indexer のキー、GDN 30 層の状態（各 2 MB）と conv の状態 |
+| `ev` | `MTLSharedEvent` | コマンドバッファ N の最後で値 N を立てる。N+1 の先頭はそれを待つ |
+
+位置 p のコマンドバッファ：
+
+1. 先頭で `ev` ≥ p−1 を待つ（同じキュー内でも、追跡しないバッファは順序が保証されないため）。
+2. `hist[p]` から埋め込みを引き、engram の n-gram の行を `hist[p−k..p]` から GPU で引き当てる（IQ4_NL を展開）。CPU の `madvise` もコピーもない。
+3. 40 層 → output → **argmax（同点なら小さい ID）**。
+4. `p+1 ≥ プロンプト長` なら、結果を `hist[p+1]` に書く。プロンプトを読んでいる間は書かない（`hist[p+1]` は CPU が先に入れたプロンプトの値）。
+5. `ev` に p を立てる。
+
+位置は CPU が前もって分かっているので、`setBytes` で渡す。データで決まるのはトークン ID だけで、それは GPU の `hist` の中で次に渡る。
+
+CPU のループ（深さ 2）：
+
+```
+GEN を受けたら hist[0..n) にプロンプトを書き、p = 0 から：
+  cb[p] を encode・commit
+  loop:
+    if p+1 < 上限: cb[p+1] を encode・commit        ← 先行投入
+    cb[p] の完了を待つ
+    p+1 ≥ n なら t = hist[p+1] を読み、"T t" を出す
+    t が止める ID か、STOP が来たか、max_new に達したら抜ける
+    p += 1
+  先行投入した 1 本の完了を待ち、その出力は捨てる
+DONE を出す
+```
+
+- 止める判断は 1 トークン遅れる。余分の 1 本は捨てる。max_new は CPU が前もって分かるので、上限を超えて投入しない。余分が出るのは止める ID と STOP のときだけ。
+- **捨てた 1 本で GDN の状態が 1 歩進んでしまう。** そこで、GDN と conv の状態は位置の偶奇で 2 面を交互に使う（p 番目は面 p%2 を読み、面 (p+1)%2 に書く）。1 トークン戻すときは、面の番号を戻すだけで済む。
+  - 書く量は書き換えでも別の面でも同じなので、速さは変わらない。メモリは 60 MB 増える。
+  - 後の MTP の巻き戻しにも同じ考えが使える。
+  - KV と `hist` は位置で書くので、捨てた分は次の書き込みで上書きされる。
+- 段階 1 のプロンプトは、上と同じコマンドバッファで 1 トークンずつ読む（4K プロンプトで 1 分強。プロンプトの速さは段階 4）。GEN ごとに状態を初期化し、会話のキャッシュは持たない。
+
+## 標準入出力（GEN プロトコル）
+
+`serve/server.py` の `StrataEngine` が読む形に合わせる。段階 1 で対応するのは、その一部。
+
+起動：`abyss-metal --serve --model <gguf> --ple <engram> [--max-context N]`
+
+| 向き | 行 | 段階 1 |
+|---|---|---|
+| 出力 | `INFO engine=abyss-metal-<版> ...` | 起動時 |
+| 出力 | `READY <max_context> stop` | 読み込み・常駐が終わったら。`stop` は STOP に対応する印 |
+| 入力 | `GEN <max_new> [key=value ...] <id,id,...>` | 対応する。キーは `temperature=0` と `stop_ids=` だけを使う。`stop_ids` がなければ GGUF の EOS・EOT で止める |
+| 入力 | `temperature>0` などの標本化のキー | まだ対応しない。`NOTE` で知らせて greedy で動く |
+| 入力 | `STOP` | 対応する（標準入力を読むスレッドが旗を立てる）。終わりは `cancel` |
+| 入力 | `GENI`、`BIAS` など | `ERR unsupported` を返す |
+| 出力 | `PP <read> <total> <ms> <tok_s>` | プロンプトを読んでいる間、一定の間隔で出す |
+| 出力 | `T <id>` | 生成した 1 トークンごと。止める ID も出す（CUDA 版と同じ） |
+| 出力 | `DONE <generated> <prompt_tokens> <prompt_ms> <decode_ms> <finish>` | `finish` は `stop`、`length`、`cancel` のいずれか |
+| 出力 | `ERR <msg>` | 失敗したとき |
+
+検証用の別モード（サーバーは使わない）：`abyss-metal --dump <out> --model ... --ple ... --ids <file> [--gen N]`。トークン列と、各位置の上位 20 個の (id, logit) を書き出す。CUDA 版から届く正しさの基準と同じ形にする。
+
+## 正しさの確かめ方
+
+1. **カーネルごと**：CPU の参照（ggml の各形式の展開を C++ で書いたもの。Abyss の `src/kernels/*_parity.cpp`（GDN、hc4、ルーター、QSA の indexer・top-k、PLE）があるものはそれを使う）と、各カーネルの出力を比べる単体テスト（`metal/tests/`）。
+2. **全体（CUDA 版の基準が届くまで）**：ggml の Metal（`llama-completion`、greedy）と、ja／code／p4k のトークン列を比べる。
+   - 512 トークンが一致すれば合格とする。
+   - 途中で分かれた場合は、その位置で abyss-metal の上位 2 個の logit の差が小さい（同点に近い）ことを確かめる。浮動小数の足し順の違いで分かれたのか、本当の誤りかを見分けるため。
+3. **CUDA 版の基準が届いたら**：kl と speed のプロンプトで、トークン列と各位置の上位 20 個の (id, logit) を比べる。argmax は「同点なら小さい ID」で揃える。
+4. **決定論**：atomics を使った足し合わせはせず、足す順を固定する。同じ入力を 3 回流して md5 が一致することを確かめる。
+
+## 手順 1・2 の実装計画
+
+意味の参照先は CUDA 版の `src/core/qwen35_fast_path.cu`、`src/kernels/cuda/qwen35_fast.cu`、`ple.cu`、`glm_hc.cu`、`native_qsa_indexer.cu`。
+
+### 手順 1：骨組み（まず遅くてよいので、正しく全層を通す）
+
+| # | 作るもの | 終わりの条件 |
+|---|---|---|
+| 1a | `metal/` の CMake、GGUF の読み込み（ヘッダ・メタデータ・テンソル表）、mmap → no-copy、常駐 | テンソル表が `stage0/tensors.txt` と一致する。読み込みから READY まで 10 s 以内（ページキャッシュに載っている状態で） |
+| 1b | v0 のカーネル（1 演算 1 ディスパッチ、素直な書き方）：埋め込み、engram の行の引き当て（IQ4_NL）、RMSNorm、行列×ベクトル（F32・BF16・Q8_0・Q4_K・Q5_K・Q6_K）、hc の pre/post、conv1d＋GDN、rope、indexer＋top-k、attention、ルーター＋top-8、専門家の行列×ベクトル（専門家 ID は GPU のバッファから読む。CPU に戻さない）、SwiGLU、argmax | 各カーネルが単体テストで CPU の参照と一致する（相対誤差 1e-5 程度、argmax は完全一致） |
+| 1c | 1 トークンの順伝播、2 面の GDN の状態、先行投入のループ、GEN プロトコル、`--dump` | `serve/server.py` から起動して 1 往復できる |
+| 1d | 正しさ：上の「全体」の比べ方 | ja／code／p4k で 512 トークンが一致する（分かれる場合は同点に近いことを示す）。決定論で md5 が一致する |
+| 1e | 速さを計る（STAGE0 と同じ条件で 3 周の中央値） | 数字を記録する。v0 なので llama.cpp より遅くてよい |
+
+### 手順 2：大きい Q8_0／Q6_K の GEMV
+
+| # | 作るもの | 終わりの条件 |
+|---|---|---|
+| 2a | STAGE0 の d の Q8_0 カーネル（383 GB/s）を、qkv_gate・attn_q・ssm_out・attn_output に入れる | 単体テストで一致。マイクロベンチで 370 GB/s 以上 |
+| 2b | output（Q6_K 2048→248320）を同じ作りにし、argmax と 1 本にまとめる（logits を書き戻さない） | 380 GB/s 以上。argmax が v0 と一致する |
+| 2c | 1d と同じ比べ方、1e と同じ計り方 | 生成したトークン列の md5 が手順 1 と一致する。短縮した ms を記録する |
+
+手順 1・2 だけでは、まだ llama.cpp より遅い見込み（小さい演算のまとめは手順 3 から）。手順 1 の終わりで速さと正しさの数字を一度報告する。
