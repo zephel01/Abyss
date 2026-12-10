@@ -258,6 +258,120 @@ kernel void attn_decode(device const float *qr [[buffer(0)]], device const half 
     og[h * D + tid] = O / L * sigm(qg[h * 2 * D + D + tid]);
 }
 
+// ---- step 2.5: qsa_rank with a simdgroup a block (the lanes split the other blocks; the count is exact, so the
+//      result is qsa_rank's)
+kernel void qsa_rank_sg(device const float *sc [[buffer(0)]], device uint *sel [[buffer(1)]],
+                        constant QsaArgs &a [[buffer(2)]], uint gid [[simdgroup_index_in_threadgroup]],
+                        uint tgi [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                        uint nsg [[simdgroups_per_threadgroup]]) {
+    const uint b = tgi * nsg + gid;
+    if (b >= a.nblk) return;
+    const float s = sc[b];
+    uint rank = 0;
+    for (uint j = lane; j < a.nblk; j += 32) {
+        const float o = sc[j];
+        rank += (o > s || (o == s && j < b)) ? 1u : 0u;
+    }
+    rank = simd_sum(rank);
+    if (lane == 0) sel[b] = rank < a.budget ? 1u : 0u;
+}
+
+// ---- step 2.5: the kept blocks in position order (one threadgroup of 1024: each thread a run of blocks, an exclusive
+//      prefix count over the threads)
+kernel void qsa_list(device const uint *sel [[buffer(0)]], device uint *list [[buffer(1)]],
+                     constant QsaArgs &a [[buffer(2)]], uint tid [[thread_index_in_threadgroup]],
+                     uint ntg [[threads_per_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup uint tot[32];
+    const uint per = (a.nblk + ntg - 1) / ntg, b0 = min(tid * per, a.nblk), b1 = min(b0 + per, a.nblk);
+    uint c = 0;
+    for (uint b = b0; b < b1; ++b) c += sel[b];
+    const uint ex = simd_prefix_exclusive_sum(c);
+    if (lane == 31) tot[sg] = ex + c;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint base = 0;
+    for (uint i = 0; i < sg; ++i) base += tot[i];
+    uint at = base + ex;
+    for (uint b = b0; b < b1; ++b)
+        if (sel[b]) list[at++] = b;
+}
+
+// ---- step 2.5: split-K attention.  The kept cells in order: the listed blocks' cells, then the tail (the cells past
+//      the complete blocks); without a list, cells 0..n-1.  Threadgroup (s, h) takes segment s of them as attn_decode
+//      takes all (a simdgroup every 8th cell, merged in simdgroup order) and writes (m, l, o) unnormalized.
+kernel void attn_split(device const float *qr [[buffer(0)]], device const half *Kc [[buffer(1)]],
+                       device const half *Vc [[buffer(2)]], device const uint *list [[buffer(3)]],
+                       device float *part_o [[buffer(4)]], device float *part_ml [[buffer(5)]],
+                       constant AttnSplitArgs &a [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]], uint nsg [[simdgroups_per_threadgroup]]) {
+    threadgroup float m_sh[32], l_sh[32];
+    threadgroup float o_sh[8][256];
+    const uint s = tg.x, h = tg.y, D = a.D, kvh = h / (a.H / a.KV);
+    const uint listed = a.use_sel ? a.nsel * a.G : 0u, tail0 = a.use_sel ? a.complete * a.G : 0u;
+    const uint nc = listed + (a.n - tail0);
+    const uint lo = (uint) ((uint64_t) s * nc / a.nseg), hi = (uint) ((uint64_t) (s + 1) * nc / a.nseg);
+    float q[8], o[8];
+    for (int i = 0; i < 8; ++i) {
+        q[i] = qr[h * D + lane * 8 + i];
+        o[i] = 0.f;
+    }
+    float m = -INFINITY, l = 0.f;
+    for (uint j = lo + sg; j < hi; j += nsg) {
+        const uint cell = j < listed ? list[j / a.G] * a.G + j % a.G : tail0 + (j - listed);
+        const uint64_t at = ((uint64_t) cell * a.KV + kvh) * D + lane * 8;
+        float d = 0.f;
+        for (int i = 0; i < 8; ++i) d += q[i] * (float) Kc[at + i];
+        const float sc = simd_sum(d) * a.scale;
+        const float mn = max(m, sc);
+        const float corr = exp(m - mn), pe = exp(sc - mn);
+        l = l * corr + pe;
+        for (int i = 0; i < 8; ++i) o[i] = o[i] * corr + pe * (float) Vc[at + i];
+        m = mn;
+    }
+    for (int i = 0; i < 8; ++i) o_sh[sg][lane * 8 + i] = o[i];
+    if (lane == 0) {
+        m_sh[sg] = m;
+        l_sh[sg] = l;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float M = -INFINITY;
+    for (uint k = 0; k < nsg; ++k) M = max(M, m_sh[k]);
+    float L = 0.f, O = 0.f;
+    for (uint k = 0; k < nsg; ++k) {
+        if (m_sh[k] == -INFINITY) continue;
+        const float f = exp(m_sh[k] - M);
+        L += l_sh[k] * f;
+        O += o_sh[k][tid] * f;
+    }
+    const uint at = h * a.nseg + s;
+    part_o[(uint64_t) at * D + tid] = O;
+    if (tid == 0) {
+        part_ml[at * 2] = M;
+        part_ml[at * 2 + 1] = L;
+    }
+}
+
+// ---- step 2.5: the segments merged in order, out = o * sigmoid(gate)  (a threadgroup a head, a thread a dim)
+kernel void attn_merge(device const float *part_o [[buffer(0)]], device const float *part_ml [[buffer(1)]],
+                       device const float *qg [[buffer(2)]], device float *og [[buffer(3)]],
+                       constant AttnSplitArgs &a [[buffer(4)]], uint h [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]]) {
+    const uint D = a.D;
+    float M = -INFINITY;
+    for (uint s = 0; s < a.nseg; ++s) M = max(M, part_ml[(h * a.nseg + s) * 2]);
+    float L = 0.f, O = 0.f;
+    for (uint s = 0; s < a.nseg; ++s) {
+        const uint at = h * a.nseg + s;
+        const float ms = part_ml[at * 2];
+        if (ms == -INFINITY) continue;
+        const float f = exp(ms - M);
+        L += part_ml[at * 2 + 1] * f;
+        O += part_o[(uint64_t) at * D + tid] * f;
+    }
+    og[h * D + tid] = O / L * sigm(qg[h * 2 * D + D + tid]);
+}
+
 // ---- MoE router: softmax over the experts, the top k (ties: the lower expert), renormalized
 kernel void moe_topk(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
                      device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],

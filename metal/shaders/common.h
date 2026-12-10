@@ -31,6 +31,14 @@ struct AttnPrepArgs {
 };
 struct QsaArgs { uint32_t nblk, budget, ID, IH; };
 struct AttnArgs { uint32_t n, complete, use_sel, H; uint32_t KV, D, G; float scale; };
+// split-K attention (step 2.5): the kept cells cut into nseg segments, one threadgroup a (segment, head), then merged
+// in segment order.  nseg is fixed (ATTN_NSEG) so the sums do not depend on anything but the position.
+#define ATTN_NSEG 8
+struct AttnSplitArgs {
+    uint32_t n, complete, use_sel, H;    // cells so far, complete blocks, a block list is used, q heads
+    uint32_t KV, D, G, nseg;             // kv heads, head dim, block size, segments
+    uint32_t nsel; float scale; uint32_t pad0, pad1;   // blocks in the list
+};
 struct TopkArgs { uint32_t n, k, norm, pad; };
 struct CombineArgs { uint32_t E, hc, k, pad; };
 struct PleGatherArgs {

@@ -23,6 +23,7 @@ public:
     id<MTLCommandBuffer> begin(id<MTLComputeCommandEncoder> __strong &enc);
     void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc);
 
+    bool attn_v0 = false;    // ABYSS_ATTN_V0=1: v0's attention (qsa_rank, attn_decode) instead of step 2.5's split-K
     bool barriers = false;   // a buffer barrier after every dispatch (ABYSS_BARRIER=1: a check of the ordering)
 
 private:
@@ -49,7 +50,7 @@ private:
     std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
     // scratch (one token, reused by every layer)
     id<MTLBuffer> xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
-        sc_, sel_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_, dummy_;
+        sc_, sel_, list_, part_o_, part_ml_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_, dummy_;
     uint32_t nparts_ = 0, chunk_ = 4096;
 };
 

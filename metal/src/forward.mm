@@ -29,6 +29,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     const Hparams &h = md.hp;
     ctx_ = (ctx + h.G - 1) / h.G * h.G;
     barriers = getenv("ABYSS_BARRIER") && atoi(getenv("ABYSS_BARRIER")) != 0;
+    attn_v0 = getenv("ABYSS_ATTN_V0") && atoi(getenv("ABYSS_ATTN_V0")) != 0;
     // every weight's type has a kernel
     auto chk = [&](const WRef &w, const char *what) {
         if (w.ok() && !gemv_kernel(w.type) && err.empty()) err = std::string(what) + ": " + type_name(w.type) + " not handled";
@@ -101,6 +102,9 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     iqr_ = m.alloc((uint64_t) h.IH * h.ID * F, "iqr");
     sc_ = m.alloc((uint64_t) (ctx_ / h.G) * F, "qsa_sc");
     sel_ = m.alloc((uint64_t) (ctx_ / h.G) * 4, "qsa_sel");
+    list_ = m.alloc((uint64_t) (ctx_ / h.G + 1) * 4, "qsa_list");
+    part_o_ = m.alloc((uint64_t) h.H * ATTN_NSEG * h.D * F, "attn_part_o");
+    part_ml_ = m.alloc((uint64_t) h.H * ATTN_NSEG * 2 * F, "attn_part_ml");
     og_ = m.alloc((uint64_t) h.H * h.D * F, "og");
     rl_ = m.alloc((uint64_t) h.n_exp * F, "router");
     eid_ = m.alloc(16 * 4, "eid");
@@ -250,18 +254,47 @@ void Engine::attn(int il, int p) {
         set(0, B(sc_));
         set(1, B(sel_));
         bytes(2, qa);
-        dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+        if (attn_v0) {
+            dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+        } else {
+            dispatch("qsa_rank_sg", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
+            set(0, B(sel_));
+            set(1, B(list_));
+            bytes(2, qa);
+            dispatch("qsa_list", MTLSizeMake(1, 1, 1), MTLSizeMake(1024, 1, 1));
+        }
     }
-    AttnArgs aa{n, complete, use_sel ? 1u : 0u, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.G,
-                (float) (1.0 / std::sqrt((double) h.D))};
-    set(0, B(qr_));
-    set(1, B(kc_[il]));
-    set(2, B(vc_[il]));
-    set(3, B(sel_));
-    set(4, B(qg_));
-    set(5, B(og_));
-    bytes(6, aa);
-    dispatch("attn_decode", MTLSizeMake(h.H, 1, 1), MTLSizeMake(256, 1, 1));
+    const float scale = (float) (1.0 / std::sqrt((double) h.D));
+    if (attn_v0) {
+        AttnArgs aa{n, complete, use_sel ? 1u : 0u, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.G,
+                    scale};
+        set(0, B(qr_));
+        set(1, B(kc_[il]));
+        set(2, B(vc_[il]));
+        set(3, B(sel_));
+        set(4, B(qg_));
+        set(5, B(og_));
+        bytes(6, aa);
+        dispatch("attn_decode", MTLSizeMake(h.H, 1, 1), MTLSizeMake(256, 1, 1));
+    } else {
+        // split-K (step 2.5): the kept cells in ATTN_NSEG segments, merged in segment order
+        AttnSplitArgs sa{n, complete, use_sel ? 1u : 0u, (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D,
+                         (uint32_t) h.G, ATTN_NSEG, budget, scale, 0, 0};
+        set(0, B(qr_));
+        set(1, B(kc_[il]));
+        set(2, B(vc_[il]));
+        set(3, B(list_));
+        set(4, B(part_o_));
+        set(5, B(part_ml_));
+        bytes(6, sa);
+        dispatch("attn_split", MTLSizeMake(ATTN_NSEG, h.H, 1), MTLSizeMake(256, 1, 1));
+        set(0, B(part_o_));
+        set(1, B(part_ml_));
+        set(2, B(qg_));
+        set(3, B(og_));
+        bytes(4, sa);
+        dispatch("attn_merge", MTLSizeMake(h.H, 1, 1), MTLSizeMake(h.D, 1, 1));
+    }
     gemv(l.wo, B(og_), B(y_));
 }
 

@@ -49,8 +49,8 @@ template <class T> static std::vector<T> rd(id<MTLBuffer> b, size_t n, size_t of
 }
 
 struct Bind { int idx; id<MTLBuffer> b; uint64_t off = 0; };
-static void run(const char *k, std::vector<Bind> bs, const void *args, size_t argsz, int argidx, MTLSize grid,
-                MTLSize tg) {
+static double run(const char *k, std::vector<Bind> bs, const void *args, size_t argsz, int argidx, MTLSize grid,
+                  MTLSize tg) {
     id<MTLCommandBuffer> cb = [M.queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     [enc setComputePipelineState:M.pso(k)];
@@ -61,6 +61,7 @@ static void run(const char *k, std::vector<Bind> bs, const void *args, size_t ar
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.error) printf("  (%s: %s)\n", k, cb.error.localizedDescription.UTF8String);
+    return (cb.GPUEndTime - cb.GPUStartTime) * 1e3;   // ms
 }
 static MTLSize S1(uint64_t x, uint64_t y = 1) { return MTLSizeMake(x, y, 1); }
 
@@ -506,6 +507,78 @@ static void test_attn_decode(int n, bool use_sel) {
     cmpf("attn_decode n" + std::to_string(n) + (use_sel ? " sel" : ""), rd<float>(bo, H * D).data(), ro);
 }
 
+// step 2.5: qsa_rank_sg is qsa_rank exactly; qsa_list lists the kept blocks in order
+static void test_qsa_rank_list(int nblk, int budget, bool ties) {
+    auto sc = fvec(nblk);
+    if (ties) for (int b = 0; b < nblk; b += 7) sc[b] = 0.5f;   // runs of equal scores around the cut
+    QsaArgs a{(uint32_t) nblk, (uint32_t) budget, 128, 4};
+    id<MTLBuffer> bsc = vbuf(sc), b0 = zbuf(nblk * 4), b1 = zbuf(nblk * 4), bl = zbuf(nblk * 4);
+    run("qsa_rank", {{0, bsc}, {1, b0}}, &a, sizeof a, 2, S1((nblk + 255) / 256), S1(256));
+    run("qsa_rank_sg", {{0, bsc}, {1, b1}}, &a, sizeof a, 2, S1((nblk + 7) / 8), S1(256));
+    std::vector<uint32_t> rsel(nblk), rlist;
+    for (int b = 0; b < nblk; ++b) {
+        int rank = 0;
+        for (int j = 0; j < nblk; ++j) rank += sc[j] > sc[b] || (sc[j] == sc[b] && j < b);
+        rsel[b] = rank < budget;
+        if (rsel[b]) rlist.push_back(b);
+    }
+    const std::string sfx = " n" + std::to_string(nblk) + (ties ? " ties" : "");
+    cmpx("qsa_rank" + sfx, rd<uint32_t>(b0, nblk).data(), rsel);
+    cmpx("qsa_rank_sg" + sfx, rd<uint32_t>(b1, nblk).data(), rsel);
+    run("qsa_list", {{0, b1}, {1, bl}}, &a, sizeof a, 2, S1(1), S1(1024));
+    cmpx("qsa_list" + sfx, rd<uint32_t>(bl, rlist.size()).data(), rlist);
+}
+
+// step 2.5: attn_split + attn_merge against the CPU and against v0's attn_decode on the same inputs
+static void test_attn_split(int n, bool use_sel, int H, int nseg) {
+    const int KV = 2, D = 256, G = 4, complete = n / G;
+    auto qr = fvec(H * D), qg = fvec(2 * H * D, -3, 3);
+    std::vector<f16> K((size_t) n * KV * D), V((size_t) n * KV * D);
+    for (auto &v : K) v = (f16) urand(-2, 2);
+    for (auto &v : V) v = (f16) urand();
+    std::vector<uint32_t> sel(complete + 1, 0), list;
+    for (int b = 0; b < complete; ++b) { sel[b] = (rnd() >> 33) & 1; if (sel[b]) list.push_back(b); }
+    list.push_back(0);   // (a non-empty buffer)
+    const uint32_t nsel = (uint32_t) list.size() - 1;
+    id<MTLBuffer> bq = vbuf(qr), bK = vbuf(K), bV = vbuf(V), bg = vbuf(qg), bo0 = zbuf(H * D * 4), bo1 = zbuf(H * D * 4);
+    id<MTLBuffer> bpo = zbuf((size_t) H * nseg * D * 4), bpm = zbuf((size_t) H * nseg * 2 * 4);
+    const float scale = (float) (1.0 / std::sqrt((double) D));
+    AttnArgs a0{(uint32_t) n, (uint32_t) complete, use_sel ? 1u : 0u, (uint32_t) H, KV, D, G, scale};
+    run("attn_decode", {{0, bq}, {1, bK}, {2, bV}, {3, vbuf(sel)}, {4, bg}, {5, bo0}}, &a0, sizeof a0, 6, S1(H), S1(256));
+    AttnSplitArgs a1{(uint32_t) n, (uint32_t) complete, use_sel ? 1u : 0u, (uint32_t) H, KV, D, G, (uint32_t) nseg,
+                     nsel, scale, 0, 0};
+    run("attn_split", {{0, bq}, {1, bK}, {2, bV}, {3, vbuf(list)}, {4, bpo}, {5, bpm}}, &a1, sizeof a1, 6,
+        S1(nseg, H), S1(256));
+    run("attn_merge", {{0, bpo}, {1, bpm}, {2, bg}, {3, bo1}}, &a1, sizeof a1, 4, S1(H), S1(256));
+    std::vector<double> ro(H * D);
+    for (int h = 0; h < H; ++h) {
+        const int kvh = h / (H / KV);
+        std::vector<double> sv;
+        std::vector<int> cells;
+        for (int c = 0; c < n; ++c) {
+            if (use_sel && c < complete * G && !sel[c / G]) continue;
+            double d = 0;
+            for (int i = 0; i < D; ++i) d += (double) qr[h * D + i] * (double) K[((size_t) c * KV + kvh) * D + i];
+            sv.push_back(d / std::sqrt((double) D));
+            cells.push_back(c);
+        }
+        double mx = -INFINITY, L = 0;
+        for (double v : sv) mx = std::max(mx, v);
+        for (double &v : sv) { v = std::exp(v - mx); L += v; }
+        for (int i = 0; i < D; ++i) {
+            double o = 0;
+            for (size_t j = 0; j < cells.size(); ++j) o += sv[j] * (double) V[((size_t) cells[j] * KV + kvh) * D + i];
+            ro[h * D + i] = o / L * sigm(qg[h * 2 * D + D + i]);
+        }
+    }
+    const std::string sfx = " n" + std::to_string(n) + " H" + std::to_string(H) + " s" + std::to_string(nseg) +
+                            (use_sel ? " sel" : "");
+    auto g1 = rd<float>(bo1, H * D);
+    cmpf("attn_split" + sfx, g1.data(), ro);
+    auto g0 = rd<float>(bo0, H * D);
+    cmpf("attn_split vs v0" + sfx, g1.data(), std::vector<double>(g0.begin(), g0.end()));
+}
+
 // ---------------------------------------------------------------- MoE
 static void test_moe_topk(int n, int k) {
     auto lg = fvec(n, -4, 4);
@@ -678,11 +751,84 @@ static void bench_output(const char *kernel, int iters) {
     printf("BENCH %-12s %.3f ms  %.1f GB/s  (min %.3f ms)\n", kernel, med * 1e3, bytes / med / 1e9, ts[0] * 1e3);
 }
 
+// ---------------------------------------------------------------- bench: one attention layer at position n-1
+// (the model's sizes: H16 KV2 D256, indexer 4 x 128, top_k 2048 = 512 blocks of G4); the median GPU time of each kernel
+static double med_ms(std::function<double()> f, int iters = 50) {
+    std::vector<double> ts;
+    for (int i = 0; i < iters + 1; ++i) { const double t = f(); if (i) ts.push_back(t); }
+    std::sort(ts.begin(), ts.end());
+    return ts[ts.size() / 2];
+}
+static void bench_attn(int n) {
+    const uint32_t H = 16, KV = 2, D = 256, IH = 4, ID = 128, G = 4, n_rot = 64, budget = 2048 / G;
+    const uint32_t p = n - 1, complete = n / G, ctx = (n + G - 1) / G * G;
+    const bool use_sel = complete > budget;
+    std::vector<f16> K((size_t) ctx * KV * D), V((size_t) ctx * KV * D);
+    for (auto &v : K) v = (f16) urand(-2, 2);
+    for (auto &v : V) v = (f16) urand();
+    id<MTLBuffer> bK = vbuf(K), bV = vbuf(V), bqg = vbuf(fvec(2 * H * D)), bkr = vbuf(fvec(KV * D)), bvr = vbuf(fvec(KV * D));
+    id<MTLBuffer> bqn = vbuf(fvec(D, .5f, 1.5f)), bkn = vbuf(fvec(D, .5f, 1.5f)), brope = vbuf(rope_table(ctx, n_rot));
+    id<MTLBuffer> bqr = zbuf(H * D * 4), biqraw = vbuf(fvec(IH * ID)), bikraw = vbuf(fvec(ID));
+    id<MTLBuffer> biqn = vbuf(fvec(ID, .5f, 1.5f)), bikn = vbuf(fvec(ID, .5f, 1.5f)), biqr = zbuf(IH * ID * 4);
+    id<MTLBuffer> bikc = vbuf(fvec((size_t) ctx * ID)), bpool = vbuf(fvec((size_t) (ctx / G) * ID));
+    id<MTLBuffer> bsc = zbuf((complete + 1) * 4), bsel = zbuf((complete + 1) * 4), bo = zbuf(H * D * 4);
+    AttnPrepArgs pa{p, H, KV, D, IH, ID, n_rot, G, 1e-6f, 0, 0, 0};
+    const double t_prep = med_ms([&] {
+        return run("attn_prep", {{0, bqg}, {1, bkr}, {2, bvr}, {3, bqn}, {4, bkn}, {5, brope}, {6, bqr}, {7, bK}, {8, bV},
+                                 {9, biqraw}, {10, bikraw}, {11, biqn}, {12, bikn}, {13, biqr}, {14, bikc}, {15, bpool}},
+                   &pa, sizeof pa, 16, S1(H + KV + IH + 1), S1(D));
+    });
+    QsaArgs qa{complete, budget, ID, IH};
+    double t_score = 0, t_rank = 0;
+    if (use_sel) {
+        t_score = med_ms([&] { return run("qsa_score", {{0, biqr}, {1, bpool}, {2, bsc}}, &qa, sizeof qa, 3,
+                                          S1((complete + 7) / 8), S1(256)); });
+        t_rank = med_ms([&] { return run("qsa_rank", {{0, bsc}, {1, bsel}}, &qa, sizeof qa, 2,
+                                         S1((complete + 255) / 256), S1(256)); });
+    }
+    AttnArgs aa{(uint32_t) n, complete, use_sel ? 1u : 0u, H, KV, D, G, (float) (1.0 / std::sqrt((double) D))};
+    const double t_dec = med_ms([&] {
+        return run("attn_decode", {{0, bqr}, {1, bK}, {2, bV}, {3, bsel}, {4, bqg}, {5, bo}}, &aa, sizeof aa, 6, S1(H),
+                   S1(256));
+    });
+    // step 2.5: qsa_rank_sg + qsa_list + attn_split + attn_merge, at a few segment counts
+    double t_rsg = 0, t_list = 0;
+    id<MTLBuffer> blist = zbuf((complete + 1) * 4);
+    if (use_sel) {
+        run("qsa_rank_sg", {{0, bsc}, {1, bsel}}, &qa, sizeof qa, 2, S1((complete + 7) / 8), S1(256));
+        t_rsg = med_ms([&] { return run("qsa_rank_sg", {{0, bsc}, {1, bsel}}, &qa, sizeof qa, 2,
+                                        S1((complete + 7) / 8), S1(256)); });
+        t_list = med_ms([&] { return run("qsa_list", {{0, bsel}, {1, blist}}, &qa, sizeof qa, 2, S1(1), S1(1024)); });
+    }
+    for (uint32_t nseg : {4u, 8u, 16u, 32u}) {
+        id<MTLBuffer> bpo = zbuf((size_t) H * nseg * D * 4), bpm = zbuf((size_t) H * nseg * 2 * 4);
+        AttnSplitArgs sa{(uint32_t) n, complete, use_sel ? 1u : 0u, H, KV, D, G, nseg, budget,
+                         (float) (1.0 / std::sqrt((double) D)), 0, 0};
+        const double t_split = med_ms([&] {
+            return run("attn_split", {{0, bqr}, {1, bK}, {2, bV}, {3, blist}, {4, bpo}, {5, bpm}}, &sa, sizeof sa, 6,
+                       S1(nseg, H), S1(256));
+        });
+        const double t_merge = med_ms([&] {
+            return run("attn_merge", {{0, bpo}, {1, bpm}, {2, bqg}, {3, bo}}, &sa, sizeof sa, 4, S1(H), S1(256));
+        });
+        printf("BENCH split n=%-6d nseg %-3u rank_sg %.4f  list %.4f  split %.4f  merge %.4f  sum(+prep,score) %.4f ms\n",
+               n, nseg, t_rsg, t_list, t_split, t_merge, t_prep + t_score + t_rsg + t_list + t_split + t_merge);
+    }
+    const uint32_t cells = use_sel ? budget * G + (n - complete * G) : n;
+    printf("BENCH attn n=%-6d cells %-5u prep %.4f  score %.4f  rank %.4f  decode %.4f  sum %.4f ms (x10 layers %.3f)\n",
+           n, cells, t_prep, t_score, t_rank, t_dec, t_prep + t_score + t_rank + t_dec,
+           10 * (t_prep + t_score + t_rank + t_dec));
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
         for (int i = 2; i < argc; ++i) bench_output(argv[i], 50);
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--bench-attn")) {   // positions (n = cells so far, this token's included)
+        for (int i = 2; i < argc; ++i) bench_attn(atoi(argv[i]));
         return 0;
     }
     const char *only = argc > 1 ? argv[1] : nullptr;
@@ -711,6 +857,19 @@ int main(int argc, char **argv) {
         test_attn_decode(1003, false);
         test_attn_decode(1003, true);
         test_attn_decode(4099, true);
+        test_qsa_rank_list(37, 10, true);
+        test_qsa_rank_list(1025, 512, false);
+        test_qsa_rank_list(1025, 512, true);
+        test_qsa_rank_list(8192, 512, true);
+        test_qsa_rank_list(3000, 512, false);   // a run of 3 a thread in qsa_list
+        for (int nseg : {1, ATTN_NSEG}) {
+            test_attn_split(1, false, 4, nseg);     // fewer cells than segments
+            test_attn_split(5, false, 4, nseg);
+            test_attn_split(1003, false, 4, nseg);
+            test_attn_split(1003, true, 4, nseg);
+            test_attn_split(4099, true, 16, nseg);
+        }
+        test_attn_split(4099, true, 16, 7);         // segments that do not divide the cells
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
     if (want("ple")) {
