@@ -37,12 +37,15 @@ public:
     bool fuse_conc = true;
     //   hc    3b: rms_rows / hc_lo / up / hc_combine / resid_add / moe_combine instead of hc_pre + hc_up
     bool fuse_hc = true;
+    //   gu    3c: gemv gate, gemv up (experts and the shared expert), swiglu instead of gemv_gu
+    bool fuse_gu = true;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:
     Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4}; }
 
-    void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0);
+    void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0,
+              const WRef *up = nullptr);   // up: 3c, gate and up with SwiGLU (y = act)
     void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject);   // R -> x_ (and inj_)
     void gdn(int il, int p);
     void attn(int il, int p);

@@ -159,6 +159,54 @@ GEMV_INST("gemv_iq4_nl", DqIQ4_NL)
 GEMV_INST("gemv_q4_k", DqQ4_K)
 GEMV_INST("gemv_q5_k", DqQ5_K)
 
+// ---- step 3c: an expert's gate and up rows and SwiGLU in one dispatch: a simdgroup computes the same NR gate rows and
+//      NR up rows (each row as gemv_t does it, sharing the x loads) and writes act = silu(g) u.  The same bits as
+//      gemv gate, gemv up, swiglu.  Strata の moe_gu / gemv_pair（gate と up を 1 本で）を参考.
+template <typename Q>
+kernel void gemv_gu_t(device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]],
+                      device float *act [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                      device const int *ids [[buffer(4)]], device const uchar *Wu [[buffer(5)]],
+                      uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                      ushort lane [[thread_index_in_simdgroup]]) {
+    const uint b = tg.y;
+    const uint e = a.use_ids ? (uint) ids[b] : b;
+    Wg += (uint64_t) e * a.w_bstride;
+    Wu += (uint64_t) e * a.w_bstride;
+    x += b * a.x_bstride;
+    act += b * a.y_bstride;
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float ag[GEMV_NR], au[GEMV_NR];
+    for (int r = 0; r < GEMV_NR; ++r) ag[r] = au[r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        float4 xv[8];
+        device const float4 *xp = (device const float4 *) (x + u * 32);
+        float sx = 0.f;
+        for (int i = 0; i < 8; ++i) {
+            xv[i] = xp[i];
+            sx += sum4(xv[i]);
+        }
+        for (int r = 0; r < GEMV_NR; ++r)
+            if (r0 + r < a.M) {
+                ag[r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                au[r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+            }
+    }
+    for (int r = 0; r < GEMV_NR; ++r) {
+        const float g = simd_sum(ag[r]), v = simd_sum(au[r]);
+        if (lane == 0 && r0 + r < a.M) act[r0 + r] = silu_f(g) * v;
+    }
+}
+#define GU_INST(name, Q)                                                                                         \
+    template [[host_name(name)]] kernel void gemv_gu_t<Q>(                                                       \
+        device const uchar *Wg [[buffer(0)]], device const float *x [[buffer(1)]], device float *act [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], device const int *ids [[buffer(4)]], device const uchar *Wu [[buffer(5)]], \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                 \
+        ushort lane [[thread_index_in_simdgroup]]);
+GU_INST("gemv_gu_q8_0", DqQ8_0)
+GU_INST("gemv_gu_q4_k", DqQ4_K)
+GU_INST("gemv_gu_q5_k", DqQ5_K)
+
 // ---- step 3b: hc_lo + the up GEMV + hc_combine in one dispatch.  A threadgroup makes lo = silu(t / hc) in threadgroup
 //      memory (and inj = 2 sigmoid(t_inject / hc)); a simdgroup computes the hc rows c E + i of one i, each row as
 //      gemv_t does it (lane u takes unit u, one simd_sum), then x_i = mean_c sigmoid(u_c) xn_c.  The same bits.

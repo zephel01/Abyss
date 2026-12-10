@@ -946,6 +946,34 @@ static void test_hc_fused(uint32_t pend, uint32_t has_inject) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+
+// ---------------------------------------------------------------- 3c: gemv_gu against gemv gate, gemv up, swiglu
+static void test_gu(const QType &q, const char *kn, int K, int Mr, int nmat, std::vector<int> ids, uint32_t y_bs) {
+    const int batch = ids.empty() ? 1 : (int) ids.size();
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    std::vector<uint8_t> wg = qrows(q, Mr * nmat, K), wu = qrows(q, Mr * nmat, K);
+    auto x = fvec(K);
+    const size_t ny = (size_t) (batch - 1) * y_bs + Mr;
+    id<MTLBuffer> bg = vbuf(wg), bu = vbuf(wu), bx = vbuf(x), bi = ids.empty() ? zbuf(16) : vbuf(ids);
+    id<MTLBuffer> g = zbuf(ny * 4), u = zbuf(ny * 4), act1 = zbuf(ny * 4), act2 = zbuf(ny * 4);
+    GemvArgs a{};
+    a.K = K; a.M = Mr; a.use_ids = !ids.empty(); a.y_bstride = y_bs; a.row_bytes = rb; a.w_bstride = nmat > 1 ? rb * Mr : 0;
+    const MTLSize grid = S1((Mr + GEMV_NSG * GEMV_NR - 1) / (GEMV_NSG * GEMV_NR), batch), tg = S1(32 * GEMV_NSG);
+    run(gemv_name(q.t), {{0, bg}, {1, bx}, {2, g}, {4, bi}}, &a, sizeof a, 3, grid, tg);
+    run(gemv_name(q.t), {{0, bu}, {1, bx}, {2, u}, {4, bi}}, &a, sizeof a, 3, grid, tg);
+    const uint32_t n = (uint32_t) ny;
+    run("swiglu", {{0, g}, {1, u}, {2, act1}}, &n, 4, 3, S1((n + 255) / 256), S1(256));
+    run(kn, {{0, bg}, {1, bx}, {2, act2}, {4, bi}, {5, bu}}, &a, sizeof a, 3, grid, tg);
+    // only the rows written (y_bs may leave gaps)
+    size_t bad = 0;
+    auto r1 = rd<float>(act1, ny), r2 = rd<float>(act2, ny);
+    for (int b = 0; b < batch; ++b)
+        for (int r = 0; r < Mr; ++r) bad += memcmp(&r1[b * y_bs + r], &r2[b * y_bs + r], 4) != 0;
+    char name[80];
+    snprintf(name, sizeof name, "%s %dx%d x%d", kn, K, Mr, batch);
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -1000,6 +1028,12 @@ int main(int argc, char **argv) {
             test_attn_split(4099, true, 16, nseg);
         }
         test_attn_split(4099, true, 16, 7);         // segments that do not divide the cells
+    }
+    if (want("gu")) {
+        test_gu(QT[5], "gemv_gu_q4_k", 2048, 512, 6, {4, 0, 2, 5}, 512);
+        test_gu(QT[6], "gemv_gu_q5_k", 2048, 512, 6, {4, 0, 2, 5}, 512);
+        test_gu(QT[3], "gemv_gu_q8_0", 2048, 512, 1, {}, 0);
+        test_gu(QT[3], "gemv_gu_q8_0", 2048, 37, 3, {2, 1}, 40);   // a ragged M, gaps between the rows written
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
     if (want("ple")) {

@@ -49,6 +49,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     for (auto &u : unfuse) {
         if (u == "conc") fuse_conc = false;
         else if (u == "hc") fuse_hc = false;
+        else if (u == "gu") fuse_gu = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
     }
     // every weight's type has a kernel
@@ -179,7 +180,20 @@ void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::str
     if (barriers || !fuse_conc) hz_.barrier();
 }
 
-void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs, uint32_t y_bs) {
+static const char *gu_kernel(uint32_t t) {
+    switch (t) {
+    case T_Q8_0: return "gemv_gu_q8_0";
+    case T_Q4_K: return "gemv_gu_q4_k";
+    case T_Q5_K: return "gemv_gu_q5_k";
+    default: return nullptr;
+    }
+}
+static bool gu_ok(const WRef &g, const WRef &u) {
+    return gu_kernel(g.type) && g.type == u.type && g.ne[0] == u.ne[0] && g.ne[1] == u.ne[1] && g.ne[2] == u.ne[2] &&
+           g.row_bytes == u.row_bytes && g.nbytes == u.nbytes;
+}
+
+void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs, uint32_t y_bs, const WRef *up) {
     GemvArgs a{};
     a.K = (uint32_t) w.ne[0];
     a.M = (uint32_t) w.ne[1];
@@ -198,14 +212,16 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     hz_.write((__bridge const void *) y.b, y.off, y.off + yn * 4);
     bytes(3, a);
     set(4, ids.b ? ids : B(dummy_));
+    if (up) [enc_ setBuffer:up->buf offset:up->off atIndex:5];
+    const char *kn = up ? gu_kernel(w.type) : gemv_kernel(w.type);
     const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
     std::string tag;
     if (count || !skip.empty() || !dup.empty()) {
         char t[96];
-        snprintf(t, sizeof t, "%s %ux%u%s", gemv_kernel(w.type), a.K, a.M, batch > 1 ? " x8" : "");
+        snprintf(t, sizeof t, "%s %ux%u%s", kn, a.K, a.M, batch > 1 ? " x8" : "");
         tag = t;
     }
-    dispatch(gemv_kernel(w.type), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1),
+    dispatch(kn, MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1),
              tag);
 }
 
@@ -383,16 +399,22 @@ void Engine::moe(int il) {
     setw(2, B(ewt_));
     bytes(3, ta);
     dispatch("moe_topk", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
-    gemv(l.gate_exps, B(x_), B(g_), (int) k, B(eid_), 0, ff);
-    gemv(l.up_exps, B(x_), B(up_), (int) k, B(eid_), 0, ff);
-    gemv(l.gate_sh, B(x_), B(g_, k * ff));
-    gemv(l.up_sh, B(x_), B(up_, k * ff));
-    const uint32_t na = (k + 1) * ff;
-    set(0, B(g_));
-    set(1, B(up_));
-    setw(2, B(act_));
-    bytes(3, na);
-    dispatch("swiglu", MTLSizeMake((na + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    if (fuse_gu && gu_ok(l.gate_exps, l.up_exps) && gu_ok(l.gate_sh, l.up_sh) && l.gate_sh.ne[1] == ff) {
+        // 3c: gate + up + SwiGLU, the routed experts and the shared one
+        gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);
+        gemv(l.gate_sh, B(x_), B(act_, k * ff), 1, {}, 0, 0, &l.up_sh);
+    } else {
+        gemv(l.gate_exps, B(x_), B(g_), (int) k, B(eid_), 0, ff);
+        gemv(l.up_exps, B(x_), B(up_), (int) k, B(eid_), 0, ff);
+        gemv(l.gate_sh, B(x_), B(g_, k * ff));
+        gemv(l.up_sh, B(x_), B(up_, k * ff));
+        const uint32_t na = (k + 1) * ff;
+        set(0, B(g_));
+        set(1, B(up_));
+        setw(2, B(act_));
+        bytes(3, na);
+        dispatch("swiglu", MTLSizeMake((na + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    }
     gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
     gemv(l.down_sh, B(act_, k * ff), B(d_, (uint64_t) k * E));
     gemv(l.sh_gate_inp, B(x_), B(sgr_));
