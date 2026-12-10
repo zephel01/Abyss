@@ -8,7 +8,7 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - 最初の対象：**Qwen4-35B-A3B**（qwen4exp、40 層・専門家 256・活性 3B、engram 20.5B、MTP あり）。ja-clean の GGUF も同じ構造。
 - 開発機：M3 / M4 Pro・Max、32 GB 以上。
-- 目標：生成（decode）で llama.cpp の **1.3 倍以上**、正しさは 同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が 93% 以上・上位 20 個の外を 1 つにまとめた KL が llama.cpp（Metal）を同じ方法で比べた値と同程度。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。
+- 目標：生成（decode）で llama.cpp の **1.3 倍以上**、正しさは 同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が llama.cpp（Metal、1 トークンずつ流す経路）との差 −1.0 ポイント以内、上位 20 個の外を 1 つにまとめた KL が llama.cpp との差 ±0.003 以内または ±10% 以内。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。
 
 ## 方針：エンジンだけ別バイナリ、サーバーは共用
 
@@ -45,7 +45,7 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - `abyss-metal`：C++ と Objective-C++（metal-cpp は使わない）。GGUF（または Abyss の pack）を mmap して、コピーせずに MTLBuffer にする。設計は [STAGE1.ja.md](STAGE1.ja.md)。
 - 1 トークン＝コマンドバッファ 1 本、先行投入。間接コマンドバッファは使わない（encode が GPU より遅いと分かってから考える）。
-- 正しさの基準は `~/abyss-bench/ref/`（CUDA 版 Abyss の各位置の上位 20 個の log 確率、README.ja.md）。同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が 93% 以上・上位 20 個の外を 1 つにまとめた KL が llama.cpp（Metal）を同じ方法で比べた値と同程度。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。greedy の出力が CUDA 版・llama.cpp と一致することは求めない（エンジンが違うと 1 位と 2 位が近い位置で入れ替わり、そこから先は別の文章になる。llama.cpp と CUDA 版でも 12〜85 トークン目で分かれる）。
+- 正しさの基準は `~/abyss-bench/ref/`（CUDA 版 Abyss の各位置の上位 20 個の log 確率、README.ja.md）。同じトークン列を与えて `~/abyss-bench/ref/*.top20`（CUDA 版 Abyss）と比べ、1 位の一致率が llama.cpp（Metal、1 トークンずつ流す経路）との差 −1.0 ポイント以内、上位 20 個の外を 1 つにまとめた KL が llama.cpp との差 ±0.003 以内または ±10% 以内。決定論モードの md5 は Metal 版どうしで一致（CUDA 版との一致は求めない）。greedy の出力が CUDA 版・llama.cpp と一致することは求めない（エンジンが違うと 1 位と 2 位が近い位置で入れ替わり、そこから先は別の文章になる。llama.cpp と CUDA 版でも 12〜85 トークン目で分かれる）。
 - 標準入出力の約束事、トークナイザーはサーバー側にあるので不要。
 - まず遅くてよいので全層を通し、スコアのモード（正解のトークンを与えて 1 トークンずつ）で ref と比べる。kl の 4 文書 × 511 行と、生成 3 本（ja／code／p4k）の 512 行。
 
@@ -58,9 +58,12 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - 確認窓（最大 K+1 行）をまとめて計算するカーネル。決定論モードで、投機あり / なしの md5 一致を確かめる（CUDA 版の約束と同じ）。
 
-### 段階 4：プロンプト
+### 段階 4：プロンプトをまとめて処理する経路（段階 1・2 では作らない）
 
-- simdgroup_matrix で GEMM。長い文脈は後回し。
+- いまのプロンプトは生成と同じ 1 トークンずつの経路で、約 60 tok/s（llama.cpp は 481〜854 tok/s、STAGE0）。
+- 複数のトークンを 1 度に流す経路を足す：GEMV を simdgroup_matrix の GEMM にし、専門家はトークンを専門家ごとに並べ替えてまとめる。GDN は区間ごとの並列（chunked）形、attention はプロンプト内の因果マスク付き。
+- 正しさは段階 1 と同じ比べ方（スコアのモードもこの経路で流せるようにする）。生成の 1 トークンずつの経路と md5 が一致することは求めない（足し順が変わる）。
+- 長い文脈（32K 以上）は後回し。
 
 ### 段階 5：setup とサーバー
 
@@ -76,7 +79,7 @@ Apple Silicon の Mac で、**同じ GGUF を llama.cpp（Metal）より速く**
 
 - 速度は 3 周を交互に回した中央値。条件（量子化、文脈、プロンプト、ドラフター）を必ず書く。
 - 速くなった主張には、同じ Mac・同じ GGUF での llama.cpp の値を並べる。
-- 出力の正しさは ref に対する 1 位の一致率と KL、Metal 版どうしの md5。速さのために KL が悪くなる変更は、既定にしない。
+- 出力の正しさは ref に対する 1 位の一致率と KL（llama.cpp Metal の 1 トークンずつの値との差で見る。基準値は `~/abyss-bench/stage1/llama_metal_one/`）、Metal 版どうしの md5。速さのために KL が悪くなる変更は、既定にしない。
 
 ## 関連
 
