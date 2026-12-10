@@ -36,6 +36,11 @@ public:
     bool eid_log = false;
     // ABYSS_UNION_STAT (measurement only): un[0] of every union, copied into ustat_ (host side: nc k of each)
     bool union_stat = false;
+    // ABYSS_ACT_MAX (measurement only, the prefill GEMM's half check): max |x| of every GEMV input, by weight shape
+    bool act_stat = false;
+    std::vector<std::string> astat_names;
+    void astat(const std::string &what, Buf x, uint32_t n, uint32_t cs, int ncol);
+    void print_astat() const;
     uint32_t ustat_n = 0;
     uint64_t ustat_nk = 0;
     static constexpr uint32_t USTAT_MAX = 1u << 16;
@@ -181,6 +186,8 @@ private:
     static constexpr int RSAVE_N = 8;   // 4 for the verify windows; 8 for the batch prefill's columns
     id<MTLBuffer> eidlog_ = nil;
     id<MTLBuffer> ustat_ = nil;
+    id<MTLBuffer> astat_ = nil;   // ABYSS_ACT_MAX: ASTAT_MAX uints (float bits)
+    static constexpr int ASTAT_MAX = 128;
     id<MTLBuffer> un_ = nil;   // moe_union's table (common.h MOE_UMAX)
     id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
     // scratch (a token a column, reused by every layer); R_ (the residual streams) is a token's too

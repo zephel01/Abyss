@@ -205,6 +205,11 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
     union_stat = getenv("ABYSS_UNION_STAT") && atoi(getenv("ABYSS_UNION_STAT")) != 0;
     if (union_stat) ustat_ = m.alloc((uint64_t) USTAT_MAX * 4, "ustat");
+    act_stat = getenv("ABYSS_ACT_MAX") && atoi(getenv("ABYSS_ACT_MAX")) != 0;
+    if (act_stat) {
+        astat_ = m.alloc((uint64_t) ASTAT_MAX * 4, "astat");
+        memset(astat_.contents, 0, (size_t) ASTAT_MAX * 4);
+    }
     if (md.has_mtp) {
         Rsave_ = m.alloc(RSAVE_N * hcE * F, "Rsave");
         mtp_e_ = m.alloc(E * F, "mtp_e");
@@ -334,7 +339,36 @@ static bool gu_ok(const WRef &g, const WRef &u) {
            g.row_bytes == u.row_bytes && g.nbytes == u.nbytes;
 }
 
+// ABYSS_ACT_MAX: max |x| of a GEMV's input (ncol columns of n floats, cs apart) into the slot named what
+void Engine::astat(const std::string &what, Buf x, uint32_t n, uint32_t cs, int ncol) {
+    if (!act_stat) return;
+    int slot = -1;
+    for (size_t i = 0; i < astat_names.size(); ++i)
+        if (astat_names[i] == what) slot = (int) i;
+    if (slot < 0) {
+        if ((int) astat_names.size() >= ASTAT_MAX) return;
+        slot = (int) astat_names.size();
+        astat_names.push_back(what);
+    }
+    hz_.read((__bridge const void *) x.b, x.off, x.off + ((uint64_t) cs * (ncol - 1) + n) * 4);
+    set(0, x);
+    const uint32_t a[4] = {n, cs, 0, 0};
+    [enc_ setBytes:a length:16 atIndex:1];
+    setw(2, B(astat_, (uint64_t) slot));
+    dispatch("absmax_acc", MTLSizeMake(ncol, 1, 1), MTLSizeMake(256, 1, 1), "astat");
+}
+void Engine::print_astat() const {
+    const uint32_t *u = (const uint32_t *) astat_.contents;
+    for (size_t i = 0; i < astat_names.size(); ++i) {
+        float f;
+        memcpy(&f, &u[i], 4);
+        printf("AMAX %-40s %12.4g%s\n", astat_names[i].c_str(), f, f > 65504.f ? "  > half max" : "");
+    }
+}
+static const char *tname(uint32_t t) { return type_name(t); }
 void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs, uint32_t y_bs, const WRef *up) {
+    if (act_stat) astat(std::string(tname(w.type)) + " " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]) + (up ? " gu" : ""),
+                        x, (uint32_t) w.ne[0], x_bs, x_bs ? batch : 1);
     GemvArgs a{};
     a.K = (uint32_t) w.ne[0];
     a.M = (uint32_t) w.ne[1];
@@ -393,6 +427,7 @@ static bool rg_ok(const WRef &w, const WRef &w2) {
 
 // 3e: y[M] = W . x and y2[0] = W2 . x (one row) in one dispatch
 void Engine::gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2) {
+    if (act_stat) astat("router " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]), x, (uint32_t) w.ne[0], 0, 1);
     GemvArgs a{};
     a.K = (uint32_t) w.ne[0];
     a.M = (uint32_t) w.ne[1];
@@ -436,6 +471,8 @@ void Engine::gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t 
     a.y_bstride = (uint32_t) y.cs;
     a.row_bytes = w.row_bytes;
     const Buf bx = B(x, xo), by = B(y, yo);
+    if (act_stat) astat(std::string(tname(w.type)) + " " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]) + (up ? " gu" : ""),
+                        bx, (uint32_t) w.ne[0], (uint32_t) x.cs, nc);
     [enc_ setBuffer:w.buf offset:w.off atIndex:0];
     [enc_ setBuffer:bx.b offset:bx.off atIndex:1];
     [enc_ setBuffer:by.b offset:by.off atIndex:2];
@@ -471,6 +508,7 @@ void Engine::gemv_rg_n(const WRef &w, const WRef &w2, const Scr &x, const Scr &y
     a.pad = (uint32_t) y2.cs;   // y2's column stride
     a.row_bytes = w.row_bytes;
     const Buf bx = B(x), by = B(y), by2 = B(y2);
+    if (act_stat) astat("router " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]), bx, (uint32_t) w.ne[0], (uint32_t) x.cs, nc);
     [enc_ setBuffer:w.buf offset:w.off atIndex:0];
     [enc_ setBuffer:w2.buf offset:w2.off atIndex:5];
     [enc_ setBuffer:bx.b offset:bx.off atIndex:1];
@@ -540,6 +578,10 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
     }
     col_ = c0;
     if (fuse_hc) pend_ = 0;
+    if (act_stat) {
+        astat("hc down xn 8192", Bn(xn_, nc), (uint32_t) down.ne[0], (uint32_t) xn_.cs, nc);
+        astat("hc t (lo = silu(t / hc))", Bn(t_, nc), (uint32_t) down.ne[1], (uint32_t) t_.cs, nc);
+    }
     if (q8w) {
         // the same row sums as gemv_q8_0 (bits equal), one row a 32-thread threadgroup: the 8192 x 260 GEMV
         // spread over 260 threadgroups instead of 33

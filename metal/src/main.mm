@@ -189,6 +189,13 @@ struct Runner {
         prefill(0, n0 - 1);
         if (getenv("ABYSS_STATE_MD5")) print_state();
         if (e->union_stat) print_ustat();
+        if (e->act_stat) {   // prefill() does not wait: an empty buffer after it, waited on, before the read
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            e->end(cb, enc);
+            [cb waitUntilCompleted];
+            e->print_astat();
+        }
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
@@ -303,6 +310,13 @@ struct Runner {
         }
         if (getenv("ABYSS_STATE_MD5")) print_state();
         if (e->union_stat) print_ustat();
+        if (e->act_stat) {   // prefill() does not wait: an empty buffer after it, waited on, before the read
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            e->end(cb, enc);
+            [cb waitUntilCompleted];
+            e->print_astat();
+        }
         const double t1 = now_ms();
         pp_ms = t1 - t0;
         gpu_dec_ms = 0;

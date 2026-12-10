@@ -1,0 +1,178 @@
+// mm.metal - prefill GEMM: Y[t][m] = sum_k W[m][k] X[t][k] for T tokens at once (docs/metal/PREFILL_GEMM.ja.md).
+// llama.cpp の kernel_mul_mm を参考: a threadgroup owns 64 rows of W x 32 tokens, 4 simdgroups each own 32 rows x
+// 16 tokens as 8x8 simdgroup matrices; K goes by 32: the 64x32 piece of W is dequantized into threadgroup memory, the
+// 32x32 piece of X is converted there, then 4 steps of 8 multiply-accumulate into float.  (Our own code; the tiling
+// is the idea taken.)  The K order is fixed, so a result is the same run to run.
+// X goes in as half (TT = half) and the sums are float; no bfloat (M1 is in range).  TT = float is the ABYSS_MM_XF32
+// diagnostic: W and X as float, to tell what the half rounding costs.
+#include "common.h"
+
+#define MM_NR 64     // rows of W a threadgroup
+#define MM_NT 32     // tokens a threadgroup
+#define MM_NK 32     // K a step
+
+// ---- 16 weights of a row: unit u (32 weights) of the row, half h (0: weights 0..15, 1: 16..31), as float
+static inline void mm_kscale(uint j, device const uchar *q, thread float &sc, thread float &m) {   // ggml's get_scale_min_k4
+    if (j < 4) {
+        sc = (float) (q[j] & 63);
+        m = (float) (q[j + 4] & 63);
+    } else {
+        sc = (float) ((q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4));
+        m = (float) ((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+struct MqF32 {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const float4 *w = (device const float4 *) row + u * 8 + h * 4;
+        for (int i = 0; i < 4; ++i) {
+            const float4 v = w[i];
+            o[4 * i] = v.x; o[4 * i + 1] = v.y; o[4 * i + 2] = v.z; o[4 * i + 3] = v.w;
+        }
+    }
+};
+struct MqF16 {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const half4 *w = (device const half4 *) row + u * 8 + h * 4;
+        for (int i = 0; i < 4; ++i) {
+            const float4 v = float4(w[i]);
+            o[4 * i] = v.x; o[4 * i + 1] = v.y; o[4 * i + 2] = v.z; o[4 * i + 3] = v.w;
+        }
+    }
+};
+struct MqBF16 {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const ushort4 *w = (device const ushort4 *) row + u * 8 + h * 4;
+        for (int i = 0; i < 4; ++i) {
+            const float4 v = as_type<float4>(uint4(w[i]) << 16);
+            o[4 * i] = v.x; o[4 * i + 1] = v.y; o[4 * i + 2] = v.z; o[4 * i + 3] = v.w;
+        }
+    }
+};
+struct MqQ8_0 {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const uchar *b = row + u * 34;
+        const float d = (float) *(device const half *) b;
+        device const char *q = (device const char *) (b + 2) + h * 16;
+        for (int i = 0; i < 16; ++i) o[i] = d * (float) q[i];
+    }
+};
+struct MqQ4_K {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        const uint j = u & 7;
+        device const uchar *b = row + (u >> 3) * 144;
+        const float d = (float) *(device const half *) b, dmin = (float) *(device const half *) (b + 2);
+        float sc, m;
+        mm_kscale(j, b + 4, sc, m);
+        const float a = d * sc, c = dmin * m;
+        device const uchar *q = b + 16 + (j >> 1) * 32 + h * 16;
+        const uint sh = (j & 1) * 4;
+        for (int i = 0; i < 16; ++i) o[i] = a * (float) ((q[i] >> sh) & 15) - c;
+    }
+};
+// Q5_K and the repacked Q5W (the same bytes, 16-byte aligned)
+struct MqQ5_K {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        const uint j = u & 7;
+        device const uchar *b = row + (u >> 3) * 176;
+        const float d = (float) *(device const half *) b, dmin = (float) *(device const half *) (b + 2);
+        float sc, m;
+        mm_kscale(j, b + 4, sc, m);
+        const float a = d * sc, c = dmin * m;
+        device const uchar *qh = b + 16 + h * 16;
+        device const uchar *q = b + 48 + (j >> 1) * 32 + h * 16;
+        const uint sh = (j & 1) * 4;
+        for (int i = 0; i < 16; ++i) o[i] = a * (float) (((q[i] >> sh) & 15) | (((qh[i] >> j) & 1) << 4)) - c;
+    }
+};
+// Q6_K: element e of a 256 block: half n = e / 128, r = e % 128; low 4 bits ql[64 n + r % 64] >> 4 (r / 64), high 2
+// bits qh[32 n + r % 32] >> 2 (r / 32), scale sc[e / 16].  16 weights share one scale and both shifts.
+struct MqQ6_K {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const uchar *b = row + (u >> 3) * 210;
+        const uint e = (u & 7) * 32 + h * 16, n = e / 128, r = e % 128;
+        device const uchar *ql = b + 64 * n + r % 64;
+        device const uchar *qh = b + 128 + 32 * n + r % 32;
+        const uint s1 = 4 * (r / 64), s2 = 2 * (r / 32);
+        const float a = (float) *(device const half *) (b + 208) * (float) ((device const char *) b)[192 + e / 16];
+        for (int i = 0; i < 16; ++i) o[i] = a * (float) ((int) (((ql[i] >> s1) & 15) | (((qh[i] >> s2) & 3) << 4)) - 32);
+    }
+};
+
+// grid (ceil(M / 64), ceil(T / 32)), 128 threads.  K a multiple of 32.
+template <typename Q, typename TT>
+kernel void mm_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
+                 constant MmArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],
+                 ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint SA = MM_NR * MM_NK, SB = MM_NT * MM_NK;
+    constexpr uint SMEM = (SA + SB) * sizeof(TT) > MM_NT * MM_NR * 4 ? (SA + SB) * sizeof(TT) : MM_NT * MM_NR * 4;
+    threadgroup char smem[SMEM];
+    threadgroup TT *sa = (threadgroup TT *) smem;          // W piece [64 rows][32 k]
+    threadgroup TT *sb = sa + SA;                           // X piece [32 tokens][32 k]
+    const uint m0 = tg.x * MM_NR, t0 = tg.y * MM_NT;
+
+    // this thread's share of the fills: W row tid / 2, half tid % 2; X token tid / 4, k 8 (tid % 4)
+    const uint wr = tid >> 1, wh = tid & 1, xt = tid >> 2, xk = (tid & 3) * 8;
+    const bool wok = m0 + wr < a.M, xok = t0 + xt < a.T;
+    device const uchar *wrow = W + (uint64_t) (wok ? m0 + wr : 0) * a.row_bytes;
+    device const float *xrow = x + (uint64_t) (xok ? t0 + xt : 0) * a.x_stride + xk;
+
+    // simdgroup sg: tokens 16 (sg >> 1) .., rows 32 (sg & 1) ..; C'[t][m] = X . W^T
+    const uint st = (sg >> 1) * 16, sm = (sg & 1) * 32;
+    simdgroup_float8x8 acc[2][4];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 4; ++j) acc[i][j] = make_filled_simdgroup_matrix<float, 8>(0.f);
+
+    for (uint k0 = 0; k0 < a.K; k0 += MM_NK) {
+        float wv[16];
+        if (wok) Q::deq16(wrow, k0 / 32, wh, wv);
+        else
+            for (int i = 0; i < 16; ++i) wv[i] = 0.f;
+        threadgroup TT *pa = sa + wr * MM_NK + wh * 16;
+        for (int i = 0; i < 16; ++i) pa[i] = (TT) wv[i];
+        threadgroup TT *pb = sb + xt * MM_NK + xk;
+        if (xok) {
+            device const float4 *xp = (device const float4 *) (xrow + k0);
+            const float4 v0 = xp[0], v1 = xp[1];
+            for (int i = 0; i < 4; ++i) { pb[i] = (TT) v0[i]; pb[4 + i] = (TT) v1[i]; }
+        } else
+            for (int i = 0; i < 8; ++i) pb[i] = (TT) 0;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < MM_NK; kk += 8) {
+            simdgroup_matrix<TT, 8, 8> ma[2], mb[4];
+            for (int i = 0; i < 2; ++i) simdgroup_load(ma[i], sb + (st + 8 * i) * MM_NK + kk, MM_NK);
+            for (int j = 0; j < 4; ++j) simdgroup_load(mb[j], sa + (sm + 8 * j) * MM_NK + kk, MM_NK, ulong2(0, 0), true);
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 4; ++j) simdgroup_multiply_accumulate(acc[i][j], ma[i], mb[j], acc[i][j]);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (m0 + MM_NR <= a.M && t0 + MM_NT <= a.T) {
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 4; ++j)
+                simdgroup_store(acc[i][j], y + (uint64_t) (t0 + st + 8 * i) * a.y_stride + m0 + sm + 8 * j, a.y_stride);
+        return;
+    }
+    // an edge tile: through threadgroup memory, the rows and tokens past the end dropped
+    threadgroup float *so = (threadgroup float *) smem;     // [32 tokens][64 rows]
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 4; ++j) simdgroup_store(acc[i][j], so + (st + 8 * i) * MM_NR + sm + 8 * j, MM_NR);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = tid; i < MM_NT * MM_NR; i += 128) {
+        const uint t = i / MM_NR, m = i % MM_NR;
+        if (t0 + t < a.T && m0 + m < a.M) y[(uint64_t) (t0 + t) * a.y_stride + m0 + m] = so[i];
+    }
+}
+#define MM_INST(name, Q, TT)                                                                                       \
+    template [[host_name(name)]] kernel void mm_t<Q, TT>(                                                          \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],  \
+        constant MmArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                               \
+        ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]);
+#define MM_ALL(t, Q) MM_INST("mm_" t, Q, half) MM_INST("mm_" t "_xf32", Q, float)
+MM_ALL("f32", MqF32)
+MM_ALL("f16", MqF16)
+MM_ALL("bf16", MqBF16)
+MM_ALL("q8_0", MqQ8_0)
+MM_ALL("q4_k", MqQ4_K)
+MM_ALL("q5_k", MqQ5_K)
+MM_ALL("q6_k", MqQ6_K)

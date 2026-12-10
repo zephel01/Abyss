@@ -813,6 +813,20 @@ kernel void copy_f32(device const float *x [[buffer(0)]], device float *y [[buff
 }
 
 // ---- MTP 段 4 (ABYSS_MTP_EIDS, measurement only): y = x (n uint32, the experts chosen by moe_topk)
+// ABYSS_ACT_MAX (measurement only): out = max(out, max |x|) over ncol columns of n floats, cs apart (float bits as
+// uint: for x >= 0 the order is the same; a NaN / inf counts as inf).  A threadgroup a column.
+kernel void absmax_acc(device const float *x [[buffer(0)]], constant uint3 &a [[buffer(1)]],
+                       device atomic_uint *out [[buffer(2)]], uint c [[threadgroup_position_in_grid]],
+                       uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    float m = 0.f;
+    for (uint i = t; i < a.x; i += 256) {
+        const float v = fabs(x[(uint64_t) c * a.y + i]);
+        m = isfinite(v) ? max(m, v) : INFINITY;
+    }
+    m = simd_max(m);
+    if (lane == 0) atomic_fetch_max_explicit(out, as_type<uint>(m), memory_order_relaxed);
+}
+
 kernel void copy_u32(device const uint *x [[buffer(0)]], device uint *y [[buffer(1)]], constant uint &n [[buffer(2)]],
                      uint i [[thread_position_in_grid]]) {
     if (i < n) y[i] = x[i];

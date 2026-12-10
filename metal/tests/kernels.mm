@@ -962,6 +962,66 @@ static void bench_attn(int n) {
 
 
 // ---------------------------------------------------------------- 3a: barriers on the concurrent encoder
+// ---------------------------------------------------------------- prefill GEMM: mm_<type> (T tokens at once)
+// against a double reference; X goes in as half (xf32: as float), so the tolerance is the half rounding's
+static void test_mm(const QType &q, int K, int M, int T, bool xf32) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    const uint32_t xs = K + 32, ys = M + 8;   // strides with gaps
+    std::vector<uint8_t> w = qrows(q, M, K);
+    auto x = fvec((size_t) T * xs, -2, 2);
+    std::vector<double> wd((size_t) M * K), ref((size_t) T * ys, 0.0);
+    for (int m = 0; m < M; ++m) dequant(q, w.data() + m * rb, K, wd.data() + (size_t) m * K);
+    for (int t = 0; t < T; ++t)
+        for (int m = 0; m < M; ++m) {
+            double s = 0;
+            const double *wr = wd.data() + (size_t) m * K;
+            const float *xr = x.data() + (size_t) t * xs;
+            for (int k = 0; k < K; ++k) s += wr[k] * xr[k];
+            ref[(size_t) t * ys + m] = s;
+        }
+    std::vector<float> y0((size_t) T * ys, 777.f);   // the gaps must stay as they are
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), by = vbuf(y0);
+    MmArgs a{};
+    a.K = K; a.M = M; a.T = T; a.x_stride = xs; a.y_stride = ys; a.row_bytes = rb;
+    const std::string kn = std::string("mm_") + q.name + (xf32 ? "_xf32" : "");
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, by}}, &a, sizeof a, 3, S1((M + 63) / 64, (T + 31) / 32), S1(128));
+    auto g = rd<float>(by, (size_t) T * ys);
+    size_t gap = 0;
+    for (int t = 0; t < T; ++t)
+        for (int m = M; m < (int) ys; ++m) { gap += g[(size_t) t * ys + m] != 777.f; g[(size_t) t * ys + m] = 0; }
+    char nm[96];
+    snprintf(nm, sizeof nm, "%s %dx%d T%d", kn.c_str(), K, M, T);
+    cmpf(nm, g.data(), ref, xf32 ? 1e-5 : 4e-3);
+    if (gap) report(std::string(nm) + " gaps", false, (double) gap, "written");
+}
+// TFLOPS of mm_<type> at the shapes of the prefill (2 M K T flops)
+static void bench_mm() {
+    struct G { const QType *q; const char *what; int K, M; };
+    const G gs[] = {{&QT[3], "qkv_gate", 2048, 12288}, {&QT[3], "ssm_out", 4096, 2048},
+                    {&QT[5], "exp gate", 2048, 512},   {&QT[6], "exp gate", 2048, 512},
+                    {&QT[7], "exp down", 512, 2048},   {&QT[2], "ple_key", 2048, 8192}};
+    for (const G &g : gs) {
+        const uint64_t rb = (uint64_t) g.K / g.q->blk * g.q->bytes;
+        std::vector<uint8_t> w = qrows(*g.q, g.M, g.K);
+        const int TM = 512;
+        auto x = fvec((size_t) TM * g.K);
+        id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), by = zbuf((size_t) TM * g.M * 4);
+        for (const char *sfx : {"", "_xf32"}) {
+            const std::string kn = std::string("mm_") + g.q->name + sfx;
+            printf("MM %-12s %-8s %5dx%-5d", kn.c_str(), g.what, g.K, g.M);
+            for (int T : {32, 64, 128, 256, 512}) {
+                MmArgs a{};
+                a.K = g.K; a.M = g.M; a.T = T; a.x_stride = g.K; a.y_stride = g.M; a.row_bytes = rb;
+                const double ms = med_ms([&] {
+                    return run(kn.c_str(), {{0, bw}, {1, bx}, {2, by}}, &a, sizeof a, 3, S1((g.M + 63) / 64, (T + 31) / 32), S1(128));
+                }, 20);
+                printf(" | T%-3d %7.1f us %5.2f TF", T, ms * 1e3, 2.0 * g.M * g.K * T / (ms * 1e-3) / 1e12);
+            }
+            printf("\n");
+        }
+    }
+}
+
 static void test_hazards() {
     int a = 0, b = 0;   // two buffers (identity only)
     auto one = [](std::vector<Range> rs, std::vector<Range> ws, std::vector<Range> r2, std::vector<Range> w2) {
@@ -1501,6 +1561,10 @@ int main(int argc, char **argv) {
         bench_exp();
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--bench-mm")) {
+        bench_mm();
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench-small")) {
         bench_small();
         return 0;
@@ -1638,6 +1702,19 @@ int main(int argc, char **argv) {
             test_nc_q8w1(256, 37, nc);
             for (uint32_t inj : {0u, 1u}) test_nc_hc_up8(inj, 256, nc);
             test_nc_hc_up8(1, 128, nc);
+        }
+    }
+    if (want("mm")) {
+        for (bool xf : {false, true}) {
+            for (int T : {1, 31, 32, 33, 511}) test_mm(QT[3], 2048, 1003, T, xf);   // Q8_0, a ragged M
+            test_mm(QT[3], 256, 260, 77, xf);                                       // the hc inject's 260 rows
+            test_mm(QT[5], 2048, 512, 33, xf);                                      // Q4_K
+            test_mm(QT[6], 2048, 512, 33, xf);                                      // Q5_K (Q5W)
+            test_mm(QT[7], 512, 2048, 33, xf);                                      // Q6_K
+            test_mm(QT[7], 768, 37, 5, xf);
+            test_mm(QT[2], 2048, 128, 64, xf);                                      // BF16
+            test_mm(QT[1], 512, 96, 40, xf);                                        // F16
+            test_mm(QT[0], 2048, 256, 33, xf);                                      // F32 (the router's)
         }
     }
     printf("%s: %d passed, %d failed\n", n_fail ? "FAIL" : "OK", n_pass, n_fail);

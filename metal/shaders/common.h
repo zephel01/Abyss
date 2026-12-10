@@ -20,6 +20,14 @@ struct GemvArgs {
     uint64_t w_bstride;       // bytes between the matrices of a stacked tensor
 };
 
+// mm_<type> (prefill GEMM): Y[t][m] = sum_k W[m][k] X[t][k] for t < T, m < M (x + t x_stride, y + t y_stride, floats)
+struct MmArgs {
+    uint32_t K, M, T;
+    uint32_t x_stride, y_stride;
+    uint32_t pad;
+    uint64_t row_bytes;
+};
+
 struct EmbedArgs { uint32_t p, E, hc, pad; uint64_t row_bytes; };
 struct RmsArgs { uint32_t n, w_stride; float eps; uint32_t pad; };
 struct HcArgs { uint32_t E, hc, nlo, has_inject; };
