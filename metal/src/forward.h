@@ -41,11 +41,14 @@ public:
     bool fuse_gu = true;
     //   conv  3d: gdn_conv, gdn_step instead of gdn_conv_step
     bool fuse_conv = true;
+    //   router 3e: the router and the shared expert's gate as two GEMVs instead of gemv_rg
+    bool fuse_router = true;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:
     Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4}; }
 
+    void gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2);
     void gemv(const WRef &w, Buf x, Buf y, int batch = 1, Buf ids = {}, uint32_t x_bs = 0, uint32_t y_bs = 0,
               const WRef *up = nullptr);   // up: 3c, gate and up with SwiGLU (y = act)
     void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject);   // R -> x_ (and inj_)

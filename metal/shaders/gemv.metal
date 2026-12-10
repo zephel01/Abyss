@@ -144,6 +144,51 @@ kernel void gemv_t(device const uchar *W [[buffer(0)]], device const float *x [[
     }
 }
 
+// ---- step 3e: the router (rows 0..M-1, W, y) and the shared expert's gate (row M, W2 at buffer 5, y2 at buffer 6)
+//      in one dispatch.  Each row is gemv_t's row: the same lanes, units and simd_sum.
+//      Strata の router + shared gate を 1 本にまとめる考え方を参考.
+template <typename Q>
+kernel void gemv_rg_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                      device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                      device const uchar *W2 [[buffer(5)]], device float *y2 [[buffer(6)]],
+                      uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                      ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * GEMV_NSG + sg) * GEMV_NR;
+    const uint nu = a.K / 32;
+    float acc[GEMV_NR];
+    for (int r = 0; r < GEMV_NR; ++r) acc[r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        float4 xv[8];
+        device const float4 *xp = (device const float4 *) (x + u * 32);
+        float sx = 0.f;
+        for (int i = 0; i < 8; ++i) {
+            xv[i] = xp[i];
+            sx += sum4(xv[i]);
+        }
+        for (int r = 0; r < GEMV_NR; ++r) {
+            const uint row = r0 + r;
+            if (row < a.M) acc[r] += Q::dot32(W + (uint64_t) row * a.row_bytes, u, xv, sx);
+            else if (row == a.M) acc[r] += Q::dot32(W2, u, xv, sx);
+        }
+    }
+    for (int r = 0; r < GEMV_NR; ++r) {
+        const float s = simd_sum(acc[r]);
+        const uint row = r0 + r;
+        if (lane == 0 && row < a.M) y[row] = s;
+        else if (lane == 0 && row == a.M) y2[0] = s;
+    }
+}
+#define GEMV_RG_INST(name, Q)                                                                                     \
+    template [[host_name(name)]] kernel void gemv_rg_t<Q>(                                                        \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], device const uchar *W2 [[buffer(5)]], device float *y2 [[buffer(6)]], \
+        uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],                  \
+        ushort lane [[thread_index_in_simdgroup]]);
+GEMV_RG_INST("gemv_rg_f32", DqF32)
+GEMV_RG_INST("gemv_rg_f16", DqF16)
+GEMV_RG_INST("gemv_rg_bf16", DqBF16)
+GEMV_RG_INST("gemv_rg_q8_0", DqQ8_0)
+
 #define GEMV_INST(name, Q)                                                                                        \
     template [[host_name(name)]] kernel void gemv_t<Q>(                                                           \
         device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \

@@ -997,6 +997,26 @@ static void test_conv_step(bool first, int HK, int HV) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// ---------------------------------------------------------------- 3e: gemv_rg against two gemv
+static void test_rg(const QType &q, const char *kn, int K, int M) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    std::vector<uint8_t> w = qrows(q, M, K), w2 = qrows(q, 1, K);
+    auto x = fvec(K);
+    id<MTLBuffer> bw = vbuf(w), bw2 = vbuf(w2), bx = vbuf(x), y1 = zbuf(M * 4), g1 = zbuf(4), y2 = zbuf(M * 4), g2 = zbuf(4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = rb;
+    const uint32_t rt = GEMV_NSG * GEMV_NR;
+    run(gemv_name(q.t), {{0, bw}, {1, bx}, {2, y1}, {4, zbuf(16)}}, &a, sizeof a, 3, S1((M + rt - 1) / rt), S1(32 * GEMV_NSG));
+    GemvArgs a1 = a;
+    a1.M = 1;
+    run(gemv_name(q.t), {{0, bw2}, {1, bx}, {2, g1}, {4, zbuf(16)}}, &a1, sizeof a1, 3, S1(1), S1(32 * GEMV_NSG));
+    run(kn, {{0, bw}, {1, bx}, {2, y2}, {5, bw2}, {6, g2}}, &a, sizeof a, 3, S1((M + 1 + rt - 1) / rt), S1(32 * GEMV_NSG));
+    const size_t bad = bitdiff(rd<float>(y1, M), rd<float>(y2, M)) + bitdiff(rd<float>(g1, 1), rd<float>(g2, 1));
+    char name[80];
+    snprintf(name, sizeof name, "%s %dx%d+1", kn, K, M);
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -1062,6 +1082,13 @@ int main(int argc, char **argv) {
         test_gu(QT[6], "gemv_gu_q5_k", 2048, 512, 6, {4, 0, 2, 5}, 512);
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 512, 1, {}, 0);
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 37, 3, {2, 1}, 40);   // a ragged M, gaps between the rows written
+    }
+    if (want("router")) {
+        test_rg(QT[0], "gemv_rg_f32", 2048, 256);
+        test_rg(QT[0], "gemv_rg_f32", 2048, 255);   // the gate row inside a simdgroup with a router row
+        test_rg(QT[0], "gemv_rg_f32", 512, 37);
+        test_rg(QT[3], "gemv_rg_q8_0", 2048, 128);
+        test_rg(QT[1], "gemv_rg_f16", 1024, 64);
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
     if (want("ple")) {

@@ -51,6 +51,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (u == "hc") fuse_hc = false;
         else if (u == "gu") fuse_gu = false;
         else if (u == "conv") fuse_conv = false;
+        else if (u == "router") fuse_router = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
     }
     // every weight's type has a kernel
@@ -224,6 +225,39 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
     }
     dispatch(kn, MTLSizeMake((a.M + rows_tg - 1) / rows_tg, batch, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1),
              tag);
+}
+
+static const char *rg_kernel(uint32_t t) {
+    switch (t) {
+    case T_F32: return "gemv_rg_f32";
+    case T_F16: return "gemv_rg_f16";
+    case T_BF16: return "gemv_rg_bf16";
+    case T_Q8_0: return "gemv_rg_q8_0";
+    default: return nullptr;
+    }
+}
+static bool rg_ok(const WRef &w, const WRef &w2) {
+    return rg_kernel(w.type) && w.type == w2.type && w.ne[0] == w2.ne[0] && w2.ne[1] == 1 && w.ne[2] == 1 &&
+           w2.ne[2] == 1 && w.row_bytes == w2.row_bytes && w.ne[0] % 32 == 0;
+}
+
+// 3e: y[M] = W . x and y2[0] = W2 . x (one row) in one dispatch
+void Engine::gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2) {
+    GemvArgs a{};
+    a.K = (uint32_t) w.ne[0];
+    a.M = (uint32_t) w.ne[1];
+    a.row_bytes = w.row_bytes;
+    [enc_ setBuffer:w.buf offset:w.off atIndex:0];
+    [enc_ setBuffer:w2.buf offset:w2.off atIndex:5];
+    [enc_ setBuffer:x.b offset:x.off atIndex:1];
+    [enc_ setBuffer:y.b offset:y.off atIndex:2];
+    [enc_ setBuffer:y2.b offset:y2.off atIndex:6];
+    hz_.read((__bridge const void *) x.b, x.off, x.off + (uint64_t) a.K * 4);
+    hz_.write((__bridge const void *) y.b, y.off, y.off + (uint64_t) a.M * 4);
+    hz_.write((__bridge const void *) y2.b, y2.off, y2.off + 4);
+    bytes(3, a);
+    const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
+    dispatch(rg_kernel(w.type), MTLSizeMake((a.M + 1 + rows_tg - 1) / rows_tg, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
 }
 
 // the hyper-connection mixer: xn = per-stream rms(R) w; t = [down | inject] . xn; lo = silu(t / hc);
@@ -411,7 +445,9 @@ void Engine::moe(int il) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
     const uint32_t k = (uint32_t) h.n_used, ff = (uint32_t) h.ff_exp, E = (uint32_t) h.E;
-    gemv(l.router, B(x_), B(rl_));
+    const bool rg = fuse_router && rg_ok(l.router, l.sh_gate_inp);
+    if (rg) gemv_rg(l.router, l.sh_gate_inp, B(x_), B(rl_), B(sgr_));
+    else gemv(l.router, B(x_), B(rl_));
     TopkArgs ta{(uint32_t) h.n_exp, k, h.norm_topk ? 1u : 0u, 0};
     set(0, B(rl_));
     setw(1, B(eid_));
@@ -436,7 +472,7 @@ void Engine::moe(int il) {
     }
     gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
     gemv(l.down_sh, B(act_, k * ff), B(d_, (uint64_t) k * E));
-    gemv(l.sh_gate_inp, B(x_), B(sgr_));
+    if (!rg) gemv(l.sh_gate_inp, B(x_), B(sgr_));
     // 3b: the residual write waits for the next hc_pre, except in front of the engram layer (ple_mix reads R)
     if (fuse_hc && !(il + 1 < h.L && md_->layers[il + 1].ple)) {
         pend_ = 2;
