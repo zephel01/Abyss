@@ -369,6 +369,173 @@ struct DqQ5W {
         return dot32_q5w(row, u, xv, sx);
     }
 };
+// ---- MTP 段 6: the multi-column kernels dequantize a unit once and use it for every column.  Ld<Q>::load reads and
+//      unpacks the unit's 32 weights (and its scales); Ld<Q>::dotw(w, xv, sx) is the rest of Q::dot32, op for op (the
+//      same integers as float, the same dot order, the same scale expression), so each column's bits are dot32's.
+// ...only up to DQ_SHARE_NC columns: at nc = 2 (the MTP verify) the iteration is 0.58 ms less, at nc = 8 (prefill) the
+//    p4k prefill was 5% slower (8 columns of sums, the unit and the column's x live at once), so 8 keeps the old order
+//    (a column's x once, dot32 a row).  Q6_K keeps the old order at every NC: the head (248320 rows, NR rows sharing
+//    the x loads) was 1.0 ms slower with the unit shared.
+#define DQ_SHARE_NC 4
+struct U32 {
+    float4 w[8];
+    float d, sc, dmin, m;
+};
+template <typename Q> struct Ld;
+template <> struct Ld<DqF32> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        device const float4 *w = (device const float4 *) row + u * 8;
+        for (int i = 0; i < 8; ++i) r.w[i] = w[i];
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float) {
+        float s = 0.f;
+        for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+        return s;
+    }
+};
+template <> struct Ld<DqF16> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        device const half4 *w = (device const half4 *) row + u * 8;
+        for (int i = 0; i < 8; ++i) r.w[i] = float4(w[i]);
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float) {
+        float s = 0.f;
+        for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+        return s;
+    }
+};
+template <> struct Ld<DqBF16> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        device const ushort4 *w = (device const ushort4 *) row + u * 8;
+        for (int i = 0; i < 8; ++i) r.w[i] = as_type<float4>(uint4(w[i]) << 16);
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float) {
+        float s = 0.f;
+        for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+        return s;
+    }
+};
+template <> struct Ld<DqQ8_0> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        device const uchar *b = row + u * 34;
+        r.d = (float) *(device const half *) b;
+        device const char *q = (device const char *) (b + 2);
+        for (int i = 0; i < 8; ++i) r.w[i] = float4(q[4 * i], q[4 * i + 1], q[4 * i + 2], q[4 * i + 3]);
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float) {
+        float s = 0.f;
+        for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+        return w.d * s;
+    }
+};
+// the K-quants' tail: d sc s - dmin m sx
+static inline float dotw_k(thread const U32 &w, thread const float4 *xv, float sx) {
+    float s = 0.f;
+    for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+    return w.d * w.sc * s - w.dmin * w.m * sx;
+}
+template <> struct Ld<DqQ4_K> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        const uint j = u & 7;
+        device const uchar *b = row + (u >> 3) * 144;
+        r.d = (float) *(device const half *) b;
+        r.dmin = (float) *(device const half *) (b + 2);
+        scale_min_k4(j, b + 4, r.sc, r.m);
+        device const uchar *q = b + 16 + (j >> 1) * 32;
+        const uint sh = (j & 1) * 4;
+        for (int i = 0; i < 8; ++i)
+            r.w[i] = float4((q[4 * i] >> sh) & 15, (q[4 * i + 1] >> sh) & 15, (q[4 * i + 2] >> sh) & 15,
+                            (q[4 * i + 3] >> sh) & 15);
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float sx) { return dotw_k(w, xv, sx); }
+};
+template <> struct Ld<DqQ5_K> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        const uint j = u & 7;
+        device const uchar *b = row + (u >> 3) * 176;
+        r.d = (float) *(device const half *) b;
+        r.dmin = (float) *(device const half *) (b + 2);
+        scale_min_k4(j, b + 4, r.sc, r.m);
+        device const uchar *qh = b + 16;
+        device const uchar *q = b + 48 + (j >> 1) * 32;
+        const uint sh = (j & 1) * 4;
+        for (int i = 0; i < 8; ++i) {
+            float4 v;
+            for (int k = 0; k < 4; ++k) {
+                const uint l = 4 * i + k;
+                v[k] = (float) (((q[l] >> sh) & 15) + (((qh[l] >> j) & 1) << 4));
+            }
+            r.w[i] = v;
+        }
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float sx) { return dotw_k(w, xv, sx); }
+};
+template <> struct Ld<DqQ5W> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        const uint j = u & 7;
+        device const uchar *b = row + (u >> 3) * 176;
+        r.d = (float) *(device const half *) b;
+        r.dmin = (float) *(device const half *) (b + 2);
+        scale_min_k4(j, b + 4, r.sc, r.m);
+        device const uint4 *qh4 = (device const uint4 *) (b + 16);
+        device const uint4 *q4 = (device const uint4 *) (b + 48 + (j >> 1) * 32);
+        const uint4 qa = q4[0], qb = q4[1], ha = qh4[0], hb = qh4[1];
+        const uint qw[8] = {qa.x, qa.y, qa.z, qa.w, qb.x, qb.y, qb.z, qb.w};
+        const uint hw[8] = {ha.x, ha.y, ha.z, ha.w, hb.x, hb.y, hb.z, hb.w};
+        const uint sh = (j & 1) * 4;
+        for (int i = 0; i < 8; ++i) {
+            const uint v = ((qw[i] >> sh) & 0x0F0F0F0Fu) | (((hw[i] >> j) & 0x01010101u) << 4);
+            r.w[i] = float4(as_type<uchar4>(v));
+        }
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float sx) { return dotw_k(w, xv, sx); }
+};
+// dot32_q8w's unit (the hc GEMVs)
+static inline U32 load_q8w(device const uchar *row, uint u) {
+    U32 r;
+    device const uchar *b = row + u * 34;
+    r.d = (float) *(device const half *) b;
+    device const ushort *q = (device const ushort *) (b + 2);
+    for (int i = 0; i < 8; ++i) {
+        const char4 c = as_type<char4>((uint) q[2 * i] | ((uint) q[2 * i + 1] << 16));
+        r.w[i] = float4((float) c.x, (float) c.y, (float) c.z, (float) c.w);
+    }
+    return r;
+}
+static inline float dotw_q8w(thread const U32 &w, thread const float4 *xv) {
+    float s = 0.f;
+    for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+    return w.d * s;
+}
+// a column's unit of x and its sum (the one-column kernels' xv / sx)
+static inline float load_x(device const float *x, thread float4 *xv) {
+    device const float4 *xp = (device const float4 *) x;
+    float sx = 0.f;
+    for (int i = 0; i < 8; ++i) {
+        xv[i] = xp[i];
+        sx += sum4(xv[i]);
+    }
+    return sx;
+}
+static inline uint ld4(device const uchar *p) {      // 2-byte aligned (blocks are 210 bytes)
+    device const ushort *s = (device const ushort *) p;
+    return (uint) s[0] | ((uint) s[1] << 16);
+}
+
 template <int NR, int NSG>
 kernel void gemv_q5w(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
                      device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
@@ -506,10 +673,6 @@ HC_UP8_INST("hc_up8_a2", 2)
 // ---- Q6_K, step 2: ggml's layout of the work.  16 lanes a super-block (lane pair ix takes every other super-block),
 //      a lane 4 consecutive bytes of ql / ql+32 / qh = 16 weights at x[128 ip + l0 + {0, 32, 64, 96} + 0..3],
 //      unpacked 4 at a time (SWAR); the -32 folded into the x sums.  NR rows a simdgroup share the x loads.
-static inline uint ld4(device const uchar *p) {      // 2-byte aligned (blocks are 210 bytes)
-    device const ushort *s = (device const ushort *) p;
-    return (uint) s[0] | ((uint) s[1] << 16);
-}
 
 template <int NR, int NSG>
 kernel void gemv_q6k_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
@@ -578,17 +741,30 @@ kernel void gemv_nc(device const uchar *W [[buffer(0)]], device const float *x [
     float acc[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
-    for (uint u = lane; u < nu; u += 32) {
-        for (int c = 0; c < NC; ++c) {
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
-            float sx = 0.f;
-            for (int i = 0; i < 8; ++i) {
-                xv[i] = xp[i];
-                sx += sum4(xv[i]);
+    if (NC <= DQ_SHARE_NC) {
+        for (uint u = lane; u < nu; u += 32)
+            for (int r = 0; r < GEMV_NR; ++r) {
+                if (r0 + r >= a.M) continue;
+                const U32 w = Ld<Q>::load(W + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                    acc[c][r] += Ld<Q>::dotw(w, xv, sx);
+                }
             }
-            for (int r = 0; r < GEMV_NR; ++r)
-                if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+    } else {
+        for (uint u = lane; u < nu; u += 32) {
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+                float sx = 0.f;
+                for (int i = 0; i < 8; ++i) {
+                    xv[i] = xp[i];
+                    sx += sum4(xv[i]);
+                }
+                for (int r = 0; r < GEMV_NR; ++r)
+                    if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+            }
         }
     }
     for (int c = 0; c < NC; ++c)
@@ -622,19 +798,33 @@ kernel void gemv_rg_nc(device const uchar *W [[buffer(0)]], device const float *
     float acc[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
-    for (uint u = lane; u < nu; u += 32) {
-        for (int c = 0; c < NC; ++c) {
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
-            float sx = 0.f;
-            for (int i = 0; i < 8; ++i) {
-                xv[i] = xp[i];
-                sx += sum4(xv[i]);
-            }
+    if (NC <= DQ_SHARE_NC) {
+        for (uint u = lane; u < nu; u += 32)
             for (int r = 0; r < GEMV_NR; ++r) {
                 const uint row = r0 + r;
-                if (row < a.M) acc[c][r] += Q::dot32(W + (uint64_t) row * a.row_bytes, u, xv, sx);
-                else if (row == a.M) acc[c][r] += Q::dot32(W2, u, xv, sx);
+                if (row > a.M) continue;
+                const U32 w = Ld<Q>::load(row < a.M ? W + (uint64_t) row * a.row_bytes : W2, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                    acc[c][r] += Ld<Q>::dotw(w, xv, sx);
+                }
+            }
+    } else {
+        for (uint u = lane; u < nu; u += 32) {
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+                float sx = 0.f;
+                for (int i = 0; i < 8; ++i) {
+                    xv[i] = xp[i];
+                    sx += sum4(xv[i]);
+                }
+                for (int r = 0; r < GEMV_NR; ++r) {
+                    const uint row = r0 + r;
+                    if (row < a.M) acc[c][r] += Q::dot32(W + (uint64_t) row * a.row_bytes, u, xv, sx);
+                    else if (row == a.M) acc[c][r] += Q::dot32(W2, u, xv, sx);
+                }
             }
         }
     }
@@ -671,20 +861,39 @@ kernel void gemv_gu_nc(device const uchar *Wg [[buffer(0)]], device const float 
     float ag[NC][GEMV_NR], au[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) ag[c][r] = au[c][r] = 0.f;
-    for (uint u = lane; u < nu; u += 32) {
-        for (int c = 0; c < NC; ++c) {
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
-            float sx = 0.f;
-            for (int i = 0; i < 8; ++i) {
-                xv[i] = xp[i];
-                sx += sum4(xv[i]);
-            }
-            for (int r = 0; r < GEMV_NR; ++r)
-                if (r0 + r < a.M) {
-                    ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
-                    au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+    if (NC <= DQ_SHARE_NC) {
+        for (uint u = lane; u < nu; u += 32)
+            for (int r = 0; r < GEMV_NR; ++r) {
+                if (r0 + r >= a.M) continue;
+                const U32 wg = Ld<Q>::load(Wg + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                    ag[c][r] += Ld<Q>::dotw(wg, xv, sx);
                 }
+                const U32 wu = Ld<Q>::load(Wu + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                    au[c][r] += Ld<Q>::dotw(wu, xv, sx);
+                }
+            }
+    } else {
+        for (uint u = lane; u < nu; u += 32) {
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+                float sx = 0.f;
+                for (int i = 0; i < 8; ++i) {
+                    xv[i] = xp[i];
+                    sx += sum4(xv[i]);
+                }
+                for (int r = 0; r < GEMV_NR; ++r)
+                    if (r0 + r < a.M) {
+                        ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                        au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                    }
+            }
         }
     }
     for (int c = 0; c < NC; ++c)
@@ -715,13 +924,26 @@ kernel void gemv_q8w1_nc(device const uchar *W [[buffer(0)]], device const float
     const uint nu = a.K / 32;
     float acc[NC];
     for (int c = 0; c < NC; ++c) acc[c] = 0.f;
-    for (uint u = lane; u < nu; u += 32)
-        for (int c = 0; c < NC; ++c) {
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
-            for (int i = 0; i < 8; ++i) xv[i] = xp[i];
-            if (r0 < a.M) acc[c] += dot32_q8w(W + (uint64_t) r0 * a.row_bytes, u, xv);
-        }
+    if (NC <= DQ_SHARE_NC) {
+        if (r0 < a.M)
+            for (uint u = lane; u < nu; u += 32) {
+                const U32 w = load_q8w(W + (uint64_t) r0 * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+                    for (int i = 0; i < 8; ++i) xv[i] = xp[i];
+                    acc[c] += dotw_q8w(w, xv);
+                }
+            }
+    } else {
+        for (uint u = lane; u < nu; u += 32)
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.x_bstride + u * 32);
+                for (int i = 0; i < 8; ++i) xv[i] = xp[i];
+                if (r0 < a.M) acc[c] += dot32_q8w(W + (uint64_t) r0 * a.row_bytes, u, xv);
+            }
+    }
     for (int c = 0; c < NC; ++c) {
         const float s = simd_sum(acc[c]);
         if (lane == 0 && r0 < a.M) y[c * a.y_bstride + r0] = s;
@@ -857,19 +1079,34 @@ kernel void gemv_un(device const uchar *W [[buffer(0)]], device const float *x [
     float acc[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
-    for (uint u = lane; u < nu; u += 32) {
-        for (int c = 0; c < NC; ++c) {
-            const uint j = (sl >> (4 * c)) & 15;
-            if (j == 15) continue;
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
-            float sx = 0.f;
-            for (int i = 0; i < 8; ++i) {
-                xv[i] = xp[i];
-                sx += sum4(xv[i]);
+    if (NC <= DQ_SHARE_NC) {
+        for (uint u = lane; u < nu; u += 32)
+            for (int r = 0; r < GEMV_NR; ++r) {
+                if (r0 + r >= a.M) continue;
+                const U32 w = Ld<Q>::load(W + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    const uint j = (sl >> (4 * c)) & 15;
+                    if (j == 15) continue;
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.xcs + j * a.xss + u * 32, xv);
+                    acc[c][r] += Ld<Q>::dotw(w, xv, sx);
+                }
             }
-            for (int r = 0; r < GEMV_NR; ++r)
-                if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+    } else {
+        for (uint u = lane; u < nu; u += 32) {
+            for (int c = 0; c < NC; ++c) {
+                const uint j = (sl >> (4 * c)) & 15;
+                if (j == 15) continue;
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
+                float sx = 0.f;
+                for (int i = 0; i < 8; ++i) {
+                    xv[i] = xp[i];
+                    sx += sum4(xv[i]);
+                }
+                for (int r = 0; r < GEMV_NR; ++r)
+                    if (r0 + r < a.M) acc[c][r] += Q::dot32(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+            }
         }
     }
     for (int c = 0; c < NC; ++c) {
@@ -911,22 +1148,45 @@ kernel void gemv_gu_un(device const uchar *Wg [[buffer(0)]], device const float 
     float ag[NC][GEMV_NR], au[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) ag[c][r] = au[c][r] = 0.f;
-    for (uint u = lane; u < nu; u += 32) {
-        for (int c = 0; c < NC; ++c) {
-            const uint j = (sl >> (4 * c)) & 15;
-            if (j == 15) continue;
-            float4 xv[8];
-            device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
-            float sx = 0.f;
-            for (int i = 0; i < 8; ++i) {
-                xv[i] = xp[i];
-                sx += sum4(xv[i]);
-            }
-            for (int r = 0; r < GEMV_NR; ++r)
-                if (r0 + r < a.M) {
-                    ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
-                    au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+    if (NC <= DQ_SHARE_NC) {
+        for (uint u = lane; u < nu; u += 32)
+            for (int r = 0; r < GEMV_NR; ++r) {
+                if (r0 + r >= a.M) continue;
+                const U32 wg = Ld<Q>::load(Wg + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    const uint j = (sl >> (4 * c)) & 15;
+                    if (j == 15) continue;
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.xcs + j * a.xss + u * 32, xv);
+                    ag[c][r] += Ld<Q>::dotw(wg, xv, sx);
                 }
+                const U32 wu = Ld<Q>::load(Wu + (uint64_t) (r0 + r) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    const uint j = (sl >> (4 * c)) & 15;
+                    if (j == 15) continue;
+                    float4 xv[8];
+                    const float sx = load_x(x + c * a.xcs + j * a.xss + u * 32, xv);
+                    au[c][r] += Ld<Q>::dotw(wu, xv, sx);
+                }
+            }
+    } else {
+        for (uint u = lane; u < nu; u += 32) {
+            for (int c = 0; c < NC; ++c) {
+                const uint j = (sl >> (4 * c)) & 15;
+                if (j == 15) continue;
+                float4 xv[8];
+                device const float4 *xp = (device const float4 *) (x + c * a.xcs + j * a.xss + u * 32);
+                float sx = 0.f;
+                for (int i = 0; i < 8; ++i) {
+                    xv[i] = xp[i];
+                    sx += sum4(xv[i]);
+                }
+                for (int r = 0; r < GEMV_NR; ++r)
+                    if (r0 + r < a.M) {
+                        ag[c][r] += Q::dot32(Wg + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                        au[c][r] += Q::dot32(Wu + (uint64_t) (r0 + r) * a.row_bytes, u, xv, sx);
+                    }
+            }
         }
     }
     for (int c = 0; c < NC; ++c) {
