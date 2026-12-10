@@ -295,6 +295,97 @@ template [[host_name("hc_up_q8_0")]] kernel void hc_up_t<DqQ8_0>(
     uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
 
+// ---- the hc GEMVs (STAGE1 GDN の後の 3 段目).  Each row's sum is gemv_t's: lane u takes units u, u + 32, ... in order,
+//      the unit's dot as DqQ8_0::dot32 (the bytes read as ushorts, the same values), one simd_sum; so the same bits.
+//      gemv_q8w<NR, NSG>: NR rows a simdgroup, NSG simdgroups a threadgroup (more, smaller threadgroups for the
+//      8192 -> 260 GEMV, which gemv_t spreads over 33 threadgroups).
+static inline float dot32_q8w(device const uchar *row, uint u, thread const float4 *xv) {
+    device const uchar *b = row + u * 34;
+    const float d = (float) *(device const half *) b;
+    device const ushort *q = (device const ushort *) (b + 2);
+    float s = 0.f;
+    for (int i = 0; i < 8; ++i) {
+        const char4 c = as_type<char4>((uint) q[2 * i] | ((uint) q[2 * i + 1] << 16));
+        s += dot(float4((float) c.x, (float) c.y, (float) c.z, (float) c.w), xv[i]);
+    }
+    return d * s;
+}
+template <int NR, int NSG>
+kernel void gemv_q8w(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                     device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                     uint3 tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]],
+                     ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r0 = (tg.x * NSG + sg) * NR;
+    const uint nu = a.K / 32;
+    float acc[NR];
+    for (int r = 0; r < NR; ++r) acc[r] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        float4 xv[8];
+        device const float4 *xp = (device const float4 *) (x + u * 32);
+        for (int i = 0; i < 8; ++i) xv[i] = xp[i];
+        for (int r = 0; r < NR; ++r)
+            if (r0 + r < a.M) acc[r] += dot32_q8w(W + (uint64_t) (r0 + r) * a.row_bytes, u, xv);
+    }
+    for (int r = 0; r < NR; ++r) {
+        const float s = simd_sum(acc[r]);
+        if (lane == 0 && r0 + r < a.M) y[r0 + r] = s;
+    }
+}
+#define GEMV_Q8W_INST(name, NR, NSG)                                                                              \
+    template [[host_name(name)]] kernel void gemv_q8w<NR, NSG>(                                                   \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]], \
+        constant GemvArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                            \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+GEMV_Q8W_INST("gemv_q8w_r2s4", 2, 4)
+GEMV_Q8W_INST("gemv_q8w_r1s4", 1, 4)
+GEMV_Q8W_INST("gemv_q8w_r1s2", 1, 2)
+GEMV_Q8W_INST("gemv_q8w_r1s1", 1, 1)
+
+// ---- hc_up with 8 lanes an i: K = nlo <= 256 is at most 8 units, so hc_up_t leaves 24 lanes of 32 empty.  Here a
+//      simdgroup takes 4 i (lanes 8q..8q+7 for i_q), lane 8q + u the unit u; the 8 sums are added in the order
+//      simd_sum adds them when the other 24 lanes are 0: xor 1, 2, 4 (the unit test hc_up8 checks the bits against
+//      hc_up_q8_0; the order xor 4, 2, 1 does not match).  NSG simdgroups a threadgroup.
+template <int NSG>
+kernel void hc_up8(device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]],
+                   device const float *xn [[buffer(2)]], device float *x [[buffer(3)]], device float *inj [[buffer(4)]],
+                   constant HcUpArgs &a [[buffer(5)]], uint tg [[threadgroup_position_in_grid]],
+                   ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                   ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float lo[256];
+    const float hc = (float) a.hc;
+    for (uint j = tid; j < a.nlo; j += 32 * NSG) lo[j] = silu_f(t[j] / hc);
+    if (tg == 0 && a.has_inject && tid < a.hc) inj[tid] = 2.0f * sigm(t[a.nlo + tid] / hc);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint q = lane / 8, u = lane % 8;
+    const uint i = (tg * NSG + sg) * 4 + q;
+    const uint nu = a.nlo / 32;
+    float acc[HC_MAX];
+    for (int c = 0; c < HC_MAX; ++c) acc[c] = 0.f;
+    if (u < nu && i < a.E) {
+        float4 xv[8];
+        threadgroup const float4 *xp = (threadgroup const float4 *) (lo + u * 32);
+        for (int k = 0; k < 8; ++k) xv[k] = xp[k];
+        for (uint c = 0; c < a.hc; ++c) acc[c] = 0.f + dot32_q8w(W + (uint64_t) (c * a.E + i) * a.row_bytes, u, xv);
+    }
+    float s = 0.f;
+    for (uint c = 0; c < a.hc; ++c) {
+        float v = acc[c];
+        v += simd_shuffle_xor(v, 1);
+        v += simd_shuffle_xor(v, 2);
+        v += simd_shuffle_xor(v, 4);
+        if (i < a.E) s += sigm(v) * xn[c * a.E + i];
+    }
+    if (u == 0 && i < a.E) x[i] = s / hc;
+}
+#define HC_UP8_INST(name, NSG)                                                                                     \
+    template [[host_name(name)]] kernel void hc_up8<NSG>(                                                     \
+        device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]], device const float *xn [[buffer(2)]], \
+        device float *x [[buffer(3)]], device float *inj [[buffer(4)]], constant HcUpArgs &a [[buffer(5)]],        \
+        uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],                       \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+HC_UP8_INST("hc_up8_a4", 4)
+HC_UP8_INST("hc_up8_a2", 2)
+
 // ---- Q6_K, step 2: ggml's layout of the work.  16 lanes a super-block (lane pair ix takes every other super-block),
 //      a lane 4 consecutive bytes of ql / ql+32 / qh = 16 weights at x[128 ip + l0 + {0, 32, 64, 96} + 0..3],
 //      unpacked 4 at a time (SWAR); the -32 folded into the x sums.  NR rows a simdgroup share the x loads.

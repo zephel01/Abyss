@@ -794,6 +794,23 @@ static void bench_small() {
                 printf("SMALL %-12s %.2f us\n", k, small_us(k, {{0, vbuf(lg)}, {1, zbuf(64)}, {2, zbuf(64)}}, &a, sizeof a, 3, S1(1),
                                                              S1(strcmp(k, "moe_topk4") ? 256 : 1024)));
     }
+    {   // the hc GEMVs: 8192 -> 260 (gemv_q8_0 / gemv_q8w) and hc_up (256 -> 4 x 2048, Q8_0)
+        const QType &q = QT[3];
+        std::vector<uint8_t> w = qrows(q, 260, 8192), wu = qrows(q, 8192, 256);
+        auto x = fvec(8192), t = fvec(260), xn = fvec(8192);
+        GemvArgs ga{};
+        ga.K = 8192; ga.M = 260; ga.row_bytes = 8192 / 32 * 34;
+        id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), by = zbuf(260 * 4);
+        printf("SMALL %-14s %.2f us\n", "gemv_q8_0 260", small_us("gemv_q8_0", {{0, bw}, {1, bx}, {2, by}, {4, zbuf(16)}}, &ga, sizeof ga, 3, S1(33), S1(128)));
+        for (auto [kn, nr, nsg] : {std::make_tuple("gemv_q8w_r2s4", 2, 4), std::make_tuple("gemv_q8w_r1s4", 1, 4),
+                                   std::make_tuple("gemv_q8w_r1s2", 1, 2), std::make_tuple("gemv_q8w_r1s1", 1, 1)})
+            printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, bw}, {1, bx}, {2, by}}, &ga, sizeof ga, 3, S1((260 + nr * nsg - 1) / (nr * nsg)), S1(32 * nsg)));
+        HcUpArgs ua{2048, 4, 256, 1, 256 / 32 * 34};
+        id<MTLBuffer> bwu = vbuf(wu), bt = vbuf(t), bxn = vbuf(xn), bxo = zbuf(2048 * 4), binj = zbuf(16);
+        printf("SMALL %-14s %.2f us\n", "hc_up_q8_0", small_us("hc_up_q8_0", {{0, bwu}, {1, bt}, {2, bxn}, {3, bxo}, {4, binj}}, &ua, sizeof ua, 5, S1(512), S1(128)));
+        for (auto [kn, nsg] : {std::make_pair("hc_up8_a4", 4), std::make_pair("hc_up8_a2", 2)})
+            printf("SMALL %-14s %.2f us\n", kn, small_us(kn, {{0, bwu}, {1, bt}, {2, bxn}, {3, bxo}, {4, binj}}, &ua, sizeof ua, 5, S1(2048 / (4 * nsg)), S1(32 * nsg)));
+    }
     {   // hc_pre: 4 streams of 2048, pend 2 (the MoE's combine)
         const int E = 2048, hc = 4, k = 8;
         auto R = fvec(hc * E), w = fvec(hc * E, 0.5f, 1.5f), y = fvec((k + 1) * E), inj = fvec(hc), wt = fvec(k), sg = fvec(1);
@@ -1003,6 +1020,44 @@ static void test_hc_fused(uint32_t pend, uint32_t has_inject) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+
+// ---------------------------------------------------------------- the hc GEMVs: gemv_q8w against gemv_q8_0, hc_up8 against
+// hc_up_q8_0 (bits)
+static void test_q8w(int M, int K) {
+    const QType &q = QT[3];
+    std::vector<uint8_t> w = qrows(q, M, K);
+    const uint64_t rb = K / 32 * 34;
+    auto x = fvec(K, -2, 2);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), y0 = zbuf(M * 4);
+    GemvArgs ga{};
+    ga.K = K; ga.M = M; ga.row_bytes = rb;
+    run("gemv_q8_0", {{0, bw}, {1, bx}, {2, y0}, {4, zbuf(16)}}, &ga, sizeof ga, 3, S1((M + 7) / 8), S1(32 * GEMV_NSG));
+    for (auto [kn, nr, nsg] : {std::make_tuple("gemv_q8w_r2s4", 2, 4), std::make_tuple("gemv_q8w_r1s4", 1, 4),
+                               std::make_tuple("gemv_q8w_r1s2", 1, 2), std::make_tuple("gemv_q8w_r1s1", 1, 1)}) {
+        id<MTLBuffer> y1 = zbuf(M * 4);
+        run(kn, {{0, bw}, {1, bx}, {2, y1}}, &ga, sizeof ga, 3, S1((M + nr * nsg - 1) / (nr * nsg)), S1(32 * nsg));
+        const size_t bad = bitdiff(rd<float>(y0, M), rd<float>(y1, M));
+        report(std::string(kn) + " M " + std::to_string(M) + " K " + std::to_string(K), bad == 0, (double) bad, "bits");
+    }
+}
+static void test_hc_up8(uint32_t has_inject, uint32_t nlo) {
+    const uint32_t E = 2048, hc = 4;
+    const QType &q = QT[3];
+    auto xn = fvec(hc * E, -3, 3), inj = fvec(hc, 0, 2), t = fvec(nlo + hc, -4, 4);
+    std::vector<uint8_t> w = qrows(q, hc * E, nlo);
+    const uint64_t rb = nlo / 32 * 34;
+    id<MTLBuffer> bw = vbuf(w), bxn = vbuf(xn), bt = vbuf(t), x0 = zbuf(E * 4), inj0 = vbuf(inj);
+    HcUpArgs ua{E, hc, nlo, has_inject, rb};
+    run("hc_up_q8_0", {{0, bw}, {1, bt}, {2, bxn}, {3, x0}, {4, inj0}}, &ua, sizeof ua, 5, S1(E / GEMV_NSG), S1(32 * GEMV_NSG));
+    for (auto [kn, nsg] : {std::make_pair("hc_up8_a4", 4), std::make_pair("hc_up8_a2", 2)}) {
+        id<MTLBuffer> x1 = zbuf(E * 4), inj1 = vbuf(inj);
+        run(kn, {{0, bw}, {1, bt}, {2, bxn}, {3, x1}, {4, inj1}}, &ua, sizeof ua, 5, S1(E / (4 * nsg)), S1(32 * nsg));
+        const size_t bad = bitdiff(rd<float>(x0, E), rd<float>(x1, E)) + bitdiff(rd<float>(inj0, hc), rd<float>(inj1, hc));
+        char name[80];
+        snprintf(name, sizeof name, "%s nlo %u inject %u", kn, nlo, has_inject);
+        report(name, bad == 0, (double) bad, "bits");
+    }
+}
 
 // ---------------------------------------------------------------- hc_pre2 against hc_pre, moe_topk4 against moe_topk
 // (bits: the same sums in the same order)
@@ -1252,6 +1307,8 @@ int main(int argc, char **argv) {
         test_rg(QT[1], "gemv_rg_f16", 1024, 64);
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
+    if (want("q8w")) { test_q8w(260, 8192); test_q8w(256, 8192); test_q8w(37, 256); test_q8w(2048, 2048); }
+    if (want("hc_up8")) for (uint32_t inj : {0u, 1u}) for (uint32_t nlo : {256u, 128u}) test_hc_up8(inj, nlo);
     if (want("topk4")) { test_topk4(256, 8, false); test_topk4(256, 8, true); test_topk4(128, 4, true); test_topk4(250, 8, false); }
     if (want("hc_pre2")) for (uint32_t pend : {0u, 1u, 2u}) test_hc_pre2(pend);
     if (want("ple")) {

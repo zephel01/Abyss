@@ -82,6 +82,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     for (auto &u : olds) {
         if (u == "topk") wide_topk = false;
         else if (u == "hc_pre") wide_hcpre = false;
+        else if (u == "hc_gemv") wide_hcgemv = false;
         else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
     if (const char *g = getenv("ABYSS_GDN")) {
@@ -241,8 +242,8 @@ void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
 
 static bool skip_match(const std::string &key, const std::string &s) {
     auto pre = [&](const char *p) { return key.compare(0, strlen(p), p) == 0; };
-    if (s == "@gemv") return pre("gemv") || pre("hc_up_");
-    if (s == "@hcgemv") return pre("hc_up_") || pre("gemv_q8_0 8192x");
+    if (s == "@gemv") return pre("gemv") || pre("hc_up");
+    if (s == "@hcgemv") return pre("hc_up") || pre("gemv_q8_0 8192x") || pre("gemv_q8w_r1s1 8192x");
     if (s == "@down5") return pre("gemv_q5_k 512x2048 x8");
     if (s == "@attn") return pre("attn_") || pre("qsa_");
     if (s == "@gdn") return pre("gdn_");
@@ -393,7 +394,24 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         bytes(3, ra);
         dispatch("rms_rows", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
     }
-    gemv(down, B(xn_), B(t_));
+    if (wide_hcgemv && down.type == T_Q8_0 && down.ne[2] == 1 && down.ne[0] % 32 == 0 && down.off % 2 == 0 &&
+        down.row_bytes % 2 == 0) {
+        // the same row sums as gemv_q8_0 (bits equal), one row a 32-thread threadgroup: the 8192 x 260 GEMV
+        // spread over 260 threadgroups instead of 33
+        GemvArgs a{};
+        a.K = (uint32_t) down.ne[0];
+        a.M = (uint32_t) down.ne[1];
+        a.row_bytes = down.row_bytes;
+        [enc_ setBuffer:down.buf offset:down.off atIndex:0];
+        set(1, B(xn_));
+        setw(2, B(t_));
+        bytes(3, a);
+        if (profile) nbytes_ = (double) a.M * down.row_bytes + 4.0 * (a.K + a.M);
+        std::string tag;
+        if (count || profile || !skip.empty() || !dup.empty()) tag = "gemv_q8w_r1s1 " + std::to_string(a.K) + "x" + std::to_string(a.M);
+        dispatch("gemv_q8w_r1s1", MTLSizeMake(a.M, 1, 1), MTLSizeMake(32, 1, 1), tag);
+    } else
+        gemv(down, B(xn_), B(t_));
     if (fuse_hc && up.type == T_Q8_0 && h.hc <= HC_MAX && h.hc_lr <= HC_NLO_MAX && h.hc_lr % 32 == 0) {
         HcUpArgs ua{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u, up.row_bytes};
         [enc_ setBuffer:up.buf offset:up.off atIndex:0];
@@ -404,7 +422,10 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         bytes(5, ua);
         // the up weights, xn (hc x E) and x
         if (profile) nbytes_ = (double) up.nbytes + 4.0 * ((double) h.hc * h.E + h.E);
-        dispatch("hc_up_q8_0", MTLSizeMake((h.E + GEMV_NSG - 1) / GEMV_NSG, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
+        if (wide_hcgemv && h.hc_lr <= 256)   // 8 lanes an output, 16 outputs a threadgroup (bits equal to hc_up_q8_0)
+            dispatch("hc_up8_a4", MTLSizeMake((h.E + 15) / 16, 1, 1), MTLSizeMake(128, 1, 1));
+        else
+            dispatch("hc_up_q8_0", MTLSizeMake((h.E + GEMV_NSG - 1) / GEMV_NSG, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
         return;
     }
     HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u};

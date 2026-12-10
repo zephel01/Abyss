@@ -59,6 +59,9 @@ public:
     bool wide_topk = true;
     //   hc_pre hc_pre (256 threads a stream) instead of hc_pre2 (1024)
     bool wide_hcpre = true;
+    //   hc_gemv the hyper-connection's GEMVs as gemv_q8_0 and hc_up_q8_0 instead of gemv_q8w_r1s1 (a row a simdgroup)
+    //          and hc_up8_a4 (8 lanes an output)
+    bool wide_hcgemv = true;
     // the GDN kernel (ABYSS_GDN): 4 or 8 = gdn_t4 / gdn_t8, the transposed state (columns a simdgroup); 0 = old,
     // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
     int gdn_nc = 4;
