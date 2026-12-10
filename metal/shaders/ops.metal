@@ -74,17 +74,13 @@ static inline float softplus_f(float x) { return x > 20.f ? x : log(1.0f + exp(x
 
 // ---- GDN: one value head j a threadgroup, a thread a state column c.  q, k L2-normalized (q also / sqrt(S));
 //      S = S exp(g); delta = (v - k.S) beta; S += k (x) delta; o = q.S; y = rms(o) * ssm_norm * sigmoid(z)
-kernel void gdn_step(device const float *h [[buffer(0)]], device const float *qkvz [[buffer(1)]],
-                     device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
-                     device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
-                     device const float *S_prev [[buffer(6)]], device float *S_new [[buffer(7)]],
-                     device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
-                     uint j [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]],
-                     ushort ntg [[threads_per_threadgroup]]) {
-    threadgroup float qs[128], ks[128], sh[32];
-    const uint S = a.S, kh = j % a.HK;
-    float qv = h[kh * S + c];
-    float kv = h[a.HK * S + kh * S + c];
+// the step after the conv (qv, kv, vv: this thread's q, k, v; the conv's output)
+static inline void gdn_core(float qv, float kv, float vv, device const float *qkvz, device const float *ba,
+                            device const float *ssm_a, device const float *dt_bias, device const float *ssm_norm,
+                            device const float *S_prev, device float *S_new, device float *y, constant GdnArgs &a,
+                            uint j, ushort c, ushort ntg, threadgroup float *qs, threadgroup float *ks,
+                            threadgroup float *sh) {
+    const uint S = a.S;
     const float qss = tg_sum(qv * qv, sh, c, ntg);
     const float kss = tg_sum(kv * kv, sh, c, ntg);
     qv = qv / sqrt(qss + 1e-6f) / sqrt((float) S);
@@ -92,7 +88,6 @@ kernel void gdn_step(device const float *h [[buffer(0)]], device const float *qk
     qs[c] = qv;
     ks[c] = kv;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float vv = h[2 * a.HK * S + j * S + c];
     const float beta = sigm(ba[j]);
     const float g = ssm_a[j] * softplus_f(ba[a.HV + j] + dt_bias[j]);
     const float eg = exp(g);
@@ -111,6 +106,52 @@ kernel void gdn_step(device const float *h [[buffer(0)]], device const float *qk
     const float oss = tg_sum(o * o, sh, c, ntg);
     const float z = qkvz[a.C + j * S + c];
     y[j * S + c] = o / sqrt(oss / (float) S + a.eps) * ssm_norm[c] * sigm(z);
+}
+
+kernel void gdn_step(device const float *h [[buffer(0)]], device const float *qkvz [[buffer(1)]],
+                     device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
+                     device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
+                     device const float *S_prev [[buffer(6)]], device float *S_new [[buffer(7)]],
+                     device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
+                     uint j [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]],
+                     ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float qs[128], ks[128], sh[32];
+    const uint S = a.S, kh = j % a.HK;
+    gdn_core(h[kh * S + c], h[a.HK * S + kh * S + c], h[2 * a.HK * S + j * S + c], qkvz, ba, ssm_a, dt_bias, ssm_norm,
+             S_prev, S_new, y, a, j, c, ntg, qs, ks, sh);
+}
+
+// one channel of the conv (gdn_conv's expressions); writes the state when st_new is not null
+static inline float gdn_conv1(uint ch, device const float *qkv, device const float *w, device const float *st_prev,
+                              device float *st_new, constant GdnArgs &a, bool write) {
+    float win[4];
+    for (uint t = 0; t < 3; ++t) win[t] = a.first ? 0.f : st_prev[t * a.C + ch];
+    win[3] = qkv[ch];
+    float s = 0.f;
+    for (uint t = 0; t < 4; ++t) s += w[ch * 4 + t] * win[t];
+    if (write)
+        for (uint t = 0; t < 3; ++t) st_new[t * a.C + ch] = win[t + 1];
+    return silu_f(s);
+}
+
+// ---- step 3d: gdn_conv inside gdn_step.  Value head j's threadgroup computes the conv of its q, k, v channels;
+//      q and k channels are shared by the value heads of a key head, and only value head kh (j < HK) writes their
+//      state.  Strata の gdn_step（conv を step の中で）を参考.
+kernel void gdn_conv_step(device const float *conv_w [[buffer(0)]], device const float *qkvz [[buffer(1)]],
+                          device const float *ba [[buffer(2)]], device const float *ssm_a [[buffer(3)]],
+                          device const float *dt_bias [[buffer(4)]], device const float *ssm_norm [[buffer(5)]],
+                          device const float *S_prev [[buffer(6)]], device float *S_new [[buffer(7)]],
+                          device float *y [[buffer(8)]], constant GdnArgs &a [[buffer(9)]],
+                          device const float *cst_prev [[buffer(10)]], device float *cst_new [[buffer(11)]],
+                          uint j [[threadgroup_position_in_grid]], ushort c [[thread_index_in_threadgroup]],
+                          ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float qs[128], ks[128], sh[32];
+    const uint S = a.S, kh = j % a.HK;
+    const bool own = j < a.HK;
+    const float qv = gdn_conv1(kh * S + c, qkvz, conv_w, cst_prev, cst_new, a, own);
+    const float kv = gdn_conv1(a.HK * S + kh * S + c, qkvz, conv_w, cst_prev, cst_new, a, own);
+    const float vv = gdn_conv1(2 * a.HK * S + j * S + c, qkvz, conv_w, cst_prev, cst_new, a, true);
+    gdn_core(qv, kv, vv, qkvz, ba, ssm_a, dt_bias, ssm_norm, S_prev, S_new, y, a, j, c, ntg, qs, ks, sh);
 }
 
 // NEOX RoPE of element i of a head held in buf (the first n_rot dims rotate; cs: (cos, sin) of the position)

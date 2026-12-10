@@ -974,6 +974,29 @@ static void test_gu(const QType &q, const char *kn, int K, int Mr, int nmat, std
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// ---------------------------------------------------------------- 3d: gdn_conv_step against gdn_conv, gdn_step
+static void test_conv_step(bool first, int HK, int HV) {
+    const int S = 128, C = 2 * HK * S + HV * S;
+    auto qkvz = fvec(C + HV * S), w = fvec(C * 4), st = fvec(3 * C), ba = fvec(2 * HV), ssm_a = fvec(HV, -2, -0.1f),
+         dtb = fvec(HV), nrm = fvec(S, 0.5f, 1.5f), Sp = fvec((size_t) HV * S * S, -0.5f, 0.5f);
+    GdnArgs a{(uint32_t) C, (uint32_t) HK, (uint32_t) HV, S, first ? 1u : 0u, 1e-6f, 0, 0};
+    id<MTLBuffer> bq = vbuf(qkvz), bw = vbuf(w), bst = vbuf(st), bba = vbuf(ba), bsa = vbuf(ssm_a), bdt = vbuf(dtb),
+                  bn = vbuf(nrm), bSp = vbuf(Sp);
+    const size_t nS = (size_t) HV * S * S;
+    id<MTLBuffer> cst1 = zbuf(3 * C * 4), h1 = zbuf(C * 4), Sn1 = zbuf(nS * 4), y1 = zbuf(HV * S * 4);
+    id<MTLBuffer> cst2 = zbuf(3 * C * 4), Sn2 = zbuf(nS * 4), y2 = zbuf(HV * S * 4);
+    run("gdn_conv", {{0, bq}, {1, bw}, {2, bst}, {3, cst1}, {4, h1}}, &a, sizeof a, 5, S1((C + 255) / 256), S1(256));
+    run("gdn_step", {{0, h1}, {1, bq}, {2, bba}, {3, bsa}, {4, bdt}, {5, bn}, {6, bSp}, {7, Sn1}, {8, y1}}, &a, sizeof a, 9,
+        S1(HV), S1(S));
+    run("gdn_conv_step", {{0, bw}, {1, bq}, {2, bba}, {3, bsa}, {4, bdt}, {5, bn}, {6, bSp}, {7, Sn2}, {8, y2},
+                          {10, bst}, {11, cst2}}, &a, sizeof a, 9, S1(HV), S1(S));
+    const size_t bad = bitdiff(rd<float>(cst1, 3 * C), rd<float>(cst2, 3 * C)) + bitdiff(rd<float>(Sn1, nS), rd<float>(Sn2, nS)) +
+                       bitdiff(rd<float>(y1, HV * S), rd<float>(y2, HV * S));
+    char name[80];
+    snprintf(name, sizeof name, "gdn_conv_step HK %d HV %d%s", HK, HV, first ? " first" : "");
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -1006,6 +1029,11 @@ int main(int argc, char **argv) {
         test_hc_fused(2, 0);
     }
     if (want("gdn")) { test_gdn(true); test_gdn(false); }
+    if (want("conv")) {
+        for (bool f : {true, false}) test_conv_step(f, 2, 4);
+        test_conv_step(false, 16, 32);   // the model's heads
+        test_conv_step(false, 3, 3);
+    }
     if (want("attn")) {
         test_attn_prep(6);
         test_attn_prep(7);

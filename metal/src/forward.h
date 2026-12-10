@@ -39,6 +39,8 @@ public:
     bool fuse_hc = true;
     //   gu    3c: gemv gate, gemv up (experts and the shared expert), swiglu instead of gemv_gu
     bool fuse_gu = true;
+    //   conv  3d: gdn_conv, gdn_step instead of gdn_conv_step
+    bool fuse_conv = true;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:

@@ -50,6 +50,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         if (u == "conc") fuse_conc = false;
         else if (u == "hc") fuse_hc = false;
         else if (u == "gu") fuse_gu = false;
+        else if (u == "conv") fuse_conv = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
     }
     // every weight's type has a kernel
@@ -283,6 +284,24 @@ void Engine::gdn(int il, int p) {
     gemv(l.qkvz, B(x_), B(qkvz_));
     gemv(l.ba, B(x_), B(ba_));
     GdnArgs ga{(uint32_t) h.C, (uint32_t) h.HK, (uint32_t) h.HV, (uint32_t) h.S, p == 0 ? 1u : 0u, (float) h.eps, 0, 0};
+    if (fuse_conv && h.C == (2 * h.HK + h.HV) * h.S && h.HV >= h.HK) {
+        // 3d: the conv inside the step
+        [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:0];
+        set(1, B(qkvz_));
+        set(2, B(ba_));
+        [enc_ setBuffer:l.ssm_a.buf offset:l.ssm_a.off atIndex:3];
+        [enc_ setBuffer:l.dt_bias.buf offset:l.dt_bias.off atIndex:4];
+        [enc_ setBuffer:l.ssm_norm.buf offset:l.ssm_norm.off atIndex:5];
+        set(6, B(ssm_st_[prev][il]));
+        setw(7, B(ssm_st_[cur][il]));
+        setw(8, B(gy_));
+        bytes(9, ga);
+        set(10, B(conv_st_[prev][il]));
+        setw(11, B(conv_st_[cur][il]));
+        dispatch("gdn_conv_step", MTLSizeMake(h.HV, 1, 1), MTLSizeMake(h.S, 1, 1));
+        gemv(l.ssm_out, B(gy_), B(y_));
+        return;
+    }
     set(0, B(qkvz_));
     [enc_ setBuffer:l.conv1d.buf offset:l.conv1d.off atIndex:1];
     set(2, B(conv_st_[prev][il]));
