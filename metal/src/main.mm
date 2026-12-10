@@ -151,6 +151,15 @@ struct Runner {
         [cb waitUntilCompleted];
         printf("STATE %s\n", e->state_md5().c_str());
     }
+    void print_ustat() {   // ABYSS_UNION_STAT: the prefill's unions, sum un / sum nc k
+        id<MTLComputeCommandEncoder> enc;
+        id<MTLCommandBuffer> cb = e->begin(enc);
+        e->end(cb, enc);
+        [cb waitUntilCompleted];
+        const uint64_t u = e->union_sum();
+        printf("USTAT calls %u union %llu nck %llu ratio %.4f\n", e->ustat_n, (unsigned long long) u,
+               (unsigned long long) e->ustat_nk, e->ustat_nk ? (double) u / e->ustat_nk : 0.0);
+    }
     static bool wait_ok(id<MTLCommandBuffer> cb, std::string &err) {
         [cb waitUntilCompleted];
         if (cb.status == MTLCommandBufferStatusError) {
@@ -179,6 +188,7 @@ struct Runner {
         const double t0 = now_ms();
         prefill(0, n0 - 1);
         if (getenv("ABYSS_STATE_MD5")) print_state();
+        if (e->union_stat) print_ustat();
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
@@ -292,6 +302,7 @@ struct Runner {
             if (!wait_ok(cb, err)) return false;
         }
         if (getenv("ABYSS_STATE_MD5")) print_state();
+        if (e->union_stat) print_ustat();
         const double t1 = now_ms();
         pp_ms = t1 - t0;
         gpu_dec_ms = 0;

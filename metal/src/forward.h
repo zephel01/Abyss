@@ -34,6 +34,17 @@ public:
     bool has_mtp() const { return md_ && md_->has_mtp; }
     // ABYSS_MTP_EIDS=1 (measurement only): the experts each column of the last encode chose, [layer][column][n_used]
     bool eid_log = false;
+    // ABYSS_UNION_STAT (measurement only): un[0] of every union, copied into ustat_ (host side: nc k of each)
+    bool union_stat = false;
+    uint32_t ustat_n = 0;
+    uint64_t ustat_nk = 0;
+    static constexpr uint32_t USTAT_MAX = 1u << 16;
+    uint64_t union_sum() const {
+        uint64_t s = 0;
+        const uint32_t *u = ustat_ ? (const uint32_t *) ustat_.contents : nullptr;
+        for (uint32_t i = 0; u && i < std::min(ustat_n, USTAT_MAX); ++i) s += u[i];
+        return s;
+    }
     const int32_t *eids() const { return eidlog_ ? (const int32_t *) eidlog_.contents : nullptr; }
     bool mtp_keep_logits = false;   // ABYSS_MTP_CONF=1: the draft's logits kept (mtp_logits()) for its confidence
     const float *mtp_logits() const { return mtp_logits_ ? (const float *) mtp_logits_.contents : nullptr; }
@@ -169,6 +180,7 @@ private:
     // MTP: the trunk's final R a verify column (Rsave, RSAVE_N slots) and the draft block's input scratch
     static constexpr int RSAVE_N = 8;   // 4 for the verify windows; 8 for the batch prefill's columns
     id<MTLBuffer> eidlog_ = nil;
+    id<MTLBuffer> ustat_ = nil;
     id<MTLBuffer> un_ = nil;   // moe_union's table (common.h MOE_UMAX)
     id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
     // scratch (a token a column, reused by every layer); R_ (the residual streams) is a token's too

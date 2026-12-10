@@ -203,6 +203,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     api_ = S(nparts_, "argmax_i");
     dummy_ = m.alloc(256, "dummy");
     un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
+    union_stat = getenv("ABYSS_UNION_STAT") && atoi(getenv("ABYSS_UNION_STAT")) != 0;
+    if (union_stat) ustat_ = m.alloc((uint64_t) USTAT_MAX * 4, "ustat");
     if (md.has_mtp) {
         Rsave_ = m.alloc(RSAVE_N * hcE * F, "Rsave");
         mtp_e_ = m.alloc(E * F, "mtp_e");
@@ -869,6 +871,14 @@ void Engine::moe(int il, int nc) {
         setw(1, B(un_));
         bytes(2, ua);
         dispatch("moe_union", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+        if (union_stat && ustat_n < USTAT_MAX) {
+            set(0, B(un_));
+            setw(1, B(ustat_, ustat_n));
+            bytes(2, 1u);
+            dispatch("copy_u32", MTLSizeMake(1, 1, 1), MTLSizeMake(32, 1, 1), "ustat");
+            ++ustat_n;
+            ustat_nk += (uint64_t) nc * k;
+        }
     }
     if (fgu) {
         // 3c: gate + up + SwiGLU, the routed experts and the shared one
