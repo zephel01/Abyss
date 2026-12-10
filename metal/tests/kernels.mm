@@ -1,16 +1,734 @@
-// kernels.mm - placeholder: the end-to-end check is --score against ~/abyss-bench/ref (STAGE1.ja.md).
+// kernels.mm - every kernel against a CPU reference (double precision, written from ref/qwen4.py's semantics and
+// ggml's dequantizers, not from the kernels).  Floats: max |gpu - ref| / max |ref| <= 1e-5 (GEMV: per row, over
+// sum |w x|); ids, ranks, selections and copies: exact.  Run before and after a kernel is replaced (STAGE1 2a).
 #include "forward.h"
+
+#include "../shaders/common.h"
+
+#include <cmath>
 #include <cstdio>
-int main() {
-    abyss::Mtl m;
+#include <cstring>
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <vector>
+
+using namespace abyss;
+typedef __fp16 f16;
+
+static Mtl M;
+static int n_fail = 0, n_pass = 0;
+
+// ---------------------------------------------------------------- harness
+static uint64_t rs = 0x9E3779B97F4A7C15ull;
+static uint64_t rnd() {
+    rs ^= rs << 13;
+    rs ^= rs >> 7;
+    rs ^= rs << 17;
+    return rs;
+}
+static float urand(float lo = -1.f, float hi = 1.f) { return lo + (hi - lo) * (float) ((rnd() >> 40) * (1.0 / (1ull << 24))); }
+static std::vector<float> fvec(size_t n, float lo = -1.f, float hi = 1.f) {
+    std::vector<float> v(n);
+    for (auto &x : v) x = urand(lo, hi);
+    return v;
+}
+
+static id<MTLBuffer> buf(const void *p, size_t n) {
+    id<MTLBuffer> b = [M.dev newBufferWithLength:(n ? n : 16) options:MTLResourceStorageModeShared];
+    if (p) memcpy(b.contents, p, n);
+    else memset(b.contents, 0, n ? n : 16);
+    return b;
+}
+template <class T> static id<MTLBuffer> vbuf(const std::vector<T> &v) { return buf(v.data(), v.size() * sizeof(T)); }
+static id<MTLBuffer> zbuf(size_t n) { return buf(nullptr, n); }
+template <class T> static std::vector<T> rd(id<MTLBuffer> b, size_t n, size_t off = 0) {
+    std::vector<T> v(n);
+    memcpy(v.data(), (const char *) b.contents + off, n * sizeof(T));
+    return v;
+}
+
+struct Bind { int idx; id<MTLBuffer> b; uint64_t off = 0; };
+static void run(const char *k, std::vector<Bind> bs, const void *args, size_t argsz, int argidx, MTLSize grid,
+                MTLSize tg) {
+    id<MTLCommandBuffer> cb = [M.queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:M.pso(k)];
+    for (auto &x : bs) [enc setBuffer:x.b offset:x.off atIndex:x.idx];
+    if (args) [enc setBytes:args length:argsz atIndex:argidx];
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.error) printf("  (%s: %s)\n", k, cb.error.localizedDescription.UTF8String);
+}
+static MTLSize S1(uint64_t x, uint64_t y = 1) { return MTLSizeMake(x, y, 1); }
+
+static void report(const std::string &name, bool ok, double err, const char *what = "err") {
+    printf("%s %-34s %s %.2e\n", ok ? "PASS" : "FAIL", name.c_str(), what, err);
+    ok ? ++n_pass : ++n_fail;
+}
+// max |g - r| / max |r|
+static void cmpf(const std::string &name, const float *g, const std::vector<double> &r, double tol = 1e-5) {
+    double mx = 1e-30, e = 0;
+    bool nan = false;
+    for (size_t i = 0; i < r.size(); ++i) {
+        mx = std::max(mx, std::fabs(r[i]));
+        if (!std::isfinite(g[i])) nan = true;
+        e = std::max(e, std::fabs((double) g[i] - r[i]));
+    }
+    report(name, !nan && e / mx <= tol, nan ? INFINITY : e / mx);
+}
+template <class T> static void cmpx(const std::string &name, const T *g, const std::vector<T> &r) {
+    size_t bad = 0;
+    for (size_t i = 0; i < r.size(); ++i) bad += !(g[i] == r[i]);
+    report(name, bad == 0, (double) bad, "mismatches");
+}
+
+static double sigm(double x) { return 1.0 / (1.0 + std::exp(-x)); }
+static double silu(double x) { return x * sigm(x); }
+static double softplus(double x) { return x > 20 ? x : std::log1p(std::exp(x)); }
+
+// ---------------------------------------------------------------- ggml dequantizers (ggml-quants.c layouts)
+static const int8_t kv_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+static float h2f(const uint8_t *p) { f16 h; memcpy(&h, p, 2); return (float) h; }
+static void put_h(uint8_t *p, float v) { f16 h = (f16) v; memcpy(p, &h, 2); }
+
+struct QType { uint32_t t; const char *name; int blk, bytes; };
+static const QType QT[] = {{T_F32, "f32", 1, 4},       {T_F16, "f16", 1, 2},          {T_BF16, "bf16", 1, 2},
+                           {T_Q8_0, "q8_0", 32, 34},   {T_IQ4_NL, "iq4_nl", 32, 18}, {T_Q4_K, "q4_k", 256, 144},
+                           {T_Q5_K, "q5_k", 256, 176}, {T_Q6_K, "q6_k", 256, 210}};
+
+static void k_scale_min(int j, const uint8_t *q, int &d, int &m) {
+    if (j < 4) { d = q[j] & 63; m = q[j + 4] & 63; }
+    else { d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
+}
+
+// one row of n elements
+static void dequant(const QType &q, const uint8_t *row, int n, double *y) {
+    switch (q.t) {
+    case T_F32: for (int i = 0; i < n; ++i) { float v; memcpy(&v, row + 4 * i, 4); y[i] = v; } break;
+    case T_F16: for (int i = 0; i < n; ++i) y[i] = h2f(row + 2 * i); break;
+    case T_BF16:
+        for (int i = 0; i < n; ++i) { uint32_t u = (uint32_t) (row[2 * i] | (row[2 * i + 1] << 8)) << 16; float v; memcpy(&v, &u, 4); y[i] = v; }
+        break;
+    case T_Q8_0:
+        for (int b = 0; b < n / 32; ++b) {
+            const uint8_t *p = row + b * 34;
+            for (int j = 0; j < 32; ++j) y[b * 32 + j] = (double) h2f(p) * (int8_t) p[2 + j];
+        }
+        break;
+    case T_IQ4_NL:
+        for (int b = 0; b < n / 32; ++b) {
+            const uint8_t *p = row + b * 18;
+            const double d = h2f(p);
+            for (int j = 0; j < 16; ++j) {
+                y[b * 32 + j] = d * kv_iq4nl[p[2 + j] & 15];
+                y[b * 32 + j + 16] = d * kv_iq4nl[p[2 + j] >> 4];
+            }
+        }
+        break;
+    case T_Q4_K:
+        for (int b = 0; b < n / 256; ++b) {
+            const uint8_t *p = row + b * 144, *sc = p + 4, *qs = p + 16;
+            const double d = h2f(p), dmin = h2f(p + 2);
+            double *o = y + b * 256;
+            for (int j = 0, is = 0; j < 256; j += 64, is += 2, qs += 32) {
+                int s1, m1, s2, m2;
+                k_scale_min(is, sc, s1, m1);
+                k_scale_min(is + 1, sc, s2, m2);
+                for (int l = 0; l < 32; ++l) *o++ = d * s1 * (qs[l] & 0xF) - dmin * m1;
+                for (int l = 0; l < 32; ++l) *o++ = d * s2 * (qs[l] >> 4) - dmin * m2;
+            }
+        }
+        break;
+    case T_Q5_K:
+        for (int b = 0; b < n / 256; ++b) {
+            const uint8_t *p = row + b * 176, *sc = p + 4, *qh = p + 16, *ql = p + 48;
+            const double d = h2f(p), dmin = h2f(p + 2);
+            double *o = y + b * 256;
+            uint8_t u1 = 1, u2 = 2;
+            for (int j = 0, is = 0; j < 256; j += 64, is += 2, ql += 32, u1 <<= 2, u2 <<= 2) {
+                int s1, m1, s2, m2;
+                k_scale_min(is, sc, s1, m1);
+                k_scale_min(is + 1, sc, s2, m2);
+                for (int l = 0; l < 32; ++l) *o++ = d * s1 * ((ql[l] & 0xF) + (qh[l] & u1 ? 16 : 0)) - dmin * m1;
+                for (int l = 0; l < 32; ++l) *o++ = d * s2 * ((ql[l] >> 4) + (qh[l] & u2 ? 16 : 0)) - dmin * m2;
+            }
+        }
+        break;
+    case T_Q6_K:
+        for (int b = 0; b < n / 256; ++b) {
+            const uint8_t *p = row + b * 210, *ql = p, *qh = p + 128;
+            const int8_t *sc = (const int8_t *) (p + 192);
+            const double d = h2f(p + 208);
+            double *o = y + b * 256;
+            for (int nn = 0; nn < 256; nn += 128, o += 128, ql += 64, qh += 32, sc += 8)
+                for (int l = 0; l < 32; ++l) {
+                    const int is = l / 16;
+                    const int q1 = ((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                    const int q2 = ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                    const int q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                    const int q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                    o[l] = d * sc[is] * q1;
+                    o[l + 32] = d * sc[is + 2] * q2;
+                    o[l + 64] = d * sc[is + 4] * q3;
+                    o[l + 96] = d * sc[is + 6] * q4;
+                }
+        }
+        break;
+    }
+}
+
+// random rows of a type, the scales kept finite and small
+static std::vector<uint8_t> qrows(const QType &q, int rows, int n) {
+    const size_t rb = (size_t) n / q.blk * q.bytes;
+    std::vector<uint8_t> w(rb * rows);
+    for (auto &b : w) b = (uint8_t) rnd();
+    for (int r = 0; r < rows; ++r) {
+        uint8_t *row = w.data() + r * rb;
+        for (int b = 0; b < n / q.blk; ++b) {
+            uint8_t *p = row + b * q.bytes;
+            switch (q.t) {
+            case T_F32: { float v = urand(); memcpy(p, &v, 4); } break;
+            case T_F16: put_h(p, urand()); break;
+            case T_BF16: { float v = urand(); uint32_t u; memcpy(&u, &v, 4); p[0] = (u >> 16) & 255; p[1] = u >> 24; } break;
+            case T_Q8_0: case T_IQ4_NL: put_h(p, urand(0.001f, 0.01f)); break;
+            case T_Q4_K: case T_Q5_K: put_h(p, urand(0.0005f, 0.002f)); put_h(p + 2, urand(0.0005f, 0.002f)); break;
+            case T_Q6_K: put_h(p + 208, urand(0.0005f, 0.002f)); break;
+            }
+        }
+    }
+    return w;
+}
+
+static void geom(const char *k, uint32_t &nr, uint32_t &nsg) {
+    nr = GEMV_NR; nsg = GEMV_NSG;
+    unsigned a, b;
+    if (sscanf(k, "gemv_q6k_r%us%u", &a, &b) == 2) { nr = a; nsg = b; }
+}
+static const char *gemv_name(uint32_t t) {
+    for (auto &q : QT) if (q.t == t) { static std::string s; s = std::string("gemv_") + q.name; return s.c_str(); }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------- GEMV
+// nmat stacked matrices [M, K]; batch b uses ids[b] (or b); x at b * x_bs, y at b * y_bs
+static void test_gemv(const QType &q, int K, int Mr, int nmat, std::vector<int> ids, uint32_t x_bs, uint32_t y_bs,
+                      const char *kernel = nullptr) {
+    const int batch = ids.empty() ? 1 : (int) ids.size();
+    const size_t rb = (size_t) K / q.blk * q.bytes;
+    std::vector<uint8_t> w = qrows(q, Mr * nmat, K);
+    std::vector<float> x = fvec((size_t) (batch - 1) * x_bs + K);
+    const size_t ny = (size_t) (batch - 1) * y_bs + Mr;
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), by = zbuf(ny * 4), bi = ids.empty() ? zbuf(16) : vbuf(ids);
+    GemvArgs a{};
+    a.K = K; a.M = Mr; a.use_ids = !ids.empty(); a.x_bstride = x_bs; a.y_bstride = y_bs;
+    a.row_bytes = rb; a.w_bstride = nmat > 1 ? rb * Mr : 0;
+    const char *kn = kernel ? kernel : gemv_name(q.t);
+    uint32_t nr, nsg;
+    geom(kn, nr, nsg);
+    const uint32_t rows_tg = nsg * nr;
+    run(kn, {{0, bw}, {1, bx}, {2, by}, {4, bi}}, &a, sizeof a, 3, S1((Mr + rows_tg - 1) / rows_tg, batch), S1(32 * nsg));
+    std::vector<float> y = rd<float>(by, ny);
+    std::vector<double> row(K);
+    double e = 0;
+    for (int b = 0; b < batch; ++b) {
+        const int m = ids.empty() ? b : ids[b];
+        for (int r = 0; r < Mr; ++r) {
+            dequant(q, w.data() + ((size_t) m * Mr + r) * rb, K, row.data());
+            double s = 0, sa = 1e-30;
+            for (int k = 0; k < K; ++k) { s += row[k] * x[(size_t) b * x_bs + k]; sa += std::fabs(row[k] * x[(size_t) b * x_bs + k]); }
+            const float g = y[(size_t) b * y_bs + r];
+            e = std::max(e, std::isfinite(g) ? std::fabs(g - s) / sa : INFINITY);
+        }
+    }
+    char nm[96];
+    snprintf(nm, sizeof nm, "%s K%d M%d b%d%s", kernel ? kernel : gemv_name(q.t), K, Mr, batch, ids.empty() ? "" : " ids");
+    report(nm, e <= 1e-5, e);
+}
+
+// ---------------------------------------------------------------- small ops
+static void test_embed() {
+    const QType &q = QT[4];
+    const int E = 2048, hc = 4, V = 50, p = 3;
+    std::vector<uint8_t> w = qrows(q, V, E);
+    std::vector<int> hist = {7, 1, 2, 41, 5};
+    id<MTLBuffer> bR = zbuf(hc * E * 4);
+    EmbedArgs a{(uint32_t) p, E, hc, 0, (uint64_t) E / 32 * 18};
+    run("embed_iq4nl", {{0, vbuf(w)}, {1, vbuf(hist)}, {2, bR}}, &a, sizeof a, 3, S1(E / 256), S1(256));
+    std::vector<double> row(E), ref(hc * E);
+    dequant(q, w.data() + (size_t) hist[p] * a.row_bytes, E, row.data());
+    for (int c = 0; c < hc; ++c) for (int i = 0; i < E; ++i) ref[c * E + i] = row[i];
+    cmpf("embed_iq4nl", rd<float>(bR, hc * E).data(), ref, 0);
+}
+
+static void test_rms() {
+    const int n = 2048, rows = 4;
+    auto x = fvec(rows * n), w = fvec(rows * n, 0.5f, 1.5f);
+    id<MTLBuffer> by = zbuf(rows * n * 4);
+    RmsArgs a{n, n, 1e-6f, 0};
+    run("rms_rows", {{0, vbuf(x)}, {1, vbuf(w)}, {2, by}}, &a, sizeof a, 3, S1(rows), S1(256));
+    std::vector<double> ref(rows * n);
+    for (int r = 0; r < rows; ++r) {
+        double ss = 0;
+        for (int i = 0; i < n; ++i) ss += (double) x[r * n + i] * x[r * n + i];
+        const double sc = 1.0 / std::sqrt(ss / n + 1e-6);
+        for (int i = 0; i < n; ++i) ref[r * n + i] = x[r * n + i] * sc * w[r * n + i];
+    }
+    cmpf("rms_rows", rd<float>(by, rows * n).data(), ref);
+}
+
+static void test_hc() {
+    const int E = 2048, hc = 4, nlo = 300;
+    auto t = fvec(nlo + hc, -4, 4);
+    id<MTLBuffer> blo = zbuf(nlo * 4), binj = zbuf(16 * 4);
+    HcArgs a{E, hc, nlo, 1};
+    run("hc_lo", {{0, vbuf(t)}, {1, blo}, {2, binj}}, &a, sizeof a, 3, S1((nlo + 255) / 256), S1(256));
+    std::vector<double> rlo(nlo), rinj(hc);
+    for (int i = 0; i < nlo; ++i) rlo[i] = silu(t[i] / hc);
+    for (int i = 0; i < hc; ++i) rinj[i] = 2 * sigm(t[nlo + i] / hc);
+    cmpf("hc_lo lo", rd<float>(blo, nlo).data(), rlo);
+    cmpf("hc_lo inject", rd<float>(binj, hc).data(), rinj);
+
+    auto u = fvec(hc * E, -3, 3), xn = fvec(hc * E);
+    id<MTLBuffer> bx = zbuf(E * 4);
+    run("hc_combine", {{0, vbuf(u)}, {1, vbuf(xn)}, {2, bx}}, &a, sizeof a, 3, S1(E / 256), S1(256));
+    std::vector<double> rx(E);
+    for (int i = 0; i < E; ++i) {
+        double s = 0;
+        for (int c = 0; c < hc; ++c) s += sigm(u[c * E + i]) * xn[c * E + i];
+        rx[i] = s / hc;
+    }
+    cmpf("hc_combine", rd<float>(bx, E).data(), rx);
+
+    auto R = fvec(hc * E), y = fvec(E), inj = fvec(hc, 0, 2);
+    id<MTLBuffer> bR = vbuf(R);
+    run("resid_add", {{0, bR}, {1, vbuf(y)}, {2, vbuf(inj)}}, &a, sizeof a, 3, S1((hc * E + 255) / 256), S1(256));
+    std::vector<double> rR(hc * E);
+    for (int c = 0; c < hc; ++c) for (int i = 0; i < E; ++i) rR[c * E + i] = R[c * E + i] + (double) inj[c] * y[i];
+    cmpf("resid_add", rd<float>(bR, hc * E).data(), rR);
+}
+
+static void test_gdn(bool first) {
+    const int HK = 2, HV = 4, S = 128, C = 2 * HK * S + HV * S;
+    const std::string sfx = first ? " first" : "";
+    // conv
+    auto qkvz = fvec(C + HV * S), w = fvec(C * 4), st = fvec(3 * C);
+    id<MTLBuffer> bst_new = zbuf(3 * C * 4), bh = zbuf(C * 4);
+    GdnArgs a{(uint32_t) C, HK, HV, S, first ? 1u : 0u, 1e-6f, 0, 0};
+    run("gdn_conv", {{0, vbuf(qkvz)}, {1, vbuf(w)}, {2, vbuf(st)}, {3, bst_new}, {4, bh}}, &a, sizeof a, 5,
+        S1((C + 255) / 256), S1(256));
+    std::vector<double> rh(C), rst(3 * C);
+    for (int ch = 0; ch < C; ++ch) {
+        double win[4];
+        for (int t = 0; t < 3; ++t) win[t] = first ? 0 : st[t * C + ch];
+        win[3] = qkvz[ch];
+        double s = 0;
+        for (int t = 0; t < 4; ++t) s += w[ch * 4 + t] * win[t];
+        rh[ch] = silu(s);
+        for (int t = 0; t < 3; ++t) rst[t * C + ch] = win[t + 1];
+    }
+    cmpf("gdn_conv h" + sfx, rd<float>(bh, C).data(), rh);
+    cmpf("gdn_conv state" + sfx, rd<float>(bst_new, 3 * C).data(), rst, 0);
+
+    // step
+    auto h = fvec(C), ba = fvec(2 * HV), ssm_a = fvec(HV, -2, -0.1f), dtb = fvec(HV), nrm = fvec(S, 0.5f, 1.5f);
+    auto Sp = fvec((size_t) HV * S * S, -0.5f, 0.5f);
+    id<MTLBuffer> bSn = zbuf((size_t) HV * S * S * 4), by = zbuf(HV * S * 4);
+    run("gdn_step", {{0, vbuf(h)}, {1, vbuf(qkvz)}, {2, vbuf(ba)}, {3, vbuf(ssm_a)}, {4, vbuf(dtb)}, {5, vbuf(nrm)},
+                     {6, vbuf(Sp)}, {7, bSn}, {8, by}}, &a, sizeof a, 9, S1(HV), S1(S));
+    std::vector<double> rSn((size_t) HV * S * S), ry(HV * S);
+    for (int j = 0; j < HV; ++j) {
+        const int kh = j % HK;
+        std::vector<double> q(S), k(S), v(S), o(S, 0), kS(S, 0);
+        double qs = 0, ks = 0;
+        for (int c = 0; c < S; ++c) { q[c] = h[kh * S + c]; k[c] = h[HK * S + kh * S + c]; v[c] = h[2 * HK * S + j * S + c]; qs += q[c] * q[c]; ks += k[c] * k[c]; }
+        for (int c = 0; c < S; ++c) { q[c] = q[c] / std::sqrt(qs + 1e-6) / std::sqrt((double) S); k[c] /= std::sqrt(ks + 1e-6); }
+        const double beta = sigm(ba[j]), eg = std::exp(ssm_a[j] * softplus(ba[HV + j] + dtb[j]));
+        const float *sp = Sp.data() + (size_t) j * S * S;
+        for (int c = 0; c < S; ++c)
+            for (int i = 0; i < S; ++i) kS[c] += first ? 0 : k[i] * sp[i * S + c] * eg;
+        for (int c = 0; c < S; ++c) {
+            const double delta = (v[c] - kS[c]) * beta;
+            for (int i = 0; i < S; ++i) {
+                const double s = (first ? 0 : sp[i * S + c] * eg) + k[i] * delta;
+                rSn[(size_t) j * S * S + i * S + c] = s;
+                o[c] += q[i] * s;
+            }
+        }
+        double os = 0;
+        for (int c = 0; c < S; ++c) os += o[c] * o[c];
+        for (int c = 0; c < S; ++c) ry[j * S + c] = o[c] / std::sqrt(os / S + 1e-6) * nrm[c] * sigm(qkvz[C + j * S + c]);
+    }
+    cmpf("gdn_step state" + sfx, rd<float>(bSn, (size_t) HV * S * S).data(), rSn);
+    cmpf("gdn_step y" + sfx, rd<float>(by, HV * S).data(), ry);
+}
+
+// ---------------------------------------------------------------- attention
+static std::vector<float> rope_table(int n, int n_rot) {
+    std::vector<float> r((size_t) n * n_rot);
+    for (int p = 0; p < n; ++p)
+        for (int i = 0; i < n_rot / 2; ++i) {
+            const double a = p * std::pow(1e7, -2.0 * i / n_rot);
+            r[((size_t) p * (n_rot / 2) + i) * 2] = (float) std::cos(a);
+            r[((size_t) p * (n_rot / 2) + i) * 2 + 1] = (float) std::sin(a);
+        }
+    return r;
+}
+static void ref_rope(std::vector<double> &x, int n_rot, const float *cs) {
+    std::vector<double> o = x;
+    const int hf = n_rot / 2;
+    for (int i = 0; i < hf; ++i) {
+        o[i] = x[i] * cs[2 * i] - x[i + hf] * cs[2 * i + 1];
+        o[i + hf] = x[i + hf] * cs[2 * i] + x[i] * cs[2 * i + 1];
+    }
+    x = o;
+}
+static std::vector<double> ref_norm(const float *x, int n, const float *w, double eps) {
+    double ss = 0;
+    for (int i = 0; i < n; ++i) ss += (double) x[i] * x[i];
+    std::vector<double> o(n);
+    for (int i = 0; i < n; ++i) o[i] = x[i] / std::sqrt(ss / n + eps) * w[i];
+    return o;
+}
+
+static void test_attn_prep(int p) {
+    const int H = 4, KV = 2, D = 256, IH = 2, ID = 128, n_rot = 64, G = 4, ctx = 64;
+    const double eps = 1e-6;
+    auto qg = fvec(2 * H * D), kraw = fvec(KV * D), vraw = fvec(KV * D), qn = fvec(D, .5f, 1.5f), kn = fvec(D, .5f, 1.5f);
+    auto iqraw = fvec(IH * ID), ikraw = fvec(ID), iqn = fvec(ID, .5f, 1.5f), ikn = fvec(ID, .5f, 1.5f);
+    auto rope = rope_table(ctx, n_rot);
+    auto ikc = fvec((size_t) ctx * ID);
+    id<MTLBuffer> bqr = zbuf(H * D * 4), bK = zbuf((size_t) ctx * KV * D * 2), bV = zbuf((size_t) ctx * KV * D * 2);
+    id<MTLBuffer> biqr = zbuf(IH * ID * 4), bikc = vbuf(ikc), bpool = zbuf((size_t) ctx / G * ID * 4);
+    AttnPrepArgs a{(uint32_t) p, H, KV, D, IH, ID, n_rot, G, (float) eps, 0, 0, 0};
+    run("attn_prep", {{0, vbuf(qg)}, {1, vbuf(kraw)}, {2, vbuf(vraw)}, {3, vbuf(qn)}, {4, vbuf(kn)}, {5, vbuf(rope)},
+                      {6, bqr}, {7, bK}, {8, bV}, {9, vbuf(iqraw)}, {10, vbuf(ikraw)}, {11, vbuf(iqn)},
+                      {12, vbuf(ikn)}, {13, biqr}, {14, bikc}, {15, bpool}}, &a, sizeof a, 16, S1(H + KV + IH + 1), S1(D));
+    const float *cs = rope.data() + (size_t) p * n_rot;
+    std::vector<double> rq, rk, rv, riq;
+    for (int t = 0; t < H; ++t) { auto v = ref_norm(qg.data() + t * 2 * D, D, qn.data(), eps); ref_rope(v, n_rot, cs); rq.insert(rq.end(), v.begin(), v.end()); }
+    for (int t = 0; t < KV; ++t) {
+        auto v = ref_norm(kraw.data() + t * D, D, kn.data(), eps); ref_rope(v, n_rot, cs); rk.insert(rk.end(), v.begin(), v.end());
+        for (int i = 0; i < D; ++i) rv.push_back((double) (f16) vraw[t * D + i]);
+    }
+    for (int t = 0; t < IH; ++t) { auto v = ref_norm(iqraw.data() + t * ID, ID, iqn.data(), eps); ref_rope(v, n_rot, cs); riq.insert(riq.end(), v.begin(), v.end()); }
+    const std::string sfx = " p" + std::to_string(p);
+    cmpf("attn_prep q" + sfx, rd<float>(bqr, H * D).data(), rq);
+    auto hk = rd<f16>(bK, KV * D, (size_t) p * KV * D * 2), hv = rd<f16>(bV, KV * D, (size_t) p * KV * D * 2);
+    std::vector<float> fk(hk.begin(), hk.end()), fv(hv.begin(), hv.end());
+    cmpf("attn_prep K (half)" + sfx, fk.data(), rk, 1e-3);
+    cmpf("attn_prep V (half)" + sfx, fv.data(), rv, 0);
+    cmpf("attn_prep iq" + sfx, rd<float>(biqr, IH * ID).data(), riq);
+    std::vector<float> rik(ikraw.begin(), ikraw.end());
+    cmpx("attn_prep ik cache" + sfx, rd<float>(bikc, ID, (size_t) p * ID * 4).data(), rik);
+    if ((p + 1) % G == 0) {
+        const int b = p / G;
+        std::vector<float> kb(ID);
+        for (int i = 0; i < ID; ++i) {
+            double s = 0;
+            for (int j = 0; j + 1 < G; ++j) s += ikc[(size_t) (b * G + j) * ID + i];
+            kb[i] = (float) ((s + ikraw[i]) / G);
+        }
+        auto v = ref_norm(kb.data(), ID, ikn.data(), eps);
+        ref_rope(v, n_rot, rope.data() + (size_t) b * G * n_rot);
+        cmpf("attn_prep pooled" + sfx, rd<float>(bpool, ID, (size_t) b * ID * 4).data(), v);
+    }
+}
+
+static void test_qsa() {
+    const int nblk = 37, ID = 128, IH = 4, budget = 10;
+    auto iqr = fvec(IH * ID), pooled = fvec((size_t) nblk * ID);
+    id<MTLBuffer> bsc = zbuf(nblk * 4);
+    QsaArgs a{nblk, budget, ID, IH};
+    run("qsa_score", {{0, vbuf(iqr)}, {1, vbuf(pooled)}, {2, bsc}}, &a, sizeof a, 3, S1((nblk + 7) / 8), S1(256));
+    std::vector<double> rsc(nblk);
+    for (int b = 0; b < nblk; ++b) {
+        double tot = 0;
+        for (int h = 0; h < IH; ++h) {
+            double d = 0;
+            for (int i = 0; i < ID; ++i) d += (double) iqr[h * ID + i] * pooled[(size_t) b * ID + i];
+            tot += std::max(d, 0.0);
+        }
+        rsc[b] = tot / std::sqrt((double) ID);
+    }
+    cmpf("qsa_score", rd<float>(bsc, nblk).data(), rsc);
+
+    std::vector<float> sc = fvec(nblk);
+    sc[5] = sc[20] = sc[30] = 2.f;   // ties at the top: the lower blocks first
+    sc[3] = sc[9] = 0.25f;
+    id<MTLBuffer> bsel = zbuf(nblk * 4);
+    run("qsa_rank", {{0, vbuf(sc)}, {1, bsel}}, &a, sizeof a, 2, S1((nblk + 255) / 256), S1(256));
+    std::vector<uint32_t> rsel(nblk);
+    for (int b = 0; b < nblk; ++b) {
+        int rank = 0;
+        for (int j = 0; j < nblk; ++j) rank += sc[j] > sc[b] || (sc[j] == sc[b] && j < b);
+        rsel[b] = rank < budget;
+    }
+    cmpx("qsa_rank", rd<uint32_t>(bsel, nblk).data(), rsel);
+}
+
+static void test_attn_decode(int n, bool use_sel) {
+    const int H = 4, KV = 2, D = 256, G = 4, complete = n / G;
+    auto qr = fvec(H * D), qg = fvec(2 * H * D, -3, 3);
+    std::vector<f16> K((size_t) n * KV * D), V((size_t) n * KV * D);
+    for (auto &v : K) v = (f16) urand(-2, 2);
+    for (auto &v : V) v = (f16) urand();
+    std::vector<uint32_t> sel(complete + 1);
+    for (auto &s : sel) s = (rnd() >> 33) & 1;
+    if (complete) sel[0] = 0;
+    id<MTLBuffer> bo = zbuf(H * D * 4);
+    AttnArgs a{(uint32_t) n, (uint32_t) complete, use_sel ? 1u : 0u, H, KV, D, G, (float) (1.0 / std::sqrt((double) D))};
+    run("attn_decode", {{0, vbuf(qr)}, {1, vbuf(K)}, {2, vbuf(V)}, {3, vbuf(sel)}, {4, vbuf(qg)}, {5, bo}}, &a, sizeof a,
+        6, S1(H), S1(256));
+    std::vector<double> ro(H * D);
+    for (int h = 0; h < H; ++h) {
+        const int kvh = h / (H / KV);
+        std::vector<double> s;
+        std::vector<int> cells;
+        for (int c = 0; c < n; ++c) {
+            if (use_sel && c < complete * G && !sel[c / G]) continue;
+            double d = 0;
+            for (int i = 0; i < D; ++i) d += (double) qr[h * D + i] * (double) K[((size_t) c * KV + kvh) * D + i];
+            s.push_back(d / std::sqrt((double) D));
+            cells.push_back(c);
+        }
+        double mx = -INFINITY, L = 0;
+        for (double v : s) mx = std::max(mx, v);
+        for (double &v : s) { v = std::exp(v - mx); L += v; }
+        for (int i = 0; i < D; ++i) {
+            double o = 0;
+            for (size_t j = 0; j < cells.size(); ++j) o += s[j] * (double) V[((size_t) cells[j] * KV + kvh) * D + i];
+            ro[h * D + i] = o / L * sigm(qg[h * 2 * D + D + i]);
+        }
+    }
+    cmpf("attn_decode n" + std::to_string(n) + (use_sel ? " sel" : ""), rd<float>(bo, H * D).data(), ro);
+}
+
+// ---------------------------------------------------------------- MoE
+static void test_moe_topk(int n, int k) {
+    auto lg = fvec(n, -4, 4);
+    lg[17] = lg[200 % n] = lg[3] = 6.f;   // a tie at the top: the lower expert first
+    id<MTLBuffer> bid = zbuf(16 * 4), bwt = zbuf(16 * 4);
+    TopkArgs a{(uint32_t) n, (uint32_t) k, 1, 0};
+    run("moe_topk", {{0, vbuf(lg)}, {1, bid}, {2, bwt}}, &a, sizeof a, 3, S1(1), S1(256));
+    std::vector<int> order(n);
+    for (int i = 0; i < n; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return lg[x] > lg[y]; });
+    double mx = -INFINITY, Z = 0, sel = 0;
+    for (float v : lg) mx = std::max(mx, (double) v);
+    for (float v : lg) Z += std::exp(v - mx);
+    std::vector<int> rid(order.begin(), order.begin() + k);
+    std::vector<double> rwt(k);
+    for (int r = 0; r < k; ++r) sel += std::exp(lg[rid[r]] - mx) / Z;
+    for (int r = 0; r < k; ++r) rwt[r] = std::exp(lg[rid[r]] - mx) / Z / sel;
+    const std::string sfx = " n" + std::to_string(n) + " k" + std::to_string(k);
+    cmpx("moe_topk ids" + sfx, rd<int>(bid, k).data(), rid);
+    cmpf("moe_topk weights" + sfx, rd<float>(bwt, k).data(), rwt);
+}
+
+static void test_moe_misc() {
+    const uint32_t n = 9 * 512 + 77;
+    auto g = fvec(n, -6, 6), u = fvec(n);
+    id<MTLBuffer> bo = zbuf(n * 4);
+    run("swiglu", {{0, vbuf(g)}, {1, vbuf(u)}, {2, bo}}, &n, 4, 3, S1((n + 255) / 256), S1(256));
+    std::vector<double> ro(n);
+    for (uint32_t i = 0; i < n; ++i) ro[i] = silu(g[i]) * u[i];
+    cmpf("swiglu", rd<float>(bo, n).data(), ro);
+
+    const int E = 2048, hc = 4, k = 8;
+    auto d = fvec((k + 1) * E), wt = fvec(k, 0, 1), sgr = fvec(1, -2, 2), R = fvec(hc * E), inj = fvec(hc, 0, 2);
+    id<MTLBuffer> bR = vbuf(R);
+    CombineArgs a{E, hc, k, 0};
+    run("moe_combine", {{0, vbuf(d)}, {1, vbuf(wt)}, {2, vbuf(sgr)}, {3, bR}, {4, vbuf(inj)}}, &a, sizeof a, 5, S1(E / 256), S1(256));
+    std::vector<double> rR(hc * E);
+    for (int i = 0; i < E; ++i) {
+        double y = 0;
+        for (int r = 0; r < k; ++r) y += (double) wt[r] * d[r * E + i];
+        y += sigm(sgr[0]) * d[k * E + i];
+        for (int c = 0; c < hc; ++c) rR[c * E + i] = R[c * E + i] + inj[c] * y;
+    }
+    cmpf("moe_combine", rd<float>(bR, hc * E).data(), rR);
+}
+
+// ---------------------------------------------------------------- PLE
+static void test_ple_gather(int p, std::vector<int> hist) {
+    const QType &q = QT[4];
+    const uint32_t eos = 9, hpn = 8, ngram = 3, nh = hpn * (ngram - 1);
+    PleGatherArgs a{};
+    a.p = p; a.eos = eos; a.hpn = hpn; a.ngram = ngram; a.row_bytes = 128 / 32 * 18;
+    for (int i = 0; i < 4; ++i) a.mult[i] = rnd() | 1;
+    uint64_t off = 0;
+    for (uint32_t i = 0; i < nh; ++i) { a.size[i] = 53 + 7 * i; a.off[i] = off; off += a.size[i]; }
+    std::vector<uint8_t> tab = qrows(q, (int) off, 128);
+    id<MTLBuffer> be = zbuf(nh * 128 * 4);
+    run("ple_gather", {{0, vbuf(hist)}, {1, vbuf(tab)}, {2, be}}, &a, sizeof a, 3, S1(nh), S1(128));
+    std::vector<double> ref(nh * 128);
+    uint64_t sh[4];
+    for (uint32_t s = 0; s < ngram; ++s) {
+        const int src = p - (int) s;
+        bool e = src < 0;
+        for (int j = std::max(src, 0); !e && j < p; ++j) e = (uint32_t) hist[j] == eos;
+        sh[s] = e ? eos : (uint64_t) (uint32_t) hist[src];
+    }
+    for (uint32_t hh = 0; hh < nh; ++hh) {
+        const uint32_t n = hh / hpn + 2;
+        uint64_t mixed = sh[0] * a.mult[0];
+        for (uint32_t j = 1; j < n; ++j) mixed ^= sh[j] * a.mult[j];
+        dequant(q, tab.data() + (mixed % a.size[hh] + a.off[hh]) * a.row_bytes, 128, ref.data() + hh * 128);
+    }
+    cmpf("ple_gather p" + std::to_string(p), rd<float>(be, nh * 128).data(), ref, 0);
+}
+
+static void test_ple_mix(int p) {
+    const int E = 2048, hc = 4, ring = 16, kconv = 4, dil = 3, HE = hc * E;
+    const double eps = 1e-6;
+    auto R = fvec(HE), key = fvec(HE), val = fvec(E), nk = fvec(HE, .5f, 1.5f), nq = fvec(HE, .5f, 1.5f), nc = fvec(HE, .5f, 1.5f);
+    auto rg = fvec((size_t) ring * HE);
+    std::vector<f16> cw(HE * kconv);
+    for (auto &v : cw) v = (f16) urand();
+    id<MTLBuffer> bR = vbuf(R), bring = vbuf(rg);
+    PleMixArgs a{(uint32_t) p, E, hc, ring, kconv, dil, (float) eps, 0};
+    run("ple_mix", {{0, bR}, {1, vbuf(key)}, {2, vbuf(val)}, {3, vbuf(nk)}, {4, vbuf(nq)}, {5, vbuf(nc)}, {6, vbuf(cw)},
+                    {7, bring}}, &a, sizeof a, 8, S1(hc), S1(1024));
+    std::vector<double> rR(HE), rn(HE);
+    for (int c = 0; c < hc; ++c) {
+        const int b = c * E;
+        double kss = 0, rss = 0, dt = 0, gss = 0;
+        for (int i = 0; i < E; ++i) { kss += (double) key[b + i] * key[b + i]; rss += (double) R[b + i] * R[b + i]; }
+        const double ks = 1 / std::sqrt(kss / E + eps), rsc = 1 / std::sqrt(rss / E + eps);
+        for (int i = 0; i < E; ++i) dt += key[b + i] * ks * nk[b + i] * (R[b + i] * rsc * nq[b + i]);
+        double gt = dt / std::sqrt((double) E);
+        gt = (gt > 0 ? 1 : gt < 0 ? -1 : 0) * std::sqrt(std::max(std::fabs(gt), 1e-6));
+        const double sg = sigm(gt);
+        for (int i = 0; i < E; ++i) gss += sg * val[i] * sg * val[i];
+        const double gs = 1 / std::sqrt(gss / E + eps);
+        for (int i = 0; i < E; ++i) {
+            const int ch = b + i;
+            const double gv = sg * val[i], normed = gv * gs * nc[ch];
+            rn[ch] = normed;
+            double conv = 0;
+            for (int k = 0; k < kconv; ++k) {
+                const int back = (kconv - 1 - k) * dil;
+                if (p < back) continue;
+                const double hv = back == 0 ? normed : rg[(size_t) ((p - back) % ring) * HE + ch];
+                conv += (double) cw[ch * kconv + k] * hv;
+            }
+            rR[ch] = R[ch] + gv + silu(conv);
+        }
+    }
+    const std::string sfx = " p" + std::to_string(p);
+    cmpf("ple_mix R" + sfx, rd<float>(bR, HE).data(), rR);
+    cmpf("ple_mix ring" + sfx, rd<float>(bring, HE, (size_t) (p % ring) * HE * 4).data(), rn);
+}
+
+// ---------------------------------------------------------------- argmax
+static void test_argmax(int n, const char *what, std::function<void(std::vector<float> &)> plant) {
+    const uint32_t chunk = 4096, nparts = (n + chunk - 1) / chunk, p = 5, slot = 3;
+    std::vector<float> x = fvec(n, -10, 10);
+    plant(x);
+    id<MTLBuffer> bpv = zbuf(nparts * 4), bpi = zbuf(nparts * 4), bh = zbuf(64 * 4), bout = zbuf(64 * 4);
+    ArgmaxArgs a{(uint32_t) n, chunk, nparts, p, 1, 0, 0, 0};
+    run("argmax_part", {{0, vbuf(x)}, {1, bpv}, {2, bpi}}, &a, sizeof a, 3, S1(nparts), S1(1024));
+    run("argmax_final", {{0, bpv}, {1, bpi}, {2, bh}, {3, bout, slot * 4}}, &a, sizeof a, 4, S1(1), S1(32));
+    int best = -1;
+    for (int i = 0; i < n; ++i)
+        if (!std::isnan(x[i]) && (best < 0 || x[i] > x[best])) best = i;
+    if (best < 0) best = 0;
+    const int got = rd<int>(bout, 1, slot * 4)[0], gh = rd<int>(bh, 1, (p + 1) * 4)[0];
+    report(std::string("argmax ") + what, got == best && gh == best, got == best ? 0 : 1, "wrong");
+}
+
+// ---------------------------------------------------------------- bench: the output GEMV (Q6_K 2048 -> 248320)
+static void bench_output(const char *kernel, int iters) {
+    const QType &q = QT[7];
+    const int K = 2048, Mr = 248320;
+    const size_t rb = (size_t) K / 256 * 210, bytes = rb * Mr;
+    id<MTLBuffer> bw = [M.dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    uint8_t *w = (uint8_t *) bw.contents;
+    for (size_t i = 0; i < bytes; i += 8) { const uint64_t r = rnd(); memcpy(w + i, &r, std::min<size_t>(8, bytes - i)); }
+    for (size_t b = 0; b < bytes / 210; ++b) put_h(w + b * 210 + 208, urand(0.0005f, 0.002f));
+    (void) q;
+    auto x = fvec(K);
+    id<MTLBuffer> bx = vbuf(x), by = zbuf((size_t) Mr * 4), bi = zbuf(16);
+    GemvArgs a{};
+    a.K = K; a.M = Mr; a.row_bytes = rb;
+    uint32_t nr, nsg;
+    geom(kernel, nr, nsg);
+    const uint32_t rows_tg = nsg * nr;
+    std::vector<double> ts;
+    for (int it = 0; it < iters; ++it) {
+        id<MTLCommandBuffer> cb = [M.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:M.pso(kernel)];
+        [enc setBuffer:bw offset:0 atIndex:0];
+        [enc setBuffer:bx offset:0 atIndex:1];
+        [enc setBuffer:by offset:0 atIndex:2];
+        [enc setBytes:&a length:sizeof a atIndex:3];
+        [enc setBuffer:bi offset:0 atIndex:4];
+        [enc dispatchThreadgroups:S1((Mr + rows_tg - 1) / rows_tg) threadsPerThreadgroup:S1(32 * nsg)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (it) ts.push_back(cb.GPUEndTime - cb.GPUStartTime);
+    }
+    std::sort(ts.begin(), ts.end());
+    const double med = ts[ts.size() / 2];
+    printf("BENCH %-12s %.3f ms  %.1f GB/s  (min %.3f ms)\n", kernel, med * 1e3, bytes / med / 1e9, ts[0] * 1e3);
+}
+
+int main(int argc, char **argv) {
     std::string err;
-    if (!m.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
-    const char *ks[] = {"gemv_f32", "gemv_f16", "gemv_bf16", "gemv_q8_0", "gemv_iq4_nl", "gemv_q4_k", "gemv_q5_k",
-                        "gemv_q6_k", "embed_iq4nl", "rms_rows", "hc_lo", "hc_combine", "resid_add", "gdn_conv",
-                        "gdn_step", "attn_prep", "qsa_score", "qsa_rank", "attn_decode", "moe_topk", "swiglu",
-                        "moe_combine", "ple_gather", "ple_mix", "argmax_part", "argmax_final"};
-    int bad = 0;
-    for (const char *k : ks) if (!m.pso(k)) { printf("FAIL pso %s\n", k); ++bad; }
-    printf(bad ? "FAIL\n" : "OK all %zu kernels compile\n", sizeof(ks) / sizeof(ks[0]));
-    return bad != 0;
+    if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
+    if (argc > 1 && !strcmp(argv[1], "--bench")) {
+        for (int i = 2; i < argc; ++i) bench_output(argv[i], 50);
+        return 0;
+    }
+    const char *only = argc > 1 ? argv[1] : nullptr;
+    auto want = [&](const char *g) { return !only || strstr(g, only); };
+
+    if (want("gemv")) {
+        for (const QType &q : QT) {
+            test_gemv(q, 2048, 37, 1, {}, 0, 0);
+            test_gemv(q, 512, 21, 5, {4, 0, 2}, 512, 24);   // stacked experts by id, strided x / y
+        }
+        test_gemv(QT[7], 2048, 1003, 1, {}, 0, 0);         // the output's type, a ragged M
+        test_gemv(QT[7], 768, 3, 1, {}, 0, 0);              // an odd super-block count, M < rows a threadgroup
+        test_gemv(QT[3], 2048, 1003, 1, {}, 0, 0);
+        test_gemv(QT[3], 4096, 64, 1, {}, 0, 0);
+    }
+    if (want("embed")) test_embed();
+    if (want("rms")) test_rms();
+    if (want("hc")) test_hc();
+    if (want("gdn")) { test_gdn(true); test_gdn(false); }
+    if (want("attn")) {
+        test_attn_prep(6);
+        test_attn_prep(7);
+        test_attn_prep(0);
+        test_qsa();
+        test_attn_decode(5, false);
+        test_attn_decode(1003, false);
+        test_attn_decode(1003, true);
+        test_attn_decode(4099, true);
+    }
+    if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
+    if (want("ple")) {
+        test_ple_gather(0, {5});
+        test_ple_gather(1, {5, 6});
+        test_ple_gather(4, {5, 9, 7, 8, 3});
+        test_ple_gather(6, {5, 9, 7, 8, 3, 9, 2});
+        test_ple_gather(12, {1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14});
+        test_ple_mix(2);
+        test_ple_mix(20);
+    }
+    if (want("argmax")) {
+        test_argmax(248320, "plain", [](std::vector<float> &) {});
+        test_argmax(248320, "tie (lower id)", [](std::vector<float> &x) { x[200001] = x[77777] = x[5000] = 50.f; });
+        test_argmax(248320, "NaN", [](std::vector<float> &x) { x[3] = NAN; x[100] = NAN; x[9999] = 40.f; });
+        test_argmax(5000, "all -inf", [](std::vector<float> &x) { for (auto &v : x) v = -INFINITY; });
+        test_argmax(4097, "one past a chunk", [](std::vector<float> &x) { x[4096] = 99.f; });
+    }
+    printf("%s: %d passed, %d failed\n", n_fail ? "FAIL" : "OK", n_pass, n_fail);
+    return n_fail != 0;
 }
