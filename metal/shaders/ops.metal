@@ -528,6 +528,61 @@ kernel void moe_topk(device const float *logits [[buffer(0)]], device int *ids [
     }
 }
 
+// ---- moe_topk over 1024 threads: threads < 256 do moe_topk's softmax (the same sums), then 4 threads an expert
+//      count the rank over a quarter of the experts each; the 4 counts (integers) are added.  The same bits.
+kernel void moe_topk4(device const float *logits [[buffer(0)]], device int *ids [[buffer(1)]],
+                      device float *wt [[buffer(2)]], constant TopkArgs &a [[buffer(3)]],
+                      ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup float sh[8], wsel[16];
+    threadgroup float4 p4[64];
+    threadgroup uint rk[4][256];
+    threadgroup int isel[16];
+    threadgroup float *p_sh = (threadgroup float *) p4;
+    const ushort e = tid & 255, q = tid >> 8;
+    const float l = e < a.n ? logits[e] : -INFINITY;
+    // tg_max / tg_sum over the first 256 threads (the other simdgroups compute the same values and do not write)
+    float m = simd_max(l);
+    if (q == 0 && tid % 32 == 0) sh[tid / 32] = m;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float M = sh[0];
+    for (ushort i = 1; i < 8; ++i) M = max(M, sh[i]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float ex = e < a.n ? exp(l - M) : 0.f;
+    float s = simd_sum(ex);
+    if (q == 0 && tid % 32 == 0) sh[tid / 32] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float S = 0.f;
+    for (ushort i = 0; i < 8; ++i) S += sh[i];
+    const float pr = ex / S;
+    if (q == 0) p_sh[e] = e < a.n ? pr : -INFINITY;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint rank = 0;
+    for (uint j = q * 16; j < q * 16 + 16; ++j) {
+        const float4 pj = p4[j];
+        const uint4 jj = uint4(4 * j) + uint4(0, 1, 2, 3);
+        const bool4 gt = pj > pr || (pj == pr && jj < uint4(e));
+        rank += (uint) gt.x + (uint) gt.y + (uint) gt.z + (uint) gt.w;
+    }
+    rk[q][e] = rank;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (q == 0 && e < a.n) {
+        rank = rk[0][e] + rk[1][e] + rk[2][e] + rk[3][e];
+        if (rank < a.k) {
+            isel[rank] = (int) e;
+            wsel[rank] = pr;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float sum = 0.f;
+        for (uint r = 0; r < a.k; ++r) sum += wsel[r];
+        for (uint r = 0; r < a.k; ++r) {
+            ids[r] = isel[r];
+            wt[r] = a.norm ? wsel[r] / sum : wsel[r];
+        }
+    }
+}
+
 // ---- a = silu(g) * u
 kernel void swiglu(device const float *g [[buffer(0)]], device const float *u [[buffer(1)]],
                    device float *o [[buffer(2)]], constant uint &n [[buffer(3)]], uint i [[thread_position_in_grid]]) {
@@ -573,6 +628,46 @@ kernel void hc_pre(device float *R [[buffer(0)]], device const float *w [[buffer
     ss = tg_sum(ss, sh, tid, ntg);
     const float sc = 1.0f / sqrt(ss / (float) a.E + a.eps);
     for (uint i = tid; i < a.E; i += ntg) xn[i] = x[i] * sc * w[i];
+}
+
+// ---- hc_pre with 1024 threads a stream: the pending write and the final scaling spread over 4x the threads, the
+//      sum of squares in hc_pre's order (logical thread t < 256 adds i = t, t + 256, ... from threadgroup memory,
+//      then the simdgroups 0..7 in order), so the bits are hc_pre's.  E <= 4096, ntg 1024.
+kernel void hc_pre2(device float *R [[buffer(0)]], device const float *w [[buffer(1)]], device float *xn [[buffer(2)]],
+                    device const float *y [[buffer(3)]], device const float *inj [[buffer(4)]],
+                    device const float *wt [[buffer(5)]], device const float *sgr [[buffer(6)]],
+                    constant HcPreArgs &a [[buffer(7)]], uint c [[threadgroup_position_in_grid]],
+                    ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float xs[4096], sh[8];
+    device float *x = R + c * a.E;
+    xn += c * a.E;
+    w += c * a.E;
+    for (uint i = tid; i < a.E; i += ntg) {
+        float xv = x[i];
+        if (a.pend == 1) {
+            xv += inj[c] * y[i];
+            x[i] = xv;
+        } else if (a.pend == 2) {
+            float v = 0.f;
+            for (uint r = 0; r < a.k; ++r) v += wt[r] * y[r * a.E + i];
+            v += sigm(sgr[0]) * y[a.k * a.E + i];
+            xv += inj[c] * v;
+            x[i] = xv;
+        }
+        xs[i] = xv;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 256) {
+        float ss = 0.f;
+        for (uint i = tid; i < a.E; i += 256) ss += xs[i] * xs[i];
+        ss = simd_sum(ss);
+        if (tid % 32 == 0) sh[tid / 32] = ss;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ss = 0.f;
+    for (ushort s = 0; s < 8; ++s) ss += sh[s];
+    const float sc = 1.0f / sqrt(ss / (float) a.E + a.eps);
+    for (uint i = tid; i < a.E; i += ntg) xn[i] = xs[i] * sc * w[i];
 }
 
 // ---- PLE: the token's n-gram hash rows (history before the start, or before an eos in the window, is eos),

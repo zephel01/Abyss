@@ -752,6 +752,62 @@ static void bench_output(const char *kernel, int iters) {
     printf("BENCH %-12s %.3f ms  %.1f GB/s  (min %.3f ms)\n", kernel, med * 1e3, bytes / med / 1e9, ts[0] * 1e3);
 }
 
+// ---------------------------------------------------------------- bench: a small kernel, n dispatches in one serial
+// encoder (each waits for the one before), minus as many nop dispatches: us a dispatch (the median of 7)
+struct SmallStep {
+    const char *k;
+    std::vector<Bind> bs;
+    MTLSize grid, tg;
+};
+static double small_us(const std::vector<SmallStep> &steps, const void *args, size_t argsz, int argidx, int n = 400) {
+    auto once = [&](bool nop) {
+        id<MTLCommandBuffer> cb = [M.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        for (int i = 0; i < n; ++i)
+            for (auto &st : steps) {
+                [enc setComputePipelineState:M.pso(nop ? "nop" : st.k)];
+                for (auto &x : st.bs) [enc setBuffer:x.b offset:x.off atIndex:x.idx];
+                if (args) [enc setBytes:args length:argsz atIndex:argidx];
+                if (nop) [enc dispatchThreadgroups:S1(1) threadsPerThreadgroup:S1(32)];
+                else [enc dispatchThreadgroups:st.grid threadsPerThreadgroup:st.tg];
+            }
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        return (cb.GPUEndTime - cb.GPUStartTime) * 1e6 / n;
+    };
+    std::vector<double> d;
+    for (int r = 0; r < 7; ++r) d.push_back(once(false) - once(true));
+    std::sort(d.begin(), d.end());
+    return d[3];
+}
+static double small_us(const char *k, const std::vector<Bind> &bs, const void *args, size_t argsz, int argidx,
+                       MTLSize grid, MTLSize tg, int n = 400) {
+    return small_us({{k, bs, grid, tg}}, args, argsz, argidx, n);
+}
+static void bench_small() {
+    {   // moe_topk: 256 experts, top 8
+        auto lg = fvec(256, -3, 3);
+        TopkArgs a{256, 8, 1, 0};
+        for (const char *k : {"moe_topk", "moe_topk4"})
+            if ([M.lib newFunctionWithName:@(k)])
+                printf("SMALL %-12s %.2f us\n", k, small_us(k, {{0, vbuf(lg)}, {1, zbuf(64)}, {2, zbuf(64)}}, &a, sizeof a, 3, S1(1),
+                                                             S1(strcmp(k, "moe_topk4") ? 256 : 1024)));
+    }
+    {   // hc_pre: 4 streams of 2048, pend 2 (the MoE's combine)
+        const int E = 2048, hc = 4, k = 8;
+        auto R = fvec(hc * E), w = fvec(hc * E, 0.5f, 1.5f), y = fvec((k + 1) * E), inj = fvec(hc), wt = fvec(k), sg = fvec(1);
+        for (uint32_t pend : {0u, 2u})
+            for (const char *kn : {"hc_pre", "hc_pre2"})
+                if ([M.lib newFunctionWithName:@(kn)]) {
+                    HcPreArgs a{(uint32_t) E, (uint32_t) hc, pend, (uint32_t) k, 1e-6f, 0, 0, 0};
+                    printf("SMALL %-12s pend %u %.2f us\n", kn, pend,
+                           small_us(kn, {{0, vbuf(R)}, {1, vbuf(w)}, {2, zbuf(hc * E * 4)}, {3, vbuf(y)}, {4, vbuf(inj)},
+                                         {5, vbuf(wt)}, {6, vbuf(sg)}}, &a, sizeof a, 7, S1(hc), S1(strcmp(kn, "hc_pre") ? 1024 : 256)));
+                }
+    }
+}
+
 // ---------------------------------------------------------------- bench: one attention layer at position n-1
 // (the model's sizes: H16 KV2 D256, indexer 4 x 128, top_k 2048 = 512 blocks of G4); the median GPU time of each kernel
 static double med_ms(std::function<double()> f, int iters = 50) {
@@ -948,6 +1004,40 @@ static void test_hc_fused(uint32_t pend, uint32_t has_inject) {
 }
 
 
+// ---------------------------------------------------------------- hc_pre2 against hc_pre, moe_topk4 against moe_topk
+// (bits: the same sums in the same order)
+static void test_hc_pre2(uint32_t pend) {
+    const uint32_t E = 2048, hc = 4, k = 8;
+    auto R = fvec(hc * E, -3, 3), nw = fvec(hc * E, 0.5f, 1.5f), y = fvec((k + 1) * E), wt = fvec(k, 0, 1),
+         sgr = fvec(1, -2, 2), inj = fvec(hc, 0, 2);
+    id<MTLBuffer> by = vbuf(y), bnw = vbuf(nw), bwt = vbuf(wt), bsg = vbuf(sgr), binj = vbuf(inj);
+    id<MTLBuffer> R1 = vbuf(R), R2 = vbuf(R), xn1 = zbuf(hc * E * 4), xn2 = zbuf(hc * E * 4);
+    HcPreArgs pa{E, hc, pend, k, 1e-6f, 0, 0, 0};
+    run("hc_pre", {{0, R1}, {1, bnw}, {2, xn1}, {3, by}, {4, binj}, {5, bwt}, {6, bsg}}, &pa, sizeof pa, 7, S1(hc), S1(256));
+    run("hc_pre2", {{0, R2}, {1, bnw}, {2, xn2}, {3, by}, {4, binj}, {5, bwt}, {6, bsg}}, &pa, sizeof pa, 7, S1(hc), S1(1024));
+    const size_t bad = bitdiff(rd<float>(R1, hc * E), rd<float>(R2, hc * E)) + bitdiff(rd<float>(xn1, hc * E), rd<float>(xn2, hc * E));
+    report("hc_pre2 pend " + std::to_string(pend), bad == 0, (double) bad, "bits");
+}
+static void test_topk4(int n, int k, bool ties) {
+    size_t bad = 0;
+    for (int it = 0; it < 20; ++it) {
+        auto lg = fvec(n, -4, 4);
+        if (ties)
+            for (int i = 0; i < n; ++i) lg[i] = std::round(lg[i] * 2) / 2;   // many equal logits
+        TopkArgs a{(uint32_t) n, (uint32_t) k, 1, 0};
+        id<MTLBuffer> bl = vbuf(lg), i1 = zbuf(64), w1 = zbuf(64);
+        run("moe_topk", {{0, bl}, {1, i1}, {2, w1}}, &a, sizeof a, 3, S1(1), S1(256));
+        id<MTLBuffer> i4 = zbuf(64), w4 = zbuf(64);
+        run("moe_topk4", {{0, bl}, {1, i4}, {2, w4}}, &a, sizeof a, 3, S1(1), S1(1024));
+        auto a1 = rd<int>(i1, k), a4 = rd<int>(i4, k);
+        for (int r = 0; r < k; ++r) bad += a1[r] != a4[r];
+        bad += bitdiff(rd<float>(w1, k), rd<float>(w4, k));
+    }
+    char name[64];
+    snprintf(name, sizeof name, "moe_topk4 n %d k %d%s x20", n, k, ties ? " ties" : "");
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 // ---------------------------------------------------------------- 3c: gemv_gu against gemv gate, gemv up, swiglu
 static void test_gu(const QType &q, const char *kn, int K, int Mr, int nmat, std::vector<int> ids, uint32_t y_bs) {
     const int batch = ids.empty() ? 1 : (int) ids.size();
@@ -1084,6 +1174,10 @@ int main(int argc, char **argv) {
         for (int i = 2; i < argc; ++i) bench_output(argv[i], 50);
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "--bench-small")) {
+        bench_small();
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--bench-attn")) {   // positions (n = cells so far, this token's included)
         for (int i = 2; i < argc; ++i) bench_attn(atoi(argv[i]));
         return 0;
@@ -1158,6 +1252,8 @@ int main(int argc, char **argv) {
         test_rg(QT[1], "gemv_rg_f16", 1024, 64);
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
+    if (want("topk4")) { test_topk4(256, 8, false); test_topk4(256, 8, true); test_topk4(128, 4, true); test_topk4(250, 8, false); }
+    if (want("hc_pre2")) for (uint32_t pend : {0u, 1u, 2u}) test_hc_pre2(pend);
     if (want("ple")) {
         test_ple_gather(0, {5});
         test_ple_gather(1, {5, 6});

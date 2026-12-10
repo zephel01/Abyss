@@ -34,7 +34,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         if (!sk) return;
         std::string all = sk;
         for (size_t a = 0; a <= all.size();) {
-            size_t b = all.find(',', a);
+            size_t b = all.find_first_of(",+", a);
             if (b == std::string::npos) b = all.size();
             if (b > a) out.push_back(all.substr(a, b - a));
             a = b + 1;
@@ -76,6 +76,13 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (u == "conv") fuse_conv = false;
         else if (u == "router") fuse_router = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
+    }
+    std::vector<std::string> olds;
+    split("ABYSS_OLD", olds);
+    for (auto &u : olds) {
+        if (u == "topk") wide_topk = false;
+        else if (u == "hc_pre") wide_hcpre = false;
+        else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
     if (const char *g = getenv("ABYSS_GDN")) {
         const std::string v = g;
@@ -375,7 +382,8 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         set(5, B(pend_ == 2 ? ewt_ : dummy_));
         set(6, B(pend_ == 2 ? sgr_ : dummy_));
         bytes(7, pa);
-        dispatch("hc_pre", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
+        const bool w2 = wide_hcpre && h.E <= 4096;
+        dispatch(w2 ? "hc_pre2" : "hc_pre", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(w2 ? 1024 : 256, 1, 1));
         pend_ = 0;
     } else {
         RmsArgs ra{(uint32_t) h.E, (uint32_t) h.E, (float) h.eps, 0};
@@ -574,7 +582,8 @@ void Engine::moe(int il) {
     setw(1, B(eid_));
     setw(2, B(ewt_));
     bytes(3, ta);
-    dispatch("moe_topk", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+    const bool t4 = wide_topk && h.n_exp <= 256;
+    dispatch(t4 ? "moe_topk4" : "moe_topk", MTLSizeMake(1, 1, 1), MTLSizeMake(t4 ? 1024 : 256, 1, 1));
     if (fuse_gu && gu_ok(l.gate_exps, l.up_exps) && gu_ok(l.gate_sh, l.up_sh) && l.gate_sh.ne[1] == ff) {
         // 3c: gate + up + SwiGLU, the routed experts and the shared one
         gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);

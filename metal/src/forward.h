@@ -54,6 +54,11 @@ public:
     bool fuse_conv = true;
     //   router 3e: the router and the shared expert's gate as two GEMVs instead of gemv_rg
     bool fuse_router = true;
+    // the kernels after the GDN rebuild, the old one kept (ABYSS_OLD=a,b; the same bits either way):
+    //   topk   moe_topk (256 threads) instead of moe_topk4 (1024, the rank count over 4 threads an expert)
+    bool wide_topk = true;
+    //   hc_pre hc_pre (256 threads a stream) instead of hc_pre2 (1024)
+    bool wide_hcpre = true;
     // the GDN kernel (ABYSS_GDN): 4 or 8 = gdn_t4 / gdn_t8, the transposed state (columns a simdgroup); 0 = old,
     // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
     int gdn_nc = 4;
