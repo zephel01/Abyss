@@ -83,10 +83,12 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
         { err = "a qwen4exp shape this engine does not handle"; return false; }
 
     std::vector<int64_t> rec = g.get_ints("qwen4exp.attention.recurrent_layers");
-    layers.resize(h.L);
-    for (int il = 0; il < h.L; ++il) {
+    has_mtp = h.n_block > h.L && g.tensor("blk." + std::to_string(h.L) + ".nextn.eh_proj.weight") != nullptr;
+    const int NL = has_mtp ? h.L + 1 : h.L;
+    layers.resize(NL);
+    for (int il = 0; il < NL; ++il) {
         Layer &l = layers[il];
-        l.gdn = il < (int) rec.size() ? rec[il] != 0 : ((il + 1) % 4 != 0);
+        l.gdn = il < h.L && (il < (int) rec.size() ? rec[il] != 0 : ((il + 1) % 4 != 0));
         l.ple = il == h.ple_layer;
         auto R = [&](const char *n, bool req = true) {
             return ref(g, main_buf_, "blk." + std::to_string(il) + "." + n, req, err);
@@ -133,6 +135,16 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
             l.ple_nq = R("ple_norm_query.weight");
             l.ple_nc = R("ple_norm_conv.weight");
         }
+        if (!err.empty()) return false;
+    }
+    if (has_mtp) {
+        const std::string P = "blk." + std::to_string(h.L) + ".nextn.";
+        mtp_enorm = ref(g, main_buf_, P + "enorm.weight", true, err);
+        mtp_hnorm = ref(g, main_buf_, P + "hnorm.weight", true, err);
+        mtp_eh = ref(g, main_buf_, P + "eh_proj.weight", true, err);
+        mtp_hc_norm = ref(g, main_buf_, P + "hc_head_norm.weight", true, err);
+        mtp_hc_down = ref(g, main_buf_, P + "hc_head_down.weight", true, err);
+        mtp_hc_up = ref(g, main_buf_, P + "hc_head_up.weight", true, err);
         if (!err.empty()) return false;
     }
     token_embd = ref(g, main_buf_, "token_embd.weight", true, err);

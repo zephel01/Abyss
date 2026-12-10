@@ -805,3 +805,19 @@ kernel void argmax_final(device const float *pv [[buffer(0)]], device const uint
 
 // ABYSS_SKIP (timing only): stands in for a skipped dispatch; reads and writes nothing
 kernel void nop() {}
+
+// ---- MTP: y = x (n floats; the trunk's final residual kept for the draft block)
+kernel void copy_f32(device const float *x [[buffer(0)]], device float *y [[buffer(1)]], constant uint &n [[buffer(2)]],
+                     uint i [[thread_position_in_grid]]) {
+    if (i < n) y[i] = x[i];
+}
+
+// ---- MTP: the eh_proj input, a row a stream c: [en | hn_c] (en: E floats, hn: hc x E; a.E, a.hc)
+kernel void mtp_cat(device const float *en [[buffer(0)]], device const float *hn [[buffer(1)]],
+                    device float *cat [[buffer(2)]], constant HcArgs &a [[buffer(3)]],
+                    uint i [[thread_position_in_grid]]) {
+    const uint E = a.E;
+    if (i >= a.hc * 2 * E) return;
+    const uint c = i / (2 * E), j = i % (2 * E);
+    cat[i] = j < E ? en[j] : hn[c * E + (j - E)];
+}

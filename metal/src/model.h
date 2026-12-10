@@ -48,6 +48,10 @@ public:
     Hparams hp;
     std::vector<Layer> layers;
     WRef token_embd, output, out_hc_norm, out_hc_down, out_hc_up, ple_table;
+    // the MTP (NextN) block blk.<L>: layers[L] (an attention layer, no PLE) and its nextn.* tensors; has_mtp false
+    // when the GGUF has no block
+    bool has_mtp = false;
+    WRef mtp_enorm, mtp_hnorm, mtp_eh, mtp_hc_norm, mtp_hc_down, mtp_hc_up;
     Gguf &main_file() { return *main_; }
     Gguf *table_file() { return table_.get(); }
 

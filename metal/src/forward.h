@@ -16,7 +16,16 @@ public:
 
     // the token at position p (its id in hist[p]) through every layer; head: also the output mixer, the logits and
     // the argmax (written to out[slot] and, with write_hist, to hist[p + 1])
-    void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot);
+    // save_r >= 0: the final residual R (every stream, the pending residual write applied) also copied to Rsave
+    // slot save_r (MTP's hidden input)
+    void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot, int save_r = -1);
+    // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
+    // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
+    // K / V row at p (a position whose next token is already known: the prompt, an accepted non-last column)
+    void encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist);
+    bool has_mtp() const { return md_ && md_->has_mtp; }
+    bool mtp_keep_logits = false;   // ABYSS_MTP_CONF=1: the draft's logits kept (mtp_logits()) for its confidence
+    const float *mtp_logits() const { return mtp_logits_ ? (const float *) mtp_logits_.contents : nullptr; }
 
     int32_t *hist() { return (int32_t *) hist_.contents; }
     const float *logits() const { return (const float *) logits_.contents; }
@@ -79,7 +88,9 @@ private:
               const WRef *up = nullptr);   // up: 3c, gate and up with SwiGLU (y = act)
     void mix(const WRef &norm, const WRef &down, const WRef &up, bool inject);   // R -> x_ (and inj_)
     void gdn(int il, int p);
-    void attn(int il, int p);
+    void attn(int il, int p, bool dense = false, bool rows_only = false);   // dense: every cell (MTP's attention)
+    void head(int p, bool write_hist, int slot);   // the output GEMV and the argmax (to hist[p + 1], out[slot])
+    void save_r(int slot);   // R -> Rsave slot
     void moe(int il);
     void ple(int il, int p);
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
@@ -115,6 +126,9 @@ private:
     // persistent state
     id<MTLBuffer> hist_, R_, rope_, logits_, out_, ple_ring_;
     std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
+    // MTP: the trunk's final R a verify column (Rsave, RSAVE_N slots) and the draft block's input scratch
+    static constexpr int RSAVE_N = 4;
+    id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
     // scratch (one token, reused by every layer)
     id<MTLBuffer> xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
         sc_, sel_, list_, part_o_, part_ml_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_, dummy_;

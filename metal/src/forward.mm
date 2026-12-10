@@ -110,6 +110,12 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         if (l.ple && l.ple_conv.type != T_F16) err = "ple_conv1d: F16 expected";
     }
     chk(md.output, "output"); chk(md.out_hc_down, "out_hc_down"); chk(md.out_hc_up, "out_hc_up");
+    if (md.has_mtp) {
+        chk(md.mtp_eh, "mtp eh_proj"); chk(md.mtp_hc_down, "mtp hc_head_down"); chk(md.mtp_hc_up, "mtp hc_head_up");
+        if (md.mtp_enorm.type != T_F32 || md.mtp_hnorm.type != T_F32 || md.mtp_hc_norm.type != T_F32 ||
+            md.mtp_eh.ne[0] != 2 * h.E || md.mtp_eh.ne[1] != h.E || md.mtp_hnorm.ne[0] != (int64_t) h.hc * h.E)
+            err = "MTP: the nextn tensors' types or shapes";
+    }
     if (!err.empty()) return false;
     if (h.ff_exp != h.ff_sh) { err = "expert and shared expert widths differ"; return false; }
 
@@ -129,7 +135,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     logits_ = m.alloc((uint64_t) h.n_vocab * F, "logits");
     out_ = m.alloc(64 * 4, "out");
     ple_ring_ = m.alloc(16 * hcE * F, "ple_ring");
-    const int L = h.L;
+    const int L = (int) md.layers.size();   // the trunk's h.L layers and, with MTP, blk.L
     kc_.resize(L); vc_.resize(L); ikc_.resize(L); pooled_.resize(L);
     conv_st_[0].resize(L); conv_st_[1].resize(L); ssm_st_[0].resize(L); ssm_st_[1].resize(L);
     for (int il = 0; il < L; ++il) {
@@ -185,6 +191,15 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     apv_ = m.alloc(nparts_ * F, "argmax_v");
     api_ = m.alloc(nparts_ * 4, "argmax_i");
     dummy_ = m.alloc(256, "dummy");
+    if (md.has_mtp) {
+        Rsave_ = m.alloc(RSAVE_N * hcE * F, "Rsave");
+        mtp_e_ = m.alloc(E * F, "mtp_e");
+        mtp_en_ = m.alloc(E * F, "mtp_en");
+        mtp_hn_ = m.alloc(hcE * F, "mtp_hn");
+        mtp_cat_ = m.alloc(2 * hcE * F, "mtp_cat");
+        mtp_keep_logits = getenv("ABYSS_MTP_CONF") && atoi(getenv("ABYSS_MTP_CONF")) != 0;
+        if (mtp_keep_logits) mtp_logits_ = m.alloc((uint64_t) h.n_vocab * F, "mtp_logits");
+    }
     return true;
 }
 
@@ -519,7 +534,7 @@ void Engine::gdn(int il, int p) {
     gemv(l.ssm_out, B(gy_), B(y_));
 }
 
-void Engine::attn(int il, int p) {
+void Engine::attn(int il, int p, bool dense, bool rows_only) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
     gemv(l.wq, B(x_), B(qg_));
@@ -547,8 +562,9 @@ void Engine::attn(int il, int p) {
     setrw(15, B(pooled_[il]));
     bytes(16, pa);
     dispatch("attn_prep", MTLSizeMake(h.H + h.KV + h.IH + 1, 1, 1), MTLSizeMake(h.D, 1, 1));
+    if (rows_only) return;
     const uint32_t n = (uint32_t) p + 1, complete = n / h.G, budget = (uint32_t) (h.top_k / h.G);
-    const bool use_sel = complete > budget;
+    const bool use_sel = !dense && complete > budget;
     if (use_sel) {
         QsaArgs qa{complete, budget, (uint32_t) h.ID, (uint32_t) h.IH};
         set(0, B(iqr_));
@@ -686,7 +702,7 @@ void Engine::ple(int il, int p) {
     dispatch("ple_mix", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(1024, 1, 1));
 }
 
-void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot) {
+void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool write_hist, int slot, int save_r_slot) {
     enc_ = enc;
     disp_count.clear();
     hz_.count_from_here();
@@ -720,8 +736,42 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool wri
         mix(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, true);
         moe(il);
     }
-    if (!head) return;
+    if (!head_) {
+        if (save_r_slot < 0) return;
+        if (fuse_hc && pend_) {
+            // the pending residual write, as the head's hc_pre would do it (xn_ written and not used)
+            HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend_, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
+            setrw(0, B(R_));
+            [enc_ setBuffer:md_->out_hc_norm.buf offset:md_->out_hc_norm.off atIndex:1];
+            setw(2, B(xn_));
+            set(3, B(pend_ == 1 ? y_ : d_));
+            set(4, B(inj_));
+            set(5, B(pend_ == 2 ? ewt_ : dummy_));
+            set(6, B(pend_ == 2 ? sgr_ : dummy_));
+            bytes(7, pa);
+            const bool w2 = wide_hcpre && h.E <= 4096;
+            dispatch(w2 ? "hc_pre2" : "hc_pre", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(w2 ? 1024 : 256, 1, 1));
+            pend_ = 0;
+        }
+        save_r(save_r_slot);
+        return;
+    }
     mix(md_->out_hc_norm, md_->out_hc_down, md_->out_hc_up, false);
+    if (save_r_slot >= 0) save_r(save_r_slot);   // R after the head's hc_pre: the pending write applied
+    head(p, write_hist, slot);
+}
+
+void Engine::save_r(int slot) {
+    const Hparams &h = md_->hp;
+    const uint32_t hcE = (uint32_t) (h.hc * h.E);
+    set(0, B(R_));
+    setw(1, B(Rsave_, (uint64_t) slot * hcE));
+    bytes(2, hcE);
+    dispatch("copy_f32", MTLSizeMake((hcE + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+}
+
+void Engine::head(int p, bool write_hist, int slot) {
+    const Hparams &h = md_->hp;
     gemv(md_->output, B(x_), B(logits_));
     ArgmaxArgs aa{(uint32_t) h.n_vocab, chunk_, nparts_, (uint32_t) p, write_hist ? 1u : 0u, 0, 0, 0};
     set(0, B(logits_));
@@ -735,6 +785,68 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool wri
     setw(3, B(out_, slot));
     bytes(4, aa);
     dispatch("argmax_final", MTLSizeMake(1, 1, 1), MTLSizeMake(32, 1, 1));
+}
+
+// MTP: the CUDA build's q4x_mtp_forward_gguf (src/core/q4x_drafter.cu) for one row, on this engine's kernels.
+// R = eh_proj [enorm(e) | hnorm(h)_c] a stream c (e: the embedding of hist[p + 1], h: the trunk's R at p as one
+// row of hc E), then blk.L as an attention layer with dense attention (no indexer selection; its own K / V cache,
+// RoPE at p), its MoE, the nextn hc_head mixer (no inject) and the trunk's output head.
+void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist) {
+    enc_ = enc;
+    const Hparams &h = md_->hp;
+    const int L = h.L;
+    const Layer &l = md_->layers[L];
+    const uint32_t E = (uint32_t) h.E, hcE = (uint32_t) (h.hc * h.E);
+    EmbedArgs ea{(uint32_t) p + 1, E, 1, 0, md_->token_embd.row_bytes};
+    [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
+    set(1, B(hist_));
+    setw(2, B(mtp_e_));
+    bytes(3, ea);
+    dispatch("embed_iq4nl", MTLSizeMake(E / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_embed");
+    RmsArgs re{E, E, (float) h.eps, 0};
+    set(0, B(mtp_e_));
+    [enc_ setBuffer:md_->mtp_enorm.buf offset:md_->mtp_enorm.off atIndex:1];
+    setw(2, B(mtp_en_));
+    bytes(3, re);
+    dispatch("rms_rows", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1), "mtp_enorm");
+    RmsArgs rh{hcE, hcE, (float) h.eps, 0};
+    set(0, B(Rsave_, (uint64_t) rslot * hcE));
+    [enc_ setBuffer:md_->mtp_hnorm.buf offset:md_->mtp_hnorm.off atIndex:1];
+    setw(2, B(mtp_hn_));
+    bytes(3, rh);
+    dispatch("rms_rows", MTLSizeMake(1, 1, 1), MTLSizeMake(1024, 1, 1), "mtp_hnorm");
+    HcArgs ha{E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 0};
+    set(0, B(mtp_en_));
+    set(1, B(mtp_hn_));
+    setw(2, B(mtp_cat_));
+    bytes(3, ha);
+    dispatch("mtp_cat", MTLSizeMake((2 * hcE + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    gemv(md_->mtp_eh, B(mtp_cat_), B(R_), h.hc, {}, 2 * E, E);
+    pend_ = 0;
+    mix(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, true);
+    attn(L, p, true, rows_only);
+    if (rows_only) return;
+    if (fuse_hc) {
+        pend_ = 1;
+    } else {
+        HcArgs ra{E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 1};
+        setrw(0, B(R_));
+        set(1, B(y_));
+        set(2, B(inj_));
+        bytes(3, ra);
+        dispatch("resid_add", MTLSizeMake((hcE + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    }
+    mix(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, true);
+    moe(L);
+    mix(md_->mtp_hc_norm, md_->mtp_hc_down, md_->mtp_hc_up, false);
+    head(p + 1, write_hist, slot);
+    if (mtp_keep_logits) {
+        const uint32_t nv = (uint32_t) h.n_vocab;
+        set(0, B(logits_));
+        setw(1, B(mtp_logits_));
+        bytes(2, nv);
+        dispatch("copy_f32", MTLSizeMake((nv + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_logits");
+    }
 }
 
 }  // namespace abyss

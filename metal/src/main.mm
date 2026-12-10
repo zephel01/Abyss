@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -164,6 +165,111 @@ struct Runner {
         dec_ms = now_ms() - t1;
         return true;
     }
+
+    // MTP (ABYSS_MTP=1, docs/metal/MTP.ja.md 段 1): a draft by blk.L, then the trunk over a window of 2 columns (the
+    // last emitted token and the draft), one column at a time, in one command buffer; the trunk's argmax decides
+    // every emitted token, so the tokens are greedy's.  State: the trunk has done positions <= q, hist[q + 1] is
+    // emitted and the trunk's R at q is in Rsave slot rs; MTP's K / V rows < q are written.
+    int mtp_drafts = 0, mtp_accepted = 0, mtp_iters = 0;
+    int mtp_conf_n = 0, mtp_conf_acc = 0;   // ABYSS_MTP_CONF: the drafts with softmax p >= 0.75 (CUDA's MIN), accepted
+    static double top_prob(const float *l, int n) {
+        float mx = l[0];
+        for (int i = 1; i < n; ++i) mx = std::max(mx, l[i]);
+        double s = 0;
+        for (int i = 0; i < n; ++i) s += std::exp((double) l[i] - mx);
+        return 1.0 / s;
+    }
+    template <typename F>
+    bool generate_spec(const std::vector<int32_t> &prompt, int max_new, F on_token, double &pp_ms, double &dec_ms,
+                       int &n_gen, bool &stopped, std::string &err) {
+        const int n0 = (int) prompt.size();
+        n_gen = 0;
+        stopped = false;
+        mtp_drafts = mtp_accepted = mtp_iters = mtp_conf_n = mtp_conf_acc = 0;
+        if (!e->has_mtp()) {
+            err = "ABYSS_MTP: the GGUF has no MTP block";
+            return false;
+        }
+        if (n0 < 1 || n0 + max_new + 2 > e->ctx()) {
+            err = "prompt + max_new exceeds the context";
+            return false;
+        }
+        memcpy(e->hist(), prompt.data(), n0 * 4);
+        int32_t *hist = e->hist();
+        const double t0 = now_ms();
+        // the prompt: the trunk, then MTP's K / V row, a position
+        for (int p = 0; p < n0 - 1;) {
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            const int b = std::min(n0 - 1, p + prefill_chunk);
+            for (; p < b; ++p) {
+                e->encode(enc, p, false, false, 0, 0);
+                e->encode_mtp(enc, p, 0, 0, true, false);
+            }
+            e->end(cb, enc);
+        }
+        int q = n0 - 1, rs = 2, rows_p = -1, rows_rs = 0;
+        {
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            e->encode(enc, q, true, true, 3, rs);
+            e->end(cb, enc);
+            if (!wait_ok(cb, err)) return false;
+        }
+        const double t1 = now_ms();
+        pp_ms = t1 - t0;
+        gpu_dec_ms = 0;
+        auto emit = [&](int tok) {
+            ++n_gen;
+            const bool stop = is_stop(tok);
+            if (!on_token(tok) || stop) {
+                stopped = stop;
+                return false;
+            }
+            return n_gen < max_new;
+        };
+        if (!emit(e->out(3))) {
+            dec_ms = now_ms() - t1;
+            return true;
+        }
+        for (int it = 0;; ++it) {
+            const int c0 = (it & 1) * 2, c1 = c0 + 1;   // the window's Rsave slots (not the ones this buffer reads)
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
+            e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
+            e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
+            e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
+            e->end(cb, enc);
+            if (!wait_ok(cb, err)) return false;
+            gpu_dec_ms += (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+            ++mtp_iters;
+            ++mtp_drafts;
+            const int a0 = e->out(0), a1 = e->out(1), d = e->out(2);
+            if (e->mtp_logits() && top_prob(e->mtp_logits(), md->hp.n_vocab) >= 0.75) {
+                ++mtp_conf_n;
+                mtp_conf_acc += a0 == d;
+            }
+            if (a0 == d) {
+                ++mtp_accepted;
+                hist[q + 2] = d;
+                hist[q + 3] = a1;
+                rows_p = q + 1;
+                rows_rs = c0;
+                rs = c1;
+                q += 2;
+                if (!emit(d) || !emit(a1)) break;
+            } else {
+                hist[q + 2] = a0;
+                rows_p = -1;
+                rs = c0;
+                q += 1;
+                if (!emit(a0)) break;
+            }
+        }
+        dec_ms = now_ms() - t1;
+        return true;
+    }
 };
 
 static int usage() {
@@ -214,7 +320,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "abyss-metal: --ids / --from\n");
                 return 2;
             }
-            const int need = mode == "--score" ? (int) ids.size() : from + gen_n;
+            const int need = mode == "--score" ? (int) ids.size() : from + gen_n + 4;   // + 4: MTP's window
             ctx = std::max(ctx, need);
         }
         if (ctx <= 0) ctx = 32768;
@@ -269,21 +375,33 @@ int main(int argc, char **argv) {
         }
 
         if (mode == "--gen") {
+            const bool mtp = getenv("ABYSS_MTP") && atoi(getenv("ABYSS_MTP")) != 0;
             std::vector<int32_t> prompt(ids.begin(), ids.begin() + from);
             for (int k = 0; k < runs; ++k) {
                 std::vector<int32_t> toks;
                 double pp = 0, dec = 0;
                 int ng = 0;
                 bool stopped = false;
-                if (!r.generate(prompt, gen_n, [&](int t) { toks.push_back(t); return true; }, pp, dec, ng, stopped,
-                                err)) {
+                auto on_t = [&](int t) { toks.push_back(t); return true; };
+                const bool ok = mtp ? r.generate_spec(prompt, gen_n, on_t, pp, dec, ng, stopped, err)
+                                    : r.generate(prompt, gen_n, on_t, pp, dec, ng, stopped, err);
+                if (!ok) {
                     fprintf(stderr, "abyss-metal: %s\n", err.c_str());
                     return 1;
                 }
-                printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s gpu %.3f ms/tok therm %d%s\n",
+                char extra[256] = "";
+                if (mtp)
+                    snprintf(extra, sizeof extra, " mtp accepted %d/%d (%.3f) iters %d gpu %.3f ms/iter", r.mtp_accepted,
+                             r.mtp_drafts, r.mtp_drafts ? (double) r.mtp_accepted / r.mtp_drafts : 0.0, r.mtp_iters,
+                             r.mtp_iters ? r.gpu_dec_ms / r.mtp_iters : 0.0);
+                if (mtp && e.mtp_keep_logits)
+                    snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " conf>=0.75 %d/%d accepted %d (%.3f)",
+                             r.mtp_conf_n, r.mtp_drafts, r.mtp_conf_acc,
+                             r.mtp_conf_n ? (double) r.mtp_conf_acc / r.mtp_conf_n : 0.0);
+                printf("GEN run %d tokens %d md5 %s prefill %.1f ms (%.1f tok/s) decode %.1f tok/s gpu %.3f ms/tok therm %d%s%s\n",
                        k, ng, md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
-                       (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "");
+                       (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "", extra);
                 fflush(stdout);
                 if (k == 0 && !toks_path.empty())
                     if (FILE *f = fopen(toks_path.c_str(), "w")) {
