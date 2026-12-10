@@ -425,6 +425,35 @@ kernel void moe_combine(device const float *d [[buffer(0)]], device const float 
     for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] += inj[c] * y;
 }
 
+// ---- step 3b: the residual write a block leaves pending (R_c += inj_c y), then the per-stream RMSnorm; one
+//      threadgroup a stream.  The same expressions as resid_add / moe_combine then rms_rows, so the bits are the same.
+//      Strata の gr_norm2（残差への書き込みを次の norm まで遅らせて、そこで適用する）を参考.
+kernel void hc_pre(device float *R [[buffer(0)]], device const float *w [[buffer(1)]], device float *xn [[buffer(2)]],
+                   device const float *y [[buffer(3)]], device const float *inj [[buffer(4)]],
+                   device const float *wt [[buffer(5)]], device const float *sgr [[buffer(6)]],
+                   constant HcPreArgs &a [[buffer(7)]], uint c [[threadgroup_position_in_grid]],
+                   ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    threadgroup float sh[32];
+    device float *x = R + c * a.E;
+    xn += c * a.E;
+    w += c * a.E;
+    float ss = 0.f;
+    for (uint i = tid; i < a.E; i += ntg) {
+        if (a.pend == 1) {
+            x[i] += inj[c] * y[i];
+        } else if (a.pend == 2) {
+            float v = 0.f;
+            for (uint r = 0; r < a.k; ++r) v += wt[r] * y[r * a.E + i];
+            v += sigm(sgr[0]) * y[a.k * a.E + i];
+            x[i] += inj[c] * v;
+        }
+        ss += x[i] * x[i];
+    }
+    ss = tg_sum(ss, sh, tid, ntg);
+    const float sc = 1.0f / sqrt(ss / (float) a.E + a.eps);
+    for (uint i = tid; i < a.E; i += ntg) xn[i] = x[i] * sc * w[i];
+}
+
 // ---- PLE: the token's n-gram hash rows (history before the start, or before an eos in the window, is eos),
 //      dequantized from the IQ4_NL table: one head a threadgroup, a thread an element
 kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],

@@ -897,6 +897,55 @@ static void test_hazards() {
     printf("     (%d groups for %u dispatches)\n", groups, rounds * 3);
 }
 
+
+// ---------------------------------------------------------------- 3b: hc_pre + hc_up against the kernels they replace
+template <class T> static size_t bitdiff(const std::vector<T> &a, const std::vector<T> &b) {
+    size_t bad = 0;
+    for (size_t i = 0; i < a.size(); ++i) bad += memcmp(&a[i], &b[i], sizeof(T)) != 0;
+    return bad;
+}
+static void test_hc_fused(uint32_t pend, uint32_t has_inject) {
+    const uint32_t E = 2048, hc = 4, nlo = 256, k = 8;
+    const QType &q = QT[3];   // Q8_0, the hc up weights' type
+    auto R = fvec(hc * E, -3, 3), nw = fvec(hc * E, 0.5f, 1.5f), y = fvec(E), d = fvec((k + 1) * E), wt = fvec(k, 0, 1),
+         sgr = fvec(1, -2, 2), inj = fvec(hc, 0, 2), t = fvec(nlo + hc, -4, 4);
+    std::vector<uint8_t> w = qrows(q, hc * E, nlo);
+    const uint64_t rb = nlo / q.blk * q.bytes;
+    id<MTLBuffer> bw = vbuf(w), bnw = vbuf(nw), by = vbuf(y), bd = vbuf(d), bwt = vbuf(wt), bsg = vbuf(sgr),
+                  binj = vbuf(inj), bt = vbuf(t);
+    const float eps = 1e-6f;
+    // before: resid_add or moe_combine, rms_rows, hc_lo, gemv_q8_0, hc_combine
+    id<MTLBuffer> R1 = vbuf(R), xn1 = zbuf(hc * E * 4), lo1 = zbuf(nlo * 4), inj1 = vbuf(inj), u1 = zbuf(hc * E * 4),
+                  x1 = zbuf(E * 4);
+    HcArgs ha{E, hc, nlo, has_inject};
+    if (pend == 1) run("resid_add", {{0, R1}, {1, by}, {2, binj}}, &ha, sizeof ha, 3, S1(hc * E / 256), S1(256));
+    if (pend == 2) {
+        CombineArgs ca{E, hc, k, 0};
+        run("moe_combine", {{0, bd}, {1, bwt}, {2, bsg}, {3, R1}, {4, binj}}, &ca, sizeof ca, 5, S1(E / 256), S1(256));
+    }
+    RmsArgs ra{E, E, eps, 0};
+    run("rms_rows", {{0, R1}, {1, bnw}, {2, xn1}}, &ra, sizeof ra, 3, S1(hc), S1(256));
+    run("hc_lo", {{0, bt}, {1, lo1}, {2, inj1}}, &ha, sizeof ha, 3, S1((nlo + 255) / 256), S1(256));
+    GemvArgs ga{};
+    ga.K = nlo; ga.M = hc * E; ga.row_bytes = rb;
+    run("gemv_q8_0", {{0, bw}, {1, lo1}, {2, u1}, {4, zbuf(16)}}, &ga, sizeof ga, 3,
+        S1(hc * E / (GEMV_NSG * GEMV_NR)), S1(32 * GEMV_NSG));
+    run("hc_combine", {{0, u1}, {1, xn1}, {2, x1}}, &ha, sizeof ha, 3, S1(E / 256), S1(256));
+    // after: hc_pre, (the down GEMV is unchanged), hc_up
+    id<MTLBuffer> R2 = vbuf(R), xn2 = zbuf(hc * E * 4), inj2 = vbuf(inj), x2 = zbuf(E * 4);
+    HcPreArgs pa{E, hc, pend, k, eps, 0, 0, 0};
+    run("hc_pre", {{0, R2}, {1, bnw}, {2, xn2}, {3, pend == 2 ? bd : by}, {4, binj}, {5, bwt}, {6, bsg}}, &pa, sizeof pa, 7,
+        S1(hc), S1(256));
+    HcUpArgs ua{E, hc, nlo, has_inject, rb};
+    run("hc_up_q8_0", {{0, bw}, {1, bt}, {2, xn2}, {3, x2}, {4, inj2}}, &ua, sizeof ua, 5, S1(E / GEMV_NSG),
+        S1(32 * GEMV_NSG));
+    char name[64];
+    snprintf(name, sizeof name, "hc_pre+hc_up pend %u inject %u", pend, has_inject);
+    const size_t bad = bitdiff(rd<float>(R1, hc * E), rd<float>(R2, hc * E)) + bitdiff(rd<float>(xn1, hc * E), rd<float>(xn2, hc * E)) +
+                       bitdiff(rd<float>(x1, E), rd<float>(x2, E)) + bitdiff(rd<float>(inj1, hc), rd<float>(inj2, hc));
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -923,7 +972,11 @@ int main(int argc, char **argv) {
     }
     if (want("embed")) test_embed();
     if (want("rms")) test_rms();
-    if (want("hc")) test_hc();
+    if (want("hc")) {
+        test_hc();
+        for (uint32_t pend : {0u, 1u, 2u}) test_hc_fused(pend, 1);
+        test_hc_fused(2, 0);
+    }
     if (want("gdn")) { test_gdn(true); test_gdn(false); }
     if (want("attn")) {
         test_attn_prep(6);

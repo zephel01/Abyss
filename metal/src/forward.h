@@ -35,6 +35,8 @@ public:
     // step 3: each fusion can be turned off, ABYSS_UNFUSE=a,b (STAGE1 手順 3):
     //   conc  3a: the serial encoder (a barrier between every two dispatches) instead of the concurrent one
     bool fuse_conc = true;
+    //   hc    3b: rms_rows / hc_lo / up / hc_combine / resid_add / moe_combine instead of hc_pre + hc_up
+    bool fuse_hc = true;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
 
 private:
@@ -64,6 +66,7 @@ private:
     id<MTLComputeCommandEncoder> enc_ = nil;
     uint64_t ev_ = 0;
     Hazards hz_;
+    int pend_ = 0;   // 3b: the residual write left for the next hc_pre (0 none, 1 attention / GDN y_, 2 the MoE's d_)
 
     // persistent state
     id<MTLBuffer> hist_, R_, rope_, logits_, out_, ple_ring_;

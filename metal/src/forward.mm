@@ -48,6 +48,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     split("ABYSS_UNFUSE", unfuse);
     for (auto &u : unfuse) {
         if (u == "conc") fuse_conc = false;
+        else if (u == "hc") fuse_hc = false;
         else if (err.empty()) err = "ABYSS_UNFUSE: unknown " + u;
     }
     // every weight's type has a kernel
@@ -212,13 +213,39 @@ void Engine::gemv(const WRef &w, Buf x, Buf y, int batch, Buf ids, uint32_t x_bs
 // u = up . lo; x = mean_c sigmoid(u_c) xn_c; inj = 2 sigmoid(t_inject / hc)
 void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject) {
     const Hparams &h = md_->hp;
-    RmsArgs ra{(uint32_t) h.E, (uint32_t) h.E, (float) h.eps, 0};
-    set(0, B(R_));
-    [enc_ setBuffer:norm.buf offset:norm.off atIndex:1];
-    setw(2, B(xn_));
-    bytes(3, ra);
-    dispatch("rms_rows", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
+    if (fuse_hc) {
+        // 3b: the pending residual write, then the norm
+        HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend_, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
+        setrw(0, B(R_));
+        [enc_ setBuffer:norm.buf offset:norm.off atIndex:1];
+        setw(2, B(xn_));
+        set(3, B(pend_ == 1 ? y_ : pend_ == 2 ? d_ : dummy_));
+        set(4, B(pend_ ? inj_ : dummy_));
+        set(5, B(pend_ == 2 ? ewt_ : dummy_));
+        set(6, B(pend_ == 2 ? sgr_ : dummy_));
+        bytes(7, pa);
+        dispatch("hc_pre", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
+        pend_ = 0;
+    } else {
+        RmsArgs ra{(uint32_t) h.E, (uint32_t) h.E, (float) h.eps, 0};
+        set(0, B(R_));
+        [enc_ setBuffer:norm.buf offset:norm.off atIndex:1];
+        setw(2, B(xn_));
+        bytes(3, ra);
+        dispatch("rms_rows", MTLSizeMake(h.hc, 1, 1), MTLSizeMake(256, 1, 1));
+    }
     gemv(down, B(xn_), B(t_));
+    if (fuse_hc && up.type == T_Q8_0 && h.hc <= HC_MAX && h.hc_lr <= HC_NLO_MAX && h.hc_lr % 32 == 0) {
+        HcUpArgs ua{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u, up.row_bytes};
+        [enc_ setBuffer:up.buf offset:up.off atIndex:0];
+        set(1, B(t_));
+        set(2, B(xn_));
+        setw(3, B(x_));
+        setw(4, B(inj_));
+        bytes(5, ua);
+        dispatch("hc_up_q8_0", MTLSizeMake((h.E + GEMV_NSG - 1) / GEMV_NSG, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
+        return;
+    }
     HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u};
     set(0, B(t_));
     setw(1, B(lo_));
@@ -369,6 +396,11 @@ void Engine::moe(int il) {
     gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
     gemv(l.down_sh, B(act_, k * ff), B(d_, (uint64_t) k * E));
     gemv(l.sh_gate_inp, B(x_), B(sgr_));
+    // 3b: the residual write waits for the next hc_pre, except in front of the engram layer (ple_mix reads R)
+    if (fuse_hc && !(il + 1 < h.L && md_->layers[il + 1].ple)) {
+        pend_ = 2;
+        return;
+    }
     CombineArgs ca{E, (uint32_t) h.hc, k, 0};
     set(0, B(d_));
     set(1, B(ewt_));
@@ -426,6 +458,7 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool wri
     setw(2, B(R_));
     bytes(3, ea);
     dispatch("embed_iq4nl", MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
+    pend_ = 0;
     HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 1};
     for (int il = 0; il < h.L; ++il) {
         const Layer &l = md_->layers[il];
@@ -433,6 +466,12 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool wri
         mix(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, true);
         if (l.gdn) gdn(il, p);
         else attn(il, p);
+        if (fuse_hc) {
+            pend_ = 1;
+            mix(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, true);
+            moe(il);
+            continue;
+        }
         setrw(0, B(R_));
         set(1, B(y_));
         set(2, B(inj_));

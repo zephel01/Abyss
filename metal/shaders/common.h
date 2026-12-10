@@ -41,6 +41,11 @@ struct AttnSplitArgs {
 };
 struct TopkArgs { uint32_t n, k, norm, pad; };
 struct CombineArgs { uint32_t E, hc, k, pad; };
+// step 3b: hc_pre (pend: 0 none, 1 R_c += inj_c y, 2 the same with y = sum_r wt_r d_r + sigmoid(sg) d_shared)
+struct HcPreArgs { uint32_t E, hc, pend, k; float eps; uint32_t pad0, pad1, pad2; };
+struct HcUpArgs { uint32_t E, hc, nlo, has_inject; uint64_t row_bytes; };
+#define HC_MAX 4          // hc_up: streams a simdgroup combines
+#define HC_NLO_MAX 512    // hc_up: lo in threadgroup memory
 struct PleGatherArgs {
     uint32_t p, eos, hpn, ngram;
     uint64_t row_bytes;

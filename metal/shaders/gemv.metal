@@ -159,6 +159,49 @@ GEMV_INST("gemv_iq4_nl", DqIQ4_NL)
 GEMV_INST("gemv_q4_k", DqQ4_K)
 GEMV_INST("gemv_q5_k", DqQ5_K)
 
+// ---- step 3b: hc_lo + the up GEMV + hc_combine in one dispatch.  A threadgroup makes lo = silu(t / hc) in threadgroup
+//      memory (and inj = 2 sigmoid(t_inject / hc)); a simdgroup computes the hc rows c E + i of one i, each row as
+//      gemv_t does it (lane u takes unit u, one simd_sum), then x_i = mean_c sigmoid(u_c) xn_c.  The same bits.
+//      Strata の gr_up（lo と up と結合を 1 本に）を参考.
+template <typename Q>
+kernel void hc_up_t(device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]],
+                    device const float *xn [[buffer(2)]], device float *x [[buffer(3)]], device float *inj [[buffer(4)]],
+                    constant HcUpArgs &a [[buffer(5)]], uint tg [[threadgroup_position_in_grid]],
+                    ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                    ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float lo[HC_NLO_MAX];
+    const float hc = (float) a.hc;
+    for (uint j = tid; j < a.nlo; j += 32 * GEMV_NSG) lo[j] = silu_f(t[j] / hc);
+    if (tg == 0 && a.has_inject && tid < a.hc) inj[tid] = 2.0f * sigm(t[a.nlo + tid] / hc);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint i = tg * GEMV_NSG + sg;
+    if (i >= a.E) return;
+    const uint nu = a.nlo / 32;
+    float acc[HC_MAX];
+    for (int c = 0; c < HC_MAX; ++c) acc[c] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        float4 xv[8];
+        threadgroup const float4 *xp = (threadgroup const float4 *) (lo + u * 32);
+        float sx = 0.f;
+        for (int k = 0; k < 8; ++k) {
+            xv[k] = xp[k];
+            sx += sum4(xv[k]);
+        }
+        for (uint c = 0; c < a.hc; ++c) acc[c] += Q::dot32(W + (uint64_t) (c * a.E + i) * a.row_bytes, u, xv, sx);
+    }
+    float s = 0.f;
+    for (uint c = 0; c < a.hc; ++c) {
+        const float uc = simd_sum(acc[c]);
+        s += sigm(uc) * xn[c * a.E + i];
+    }
+    if (lane == 0) x[i] = s / hc;
+}
+template [[host_name("hc_up_q8_0")]] kernel void hc_up_t<DqQ8_0>(
+    device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]], device const float *xn [[buffer(2)]],
+    device float *x [[buffer(3)]], device float *inj [[buffer(4)]], constant HcUpArgs &a [[buffer(5)]],
+    uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+
 // ---- Q6_K, step 2: ggml's layout of the work.  16 lanes a super-block (lane pair ix takes every other super-block),
 //      a lane 4 consecutive bytes of ql / ql+32 / qh = 16 weights at x[128 ip + l0 + {0, 32, 64, 96} + 0..3],
 //      unpacked 4 at a time (SWAR); the -32 folded into the x sums.  NR rows a simdgroup share the x loads.
