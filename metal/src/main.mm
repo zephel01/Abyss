@@ -271,12 +271,12 @@ struct Runner {
     }
     // the request's sampler keys (metal/host/sampling.hpp).  host_picks(): the token is drawn on the CPU from the
     // logits (unified memory) by abyss::host::sample / verify_chain; otherwise (greedy, no penalty) the GPU's argmax
-    // stays, and with it the greedy md5s.  samp_ms: the picks' time, samp_n: their count (the last generate*());
-    // samp_n0: the prompt's length, so a draw's counter is its answer index (0 for the first answer token), not
-    // its KV position
+    // stays, and with it the greedy md5s.  The draw is at the position of the logits row (the CUDA engine's counter:
+    // n - 1 for the first answer token of an n-token prompt).  samp_ms: the picks' time, samp_n: their count (the
+    // last generate*())
     abyss::host::SamplingParams samp;
     double samp_ms = 0;
-    int samp_n = 0, samp_n0 = 0;
+    int samp_n = 0;
     bool host_picks() const {
         if (!abyss::host::is_greedy(samp)) return true;
         return samp.penalty_last_n > 0 &&
@@ -285,8 +285,7 @@ struct Runner {
     // the pick from logits column c that goes to hist[pos + 1] (hist[0 .. pos]: the prompt and the answer so far)
     int pick(int c, int pos) {
         const double t = now_ms();
-        const int tok = abyss::host::sample(e->logits(c), md->hp.n_vocab, samp, (uint64_t) (pos + 1 - samp_n0), e->hist(),
-                                            pos + 1);
+        const int tok = abyss::host::sample(e->logits(c), md->hp.n_vocab, samp, (uint64_t) pos, e->hist(), pos + 1);
         samp_ms += now_ms() - t;
         ++samp_n;
         return tok;
@@ -296,8 +295,8 @@ struct Runner {
     int verify2(int q, int d, int *win) {
         const double t = now_ms();
         const float *cols[2] = {e->logits(0), e->logits(1)};
-        const int n = abyss::host::verify_chain(cols, 2, md->hp.n_vocab, &d, 1, samp, (uint64_t) (q + 2 - samp_n0),
-                                                e->hist(), q + 2, win);
+        const int n = abyss::host::verify_chain(cols, 2, md->hp.n_vocab, &d, 1, samp, (uint64_t) (q + 1), e->hist(), q + 2,
+                                                win);
         samp_ms += now_ms() - t;
         samp_n += n;
         return n;
@@ -336,7 +335,6 @@ struct Runner {
         const bool sm = host_picks();
         samp_ms = 0;
         samp_n = 0;
-        samp_n0 = n0;
         uint64_t gate = 0;
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
@@ -463,8 +461,8 @@ struct Runner {
         }
         memcpy(e->hist(), prompt.data(), n0 * 4);
         int32_t *hist = e->hist();
-        // sampled: each emitted token is drawn on the CPU from the trunk's logits column at its position (counter: its
-        // answer index), the draft (MTP's argmax) only tells whether column 1's input was right: column 0's pick a0 is
+        // sampled: each emitted token is drawn on the CPU from the trunk's logits column at its position (the draw's
+        // counter), the draft (MTP's argmax) only tells whether column 1's input was right: column 0's pick a0 is
         // emitted; if a0 == the draft, column 1 followed the right token and its pick a1 is emitted too
         // (abyss::host::verify_chain).  Every token is then the one token-by-token decoding draws with the same seed
         // (the logits are the same bits)
@@ -475,7 +473,6 @@ struct Runner {
         }
         samp_ms = 0;
         samp_n = 0;
-        samp_n0 = n0;
         const double t0 = now_ms();
         // the prompt: the trunk, then MTP's K / V row, a position
         pre_reset();
