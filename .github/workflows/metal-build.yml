@@ -1,0 +1,97 @@
+# abyss-metal on a GitHub macOS runner (Apple silicon): build the engine and its metallib, run the tests that need no
+# GPU (metal/host), check the server's imports, and pack the prebuilt archive (metal/tools/package.sh).
+# Branches: the archive is a workflow artifact (a Mac with the model checks it before a release).  Tags metal-v*: it is
+# also attached to the tag's release, which must exist already (gh release create ... --prerelease).
+name: metal-build
+
+on:
+  push:
+    branches: [metal, "metal-*"]
+    tags: ["metal-v*"]
+    paths:
+      - "metal/**"
+      - "serve/**"
+      - "tools/strata_tokenizer.py"
+      - "tools/gguf_reader.py"
+      - "tools/token_classes.py"
+      - "tools/terminal_*.py"
+      - ".github/workflows/metal-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          cmake --version
+          # Xcode 26 ships the Metal compiler as a separate component
+          xcrun -sdk macosx metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun -sdk macosx metal --version; }
+      - name: Build
+        run: |
+          cmake -S metal -B build-metal -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          cmake --build build-metal -j
+          otool -l build-metal/abyss-metal | grep -A3 LC_BUILD_VERSION
+      - name: Host tests (no GPU)
+        run: |
+          cmake -S metal/host -B build-host -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-host -j
+          ./build-host/abyss_host_tests
+      - name: Kernel tests (on a real Apple GPU; skipped on the runner's paravirtual one)
+        run: |
+          set +e
+          out=$(./build-metal/abyss-metal-test 2>&1); rc=$?
+          set -e
+          echo "$out" | tail -5
+          # GitHub's macOS runners show an "Apple Paravirtual device", not Apple7+: the engine refuses it by design
+          if [ $rc -ne 0 ] && echo "$out" | grep -q "Paravirtual device is not Apple7"; then
+            echo "::notice title=Kernel tests skipped::the runner has no Apple GPU (Apple Paravirtual device); a Mac runs them"
+            exit 0
+          fi
+          exit $rc
+      - name: Engine starts (usage line)
+        run: ./build-metal/abyss-metal 2>&1 | head -5 || true
+      - name: Package
+        run: |
+          bash metal/tools/package.sh build-metal dist
+          tar -tzf dist/abyss-metal-macos-arm64.tar.gz | head -50
+      - name: The packed server imports
+        run: |
+          mkdir -p t && tar -xzf dist/abyss-metal-macos-arm64.tar.gz -C t
+          cd t/abyss-metal-macos-arm64
+          python3 -m venv .venv && .venv/bin/pip install -q jinja2 regex
+          for m in serve/*.py; do .venv/bin/python -c "import sys; sys.path.insert(0, 'tools'); import serve.$(basename $m .py)"; done
+          .venv/bin/python tools/strata_tokenizer.py --help >/dev/null
+          echo "imports ok"
+          bash -n start.sh && ./start.sh --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abyss-metal-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/metal-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: abyss-metal-macos-arm64
+          path: dist
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum -c abyss-metal-macos-arm64.tar.gz.sha256
+          gh release upload "${GITHUB_REF_NAME}" abyss-metal-macos-arm64.tar.gz abyss-metal-macos-arm64.tar.gz.sha256 \
+            --repo "${GITHUB_REPOSITORY}" --clobber

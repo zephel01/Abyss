@@ -4,6 +4,7 @@
 //   g++ -O2 -std=c++17 -Imetal/host -c metal/host/sampling.cpp -o sampling.o
 //   hipcc xcheck.o sampling.o build-hip/libstrata_kernels.a -o xcheck && ./xcheck
 // 2026-12-11, Radeon AI PRO R9700: 6000 picks (greedy, sampled, penalties, n_vocab up to 248320), 0 differ.
+// (Its rows are drawn at pos c0 + t, as the CUDA verifier draws at pos0 + t.)
 #include "sampling.hpp"
 #include "strata/kernels/sampler.hpp"
 #include <hip/hip_runtime.h>
