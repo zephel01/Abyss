@@ -131,8 +131,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const char *pf = getenv("ABYSS_PREFILL");
         if (pf && std::string(pf) == "gemm" && fuse_hc && !profile) {
             ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : 512;
-            // at most 1024: an ubatch is one command buffer, and 2048 columns (p4k) ran into the GPU watchdog
-            ub = std::max(NCOL, std::min(ub, 1024));
+            ub = std::max(NCOL, ub);   // no upper bound: encode_ub splits an ubatch into command buffers (ub_split)
+            if (getenv("ABYSS_UB_SPLIT")) ub_split = std::max(0, atoi(getenv("ABYSS_UB_SPLIT")));
         }
     }
     auto S = [&](uint64_t words, const char *name, int ncol = 0) {
@@ -216,6 +216,9 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         mm_xf32_ = getenv("ABYSS_MM_XF32") && atoi(getenv("ABYSS_MM_XF32")) != 0;
         mmid_ = h.n_exp <= 256 && (uint64_t) ub * h.n_used <= MOE_MAP_ROWS &&
                 !(getenv("ABYSS_MM_ID") && atoi(getenv("ABYSS_MM_ID")) == 0);
+        if (!mmid_ && (uint64_t) ub * h.n_used > MOE_MAP_ROWS)
+            fprintf(stderr, "abyss-metal: ubatch %d x %d experts > %d map rows: the routed experts as gemv (G1)\n", ub,
+                    h.n_used, MOE_MAP_ROWS);
         if (mmid_) map_ = m.alloc((4 + 4 * (uint64_t) map_wmax(ub) + (uint64_t) ub * h.n_used) * 4, "moe_map");
     }
     un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
@@ -788,7 +791,7 @@ void Engine::attn_read(int il, int p, int nc, bool dense) {
                 if (attn_v0)
                     dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
                 else
-                    dispatch("qsa_rank_sg", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
+                    dispatch("qsa_select", MTLSizeMake(1, 1, 1), MTLSizeMake(1024, 1, 1));
             } else {
                 set(0, Bq(sel_));
                 setw(1, Bq(list_));
@@ -1496,8 +1499,10 @@ void Engine::moe_ub(int il, int T) {
     }
     // G2: the routed experts as GEMMs: moe_map sorts the (token, slot) rows per expert, gate and up into g_ / up_
     // (slots 0..k-1), swiglu_t over every slot with the shared expert's, down into d_
-    const bool gid = mmid_ && mm_kernel(l.gate_exps.type, false) && l.gate_exps.type == l.up_exps.type &&
-                     mm_kernel(l.down_exps.type, false) && l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;
+    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k only; other types: the per-column gemv below)
+    auto idk = [](uint32_t t) { return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K; };
+    const bool gid = mmid_ && idk(l.gate_exps.type) && l.gate_exps.type == l.up_exps.type && idk(l.down_exps.type) &&
+                     l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;
     if (gid) {
         MoeMapArgs ma{(uint32_t) T, k, (uint32_t) h.n_exp, (uint32_t) eid_.cs, map_wmax(T), {0, 0, 0}};
         set(0, Bn(eid_, T));
@@ -1566,8 +1571,15 @@ void Engine::ple_ub(int il, int p, int T) {
     ple_mix_cols(il, p, T);   // the ring: a column at a time for now
 }
 
-void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_rows) {
-    if (prof_slot_ < 0) enc_ = enc;
+void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs) {
+    id<MTLComputeCommandEncoder> enc;
+    cbs.push_back(begin(enc));   // enc_ = enc (no ABYSS_PROFILE with ub)
+    // a cut between layers: R_ and the pending residual write (pend_; y_ or d_, inj_, ewt_, sgr_) cross it, in their
+    // buffers; the shared event orders the command buffers, and the first dispatch after a cut binds what it uses
+    auto cut = [&]() {
+        end(cbs.back(), enc_);
+        cbs.push_back(begin(enc));
+    };
     disp_count.clear();
     hz_.count_from_here();
     col_ = 0;
@@ -1589,8 +1601,10 @@ void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_
         pend_ = 1;
         mix_ub(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, T);
         moe_ub(il, T);
+        if (ub_split > 0 && (il + 1) % ub_split == 0 && il + 1 < h.L) cut();
     }
     if (mtp_rows) {
+        if (ub_split > 0) cut();
         // the pending residual write, as the head's hc_pre would do it (xn_ written and not used), then MTP's rows.
         // encode_mtp works in column 0 of the scratch (R_ too), so column 0 goes first.
         const int pend = pend_;
@@ -1606,9 +1620,10 @@ void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_
         tok(0, T, {R_.cs, xn_.cs, pend == 1 ? y_.cs : d_.cs, inj_.cs, ewt_.cs, sgr_.cs});
         dispatch("hc_pre2_t", MTLSizeMake(h.hc, T, 1), MTLSizeMake(1024, 1, 1));
         pend_ = 0;
-        for (int c = 0; c < T; ++c) encode_mtp(enc, p + c, 0, 0, true, false, c);
+        for (int c = 0; c < T; ++c) encode_mtp(enc_, p + c, 0, 0, true, false, c);
     }
     pend_ = 0;
+    end(cbs.back(), enc_);
 }
 
 }  // namespace abyss

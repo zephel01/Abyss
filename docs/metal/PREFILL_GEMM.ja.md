@@ -90,7 +90,7 @@ GEMM にすると小さい kernel の割合が大きくなる。T=512 で 1 ト�
 - トークンの端（T が 32 の倍数でない）では、threadgroup メモリを経由して書き、余りを捨てる。
 - 型：Q8_0、Q4_K、Q5_K（Q5W）、Q6_K、BF16、F32。F32 は router だけで、小さいので GEMV のままでもよい。測って決める。
 - bfloat には頼らない（M1 も動かす範囲に入れるため）。X は half、足すのは float。
-- 診断用に `ABYSS_MM_XF32=1` を用意する。X を half にせず float の行列で掛ける（遅い）。half にした丸めが品質にどれだけ効くかを切り分けるため。
+- 診断用に `ABYSS_MM_XF32=1` を用意する。タイルを half にせず float で持つ（W も X も float、遅い）。half のタイルにした丸めが品質にどれだけ効くかを切り分けるため。
 
 ### 2. 専門家の並べ替え：`moe_map`（llama.cpp の kernel_mul_mm_id を参考）
 
@@ -167,7 +167,7 @@ GEMM にすると小さい kernel の割合が大きくなる。T=512 で 1 ト�
 ## 流れ（Runner::prefill）
 
 - `prefill(a, b)` の中で、[a, b) を ubatch（既定 512、`ABYSS_UBATCH`）ごとに `encode_ub(p, T)` する。
-  - 1 つの ubatch = 1 つの command buffer。
+  - 1 つの ubatch = 1 つの command buffer（G1 の設計。0c で数層ごとに分けた）。
   - head は使わない。今と同じく、最後の位置は decode 側で head つきで流す。
 - scratch は T 列ぶん。1 トークンあたり約 529 KB なので、T=512 で約 264 MiB（詳しくは「T ごとの作業用メモリ」）。
   - GEMM の prefill を使うときだけ確保する。
@@ -335,10 +335,10 @@ G3 は、この方法のまま kernel の中身を速くするだけ。
 - prefill の途中の状態（KV、pooled、ssm/conv、PLE ring）の md5 は、今の経路と一致しなくなる。
   - 代わりに、`ABYSS_STATE_MD5` が 2 回で一致することを確かめる。
 
-## G1 の結果（ABYSS_PREFILL=gemm、M5 Max）
+## G1 の結果（ABYSS_PREFILL=gemm、M3 Max）
 
 - 埋め込みから MoE まで、まとまり（ubatch）ごとに 1 つの command buffer で流す。ただし、専門家（routed experts）は列ごとの gemv のまま。mm_id は G2 で入れる。
-- ubatch の大きさは ABYSS_UBATCH で決める。既定は 512、上限は 1024 で、範囲外の値は 8〜1024 に収める。2048 以上では、p4k で GPU のタイムアウトが起きた。
+- ubatch の大きさは ABYSS_UBATCH で決める。既定は 512。G1・G2 では上限 1024 だった（2048 以上では p4k で GPU のタイムアウトが起きた）。0c で command buffer を層ごとに分けたので、今は上限がない（下限 8）。
 - 注意（attention）の読み出しは、QCH = 64 列ずつに分けて行う。作業用メモリが 64 列分しかないため、1 回で全列を処理すると後の列が前の列を上書きした。
 - 結果は ubatch の大きさに依らない。p4k では、ub 8 / 64 / 128 / 512 の `--score` がすべて同じだった。
 
@@ -357,7 +357,7 @@ G3 は、この方法のまま kernel の中身を速くするだけ。
 | kl_code | 92.17% / 0.0309 | 92.37% / 0.0316 |
 | kl_md | 91.98% / 0.0188 | 93.15% / 0.0186 |
 
-## G2 の結果（moe_map + mm_id、M5 Max）
+## G2 の結果（moe_map + mm_id、M3 Max）
 
 - 専門家（routed experts）の gate・up・down を `mm_id_<型>` の GEMM にした。
   - 並べ替えは `moe_map`（1 つの threadgroup、原子操作なし。llama.cpp の kernel_mul_mm_id を参考）。
@@ -383,7 +383,7 @@ G3 は、この方法のまま kernel の中身を速くするだけ。
 | kl_md | 92.76 / 0.018128 | 91.59 / 0.017987 | +1.17 / +0.8% | 合格 |
 | gen_ja（G1 gemm） | 93.55 / 0.042300 | 94.14 / 0.041331 | −0.59 / +2.3% | 合格 |
 
-- KL が gemv より少し上がるのは、X を half に丸めるため。`ABYSS_MM_XF32=1`（X を float）では kl_en 0.017193、gen_ja 0.039867 で、gemv（0.016688、0.0396）に近づく。
+- KL が gemv より少し上がるのは、X を half に丸めるため。`ABYSS_MM_XF32=1`（タイルを float、W も X も）では kl_en 0.017193、gen_ja 0.039867 で、gemv（0.016688、0.0396）に近づく。
 - `--score` の制限：プロンプトの先頭（kl_* は 16 トークン、gen_p4k は 4027 トークン）だけが GEMM を通り、採点する行は 1 トークンずつ流す。採点の行まで GEMM にするには、head を encode_ub の中で mm にする必要がある（G4 の候補）。
 
 ### MTP の受理率（gen 256、greedy、2 回で同じ）
@@ -432,10 +432,13 @@ G3 は、この方法のまま kernel の中身を速くするだけ。
 - 1 トークンあたり約 476 KB（設計の見積もりは約 529 KB）。
 - 既定は 512 のまま。ub 1024 は p4k で 14% 速く、決め方（5% 以上なら大きい方）では 1024 になる。ただ、長い文脈（ctx 32k）での GPU のタイムアウトをまだ確かめていない。下の候補を入れたあとで決める。
 
-### 後の候補：まとまりを数層ごとに別の command buffer に分ける
+### まとまりを数層ごとに別の command buffer に分ける（G2 のあとの修正 0c で入れた）
 
-- 今は 1 つのまとまり（ubatch）を 1 つの command buffer で流している。T が大きいと 1 つの command buffer が長くなり、GPU のタイムアウトに当たる（p4k で ub 2048）。そのため上限を 1024 にした。
-- 数層ごと（例：10 層）に command buffer を分ければ、1 つの長さは T によらず抑えられ、上限を外せる。
-  - 層の間で持ち越すのは R と pend_ だけ。作業用メモリはそのまま使える。
-  - command buffer の境目ごとに、CPU の待ちがなければ（commit だけ）、遅くなるのは encode の分だけ。
+- G2 までは 1 つのまとまり（ubatch）を 1 つの command buffer で流していた。T が大きいと 1 つの command buffer が長くなり、GPU のタイムアウトに当たった（p4k で ub 2048）。そのため上限を 1024 にしていた。
+- 今は `ABYSS_UB_SPLIT` 層ごと（既定 10、0 で分けない）に command buffer を分ける。MTP の行は別の command buffer にする。上限 1024 は外した。
+  - 境目を越えて持ち越すのは R と、まだ書いていない残差（pend_ と、その値が入っている y_ か d_、inj_、ewt_、sgr_）。どれも消えないバッファにあり、command buffer の順番は共有のイベントで決まる。
+  - 境目では commit だけして待たないので、GPU が前の command buffer を流している間に CPU が次を encode する。
+  - 1 つの command buffer は最小で 1 層。T が非常に大きく文脈も長いと、1 層でもタイムアウトに当たる可能性は残る。
+- mm_id の対応表（moe_map）は T × 専門家数 ≤ 16384 行まで（ub 2048 まで）。それを超える ub では専門家が列ごとの gemv（G1）に戻り、起動時にそう表示する。
+- prefill の command buffer は最大 32 個まで持ち、それを超えたら古いものから待って状態を確かめる（キューは 64 個まで）。失敗したら生成を止めてエラーを返す。
 - 長い文脈での既定の ub も、これを入れてから決める。

@@ -28,11 +28,15 @@ public:
                 int nc = 1);
     static constexpr int NCOL = 8;   // scratch columns
     // G1 (docs/metal/PREFILL_GEMM.ja.md): ABYSS_PREFILL=gemm, the prefill ubatch positions [p, p + T) at once, the
-    // dense weights as GEMMs over the T columns (mm_<type>); ub is the largest T (ABYSS_UBATCH, 512, at most 1024), 0: off
+    // dense weights as GEMMs over the T columns (mm_<type>); ub is the largest T (ABYSS_UBATCH, 512), 0: off
     int ub = 0;
+    // the ubatch in command buffers of ub_split layers (ABYSS_UB_SPLIT, 10; 0: one command buffer): each is begun and
+    // committed here and appended to cbs, in order (the shared event orders them).  The GPU watchdog sees a command
+    // buffer at a time, and the GPU runs one while the CPU encodes the next.
+    int ub_split = 10;
     // mtp_rows (ABYSS_MTP): after the T columns, the pending residual write applied to R_ and MTP's K / V rows a
-    // column at a time, each from its column of R_ (encode_mtp with rcol)
-    void encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_rows = false);
+    // column at a time, each from its column of R_ (encode_mtp with rcol), in a command buffer of their own
+    void encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs);
     static constexpr int QCH = 64;   // the per-query attention scratch (sc, sel, list, part_*) columns in encode_ub
     // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
     // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
@@ -149,7 +153,7 @@ private:
     uint32_t map_wmax(int T) const;
     id<MTLBuffer> map_ = nil;   // moe_map's pieces and rows (ub > 0)
     bool mmid_ = false;         // ABYSS_MM_ID (default 1 with ub > 0)
-    bool mm_xf32_ = false;      // ABYSS_MM_XF32: every mm / mm_id with X as float (a diagnostic: what half costs)
+    bool mm_xf32_ = false;      // ABYSS_MM_XF32: every mm / mm_id with float tiles, W and X (a diagnostic: what half costs)
     void mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T);
     void gdn_ub(int il, int p, int T);
     void attn_ub(int il, int p, int T);

@@ -130,29 +130,62 @@ struct Runner {
         prof_kernel_ns = prof_gap_ns = prof_span_ns = prof_cb_ms = 0;
     }
 
-    // positions [a, b) without the head, in command buffers of prefill_chunk; no wait
+    // the prefill's command buffers, not waited on: at most PRE_MAX held (the queue has 64), the oldest waited for and
+    // checked when full; prefill_ok() waits for the rest.  The first failure is kept (pre_err_).
+    static constexpr size_t PRE_MAX = 32;
+    std::vector<id<MTLCommandBuffer>> pre_;
+    std::string pre_err_;
+    void pre_check(id<MTLCommandBuffer> cb) {
+        std::string err;
+        if (!wait_ok(cb, err) && pre_err_.empty()) pre_err_ = "prefill: " + err;
+    }
+    void pre_keep(id<MTLCommandBuffer> cb) {
+        if (pre_.size() >= PRE_MAX) {
+            pre_check(pre_.front());
+            pre_.erase(pre_.begin());
+        }
+        pre_.push_back(cb);
+    }
+    void pre_reset() {
+        pre_.clear();
+        pre_err_.clear();
+    }
+    bool prefill_ok(std::string &err) {   // every buffer waited for, even after a failure
+        for (id<MTLCommandBuffer> cb : pre_) pre_check(cb);
+        pre_.clear();
+        if (pre_err_.empty()) return true;
+        err = pre_err_;
+        pre_err_.clear();
+        return false;
+    }
+    // an ubatch [p, p + T) as GEMMs (G1, G2 with mtp_rows), in command buffers of e->ub_split layers
+    void prefill_ub(int p, int T, bool mtp_rows) {
+        @autoreleasepool {
+            std::vector<id<MTLCommandBuffer>> cbs;
+            e->encode_ub(p, T, mtp_rows, cbs);
+            for (id<MTLCommandBuffer> cb : cbs) pre_keep(cb);
+        }
+    }
+    // positions [a, b) without the head, in command buffers of prefill_chunk (ubatches with ABYSS_PREFILL=gemm); no wait
     void prefill(int a, int b) {
-        if (e->ub > 0) {   // G1 (ABYSS_PREFILL=gemm): a command buffer an ubatch, its T columns as GEMMs
-            for (int p = a; p < b;) {
-                const int T = std::min(b - p, e->ub);
-                id<MTLComputeCommandEncoder> enc;
-                id<MTLCommandBuffer> cb = e->begin(enc);
-                e->encode_ub(enc, p, T);
-                e->end(cb, enc);
-                p += T;
-            }
+        pre_reset();
+        if (e->ub > 0) {
+            for (int p = a; p < b; p += e->ub) prefill_ub(p, std::min(b - p, e->ub), false);
             return;
         }
         for (int p = a; p < b;) {
-            id<MTLComputeCommandEncoder> enc;
-            id<MTLCommandBuffer> cb = e->begin(enc);
-            const int q = std::min(b, p + prefill_chunk);
-            while (p < q) {
-                const int nc = step_nc(q - p);
-                e->encode(enc, p, false, false, 0, -1, nc);
-                p += nc;
+            @autoreleasepool {
+                id<MTLComputeCommandEncoder> enc;
+                id<MTLCommandBuffer> cb = e->begin(enc);
+                const int q = std::min(b, p + prefill_chunk);
+                while (p < q) {
+                    const int nc = step_nc(q - p);
+                    e->encode(enc, p, false, false, 0, -1, nc);
+                    p += nc;
+                }
+                e->end(cb, enc);
+                pre_keep(cb);
             }
-            e->end(cb, enc);
         }
     }
     void print_state() {
@@ -170,6 +203,20 @@ struct Runner {
         const uint64_t u = e->union_sum();
         printf("USTAT calls %u union %llu nck %llu ratio %.4f\n", e->ustat_n, (unsigned long long) u,
                (unsigned long long) e->ustat_nk, e->ustat_nk ? (double) u / e->ustat_nk : 0.0);
+    }
+    // a prompt the engine can take: 1 .. ctx - 1 tokens (one written after it), each a token id of the vocabulary
+    bool check_prompt(const std::vector<int32_t> &prompt, std::string &err) const {
+        if (prompt.empty() || (int64_t) prompt.size() + 1 > e->ctx()) {
+            err = "the prompt is empty or does not fit the context (" + std::to_string(prompt.size()) + " + 1 > " +
+                  std::to_string(e->ctx()) + ")";
+            return false;
+        }
+        for (int32_t t : prompt)
+            if (t < 0 || t >= md->hp.n_vocab) {
+                err = "token id " + std::to_string(t) + " out of the vocabulary";
+                return false;
+            }
+        return true;
     }
     static bool wait_ok(id<MTLCommandBuffer> cb, std::string &err) {
         [cb waitUntilCompleted];
@@ -191,7 +238,8 @@ struct Runner {
         const int n0 = (int) prompt.size();
         n_gen = 0;
         stopped = false;
-        if (n0 < 1 || n0 + max_new > e->ctx()) {
+        if (!check_prompt(prompt, err)) return false;
+        if (max_new < 1 || (int64_t) n0 + max_new > e->ctx()) {   // the last token written is hist[n0 - 1 + max_new]
             err = "prompt + max_new exceeds the context";
             return false;
         }
@@ -218,11 +266,17 @@ struct Runner {
         double t1 = 0, prev_end = 0;
         gpu_dec_ms = 0;
         tm = Tm{};
-        for (int t = 0; t < max_new; ++t) {
+        for (int t = 0; t < max_new; ++t) @autoreleasepool {
             const double ta = now_ms();
             next = t + 1 < max_new ? submit(t + 1) : nil;
             const double tb = now_ms();
-            if (!wait_ok(cur, err)) return false;
+            // t == 0: the prefill's own error first (a failed buffer can make the later ones fail too)
+            bool ok = wait_ok(cur, err);
+            if (t == 0 && !prefill_ok(err)) ok = false;
+            if (!ok) {
+                if (next) [next waitUntilCompleted];
+                return false;
+            }
             const double tc = now_ms(), hw = host_s();
             if (t == 0) {
                 t1 = now_ms();
@@ -290,7 +344,8 @@ struct Runner {
             err = "ABYSS_MTP: the GGUF has no MTP block";
             return false;
         }
-        if (n0 < 1 || n0 + max_new + 2 > e->ctx()) {
+        if (!check_prompt(prompt, err)) return false;
+        if (max_new < 1 || (int64_t) n0 + max_new + 2 > e->ctx()) {   // + 2: a verify writes up to 2 past the last emitted
             err = "prompt + max_new exceeds the context";
             return false;
         }
@@ -298,15 +353,10 @@ struct Runner {
         int32_t *hist = e->hist();
         const double t0 = now_ms();
         // the prompt: the trunk, then MTP's K / V row, a position
-        for (int p = 0; e->ub > 0 && p < n0 - 1;) {   // G2: an ubatch of the trunk as GEMMs, then MTP's rows
-            const int T = std::min(n0 - 1 - p, e->ub);
-            id<MTLComputeCommandEncoder> enc;
-            id<MTLCommandBuffer> cb = e->begin(enc);
-            e->encode_ub(enc, p, T, true);
-            e->end(cb, enc);
-            p += T;
-        }
-        for (int p = 0; e->ub == 0 && p < n0 - 1;) {
+        pre_reset();
+        for (int p = 0; e->ub > 0 && p < n0 - 1; p += e->ub)   // G2: an ubatch of the trunk as GEMMs, then MTP's rows
+            prefill_ub(p, std::min(n0 - 1 - p, e->ub), true);
+        for (int p = 0; e->ub == 0 && p < n0 - 1;) @autoreleasepool {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             const int b = std::min(n0 - 1, p + prefill_chunk);
@@ -318,6 +368,7 @@ struct Runner {
                 p += nc;
             }
             e->end(cb, enc);
+            pre_keep(cb);
         }
         int q = n0 - 1, rs = 2, rows_p = -1, rows_rs = 0;
         {
@@ -325,7 +376,8 @@ struct Runner {
             id<MTLCommandBuffer> cb = e->begin(enc);
             e->encode(enc, q, true, true, 3, rs);
             e->end(cb, enc);
-            if (!wait_ok(cb, err)) return false;
+            const bool ok = wait_ok(cb, err);
+            if (!prefill_ok(err) || !ok) return false;
         }
         if (getenv("ABYSS_STATE_MD5")) print_state();
         if (e->union_stat) print_ustat();
@@ -352,7 +404,7 @@ struct Runner {
             dec_ms = now_ms() - t1;
             return true;
         }
-        for (int it = 0;; ++it) {
+        for (int it = 0;; ++it) @autoreleasepool {
             const int c0 = (it & 1) * 2, c1 = c0 + 1;   // the window's Rsave slots (not the ones this buffer reads)
             const double ta = now_ms();
             id<MTLComputeCommandEncoder> enc;
@@ -494,6 +546,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "abyss-metal: --ids / --from\n");
                 return 2;
             }
+            if (mode == "--gen" && (gen_n < 1 || gen_n > (1 << 24))) {
+                fprintf(stderr, "abyss-metal: --gen N: 1 .. 2^24\n");
+                return 2;
+            }
             const int need = mode == "--score" ? (int) ids.size() : from + gen_n + 4;   // + 4: MTP's window
             ctx = std::max(ctx, need);
         }
@@ -530,10 +586,19 @@ int main(int argc, char **argv) {
                 return 1;
             }
             const int n = (int) ids.size();
+            for (int32_t t : ids)
+                if (t < 0 || t >= md.hp.n_vocab) {
+                    fprintf(stderr, "abyss-metal: token id %d out of the vocabulary\n", t);
+                    return 1;
+                }
             memcpy(e.hist(), ids.data(), n * 4);
             const double ts = now_ms();
             r.prefill(0, from - 1);
-            for (int p = from - 1; p <= n - 2; ++p) {
+            if (!r.prefill_ok(err)) {
+                fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                return 1;
+            }
+            for (int p = from - 1; p <= n - 2; ++p) @autoreleasepool {
                 id<MTLComputeCommandEncoder> enc;
                 id<MTLCommandBuffer> cb = e.begin(enc);
                 e.encode(enc, p, true, false, 0);
@@ -636,7 +701,7 @@ int main(int argc, char **argv) {
         printf("READY %d stop\n", e.ctx());
         char *line = nullptr;
         size_t cap = 0;
-        while (getline(&line, &cap, stdin) > 0) {
+        while (getline(&line, &cap, stdin) > 0) @autoreleasepool {
             std::string s(line);
             while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
             if (s == "QUIT") break;
@@ -657,19 +722,24 @@ int main(int argc, char **argv) {
                 while (std::getline(ss, x, ','))
                     if (!x.empty()) prompt.push_back(atoi(x.c_str()));
             }
-            if (prompt.empty() || max_new <= 0) {
-                printf("ERR empty prompt\n");
+            if (max_new <= 0) {
+                printf("ERR max_new must be at least 1\n");
+                continue;
+            }
+            if (!r.check_prompt(prompt, err)) {   // also prompt + 1 <= ctx: max_new >= 1 below
+                printf("ERR %s\n", err.c_str());
                 continue;
             }
             max_new = std::min(max_new, e.ctx() - (int) prompt.size());
-            bool stop_req = false;
+            bool stop_req = false, quit_req = false;
             auto on_tok = [&](int t) {
                 printf("T %d\n", t);
                 struct pollfd pf{0, POLLIN, 0};
                 if (poll(&pf, 1, 0) > 0) {   // a STOP line while generating
                     ssize_t k = getline(&line, &cap, stdin);
                     if (k > 0 && strncmp(line, "STOP", 4) == 0) stop_req = true;
-                    if (k > 0 && strncmp(line, "QUIT", 4) == 0) exit(0);
+                    // QUIT: stop here (generate waits for the buffer in flight), then leave
+                    if (k > 0 && strncmp(line, "QUIT", 4) == 0) stop_req = quit_req = true;
                 }
                 return !stop_req;
             };
@@ -684,6 +754,7 @@ int main(int argc, char **argv) {
             printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
             printf("DONE %d %zu %.1f %.1f %s 0 0 0\n", ng, prompt.size(), pp, dec,
                    stopped ? "stop" : stop_req ? "stopped" : "length");
+            if (quit_req) break;
         }
         free(line);
         return 0;

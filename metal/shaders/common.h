@@ -29,7 +29,7 @@ struct MmArgs {
 };
 
 // G2: moe_map / mm_id_<type> (mm.metal)
-#define MOE_MAP_ROWS 8192   // T x k at most (1024 x 8)
+#define MOE_MAP_ROWS 16384   // T x k at most (2048 x 8); moe_map keeps a byte a row in threadgroup memory
 struct MoeMapArgs { uint32_t T, k, n_exp, eid_stride, wmax, pad[3]; };
 struct MmIdArgs {
     uint32_t K, M, k, wmax;

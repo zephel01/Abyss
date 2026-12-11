@@ -79,7 +79,10 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
 
     // the shapes this engine's kernels are written for
     if (h.E % 256 || h.D != 256 || h.hc != 4 || h.S != 128 || h.ID != 128 || h.d_conv != 4 || h.n_used > 16 ||
-        h.n_exp > 256 || h.n_rot > h.D || (h.ple_layer >= 0 && (h.ngram > 4 || h.ple_hpn * (h.ngram - 1) != 16)))
+        h.n_exp > 256 || h.n_rot > h.D || h.hc_lr < 0 || h.hc_lr + h.hc > 1024 ||
+        // the engram's ring has 16 rows: the conv reaches (ple_k - 1) * ngram positions back
+        (h.ple_layer >= 0 && (h.ngram < 2 || h.ngram > 4 || h.ple_hpn * (h.ngram - 1) != 16 || h.ple_k < 1 ||
+                              (h.ple_k - 1) * h.ngram >= 16)))
         { err = "a qwen4exp shape this engine does not handle"; return false; }
 
     std::vector<int64_t> rec = g.get_ints("qwen4exp.attention.recurrent_layers");

@@ -393,7 +393,7 @@ kernel void attn_decode(device const float *qr [[buffer(0)]], device const half 
 }
 
 // ---- step 2.5: qsa_rank with a simdgroup a block (the lanes split the other blocks; the count is exact, so the
-//      result is qsa_rank's)
+//      result is qsa_rank's).  O(nblk^2) per query: replaced by qsa_select, kept as its test's reference
 kernel void qsa_rank_sg(device const float *sc [[buffer(0)]], device uint *sel [[buffer(1)]],
                         constant QsaArgs &a [[buffer(2)]], uint gid [[simdgroup_index_in_threadgroup]],
                         uint tgi [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
@@ -408,6 +408,59 @@ kernel void qsa_rank_sg(device const float *sc [[buffer(0)]], device uint *sel [
     }
     rank = simd_sum(rank);
     if (lane == 0) sel[b] = rank < a.budget ? 1u : 0u;
+}
+
+// ---- step 2.5 (0d): qsa_rank's choice in O(nblk) per query, one threadgroup of 1024: the budget-th largest score by
+//      its bits (32 passes of a count, from the top bit; the scores as uints in the floats' order, -0 as +0), then the
+//      blocks above it and, of the blocks equal to it, the lowest-numbered ones still wanted (a prefix count in block
+//      order, each thread a run of blocks).  The same blocks as qsa_rank / qsa_rank_sg (which count every pair).
+static inline uint qsa_key(float s) {
+    const uint u = as_type<uint>(s == 0.f ? 0.f : s);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+kernel void qsa_select(device const float *sc [[buffer(0)]], device uint *sel [[buffer(1)]],
+                       constant QsaArgs &a [[buffer(2)]], uint tid [[thread_index_in_threadgroup]],
+                       uint ntg [[threads_per_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]], uint nsg [[simdgroups_per_threadgroup]]) {
+    threadgroup uint tot[32];
+    const uint n = a.nblk;
+    if (a.budget == 0 || a.budget >= n) {
+        for (uint b = tid; b < n; b += ntg) sel[b] = a.budget ? 1u : 0u;
+        return;
+    }
+    uint pre = 0, mask = 0, k = a.budget;   // k: how many still wanted among the keys with this prefix
+    for (int bit = 31; bit >= 0; --bit) {
+        const uint m = 1u << bit;
+        uint c = 0;
+        for (uint b = tid; b < n; b += ntg) {
+            const uint key = qsa_key(sc[b]);
+            c += ((key & mask) == pre && (key & m)) ? 1u : 0u;
+        }
+        c = simd_sum(c);
+        if (lane == 0) tot[sg] = c;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint cnt = 0;
+        for (uint i = 0; i < nsg; ++i) cnt += tot[i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (cnt >= k) pre |= m;
+        else k -= cnt;
+        mask |= m;
+    }
+    // pre: the budget-th largest key; k (>= 1): the blocks equal to it to keep, the lowest-numbered
+    const uint per = (n + ntg - 1) / ntg, b0 = min(tid * per, n), b1 = min(b0 + per, n);
+    uint e = 0;
+    for (uint b = b0; b < b1; ++b) e += qsa_key(sc[b]) == pre ? 1u : 0u;
+    const uint ex = simd_prefix_exclusive_sum(e);
+    if (lane == 31) tot[sg] = ex + e;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint at = ex;
+    for (uint i = 0; i < sg; ++i) at += tot[i];
+    for (uint b = b0; b < b1; ++b) {
+        const uint key = qsa_key(sc[b]);
+        uint s = key > pre ? 1u : 0u;
+        if (key == pre) s = at++ < k ? 1u : 0u;
+        sel[b] = s;
+    }
 }
 
 // ---- step 2.5: the kept blocks in position order (one threadgroup of 1024: each thread a run of blocks, an exclusive

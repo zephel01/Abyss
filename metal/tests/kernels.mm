@@ -509,14 +509,17 @@ static void test_attn_decode(int n, bool use_sel) {
     cmpf("attn_decode n" + std::to_string(n) + (use_sel ? " sel" : ""), rd<float>(bo, H * D).data(), ro);
 }
 
-// step 2.5: qsa_rank_sg is qsa_rank exactly; qsa_list lists the kept blocks in order
+// step 2.5: qsa_rank_sg and qsa_select (0d) are qsa_rank exactly; qsa_list lists the kept blocks in order.
+// ties: runs of equal scores around the cut, and -0 / +0 (equal as floats)
 static void test_qsa_rank_list(int nblk, int budget, bool ties) {
     auto sc = fvec(nblk);
-    if (ties) for (int b = 0; b < nblk; b += 7) sc[b] = 0.5f;   // runs of equal scores around the cut
+    if (ties) for (int b = 0; b < nblk; b += 7) sc[b] = 0.5f;
+    if (ties) for (int b = 3; b < nblk; b += 11) sc[b] = (b / 11) & 1 ? -0.f : 0.f;
     QsaArgs a{(uint32_t) nblk, (uint32_t) budget, 128, 4};
-    id<MTLBuffer> bsc = vbuf(sc), b0 = zbuf(nblk * 4), b1 = zbuf(nblk * 4), bl = zbuf(nblk * 4);
+    id<MTLBuffer> bsc = vbuf(sc), b0 = zbuf(nblk * 4), b1 = zbuf(nblk * 4), b2 = zbuf(nblk * 4), bl = zbuf(nblk * 4);
     run("qsa_rank", {{0, bsc}, {1, b0}}, &a, sizeof a, 2, S1((nblk + 255) / 256), S1(256));
     run("qsa_rank_sg", {{0, bsc}, {1, b1}}, &a, sizeof a, 2, S1((nblk + 7) / 8), S1(256));
+    run("qsa_select", {{0, bsc}, {1, b2}}, &a, sizeof a, 2, S1(1), S1(1024));
     std::vector<uint32_t> rsel(nblk), rlist;
     for (int b = 0; b < nblk; ++b) {
         int rank = 0;
@@ -524,9 +527,10 @@ static void test_qsa_rank_list(int nblk, int budget, bool ties) {
         rsel[b] = rank < budget;
         if (rsel[b]) rlist.push_back(b);
     }
-    const std::string sfx = " n" + std::to_string(nblk) + (ties ? " ties" : "");
+    const std::string sfx = " n" + std::to_string(nblk) + " b" + std::to_string(budget) + (ties ? " ties" : "");
     cmpx("qsa_rank" + sfx, rd<uint32_t>(b0, nblk).data(), rsel);
     cmpx("qsa_rank_sg" + sfx, rd<uint32_t>(b1, nblk).data(), rsel);
+    cmpx("qsa_select" + sfx, rd<uint32_t>(b2, nblk).data(), rsel);
     run("qsa_list", {{0, b1}, {1, bl}}, &a, sizeof a, 2, S1(1), S1(1024));
     cmpx("qsa_list" + sfx, rd<uint32_t>(bl, rlist.size()).data(), rlist);
 }
@@ -1918,6 +1922,13 @@ int main(int argc, char **argv) {
         test_qsa_rank_list(1025, 512, true);
         test_qsa_rank_list(8192, 512, true);
         test_qsa_rank_list(3000, 512, false);   // a run of 3 a thread in qsa_list
+        test_qsa_rank_list(600, 0, true);       // qsa_select's ends: nothing kept, everything kept
+        test_qsa_rank_list(600, 600, true);
+        test_qsa_rank_list(600, 599, true);
+        test_qsa_rank_list(20000, 512, true);
+        test_qsa_rank_list(1000, 1200, true);   // budget > nblk
+        test_qsa_rank_list(1000, 333, true);    // nblk < 1024, not a multiple of 32
+        test_qsa_rank_list(45, 44, false);
         for (int nseg : {1, ATTN_NSEG}) {
             test_attn_split(1, false, 4, nseg);     // fewer cells than segments
             test_attn_split(5, false, 4, nseg);
