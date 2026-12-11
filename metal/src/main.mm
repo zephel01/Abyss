@@ -500,7 +500,7 @@ struct Runner {
 
 static int usage() {
     fprintf(stderr,
-            "usage: abyss-metal --model M.gguf --ple T.gguf_file [--max-context N]\n"
+            "usage: abyss-metal --model M.gguf --ple T.gguf_file [--max-context N (default and limit 8192)]\n"
             "         (--tensors | --score --ids F --from C [--ref R] [--out O] | --gen N --ids F --from C [--runs K]"
             " | --serve)\n");
     return 2;
@@ -553,7 +553,19 @@ int main(int argc, char **argv) {
             const int need = mode == "--score" ? (int) ids.size() : from + gen_n + 4;   // + 4: MTP's window
             ctx = std::max(ctx, need);
         }
-        if (ctx <= 0) ctx = 32768;
+        // the preview is checked up to 8192 tokens of context: the default and the limit (ABYSS_CTX_UNCHECKED=1 lifts
+        // the limit, for tests)
+        const int CTX_CHECKED = 8192;
+        if (ctx <= 0) ctx = CTX_CHECKED;
+        if (ctx > CTX_CHECKED) {
+            if (!(getenv("ABYSS_CTX_UNCHECKED") && atoi(getenv("ABYSS_CTX_UNCHECKED")) != 0)) {
+                fprintf(stderr, "abyss-metal: context %d > %d: this preview is checked up to %d tokens "
+                                "(ABYSS_CTX_UNCHECKED=1 to run anyway)\n", ctx, CTX_CHECKED, CTX_CHECKED);
+                printf("ERR context %d > %d (the checked limit)\n", ctx, CTX_CHECKED);
+                return 1;
+            }
+            fprintf(stderr, "abyss-metal: context %d > %d: not checked (ABYSS_CTX_UNCHECKED)\n", ctx, CTX_CHECKED);
+        }
 
         const double t0 = now_ms();
         std::string err;

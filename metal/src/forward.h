@@ -27,6 +27,7 @@ public:
     void encode(id<MTLComputeCommandEncoder> enc, int p, bool head, bool write_hist, int slot, int save_r = -1,
                 int nc = 1);
     static constexpr int NCOL = 8;   // scratch columns
+    static constexpr int UB_DEFAULT = 2048;   // the GEMM prefill's ubatch (ABYSS_UBATCH)
     // G1 (docs/metal/PREFILL_GEMM.ja.md): ABYSS_PREFILL=gemm, the prefill ubatch positions [p, p + T) at once, the
     // dense weights as GEMMs over the T columns (mm_<type>); ub is the largest T (ABYSS_UBATCH, 512), 0: off
     int ub = 0;

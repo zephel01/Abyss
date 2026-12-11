@@ -128,10 +128,14 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     // scratch: NCOL columns, each rounded up to 64 words (MTP 段 4)
     // G1: ABYSS_PREFILL=gemm, ub columns (ABYSS_UBATCH); the concurrent hc path only, no ABYSS_PROFILE
     {
+        // the default is gemm (the preview); ABYSS_PREFILL=gemv for the a-position-at-a-time reference
         const char *pf = getenv("ABYSS_PREFILL");
-        if (pf && std::string(pf) == "gemm" && fuse_hc && !profile) {
-            ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : 512;
+        if (pf && std::string(pf) != "gemm" && std::string(pf) != "gemv")
+            fprintf(stderr, "abyss-metal: ABYSS_PREFILL=%s: gemm or gemv; gemm used\n", pf);
+        if (!(pf && std::string(pf) == "gemv") && fuse_hc && !profile) {
+            ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : UB_DEFAULT;
             ub = std::max(NCOL, ub);   // no upper bound: encode_ub splits an ubatch into command buffers (ub_split)
+            ub = std::min(ub, std::max(NCOL, (ctx_ + 31) / 32 * 32));   // no wider than the context
             if (getenv("ABYSS_UB_SPLIT")) ub_split = std::max(0, atoi(getenv("ABYSS_UB_SPLIT")));
         }
     }
