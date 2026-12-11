@@ -3,8 +3,8 @@
 // 16 tokens as 8x8 simdgroup matrices; K goes by 32: the 64x32 piece of W is dequantized into threadgroup memory, the
 // 32x32 piece of X is converted there, then 4 steps of 8 multiply-accumulate into float.  (Our own code; the tiling
 // is the idea taken.)  The K order is fixed, so a result is the same run to run.
-// X goes in as half (TT = half) and the sums are float; no bfloat (M1 is in range).  TT = float is the ABYSS_MM_XF32
-// diagnostic: W and X as float, to tell what the half rounding costs.
+// The tile's W (TA) and X (TB) types: half / half (mm_<t>), half / float (mm_<t>_xf: X kept float, the 2 decision),
+// float / float (mm_<t>_xf32: the ABYSS_MM_XF32 diagnostic).  The sums are float; no bfloat (M1 is in range).
 #include "common.h"
 
 #define MM_NR 64     // rows of W a threadgroup
@@ -100,9 +100,9 @@ struct MqQ6_K {
 
 // the K loop of a 64-row x 32-token tile: W rows from wrow (this thread's row; wok false: zeros), X rows from xrow
 // (this thread's token; xok false: zeros); acc[i][j] = tokens st + 8 i, rows sm + 8 j of the tile
-template <typename Q, typename TT>
+template <typename Q, typename TA, typename TB>
 static inline void mm_tile(device const uchar *wrow, bool wok, device const float *xrow, bool xok, uint K,
-                           threadgroup TT *sa, threadgroup TT *sb, ushort tid, ushort sg,
+                           threadgroup TA *sa, threadgroup TB *sb, ushort tid, ushort sg,
                            thread simdgroup_float8x8 (&acc)[2][4]) {
     const uint wr = tid >> 1, wh = tid & 1, xt = tid >> 2, xk = (tid & 3) * 8;
     const uint st = (sg >> 1) * 16, sm = (sg & 1) * 32;
@@ -113,18 +113,19 @@ static inline void mm_tile(device const uchar *wrow, bool wok, device const floa
         if (wok) Q::deq16(wrow, k0 / 32, wh, wv);
         else
             for (int i = 0; i < 16; ++i) wv[i] = 0.f;
-        threadgroup TT *pa = sa + wr * MM_NK + wh * 16;
-        for (int i = 0; i < 16; ++i) pa[i] = (TT) wv[i];
-        threadgroup TT *pb = sb + xt * MM_NK + xk;
+        threadgroup TA *pa = sa + wr * MM_NK + wh * 16;
+        for (int i = 0; i < 16; ++i) pa[i] = (TA) wv[i];
+        threadgroup TB *pb = sb + xt * MM_NK + xk;
         if (xok) {
             device const float4 *xp = (device const float4 *) (xrow + k0);
             const float4 v0 = xp[0], v1 = xp[1];
-            for (int i = 0; i < 4; ++i) { pb[i] = (TT) v0[i]; pb[4 + i] = (TT) v1[i]; }
+            for (int i = 0; i < 4; ++i) { pb[i] = (TB) v0[i]; pb[4 + i] = (TB) v1[i]; }
         } else
-            for (int i = 0; i < 8; ++i) pb[i] = (TT) 0;
+            for (int i = 0; i < 8; ++i) pb[i] = (TB) 0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0; kk < MM_NK; kk += 8) {
-            simdgroup_matrix<TT, 8, 8> ma[2], mb[4];
+            simdgroup_matrix<TB, 8, 8> ma[2];
+            simdgroup_matrix<TA, 8, 8> mb[4];
             for (int i = 0; i < 2; ++i) simdgroup_load(ma[i], sb + (st + 8 * i) * MM_NK + kk, MM_NK);
             for (int j = 0; j < 4; ++j) simdgroup_load(mb[j], sa + (sm + 8 * j) * MM_NK + kk, MM_NK, ulong2(0, 0), true);
             for (int i = 0; i < 2; ++i)
@@ -135,15 +136,16 @@ static inline void mm_tile(device const uchar *wrow, bool wok, device const floa
 }
 
 // grid (ceil(M / 64), ceil(T / 32)), 128 threads.  K a multiple of 32.
-template <typename Q, typename TT>
+template <typename Q, typename TA, typename TB>
 kernel void mm_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
                  constant MmArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],
                  ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
     constexpr uint SA = MM_NR * MM_NK, SB = MM_NT * MM_NK;
-    constexpr uint SMEM = (SA + SB) * sizeof(TT) > MM_NT * MM_NR * 4 ? (SA + SB) * sizeof(TT) : MM_NT * MM_NR * 4;
+    constexpr uint SAB = SA * sizeof(TA) + SB * sizeof(TB);
+    constexpr uint SMEM = SAB > MM_NT * MM_NR * 4 ? SAB : MM_NT * MM_NR * 4;
     threadgroup char smem[SMEM];
-    threadgroup TT *sa = (threadgroup TT *) smem;          // W piece [64 rows][32 k]
-    threadgroup TT *sb = sa + SA;                           // X piece [32 tokens][32 k]
+    threadgroup TA *sa = (threadgroup TA *) smem;          // W piece [64 rows][32 k]
+    threadgroup TB *sb = (threadgroup TB *) (smem + SA * sizeof(TA));   // X piece [32 tokens][32 k]
     const uint m0 = tg.x * MM_NR, t0 = tg.y * MM_NT;
 
     // this thread's share of the fills: W row tid / 2, half tid % 2; X token tid / 4, k 8 (tid % 4)
@@ -155,7 +157,7 @@ kernel void mm_t(device const uchar *W [[buffer(0)]], device const float *x [[bu
     // simdgroup sg: tokens 16 (sg >> 1) .., rows 32 (sg & 1) ..; C'[t][m] = X . W^T
     const uint st = (sg >> 1) * 16, sm = (sg & 1) * 32;
     simdgroup_float8x8 acc[2][4];
-    mm_tile<Q, TT>(wrow, wok, xrow, xok, a.K, sa, sb, tid, sg, acc);
+    mm_tile<Q, TA, TB>(wrow, wok, xrow, xok, a.K, sa, sb, tid, sg, acc);
 
     if (m0 + MM_NR <= a.M && t0 + MM_NT <= a.T) {
         for (int i = 0; i < 2; ++i)
@@ -173,12 +175,12 @@ kernel void mm_t(device const uchar *W [[buffer(0)]], device const float *x [[bu
         if (t0 + t < a.T && m0 + m < a.M) y[(uint64_t) (t0 + t) * a.y_stride + m0 + m] = so[i];
     }
 }
-#define MM_INST(name, Q, TT)                                                                                       \
-    template [[host_name(name)]] kernel void mm_t<Q, TT>(                                                          \
+#define MM_INST(name, Q, TA, TB)                                                                                   \
+    template [[host_name(name)]] kernel void mm_t<Q, TA, TB>(                                                          \
         device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],  \
         constant MmArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                               \
         ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]);
-#define MM_ALL(t, Q) MM_INST("mm_" t, Q, half) MM_INST("mm_" t "_xf32", Q, float)
+#define MM_ALL(t, Q) MM_INST("mm_" t, Q, half, half) MM_INST("mm_" t "_xf", Q, half, float) MM_INST("mm_" t "_xf32", Q, float, float)
 MM_ALL("f32", MqF32)
 MM_ALL("f16", MqF16)
 MM_ALL("bf16", MqBF16)
@@ -229,17 +231,18 @@ kernel void moe_map(device const int *eid [[buffer(0)]], device uint *map [[buff
 
 // mm_id: grid (ceil(M / 64), wmax), 128 threads; piece tg.y (none past map[0]): expert e's W (W + e w_bstride) times
 // the piece's rows of X (token t, slot s: x + t x_ts + s x_ss), written to y + t y_ts + s y_ss.  The tile is mm_t's.
-template <typename Q, typename TT>
+template <typename Q, typename TA, typename TB>
 kernel void mm_id_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],
                     constant MmIdArgs &a [[buffer(3)]], device const uint *map [[buffer(4)]],
                     uint3 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                     ushort sg [[simdgroup_index_in_threadgroup]]) {
     if (tg.y >= map[0]) return;
     constexpr uint SA = MM_NR * MM_NK, SB = MM_NT * MM_NK;
-    constexpr uint SMEM = (SA + SB) * sizeof(TT) > MM_NT * MM_NR * 4 ? (SA + SB) * sizeof(TT) : MM_NT * MM_NR * 4;
+    constexpr uint SAB = SA * sizeof(TA) + SB * sizeof(TB);
+    constexpr uint SMEM = SAB > MM_NT * MM_NR * 4 ? SAB : MM_NT * MM_NR * 4;
     threadgroup char smem[SMEM];
-    threadgroup TT *sa = (threadgroup TT *) smem;
-    threadgroup TT *sb = sa + SA;
+    threadgroup TA *sa = (threadgroup TA *) smem;
+    threadgroup TB *sb = (threadgroup TB *) (smem + SA * sizeof(TA));
     const uint4 wk = ((device const uint4 *) (map + 4))[tg.y];
     device const uint *rows = map + 4 + 4 * a.wmax + wk.y;
     const uint nr = wk.z, m0 = tg.x * MM_NR;
@@ -252,7 +255,7 @@ kernel void mm_id_t(device const uchar *W [[buffer(0)]], device const float *x [
 
     const uint st = (sg >> 1) * 16, sm = (sg & 1) * 32;
     simdgroup_float8x8 acc[2][4];
-    mm_tile<Q, TT>(wrow, wok, xrow, xok, a.K, sa, sb, tid, sg, acc);
+    mm_tile<Q, TA, TB>(wrow, wok, xrow, xok, a.K, sa, sb, tid, sg, acc);
 
     // the rows are scattered: always through threadgroup memory
     threadgroup float *so = (threadgroup float *) smem;     // [32 rows][64 outputs]
@@ -267,13 +270,14 @@ kernel void mm_id_t(device const uchar *W [[buffer(0)]], device const float *x [
         }
     }
 }
-#define MMID_INST(name, Q, TT)                                                                                     \
-    template [[host_name(name)]] kernel void mm_id_t<Q, TT>(                                                       \
+#define MMID_INST(name, Q, TA, TB)                                                                                 \
+    template [[host_name(name)]] kernel void mm_id_t<Q, TA, TB>(                                                       \
         device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],  \
         constant MmIdArgs &a [[buffer(3)]], device const uint *map [[buffer(4)]],                                  \
         uint3 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],                    \
         ushort sg [[simdgroup_index_in_threadgroup]]);
-#define MMID_ALL(t, Q) MMID_INST("mm_id_" t, Q, half) MMID_INST("mm_id_" t "_xf32", Q, float)
+#define MMID_ALL(t, Q) MMID_INST("mm_id_" t, Q, half, half) MMID_INST("mm_id_" t "_xf", Q, half, float) \
+    MMID_INST("mm_id_" t "_xf32", Q, float, float)
 MMID_ALL("q8_0", MqQ8_0)
 MMID_ALL("q4_k", MqQ4_K)
 MMID_ALL("q5_k", MqQ5_K)

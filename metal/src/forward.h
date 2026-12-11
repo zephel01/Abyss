@@ -173,7 +173,8 @@ private:
     uint32_t map_wmax(int T) const;
     id<MTLBuffer> map_ = nil;   // moe_map's pieces and rows (ub > 0)
     bool mmid_ = false;         // ABYSS_MM_ID (default 1 with ub > 0)
-    bool mm_xf32_ = false;      // ABYSS_MM_XF32: every mm / mm_id with float tiles, W and X (a diagnostic: what half costs)
+    // the GEMM tiles: 0 half W and X; 1 float X (ABYSS_MM_X=float); 2 float W and X (ABYSS_MM_XF32, a diagnostic)
+    int mm_tile_ = 0;
     void mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T);
     void flush_ub(int T);
     void gdn_ub(int il, int p, int T);

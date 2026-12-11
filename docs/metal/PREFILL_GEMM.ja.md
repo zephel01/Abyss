@@ -502,3 +502,9 @@ G3 は、この方法のまま kernel の中身を速くするだけ。
 | BF16 2048x8192 / 2048x2048 | 1.136 | 1.286 | 2.035 |
 
 - どれも half の上限 65504 の 1% 未満。X を half にしてもあふれない。half の差は丸めだけから来る。
+
+### X の型（2 の決め方は、試験版では測らずに half のまま）
+
+- 既定は half（W も X もタイルは half、和は float）。llama.cpp との基準に合格している。
+- `ABYSS_MM_X=float`：W は half、X は float のタイル（`mm_<型>_xf`、`mm_id_<型>_xf`）。ja の gen 256 は md5 e79cc1d7（2 回で同じ）。
+- `ABYSS_MM_XF32=1`：W も X も float（診断用）。ja の gen 256 は md5 340dd112 で、gemv と同じ出力になった。

@@ -218,7 +218,12 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     api_ = S(nparts_, "argmax_i", NCOL);
     dummy_ = m.alloc(256, "dummy");
     if (ub > 0) {
-        mm_xf32_ = getenv("ABYSS_MM_XF32") && atoi(getenv("ABYSS_MM_XF32")) != 0;
+        {
+            const char *mx = getenv("ABYSS_MM_X");
+            if (mx && std::string(mx) == "float") mm_tile_ = 1;
+            else if (mx && std::string(mx) != "half") fprintf(stderr, "abyss-metal: ABYSS_MM_X=%s: half or float; half used\n", mx);
+            if (getenv("ABYSS_MM_XF32") && atoi(getenv("ABYSS_MM_XF32")) != 0) mm_tile_ = 2;
+        }
         mmid_ = h.n_exp <= 256 && (uint64_t) ub * h.n_used <= MOE_MAP_ROWS &&
                 !(getenv("ABYSS_MM_ID") && atoi(getenv("ABYSS_MM_ID")) == 0);
         if (!mmid_ && (uint64_t) ub * h.n_used > MOE_MAP_ROWS)
@@ -1265,7 +1270,8 @@ void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int 
 // order in one dispatch).  For now the experts are a GEMV a column (G2: mm_id), and so are the attention's reads
 // (the indexer's selection, split / merge; G3) and the engram's ring (ple_mix).
 
-static const char *mm_kernel(uint32_t type, bool xf32) {
+// the tile types: 0 half W and X (mm_<t>), 1 float X (mm_<t>_xf), 2 float W and X (mm_<t>_xf32)
+static const char *mm_kernel(uint32_t type, int tile) {
     const char *n = nullptr;
     switch (type) {
     case T_F32: n = "f32"; break;
@@ -1278,8 +1284,9 @@ static const char *mm_kernel(uint32_t type, bool xf32) {
     default: return nullptr;
     }
     static std::map<std::string, std::string> names;
-    std::string &r = names[std::string(n) + (xf32 ? "x" : "")];
-    if (r.empty()) r = std::string("mm_") + n + (xf32 ? "_xf32" : "");
+    static const char *const sfx[3] = {"", "_xf", "_xf32"};
+    std::string &r = names[std::string(n) + sfx[tile]];
+    if (r.empty()) r = std::string("mm_") + n + sfx[tile];
     return r.c_str();
 }
 
@@ -1294,7 +1301,7 @@ void Engine::tok(int p, int T, std::initializer_list<uint64_t> s, uint32_t n) {
 }
 
 void Engine::mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo, uint64_t yo, bool xf32) {
-    const char *kn = mm_kernel(w.type, xf32 || mm_xf32_);
+    const char *kn = mm_kernel(w.type, xf32 ? 2 : mm_tile_);
     if (!kn || w.ne[2] != 1 || w.ne[0] % 32 != 0) {
         const int c0 = col_;
         for (int c = 0; c < T; ++c) {
@@ -1333,8 +1340,9 @@ void Engine::mm_id(const WRef &w, const Scr &x, uint32_t x_ss, const Scr &y, uin
     const Hparams &h = md_->hp;
     static std::map<uint32_t, std::string> names;
     std::string &kn = names[w.type];
-    if (kn.empty()) kn = std::string("mm_id_") + (mm_kernel(w.type, false) + 3);
-    const std::string kx = kn + "_xf32";
+    if (kn.empty()) kn = std::string("mm_id_") + (mm_kernel(w.type, 0) + 3);
+    static const char *const sfx[3] = {"", "_xf", "_xf32"};
+    const std::string kx = kn + sfx[mm_tile_];
     MmIdArgs a{};
     a.K = (uint32_t) w.ne[0];
     a.M = (uint32_t) w.ne[1];
@@ -1357,7 +1365,7 @@ void Engine::mm_id(const WRef &w, const Scr &x, uint32_t x_ss, const Scr &y, uin
     set(4, B(map_));
     std::string tag;
     if (count || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
-    dispatch(mm_xf32_ ? kx.c_str() : kn.c_str(), MTLSizeMake((a.M + 63) / 64, a.wmax, 1), MTLSizeMake(128, 1, 1), tag);
+    dispatch(kx.c_str(), MTLSizeMake((a.M + 63) / 64, a.wmax, 1), MTLSizeMake(128, 1, 1), tag);
 }
 
 // the hc mixer (mix()'s maths): hc_pre2_t (the pending residual write, the norms), t = down . xn, hc_lo_t,
