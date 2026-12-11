@@ -5,7 +5,20 @@
 
 ## まとめ
 
-（最後に書く）
+- 短い prefill（32 トークン未満）を gemv で読むようにした（T=3 で約 90 → 20 ms）。GGUF の md5 の約束は変わらない。
+- MLX 版（mlx-community/Qwen4-35B-A3B-oQ4e-mtp）を `--model <フォルダー>` で読めるようにした。`--score` の nll は GGUF 版とほぼ同じ。
+- MLX 版の速さ（M3 Max、温度状態 0）：
+
+  | | 始め | 今 | GGUF 版 |
+  |---|---|---|---|
+  | prefill ja 64 トークン | 約 70 tok/s | 326 tok/s | 302 tok/s |
+  | prefill p4k 4028 トークン | 131〜135 tok/s | 908〜918 tok/s | 836〜877 tok/s |
+  | decode ja（MTP なし） | 75.8 tok/s | 84.0 tok/s | 77〜81 tok/s（gemv） |
+
+- MLX の MTP：受理率 ja 73.5%、code 78.3%、英文 92.5%。verify が幹を列ごとに読むので 1 反復 22〜25 ms かかり、損益分岐に届かない。MLX ではデフォルト OFF（`ABYSS_MTP=1` で ON）。GGUF はこれまでどおり ON。
+- serve：start.sh に `--model <MLX のフォルダー> --tok-gguf <GGUF>` を足した。serve/server.py は変えていない。
+- 次にやること：MLX の MTP を使えるようにするには、幹の 2 列 gemv と union の affine 版が要る（MLX.ja.md の 8 節）。
+- 守ったこと：push は metal だけ。タグ、Release、HF へのアップロード、macOS の設定変更はしていない。
 
 ## 記録
 
@@ -73,4 +86,4 @@
 - 結果（新旧を交互に 3 回の中央値）：decode ja 75.8 → 84.0 tok/s、code 75.8 → 84.6 tok/s（GPU 12.45 → 11.17 ms/トークン、−10%）。3% を超えるのでデフォルトにした。
 - MTP を測り直した：反復 24.7 ms、1 トークン 14.3 ms で MTP なし（11.17 ms）より遅い。受理率 100% でも損益分岐に届かないので、MLX の MTP は OFF のまま。
 - 確認：abyss-metal-test 579 件 OK、GGUF の md5 9 組を 2 回ずつ 2 巡すべて一致、host テスト 70290 件 OK、test_docs_pairs OK、test_abyss_log OK。
-
+- commit 67fe126。CI：tests、metal-build とも成功。
