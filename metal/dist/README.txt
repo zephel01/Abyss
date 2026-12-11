@@ -3,9 +3,15 @@ abyss-metal (prebuilt) - Qwen4-35B-A3B on the Mac's GPU, with an OpenAI-compatib
 
 日本語は下にあります。
 
-Needs: Apple silicon (M1 or later), macOS 15 or later, about 40 GB of memory free for the GPU (checked on an
-M3 Max 64 GB; other Macs: please report), Python 3.10+ (the Xcode command line tools' python3 or python.org's).
-No compiler, Xcode or CMake.
+Needs: Apple silicon (M1 or later), macOS 15 or later, 48 GB of memory or more (64 GB recommended; the model and
+its engram take about 38 GB; checked on an M3 Max 64 GB only, other Macs: please report), and Python 3.10 or newer
+from python.org (https://www.python.org/downloads/macos/) or Homebrew (brew install python).  macOS's own python3
+(from the Xcode command line tools) is 3.9, too old; start.sh finds a newer one, or set PYTHON=/path/to/python3.
+No compiler, Xcode or CMake.  start.sh checks the Mac first and stops with the reason (--force skips the memory
+check).
+
+Check this Mac's GPU before the download (no model needed):  ./abyss-metal-test
+(The last line is "OK: N passed, 0 failed"; please report a FAIL line.)
 
 Model (about 36 GB):
 
@@ -22,9 +28,10 @@ Start:
 The first run makes .venv and tok/ in this folder and writes metal.json.  "ready: http://127.0.0.1:8095/v1 ..."
 means it is up.  --no-mtp turns the MTP drafts off (same answers, slower).  The engine's log is abyss-metal.log.
 
-If macOS says the file "cannot be opened" or "is damaged": the archive came through a browser.  start.sh clears
-that mark itself; by hand:  xattr -dr com.apple.quarantine <this folder>
-(The binary is not notarised by Apple.  Downloading with curl avoids the mark.)
+If macOS says a file "cannot be opened" or "is damaged": the archive came through a browser and macOS marked it.
+start.sh clears that mark itself when run from Terminal; by hand:  xattr -dr com.apple.quarantine <this folder>
+(The binaries are not notarised by Apple.  On macOS 15, right-click > Open no longer bypasses this: use the xattr
+line, or System Settings > Privacy & Security > Open Anyway.  Downloading with curl avoids the mark.)
 
 The engine alone:  ./abyss-metal --model <gguf> --ple <engram> --serve   (the wire serve/server.py speaks)
 
@@ -35,9 +42,15 @@ https://github.com/zephel01/Abyss/issues    Building from source: docs/metal/REA
 
 abyss-metal（ビルド済み）- Qwen4-35B-A3B を Mac の GPU で動かし、OpenAI 互換のサーバーで使う
 
-必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、GPU に使えるメモリ約 40 GB（確かめたのは M3 Max 64 GB だけ
-です。ほかの Mac は報告をお願いします）、Python 3.10 以降（Xcode コマンドラインツールの python3 か python.org のもの）。
-コンパイラー、Xcode、CMake は要りません。
+必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 48 GB 以上（64 GB を推奨。モデルと engram で約 38 GB
+使います。確かめたのは M3 Max 64 GB だけです。ほかの Mac は報告をお願いします）、Python 3.10 以降（python.org
+https://www.python.org/downloads/macos/ か Homebrew の brew install python）。macOS に最初から入っている python3
+（Xcode コマンドラインツールのもの）は 3.9 で古すぎます。start.sh が新しいものを探します。PYTHON=/path/to/python3 で
+指定もできます。コンパイラー、Xcode、CMake は要りません。start.sh は最初にこの Mac を確かめ、足りないものがあれば
+理由を出して止まります（--force でメモリの確認だけ飛ばせます）。
+
+ダウンロードの前に、この Mac の GPU で動くかを確かめられます（モデル不要）：  ./abyss-metal-test
+（最後の行が「OK: N passed, 0 failed」なら大丈夫です。FAIL と出たら報告をお願いします。）
 
 モデル（約 36 GB）：上の hf download のコマンドのとおりです（00002 は要りません）。
 
@@ -46,9 +59,10 @@ abyss-metal（ビルド済み）- Qwen4-35B-A3B を Mac の GPU で動かし、O
 初回は、このフォルダーに .venv と tok/ を作り、metal.json を書きます。「ready: http://127.0.0.1:8095/v1 ...」と
 出たら使えます。--no-mtp で MTP を切れます（出力は同じで、遅くなります）。エンジンのログは abyss-metal.log です。
 
-「開けません」「壊れています」と出たら、ブラウザーでダウンロードしたためです。start.sh が自動で外しますが、
-手で外すときは：  xattr -dr com.apple.quarantine <このフォルダー>
-（Apple の公証は受けていません。curl でダウンロードすれば、この印は付きません。）
+「開けません」「壊れています」と出たら、ブラウザーでダウンロードしたため macOS が印を付けています。ターミナルから
+start.sh を実行すれば自動で外します。手で外すときは：  xattr -dr com.apple.quarantine <このフォルダー>
+（Apple の公証は受けていません。macOS 15 では右クリック →「開く」では通らないので、上の xattr か、システム設定 →
+プライバシーとセキュリティ →「このまま開く」を使ってください。curl でダウンロードすれば、この印は付きません。）
 
 不具合の報告：https://github.com/zephel01/Abyss/issues （abyss-metal.log の最初の数行、Mac の機種、macOS の版、
 COMMIT の中身を書いてください）。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
