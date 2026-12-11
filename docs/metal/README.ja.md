@@ -65,6 +65,18 @@ cmake --build build-metal -j
 | モデル（GGUF、分割の 1 つ目を指定） | `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` |
 | engram（PLE） | `Qwen4-35B-A3B-engram-IQ4_NL.gguf_file` |
 
+ダウンロード（Hugging Face の `hf` コマンド）:
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF \
+  UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+  engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file \
+  --local-dir ~/models/qwen4
+```
+
+- UD-Q4_K_XL の `00002-of-00002` は要りません。中身は engram と同じもの（同じ 11.52 GB）で、engram は `--ple` で別に渡すためです。
+- abyss-metal は `00001` だけで読めます（`00001` だけを置いた状態で起動を確かめました）。
+
 ## 起動の確かめ（エンジンだけ）
 
 ```sh
@@ -119,12 +131,11 @@ abyss-metal: prefill as GEMM, ubatch 2048
               "--ple", "/Users/you/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"],
      "tokenizer": "/Users/you/models/qwen4/tok/tokenizer",
      "model_name": "qwen4-35b-a3b",
-     "log": "/Users/you/abyss-metal.log",
-     "env": {"ABYSS_MTP": "1"}
+     "log": "/Users/you/abyss-metal.log"
    }
    ```
 
-   `env` は省けます（MTP なしになります）。エンジンの標準エラーは `log` のファイルに書かれます。
+   MTP は既定で入っています。切るときは `"env": {"ABYSS_MTP": "0"}` を足します。エンジンの標準エラーは `log` のファイルに書かれます。
 
 4. 起動します。
 
@@ -149,7 +160,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `ABYSS_MTP` | 0 | 1 で MTP（下書き 1 トークン＋2 列の検証）。生成が速くなります。出力は貪欲生成のまま |
+| `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成）。0 で切る |
 | `ABYSS_PREFILL` | gemm | プロンプトの読み込み方。`gemv` は 1 位置ずつの基準の経路（遅い） |
 | `ABYSS_UBATCH` | 2048 | プロンプトを GPU にまとめて流す幅。512 にするとメモリが約 0.7 GB 減り、prefill は遅くなります |
 | `ABYSS_MM_X` | half | `float` で GEMM の入力を float にします（測定用） |
@@ -176,14 +187,15 @@ abyss-metal: prefill as GEMM, ubatch 2048
 
 ### 生成（MTP なし・あり）
 
-| | 短いプロンプトのあと | p4k のあと | p8k のあと |
-|---|---|---|---|
-| llama.cpp Metal（MTP なし） | 60.9 | 60.0 | – |
-| abyss-metal、MTP なし | 80.1〜81.1 | 76.9〜77.6 | 58.1 |
-| abyss-metal、MTP あり | 88.0（ja）、95.0（code） | 80.1 | 100.0 |
+| | 短いプロンプトのあと | p4k のあと |
+|---|---|---|
+| llama.cpp Metal（MTP なし） | 60.9 | 60.0 |
+| abyss-metal、MTP なし | 80.1〜81.1 | 76.9〜77.6 |
+| abyss-metal、MTP あり | 88.0（ja）、95.0（code） | 80.1 |
 
 - 生成は 128 または 256 トークン。測った日と条件はそれぞれ違います（`docs/metal/PREFILL_GEMM.ja.md`、`docs/metal/MTP.ja.md`）。
 - MTP の効き方は文章によって変わります（下書きの受理率が 0.57〜0.78）。
+- p8k のあとの生成は表に入れていません。p8k のプロンプトは同じ文書を 2 回つないだもので、生成した 256 トークンがすべてプロンプトの写しになり、MTP の受理率が 1.000 になったためです（ふつうの文章の速さを表しません）。
 
 ## 既知の制限
 

@@ -65,6 +65,18 @@ This builds `build-metal/abyss-metal` (the engine) and `build-metal/abyss.metall
 | Model (GGUF; give the first part of the split) | `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` |
 | engram (PLE) | `Qwen4-35B-A3B-engram-IQ4_NL.gguf_file` |
 
+Download (with the Hugging Face `hf` command):
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF \
+  UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+  engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file \
+  --local-dir ~/models/qwen4
+```
+
+- The UD-Q4_K_XL part `00002-of-00002` is not needed. It holds the same data as the engram (the same 11.52 GB), and the engram is given separately with `--ple`.
+- abyss-metal reads `00001` alone (checked: the engine starts with only `00001` in place).
+
 ## Check that the engine starts
 
 ```sh
@@ -119,12 +131,11 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
               "--ple", "/Users/you/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"],
      "tokenizer": "/Users/you/models/qwen4/tok/tokenizer",
      "model_name": "qwen4-35b-a3b",
-     "log": "/Users/you/abyss-metal.log",
-     "env": {"ABYSS_MTP": "1"}
+     "log": "/Users/you/abyss-metal.log"
    }
    ```
 
-   `env` is optional (without it, no MTP). The engine's stderr goes to the `log` file.
+   MTP is on by default. To turn it off, add `"env": {"ABYSS_MTP": "0"}`. The engine's stderr goes to the `log` file.
 
 4. Start it:
 
@@ -149,7 +160,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ABYSS_MTP` | 0 | 1: MTP (one draft token, two columns verified together). Faster generation; the output is still greedy |
+| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy). 0 turns it off |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
 | `ABYSS_UBATCH` | 2048 | How many prompt tokens go to the GPU together. 512 saves about 0.7 GB but prefill is slower |
 | `ABYSS_MM_X` | half | `float`: the GEMM's input in float (for measurements) |
@@ -176,14 +187,15 @@ These numbers were measured earlier; nothing new was measured for this preview. 
 
 ### Generation (without and with MTP)
 
-| | after a short prompt | after p4k | after p8k |
-|---|---|---|---|
-| llama.cpp Metal (no MTP) | 60.9 | 60.0 | – |
-| abyss-metal, no MTP | 80.1–81.1 | 76.9–77.6 | 58.1 |
-| abyss-metal, MTP | 88.0 (ja), 95.0 (code) | 80.1 | 100.0 |
+| | after a short prompt | after p4k |
+|---|---|---|
+| llama.cpp Metal (no MTP) | 60.9 | 60.0 |
+| abyss-metal, no MTP | 80.1–81.1 | 76.9–77.6 |
+| abyss-metal, MTP | 88.0 (ja), 95.0 (code) | 80.1 |
 
 - 128 or 256 generated tokens. The days and conditions of the runs differ (see `docs/metal/PREFILL_GEMM.ja.md` and `docs/metal/MTP.ja.md`).
 - How much MTP helps depends on the text (draft acceptance 0.57–0.78).
+- Generation after p8k is left out. The p8k prompt is the same document twice, so all 256 generated tokens copied the prompt and MTP acceptance was 1.000; that does not show the speed on ordinary text.
 
 ## Known limits
 

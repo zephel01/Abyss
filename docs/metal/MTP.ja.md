@@ -1,5 +1,7 @@
 # abyss-metal の MTP（設計）
 
+2026-12-11 から `ABYSS_MTP` の既定は 1（MTP あり）。`ABYSS_MTP=0` で切る。出力は MTP あり・なしで同じ。
+
 CUDA 版 Abyss の MTP（`src/core/q4x_drafter.cu` の `q4x_mtp_load_gguf` / `q4x_mtp_forward_gguf`、`src/core/dsv4_verify.cu` の qwen4exp の検証窓と `verify_rewind_q35`）を Metal に移す。Strata のコードは写さない。考え方を参考にした箇所はコメントに「Strata の〇〇を参考」と書く。
 
 ## MTP 層（blk.40）の形（GGUF から読んだもの）

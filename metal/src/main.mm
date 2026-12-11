@@ -20,6 +20,14 @@
 #include <string>
 #include <vector>
 
+// ABYSS_MTP: the MTP drafts are on by default (the output is the same as token by token, and faster); ABYSS_MTP=0 turns
+// them off. explicit: the variable was set (a GGUF with no MTP block is then an error in --gen, a note otherwise)
+static bool mtp_wanted(bool *explicit_ = nullptr) {
+    const char *v = getenv("ABYSS_MTP");
+    if (explicit_) *explicit_ = v != nullptr;
+    return v ? atoi(v) != 0 : true;
+}
+
 using namespace abyss;
 
 static double now_ms() {
@@ -787,7 +795,8 @@ int main(int argc, char **argv) {
         }
 
         if (mode == "--gen") {
-            const bool mtp = getenv("ABYSS_MTP") && atoi(getenv("ABYSS_MTP")) != 0;
+            bool mtp_set = false;
+            const bool mtp = mtp_wanted(&mtp_set) && (mtp_set || e.has_mtp());
             std::vector<int32_t> prompt(ids.begin(), ids.begin() + from);
             for (int k = 0; k < runs; ++k) {
                 std::vector<int32_t> toks;
@@ -868,9 +877,9 @@ int main(int argc, char **argv) {
 
         // --serve
         setvbuf(stdout, nullptr, _IOLBF, 0);
-        // ABYSS_MTP=1: the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
+        // ABYSS_MTP (on by default): the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
         // by token (a verify writes up to 2 positions past the last token it emits)
-        bool serve_mtp = getenv("ABYSS_MTP") && atoi(getenv("ABYSS_MTP")) != 0;
+        bool serve_mtp = mtp_wanted();
         if (serve_mtp && !e.has_mtp()) {
             fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
             serve_mtp = false;
