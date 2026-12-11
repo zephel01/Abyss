@@ -15,6 +15,7 @@ public:
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> lib = nil;
     id<MTLSharedEvent> event = nil;
+    std::string lib_path;   // the metallib init() loaded
 
     id<MTLComputePipelineState> pso(const std::string &name);   // created on first use, then cached
     // the same, and stops when the pipeline cannot take a threadgroup of `threads` (its maxTotalThreadsPerThreadgroup
@@ -35,6 +36,11 @@ public:
 
     // one line for bug reports: chip, memory, macOS, recommendedMaxWorkingSetSize, iogpu.wired_limit_mb (dev may be nil)
     static std::string system_line(id<MTLDevice> dev);
+    // ABYSS_LOG's log system / memory: the GPU's cores (IOKit AGXAccelerator gpu-core-count; -1 unknown), the highest
+    // MTLGPUFamilyApple<N> the device supports (0 none), the tracked bytes by label (the no-copy weights "")
+    static int gpu_cores();
+    int apple_family() const;
+    std::map<std::string, uint64_t> bytes_by_label() const;
 
 private:
     std::map<std::string, id<MTLComputePipelineState>> psos_;

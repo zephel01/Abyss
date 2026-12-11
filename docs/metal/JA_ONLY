@@ -1,11 +1,12 @@
 # Japanese-only working notes of abyss-metal (design, measurements, decisions as they were made).  They have no
 # English base and are not mirrors; tools/test_docs_pairs.py skips the names below.  The user documentation is
 # README.md (English) with its mirror README.ja.md.  A new note: add its name here.
+LOG.ja.md
 MTP.ja.md
 NEXT.ja.md
 PLAN.ja.md
-PREFIX.ja.md
 PREFILL_GEMM.ja.md
+PREFIX.ja.md
 STAGE0.ja.md
 STAGE1.ja.md
 STRATA_SURVEY.ja.md

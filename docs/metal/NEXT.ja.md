@@ -3,6 +3,9 @@
 試験版（2026-12-11）の範囲から外して、あとで扱うもの。1 行ずつ。
 
 - 16k・32k の文脈（今は既定・上限とも 8192。超える長さの prefill・生成・メモリ・タイムアウトを確かめる）。
+  - 前提（GGUF のメタデータ、2026-12-11 に確認）：`context_length` = 1048576、`rope.freq_base` = 1e7、`rope.dimension_count` = 64、`rope.dimension_sections` = [11, 11, 10, 0]。
+    `rope.scaling.*`・yarn・`original_context_length` のキーは無い。つまり 16k・32k は学習時の長さの内側で、RoPE の拡張（YaRN など）は要らない。
+    確かめるのは、エンジン側の上限（8192）を上げたときの KV・状態・scratch のメモリ、prefill の時間、タイムアウトだけ。
 - G3a：prefill の注意（attention）の中身を列ごとでなくまとめて流す（llama.cpp との prefill の差の残り）。
 - ub 512 の調査（8k で ub 2048 より prefill が 2〜3 割遅く、生成は MTP なしで少し速く MTP ありで遅い理由）。
 - prefix の再利用（会話の続きで、前のターンまでの KV と状態を使い回す）。v0.1.2 の目玉。
