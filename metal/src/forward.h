@@ -36,7 +36,24 @@ public:
     int ub_split = 10;
     // mtp_rows (ABYSS_MTP): after the T columns, the pending residual write applied to R_ and MTP's K / V rows a
     // column at a time, each from its column of R_ (encode_mtp with rcol), in a command buffer of their own
-    void encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs);
+    // head (ABYSS_SCORE=gemm, the check of 1-1): after the layers, the pending residual write applied to R_'s T
+    // columns; encode_logits() then runs the head (encode()'s kernels) on them
+    void encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs, bool head = false);
+    // ABYSS_SCORE=gemm: the logits of columns c0 .. c0 + n - 1 of R_ (after encode_ub with head), the head a column
+    // at a time as encode() runs it (mix, the output GEMV), into slog_ (SC columns), in a command buffer of its own (begun and committed here); slogits(c): column c's logits
+    static constexpr int SC = 32;
+    // 1-3 (--rcmp): ABYSS_LAYERS=k runs only the first k layers (encode and encode_ub; 0: all), r_flush: encode_ub ends
+    // with the pending residual write applied to R_ (as the head's hc_pre would); R(c): column c of R_, rsave(slot)
+    int layers_run = 0;
+    bool r_flush = false;
+    const float *R(int c) const { return (const float *) R_.b.contents + (uint64_t) c * R_.cs; }
+    // --rcmp: the last layer run's routed expert ids and router logits of column c
+    const uint32_t *eids(int c) const { return (const uint32_t *) eid_.b.contents + (uint64_t) c * eid_.cs; }
+    const float *rlogits(int c) const { return (const float *) rl_.b.contents + (uint64_t) c * rl_.cs; }
+    const float *rsave(int slot) const;
+    bool score_gemm = false;
+    id<MTLCommandBuffer> encode_logits(int c0, int n);
+    const float *slogits(int c) const { return (const float *) slog_.b.contents + (uint64_t) c * slog_.cs; }
     static constexpr int QCH = 64;   // the per-query attention scratch (sc, sel, list, part_*) columns in encode_ub
     // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
     // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
@@ -51,6 +68,9 @@ public:
     bool union_stat = false;
     // ABYSS_ACT_MAX (measurement only, the prefill GEMM's half check): max |x| of every GEMV input, by weight shape
     bool act_stat = false;
+    // ABYSS_ATTN_DENSE=1 (measurement only): no indexer selection, every cell read; separates selection flips from
+    // wiring errors when gemm and gemv are compared over long contexts
+    bool attn_dense = false;
     std::vector<std::string> astat_names;
     void astat(const std::string &what, Buf x, uint32_t n, uint32_t cs, int ncol);
     void print_astat() const;
@@ -155,6 +175,7 @@ private:
     bool mmid_ = false;         // ABYSS_MM_ID (default 1 with ub > 0)
     bool mm_xf32_ = false;      // ABYSS_MM_XF32: every mm / mm_id with float tiles, W and X (a diagnostic: what half costs)
     void mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T);
+    void flush_ub(int T);
     void gdn_ub(int il, int p, int T);
     void attn_ub(int il, int p, int T);
     void attn_read(int il, int p, int nc, bool dense);   // attn()'s steps after attn_prep, a column at a time
@@ -227,6 +248,7 @@ private:
     id<MTLBuffer> un_ = nil;   // moe_union's table (common.h MOE_UMAX)
     id<MTLBuffer> mtp_logits_ = nil, Rsave_ = nil, mtp_e_ = nil, mtp_en_ = nil, mtp_hn_ = nil, mtp_cat_ = nil;
     // scratch (a token a column, reused by every layer); R_ (the residual streams) is a token's too
+    Scr slog_;   // ABYSS_SCORE=gemm: SC columns of logits
     Scr R_, logits_, xn_, t_, lo_, inj_, u_, x_, y_, qkvz_, ba_, h_, gy_, qg_, kraw_, vraw_, iqraw_, ikraw_, qr_, iqr_,
         sc_, sel_, list_, part_o_, part_ml_, og_, rl_, eid_, ewt_, g_, up_, act_, d_, sgr_, emb_, pk_, pv_, apv_, api_;
     id<MTLBuffer> dummy_;

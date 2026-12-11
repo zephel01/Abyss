@@ -534,13 +534,13 @@ int main(int argc, char **argv) {
             else if (a == "--rows") rows_path = nxt();
             else if (a == "--toks") toks_path = nxt();
             else if (a == "--runs") runs = atoi(nxt().c_str());
-            else if (a == "--tensors" || a == "--score" || a == "--serve") mode = a;
+            else if (a == "--tensors" || a == "--score" || a == "--serve" || a == "--rcmp") mode = a;
             else if (a == "--gen") { mode = a; gen_n = atoi(nxt().c_str()); }
             else return usage();
         }
         if (model.empty() || mode.empty()) return usage();
         std::vector<int32_t> ids;
-        if (mode == "--score" || mode == "--gen") {
+        if (mode == "--score" || mode == "--gen" || mode == "--rcmp") {
             ids = read_ids(ids_path);
             if (ids.empty() || from < 1 || from > (int) ids.size()) {
                 fprintf(stderr, "abyss-metal: --ids / --from\n");
@@ -579,6 +579,95 @@ int main(int argc, char **argv) {
         if (getenv("ABYSS_MEM")) m.print_buffers();
         Runner r{&m, &md, &e};
 
+        if ((e.score_gemm || e.layers_run > 0) && !e.ub) {
+            fprintf(stderr, "abyss-metal: ABYSS_SCORE=gemm and ABYSS_LAYERS need ABYSS_PREFILL=gemm\n");
+            return 1;
+        }
+        if (mode == "--rcmp") {   // 1-3: R after ABYSS_LAYERS layers, encode (a position at a time) vs encode_ub
+            const int n = from;
+            if (!e.ub || n > e.ub || !e.rsave(0)) {
+                fprintf(stderr, "abyss-metal: --rcmp needs ABYSS_PREFILL=gemm, --from <= the ubatch and MTP's Rsave\n");
+                return 1;
+            }
+            for (int i = 0; i < n; ++i)
+                if (ids[i] < 0 || ids[i] >= md.hp.n_vocab) {
+                    fprintf(stderr, "abyss-metal: token id %d out of the vocabulary\n", ids[i]);
+                    return 1;
+                }
+            memcpy(e.hist(), ids.data(), (size_t) n * 4);   // hist holds ctx + 1 (from + 4 here)
+            const size_t hcE = (size_t) md.hp.hc * md.hp.E;
+            std::vector<float> a((size_t) n * hcE);
+            std::vector<uint32_t> ea((size_t) n * md.hp.n_used);   // the last layer's experts, a set per position
+            std::vector<float> margin(n);
+            for (int p = 0; p < n; ++p) @autoreleasepool {
+                id<MTLComputeCommandEncoder> enc;
+                id<MTLCommandBuffer> cb = e.begin(enc);
+                e.encode(enc, p, false, false, 0, 0);
+                e.end(cb, enc);
+                if (!Runner::wait_ok(cb, err)) {
+                    fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                    return 1;
+                }
+                memcpy(&a[(size_t) p * hcE], e.rsave(0), hcE * 4);
+                for (int j = 0; j < md.hp.n_used; ++j) ea[(size_t) p * md.hp.n_used + j] = e.eids(0)[j];
+                {   // the router margin: k-th minus (k+1)-th logit
+                    std::vector<float> lg(e.rlogits(0), e.rlogits(0) + md.hp.n_exp);
+                    std::nth_element(lg.begin(), lg.begin() + md.hp.n_used, lg.end(), std::greater<float>());
+                    const float kp1 = lg[md.hp.n_used];
+                    const float kth = *std::min_element(lg.begin(), lg.begin() + md.hp.n_used);
+                    margin[p] = kth - kp1;
+                }
+            }
+            e.r_flush = true;
+            std::vector<id<MTLCommandBuffer>> cbs;
+            e.encode_ub(0, n, false, cbs);
+            for (id<MTLCommandBuffer> cb : cbs)
+                if (!Runner::wait_ok(cb, err)) {
+                    fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                    return 1;
+                }
+            // per position: |a - b| / |a| (L2), the largest |a - b| and |a|; then over the n positions
+            double sd = 0, sa = 0, mx = 0, ma = 0, worst = 0;
+            int wp = 0;
+            for (int p = 0; p < n; ++p) {
+                const float *x = &a[(size_t) p * hcE], *y = e.R(p);
+                double d2 = 0, a2 = 0, m1 = 0;
+                for (size_t i = 0; i < hcE; ++i) {
+                    const double d = (double) x[i] - y[i];
+                    d2 += d * d;
+                    a2 += (double) x[i] * x[i];
+                    m1 = std::max(m1, std::fabs(d));
+                    ma = std::max(ma, (double) std::fabs(x[i]));
+                }
+                sd += d2;
+                sa += a2;
+                mx = std::max(mx, m1);
+                const double rel = std::sqrt(d2 / std::max(a2, 1e-30));
+                if (rel > worst) worst = rel, wp = p;
+                if (getenv("ABYSS_RCMP_ROWS")) printf("RROW %d rel %.3e maxabs %.3e\n", p, rel, m1);
+            }
+            {   // routed expert sets of the last layer run, gemv vs gemm
+                int nd = 0;
+                for (int p = 0; p < n; ++p) {
+                    std::vector<uint32_t> x(&ea[(size_t) p * md.hp.n_used], &ea[(size_t) (p + 1) * md.hp.n_used]),
+                        y(e.eids(p), e.eids(p) + md.hp.n_used);
+                    std::sort(x.begin(), x.end());
+                    std::sort(y.begin(), y.end());
+                    if (x != y) {
+                        ++nd;
+                        printf("EIDS differ at %d (gemv margin k-th - (k+1)-th %.3e)\n", p, margin[p]);
+                    }
+                }
+                float mmin = 1e30f;
+                int pm = 0;
+                for (int p = 0; p < n; ++p) if (margin[p] < mmin) mmin = margin[p], pm = p;
+                printf("EIDS %d of %d positions differ; smallest gemv margin %.3e (pos %d)\n", nd, n, mmin, pm);
+            }
+            printf("RCMP layers %d positions %d rel %.3e worst %.3e (pos %d) maxabs %.3e max|R| %.3e\n",
+                   e.layers_run > 0 ? std::min(e.layers_run, md.hp.L) : md.hp.L, n, std::sqrt(sd / std::max(sa, 1e-30)), worst, wp, mx, ma);
+            return 0;
+        }
+
         if (mode == "--score") {
             TopkScore sc;
             if (!sc.open(ref.c_str(), outp.c_str(), err)) {
@@ -593,6 +682,38 @@ int main(int argc, char **argv) {
                 }
             memcpy(e.hist(), ids.data(), n * 4);
             const double ts = now_ms();
+            if (e.score_gemm) {   // 1-1: the whole text as GEMM ubatches, the scored rows' logits from the GEMM path too
+                // ABYSS_UB_START: the first ubatch's length (the ubatch edges moved onto the scored rows)
+                int t0 = getenv("ABYSS_UB_START") ? atoi(getenv("ABYSS_UB_START")) : e.ub;
+                t0 = std::max(1, std::min(t0, e.ub));
+                r.pre_reset();
+                for (int p = 0, T = t0; p < n - 1; p += T, T = e.ub) @autoreleasepool {
+                    T = std::min(T, n - 1 - p);
+                    const bool rows = p + T - 1 >= from - 1;   // this ubatch holds scored rows
+                    std::vector<id<MTLCommandBuffer>> cbs;
+                    e.encode_ub(p, T, false, cbs, rows);
+                    for (id<MTLCommandBuffer> cb : cbs) r.pre_keep(cb);
+                    if (!rows) continue;
+                    // x_ is the next ubatch's too: its logits all taken before that is encoded
+                    for (int c0 = std::max(0, from - 1 - p); c0 < T; c0 += Engine::SC) {
+                        const int nc = std::min(Engine::SC, T - c0);
+                        id<MTLCommandBuffer> cb = e.encode_logits(c0, nc);
+                        if (!Runner::wait_ok(cb, err) || !r.prefill_ok(err)) {
+                            fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                            return 1;
+                        }
+                        for (int j = 0; j < nc; ++j) sc.row(e.slogits(j), md.hp.n_vocab, ids[p + c0 + j + 1]);
+                    }
+                }
+                if (!r.prefill_ok(err)) {
+                    fprintf(stderr, "abyss-metal: %s\n", err.c_str());
+                    return 1;
+                }
+                sc.close();
+                if (!rows_path.empty() && !sc.write_rows(rows_path.c_str())) fprintf(stderr, "abyss-metal: cannot write %s\n", rows_path.c_str());
+                printf("%s | %.1f s (gemm, ubatch %d, first %d)\n", sc.summary().c_str(), (now_ms() - ts) / 1000, e.ub, t0);
+                return 0;
+            }
             r.prefill(0, from - 1);
             if (!r.prefill_ok(err)) {
                 fprintf(stderr, "abyss-metal: %s\n", err.c_str());

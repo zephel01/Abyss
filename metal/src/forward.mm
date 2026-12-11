@@ -135,6 +135,10 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
             if (getenv("ABYSS_UB_SPLIT")) ub_split = std::max(0, atoi(getenv("ABYSS_UB_SPLIT")));
         }
     }
+    // the checks of 1-1 / 1-3, read whatever the prefill (main refuses them without ub)
+    score_gemm = getenv("ABYSS_SCORE") && std::string(getenv("ABYSS_SCORE")) == "gemm";
+    if (getenv("ABYSS_LAYERS")) layers_run = std::max(0, atoi(getenv("ABYSS_LAYERS")));
+    if (layers_run > 0) fprintf(stderr, "abyss-metal: ABYSS_LAYERS=%d: only the first layers run (a check)\n", layers_run);
     auto S = [&](uint64_t words, const char *name, int ncol = 0) {
         Scr r;
         r.cs = (words + 63) / 64 * 64;
@@ -154,6 +158,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
             }
     }
     logits_ = S(h.n_vocab, "logits", NCOL);
+    if (score_gemm) slog_ = S(h.n_vocab, "score_logits", SC);
     out_ = m.alloc(64 * 4, "out");
     ple_ring_ = m.alloc(16 * hcE * F, "ple_ring");
     const int L = (int) md.layers.size();   // the trunk's h.L layers and, with MTP, blk.L
@@ -225,6 +230,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     union_stat = getenv("ABYSS_UNION_STAT") && atoi(getenv("ABYSS_UNION_STAT")) != 0;
     if (union_stat) ustat_ = m.alloc((uint64_t) USTAT_MAX * 4, "ustat");
     act_stat = getenv("ABYSS_ACT_MAX") && atoi(getenv("ABYSS_ACT_MAX")) != 0;
+    attn_dense = getenv("ABYSS_ATTN_DENSE") && atoi(getenv("ABYSS_ATTN_DENSE")) != 0;
+    if (attn_dense) fprintf(stderr, "ABYSS_ATTN_DENSE: no indexer selection (measurement only)\n");
     if (act_stat) {
         astat_ = m.alloc((uint64_t) ASTAT_MAX * 4, "astat");
         memset(astat_.contents, 0, (size_t) ASTAT_MAX * 4);
@@ -766,7 +773,7 @@ void Engine::attn_read(int il, int p, int nc, bool dense) {
     auto cells = [&](int c, uint32_t &n, uint32_t &complete, bool &use_sel) {
         n = (uint32_t) (p + c) + 1;
         complete = n / h.G;
-        use_sel = !dense && complete > budget;
+        use_sel = !dense && !attn_dense && complete > budget;
     };
     // the indexer's selection, a step at a time over the columns
     for (int stage = 0; stage < 3; ++stage) {
@@ -1083,7 +1090,8 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
     col_ = 0;
     pend_ = 0;
     HcArgs ha{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, 1};
-    for (int il = 0; il < h.L; ++il) {
+    const int nl = layers_run > 0 ? std::min(layers_run, h.L) : h.L;
+    for (int il = 0; il < nl; ++il) {
         const Layer &l = md_->layers[il];
         if (l.ple) ple(il, p, nc);
         mix(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, true, nc);
@@ -1571,7 +1579,7 @@ void Engine::ple_ub(int il, int p, int T) {
     ple_mix_cols(il, p, T);   // the ring: a column at a time for now
 }
 
-void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs) {
+void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs, bool head) {
     id<MTLComputeCommandEncoder> enc;
     cbs.push_back(begin(enc));   // enc_ = enc (no ABYSS_PROFILE with ub)
     // a cut between layers: R_ and the pending residual write (pend_; y_ or d_, inj_, ewt_, sgr_) cross it, in their
@@ -1592,7 +1600,8 @@ void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuf
     tok(p, T, {R_.cs});
     dispatch("embed_iq4nl_t", MTLSizeMake(h.E / 256, T, 1), MTLSizeMake(256, 1, 1));
     pend_ = 0;
-    for (int il = 0; il < h.L; ++il) {
+    const int nl = layers_run > 0 ? std::min(layers_run, h.L) : h.L;
+    for (int il = 0; il < nl; ++il) {
         const Layer &l = md_->layers[il];
         if (l.ple) ple_ub(il, p, T);
         mix_ub(l.hc_attn_norm, l.hc_attn_di, l.hc_attn_up, T);
@@ -1601,29 +1610,58 @@ void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuf
         pend_ = 1;
         mix_ub(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, T);
         moe_ub(il, T);
-        if (ub_split > 0 && (il + 1) % ub_split == 0 && il + 1 < h.L) cut();
+        if (ub_split > 0 && (il + 1) % ub_split == 0 && il + 1 < nl) cut();
     }
     if (mtp_rows) {
         if (ub_split > 0) cut();
-        // the pending residual write, as the head's hc_pre would do it (xn_ written and not used), then MTP's rows.
-        // encode_mtp works in column 0 of the scratch (R_ too), so column 0 goes first.
-        const int pend = pend_;
-        HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
-        setrw(0, Bn(R_, T));
-        [enc_ setBuffer:md_->out_hc_norm.buf offset:md_->out_hc_norm.off atIndex:1];
-        setw(2, Bn(xn_, T));
-        set(3, pend == 1 ? Bn(y_, T) : pend == 2 ? Bn(d_, T) : B(dummy_));
-        set(4, pend ? Bn(inj_, T) : B(dummy_));
-        set(5, pend == 2 ? Bn(ewt_, T) : B(dummy_));
-        set(6, pend == 2 ? Bn(sgr_, T) : B(dummy_));
-        bytes(7, pa);
-        tok(0, T, {R_.cs, xn_.cs, pend == 1 ? y_.cs : d_.cs, inj_.cs, ewt_.cs, sgr_.cs});
-        dispatch("hc_pre2_t", MTLSizeMake(h.hc, T, 1), MTLSizeMake(1024, 1, 1));
-        pend_ = 0;
+        // the pending residual write, then MTP's rows. encode_mtp works in column 0 of the scratch (R_ too), so column
+        // 0 goes first.
+        flush_ub(T);
         for (int c = 0; c < T; ++c) encode_mtp(enc_, p + c, 0, 0, true, false, c);
+    } else if (r_flush || head) {
+        flush_ub(T);   // head: encode_logits() then runs the head on encode()'s kernels, from R_
     }
     pend_ = 0;
     end(cbs.back(), enc_);
+}
+
+// the pending residual write applied to R_'s T columns, as the head's hc_pre would do it (xn_ written and not used)
+void Engine::flush_ub(int T) {
+    const Hparams &h = md_->hp;
+    const int pend = pend_;
+    HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
+    setrw(0, Bn(R_, T));
+    [enc_ setBuffer:md_->out_hc_norm.buf offset:md_->out_hc_norm.off atIndex:1];
+    setw(2, Bn(xn_, T));
+    set(3, pend == 1 ? Bn(y_, T) : pend == 2 ? Bn(d_, T) : B(dummy_));
+    set(4, pend ? Bn(inj_, T) : B(dummy_));
+    set(5, pend == 2 ? Bn(ewt_, T) : B(dummy_));
+    set(6, pend == 2 ? Bn(sgr_, T) : B(dummy_));
+    bytes(7, pa);
+    tok(0, T, {R_.cs, xn_.cs, pend == 1 ? y_.cs : d_.cs, inj_.cs, ewt_.cs, sgr_.cs});
+    dispatch("hc_pre2_t", MTLSizeMake(h.hc, T, 1), MTLSizeMake(1024, 1, 1));
+    pend_ = 0;
+}
+
+const float *Engine::rsave(int slot) const {
+    const uint64_t hcE = (uint64_t) md_->hp.hc * md_->hp.E;
+    return Rsave_ ? (const float *) Rsave_.contents + slot * hcE : nullptr;
+}
+
+id<MTLCommandBuffer> Engine::encode_logits(int c0, int n) {
+    id<MTLComputeCommandEncoder> enc;
+    id<MTLCommandBuffer> cb = begin(enc);
+    // the head a column at a time on encode()'s kernels (mix(), the output GEMV): from equal R the same bits as
+    // encode()'s head, so the score measures the trunk's GEMMs only (the GEMM prefill computes no head)
+    for (int c = 0; c < n; ++c) {
+        col_ = c0 + c;
+        pend_ = 0;   // applied by flush_ub
+        mix(md_->out_hc_norm, md_->out_hc_down, md_->out_hc_up, false, 1);
+        gemv(md_->output, B(x_), Buf{slog_.b, (uint64_t) c * slog_.cs * 4, (uint64_t) (c + 1) * slog_.cs * 4});
+    }
+    col_ = 0;
+    end(cb, enc_);
+    return cb;
 }
 
 }  // namespace abyss
