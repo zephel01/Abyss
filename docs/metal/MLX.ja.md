@@ -1,0 +1,151 @@
+# MLX 版（mlx-community/Qwen4-35B-A3B-oQ4e-mtp）を abyss-metal で読む
+
+方針は「まず正しく動かし、速くするのはその後」。この文書は設計と、テンソルの対応を数値で確かめた結果の記録。
+
+## 1. 範囲（ステップ 1）
+
+| 項目 | ステップ 1 でやること | 後回し |
+|---|---|---|
+| 読み込み | `--model <dir>`（config.json と *.safetensors）。GGUF の読み込みはそのまま残す | — |
+| 量子化 | MLX の affine（w = scale·q + bias、bf16 の scale / bias）を読む gemv カーネル | GEMM（prefill）、NC 列カーネル、wide 系 |
+| prefill | gemv の経路だけ（MLX のときは ABYSS_PREFILL=gemv と同じ扱い） | GEMM prefill |
+| MTP | gemv の経路で動かす（列ごとに gemv） | MTP 用の NC / union カーネル |
+| トークナイザ | 不要（エンジンはトークン id を受け取る。文字列化は serve/server.py 側） | serve から MLX ディレクトリを指す配線 |
+
+GGUF の経路の md5（gemv / gemm / MTP の 9 組）と abyss-metal-test は変わらないことを毎回確かめる。
+
+## 2. MLX ファイルの形
+
+- safetensors 7 本、3260 テンソル（vision_tower.* は使わない）。
+- 量子化テンソルは `X.weight`（U32、下位ビットから詰める）・`X.scales`・`X.biases`（どちらも BF16、[行, K/G]）の 3 つ組。
+- 既定は 4 bit / group 64。config.json の `quantization` にテンソルごとの上書きがある。
+
+| テンソル | bits | group |
+|---|---|---|
+| embed_tokens | 8 | 64 |
+| lm_head | 6 | 64 |
+| hyper connection（down / up / inject） | 8 | 64 |
+| linear_attn の in_proj_* と out_proj | 8 | 64 |
+| self_attn の q/k/v/o と index_qk_proj | 8 | 64 |
+| shared_expert の gate / up / down | 8 | 128 |
+| shared_expert_gate（1 行） | 8 | 64 |
+| switch_mlp（エキスパート 256 個） | 4 | 64 |
+| PLE の n-gram 表（shards.0..127） | 4 | 32 |
+
+量子化されていないもの（BF16）: mlp.gate（ルーター）、A_log、dt_bias、conv1d、各ノルム。
+
+## 3. テンソルの対応（GGUF 名 ← MLX 名）
+
+数値の確認は、MLX 側を affine で、GGUF 側を tools/gguf_io.py で dequant して cos を比べた。
+「一致」は値がそのまま同じ（cos 1.00000）。量子化の違うもの同士は cos 0.999 台を一致とみなす。
+
+MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`。
+
+| GGUF | MLX | 読み込み時の変換 | 確認 |
+|---|---|---|---|
+| token_embd | embed_tokens | なし（affine 8/64 のまま） | cos 0.994〜0.997（7 行） |
+| output | language_model.lm_head | なし（6/64） | cos 0.9996 |
+| output_hc_norm | hyper_connection_mixer.hc_norm | 1 + w | 一致 |
+| output_hc_down / _up | hyper_connection_mixer.input_mix_weight_down / _up | なし | cos 0.9999 |
+| hc_{attn,ffn}_norm | L.{attn,mlp}_hyper_connection.hc_norm | 1 + w | 一致 |
+| hc_{attn,ffn}_down_inject | [input_mix_weight_down（256 行）; block_inject_weight（4 行）] | 行で連結 | cos 0.9999 |
+| hc_{attn,ffn}_up | input_mix_weight_up | なし | cos 0.9999 |
+| attn_qkv_gate | [linear_attn.in_proj_qkv; in_proj_z] | 行で連結、v と z は値ヘッドの並べ替え（下） | cos 0.9999 |
+| ssm_beta_alpha | [in_proj_b; in_proj_a] | 行で連結、並べ替え | cos 0.9999 |
+| ssm_conv1d | linear_attn.conv1d（[8192,1,4]） | [8192,4]、v の部分を並べ替え、F32 | 一致 |
+| ssm_a | linear_attn.A_log | −exp(A_log)、並べ替え、F32 | 一致 |
+| ssm_dt.bias | linear_attn.dt_bias | 並べ替え、F32 | 一致 |
+| ssm_norm | linear_attn.norm | なし（1 + w ではない）、F32 | 一致 |
+| ssm_out | linear_attn.out_proj | 列を並べ替え（128 列 = 64 の group 2 つずつ動かす） | cos 0.9999 |
+| attn_q / _k / _v / _output | self_attn.q_proj / k_proj / v_proj / o_proj | なし | cos 0.9999 |
+| attn_q_norm / attn_k_norm | self_attn.q_norm / k_norm | 1 + w | 一致 |
+| indexer.q_norm / k_norm | self_attn.indexer.q_layernorm / k_layernorm | 1 + w | 一致 |
+| indexer.q_proj / k_proj | self_attn.indexer.index_qk_proj の行 [0,512) / [512,1024) | 行で分ける | cos 0.9999 |
+| ffn_gate_inp | mlp.gate | F32（BF16 から、値はそのまま） | 一致 |
+| ffn_gate_inp_shexp | mlp.shared_expert_gate | F32（ルーターと同じ型にして、1 本の rg カーネルで読む） | cos 0.9999 |
+| ffn_{gate,up,down}_shexp | mlp.shared_expert.{gate,up,down}_proj | なし（8/128） | cos 0.9999 |
+| ffn_{gate,up,down}_exps | mlp.switch_mlp.{gate,up,down}_proj | なし（4/64） | cos 0.994〜0.996（4 bit 同士の差） |
+| blk.1.ple_key / ple_value | layers.1.ple.key_proj / value_proj | なし | cos 0.99999 |
+| blk.1.ple_norm_{conv,key,query} | layers.1.ple.norm_{conv,key,query} | 1 + w | 一致 |
+| blk.1.ple_conv1d | layers.1.ple.conv1d | [8192,4]、F16 | 一致 |
+| per_layer_token_embd（engram） | layers.1.ple.ple_embedding.ngram_embedding.shards.0..127 | 動かさない（下） | cos 0.993〜0.995（7 行、shard の境目を含む） |
+| ple の定数（engram の metadata） | ple_embedding.layer_multipliers / ngram_heads_offsets / ngram_heads_vocab_sizes（I64） | そのまま読む | 値が一致 |
+| nextn.enorm / hnorm | mtp.pre_fc_norm_embedding / pre_fc_norm_hidden | 1 + w、F32 | 一致 |
+| nextn.eh_proj | [mtp.fc_embedding \| mtp.fc_hidden] | 列（K）で連結、embedding が先 | cos 0.9992（逆順は 0.002） |
+| nextn.hc_head_norm | mtp.hyper_connection_mixer.hc_norm | 1 + w、F32 | 一致 |
+| nextn.hc_head_down / _up | mtp.hyper_connection_mixer.input_mix_weight_down / _up | なし | cos 0.999 |
+| blk.40.* | mtp.layers.0.* | 層と同じ規則 | cos 0.999 |
+
+注意：
+
+- 値ヘッドの並べ替え（GDN）：GGUF のヘッド j ← MLX のヘッド perm[j] = (j % 16)·2 + j / 16（HV 32、HK 16）。
+- config の `ple_layer_ids` は [2] だが、テンソルは layers.1 にある（GGUF も ple.layers = [1]）。テンソルのある層を使う。
+- weight_scale は 1。1 でなければ、PLE の値に掛ける。
+- eos は 248046 と 248044（generation_config.json）。PLE の eos は 248044（GGUF と同じ）。
+
+## 4. 読み込み（`--model` にディレクトリを渡す）
+
+- 新しいファイル `metal/src/model_mlx.mm`（`Model::load_mlx`）。config.json と safetensors のヘッダー（8 バイトの長さ + JSON）は、小さな JSON の読み手で読む（外のライブラリは使わない）。
+- safetensors は mmap する。量子化テンソルは、読み込み時に「group ごとのブロック」に詰め直して、Metal のバッファー（匿名メモリ）に置く：
+
+  | 型（新しい id、200 番台） | 中身 | ブロック |
+  |---|---|---|
+  | A4G64 | 4 bit、group 64 | 36 B（bf16 の scale・bias、32 B の値） |
+  | A6G64 | 6 bit、group 64 | 52 B |
+  | A8G64 | 8 bit、group 64 | 68 B |
+  | A8G128 | 8 bit、group 128 | 132 B |
+  | A4G32 | 4 bit、group 32（PLE だけ、詰め直さない） | — |
+
+  詰め直す理由：行の中で scale と値を隣に置くと、カーネルは GGUF のブロック型と同じ形（行 = ブロックの並び、row_bytes）で読める。GGUF の経路のコードをそのまま使える。
+- 詰め直しのときに、上の表の連結・並べ替え・分割をする。小さなテンソル（ノルム、ssm_a、dt_bias、conv1d、ルーター、MTP のノルム）は F32 に、ple_conv は F16 にする。
+- 詰め直しは dispatch_apply で並列にする（約 19 GB）。
+- PLE の表（約 12.8 GB）は詰め直さない。safetensors の 3 ファイルを、ページ単位でコピーなしに Metal バッファーで包み、shard の表（ファイル、w / scales / biases の位置）をカーネルに渡す。
+- main.mm でファイルを前提にしている所（ログのモデル行、--tensors、メモリーのログ）は、MLX のときはディレクトリ名と合計の大きさを出す。
+
+## 5. カーネル
+
+- gemv.metal：`DqA<BITS, G>`（1 単位 = 32 値の dot。Σ scale·q·x + bias·Σx）。gemv / gemv_rg / gemv_gu を 5 つの型で用意する（gemv_a4g64 など）。
+- ops.metal：
+  - `embed_a8g64`：埋め込みの 1 行を dequant する（MLX は ub = 0 なので、prefill 用の `_t` は作らなかった）。
+  - `ple_gather_mlx`：n-gram のハッシュは ple_gather と同じ（共通の関数に切り出す。整数の計算なので GGUF の経路のビットは変わらない）。行 → shard = 行 / 1250028、shard の中の行 r。1 行 = 64 B の値、8 B の scale、8 B の bias。
+    scale / bias は 1 バイトずつ読む（safetensors の配列はファイルの中で奇数バイト目から始まることがある。3 本目のファイルはデータの先頭が 4 で割って 3 余る）。
+- forward.mm：gemv_kernel / gu_kernel / rg_kernel に新しい型を足す。NC・union・GEMM・wide 系は対応しない（型が合わないので、今ある判定で 1 列ずつの gemv に落ちる）。MLX のときは ub = 0（gemv の prefill）。
+- bf16 は ushort で読み、16 ビットずらして float にする（bfloat 型は使わない。M1 でも動く）。
+
+## 6. 確かめ方
+
+1. GGUF の経路が変わらないこと：md5 の 9 組（2 回ずつ）、abyss-metal-test 521 件、host テスト、test_docs_pairs。
+2. 新しいカーネルの単体テスト（abyss-metal-test に足す）：affine の行を CPU で dequant した dot と、gemv_a* を比べる（5 型）。
+3. MLX 版を動かす：日本語・コードの短いプロンプトで、文として正しい答えが出ること。
+4. `--score`（~/abyss-bench/ref の llama.cpp 参照）で top-1 と KL を測り、GGUF 版（UD-Q4_K_XL）と並べて記録する。
+5. 速さは測って記録するだけ（ステップ 1 では速くしない）。
+
+## 7. 結果（ステップ 1、2026-12-12）
+
+- 読み込み 10.2 s（ページキャッシュに載った状態）、常駐 36.7 GB（詰め直した重み + PLE の表）。
+- 出力：日本語（四季）とコード（LRU キャッシュ）の 64 トークンで、GGUF 版と同じ内容の文が出る（先頭の数十トークンは同じ文で、量子化の違いで言い回しが分かれる）。
+- MTP：ja 256 トークンで受理 108/147（0.735）、md5 は MTP なしと同じ。ただし 1 反復 22.0 ms で、速くはならない（列ごとの gemv のため。後回しの NC / union カーネルが要る）。
+- 速さ（温度状態 0、ja 256 トークン、MTP なし）：decode 75.9 tok/s（GPU 12.4 ms/トークン）。GGUF 版の gemv の経路は 77〜81 tok/s（11.8〜12.5 ms）。prefill は gemv なので 60〜120 tok/s。
+- `--score`（~/abyss-bench/ref、CUDA の UD-Q4_K_XL が参照）：
+
+  | テキスト | top-1（MLX） | top-1（GGUF、48b0eee） | KL（MLX） | KL（GGUF） | nll（MLX） | nll（GGUF） |
+  |---|---|---|---|---|---|---|
+  | kl_code | 87.87% | 92.17% | 0.0672 | 0.0309 | 2.336 | 2.333 |
+  | kl_en | 91.39% | 95.69% | 0.0611 | 0.0167 | 1.110 | 1.136 |
+  | kl_ja | 84.34% | 88.06% | 0.0964 | 0.0538 | 3.271 | 3.277 |
+  | kl_md | 91.78% | 91.98% | 0.0374 | 0.0188 | 2.494 | 2.465 |
+  | gen_ja | 89.06% | 94.53% | 0.1583 | 0.0396 | 0.494 | 0.362 |
+  | gen_code | 92.97% | 94.73% | 0.0469 | 0.0143 | 0.300 | 0.240 |
+  | gen_p4k | 95.12% | 96.09% | 0.0293 | 0.0144 | 0.245 | 0.227 |
+
+  - 参照は GGUF（同じ量子化）なので、GGUF 版の top-1 / KL が近いのは当然で、MLX 版との差は量子化の違いを含む。
+  - 量子化に左右されない比べ方は、自然な文章（kl_*）の nll。4 本とも GGUF 版とほぼ同じ（en・ja は MLX の方が小さい）。テンソルの対応や並べ替えに誤りがあれば、ここが大きく悪くなるので、読み込みは正しいと判断した。
+  - gen_* は GGUF の CUDA 版が自分で生成した文なので、GGUF の方が nll が小さく出る。
+- GGUF の経路：md5 の 9 組（--gen 256、2 回ずつ）すべて基準どおり。abyss-metal-test 541 件（521 + affine の 20 件）、host テスト 70290 件、test_abyss_log、test_docs_pairs すべて OK。
+
+## 8. 次（速くする順）
+
+1. MTP の検証を NC / union カーネルで（今は MTP で遅くなるので、MLX のときは ABYSS_MTP=0 が速い）。
+2. GEMM prefill（affine の GEMM カーネル）。
+3. serve から MLX ディレクトリを指す配線（serve/server.py の変更は CUDA 版で壊れない形で、報告してから）。
+

@@ -79,6 +79,7 @@ struct PleGatherArgs {
     uint64_t size[16];
     uint64_t off[16];
 };
+struct PleMlxArgs { uint32_t shard_rows, nshard; float wscale; uint32_t pad; };
 struct PleMixArgs { uint32_t p, E, hc, ring; uint32_t kconv, dil; float eps; uint32_t pad; };
 // G1 (prefill as GEMM): the _t kernels take T token columns, token tok = the grid's y (or z); s[i]: the column stride
 // (elements) of the kernel's i-th column buffer, as each kernel's comment lists them; p0: the first token's position
@@ -89,6 +90,8 @@ struct ArgmaxArgs { uint32_t n, chunk, nparts, p; uint32_t write_hist, pad0, pad
 
 static inline float sigm(float x) { return 1.0f / (1.0f + exp(-x)); }
 static inline float silu_f(float x) { return x * sigm(x); }
+// bf16 is the top half of an f32: shift it into place (no bfloat type, so M1 stays supported).
+static inline float bf16f(ushort v) { return as_type<float>((uint) v << 16); }
 
 // the sum of v over the threadgroup, the same on every thread (fixed order: deterministic)
 static inline float tg_sum(float v, threadgroup float *sh, ushort tid, ushort ntg) {

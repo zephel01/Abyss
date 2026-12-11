@@ -113,6 +113,48 @@ struct DqQ5_K {
     }
 };
 
+// MLX affine (docs/metal/MLX.ja.md): w = scale q + bias over groups of G elements, q BITS bits, the low bits first.
+// model_mlx.mm repacks a row into blocks {ushort scale (bf16), ushort bias (bf16), uint q[G BITS / 32]}
+// (4 + G BITS / 8 bytes); a unit of 32 elements sits in one group (G >= 32) and is BITS whole words.
+template <int BITS, int G>
+struct DqA {
+    static float dot32(device const uchar *row, uint u, thread const float4 *xv, float sx) {
+        device const uchar *b = row + (u * 32 / G) * (4 + G * BITS / 8);
+        const float sc = bf16f(*(device const ushort *) b), bi = bf16f(*(device const ushort *) (b + 2));
+        device const uint *q = (device const uint *) (b + 4) + (u * 32 % G) * BITS / 32;
+        float s = 0.f;
+        if (BITS == 4) {
+            for (int i = 0; i < 4; ++i) {
+                const uint w = q[i];
+                s += dot(float4(w & 15, (w >> 4) & 15, (w >> 8) & 15, (w >> 12) & 15), xv[2 * i]);
+                s += dot(float4((w >> 16) & 15, (w >> 20) & 15, (w >> 24) & 15, w >> 28), xv[2 * i + 1]);
+            }
+        } else if (BITS == 8) {
+            for (int i = 0; i < 8; ++i) {
+                const uint w = q[i];
+                s += dot(float4(w & 255, (w >> 8) & 255, (w >> 16) & 255, w >> 24), xv[i]);
+            }
+        } else {   // 6: 16 values in 3 words, twice
+            for (int h = 0; h < 2; ++h) {
+                const uint w0 = q[3 * h], w1 = q[3 * h + 1], w2 = q[3 * h + 2];
+                s += dot(float4(w0 & 63, (w0 >> 6) & 63, (w0 >> 12) & 63, (w0 >> 18) & 63), xv[4 * h]);
+                s += dot(float4((w0 >> 24) & 63, (w0 >> 30) | ((w1 & 15) << 2), (w1 >> 4) & 63, (w1 >> 10) & 63),
+                         xv[4 * h + 1]);
+                s += dot(float4((w1 >> 16) & 63, (w1 >> 22) & 63, (w1 >> 28) | ((w2 & 3) << 4), (w2 >> 2) & 63),
+                         xv[4 * h + 2]);
+                s += dot(float4((w2 >> 8) & 63, (w2 >> 14) & 63, (w2 >> 20) & 63, w2 >> 26), xv[4 * h + 3]);
+            }
+        }
+        return sc * s + bi * sx;
+    }
+};
+
+typedef DqA<4, 64> DqA4G64;
+typedef DqA<6, 64> DqA6G64;
+typedef DqA<8, 64> DqA8G64;
+typedef DqA<8, 128> DqA8G128;
+typedef DqA<4, 32> DqA4G32;
+
 template <typename Q>
 kernel void gemv_t(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
                    device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
@@ -188,6 +230,11 @@ GEMV_RG_INST("gemv_rg_f32", DqF32)
 GEMV_RG_INST("gemv_rg_f16", DqF16)
 GEMV_RG_INST("gemv_rg_bf16", DqBF16)
 GEMV_RG_INST("gemv_rg_q8_0", DqQ8_0)
+GEMV_RG_INST("gemv_rg_a4g64", DqA4G64)
+GEMV_RG_INST("gemv_rg_a6g64", DqA6G64)
+GEMV_RG_INST("gemv_rg_a8g64", DqA8G64)
+GEMV_RG_INST("gemv_rg_a8g128", DqA8G128)
+GEMV_RG_INST("gemv_rg_a4g32", DqA4G32)
 
 #define GEMV_INST(name, Q)                                                                                        \
     template [[host_name(name)]] kernel void gemv_t<Q>(                                                           \
@@ -203,6 +250,11 @@ GEMV_INST("gemv_q8_0", DqQ8_0)
 GEMV_INST("gemv_iq4_nl", DqIQ4_NL)
 GEMV_INST("gemv_q4_k", DqQ4_K)
 GEMV_INST("gemv_q5_k", DqQ5_K)
+GEMV_INST("gemv_a4g64", DqA4G64)
+GEMV_INST("gemv_a6g64", DqA6G64)
+GEMV_INST("gemv_a8g64", DqA8G64)
+GEMV_INST("gemv_a8g128", DqA8G128)
+GEMV_INST("gemv_a4g32", DqA4G32)
 
 // ---- step 3c: an expert's gate and up rows and SwiGLU in one dispatch: a simdgroup computes the same NR gate rows and
 //      NR up rows (each row as gemv_t does it, sharing the x loads) and writes act = silu(g) u.  The same bits as
@@ -251,6 +303,11 @@ kernel void gemv_gu_t(device const uchar *Wg [[buffer(0)]], device const float *
 GU_INST("gemv_gu_q8_0", DqQ8_0)
 GU_INST("gemv_gu_q4_k", DqQ4_K)
 GU_INST("gemv_gu_q5_k", DqQ5_K)
+GU_INST("gemv_gu_a4g64", DqA4G64)
+GU_INST("gemv_gu_a6g64", DqA6G64)
+GU_INST("gemv_gu_a8g64", DqA8G64)
+GU_INST("gemv_gu_a8g128", DqA8G128)
+GU_INST("gemv_gu_a4g32", DqA4G32)
 
 // ---- step 3b: hc_lo + the up GEMV + hc_combine in one dispatch.  A threadgroup makes lo = silu(t / hc) in threadgroup
 //      memory (and inj = 2 sigmoid(t_inject / hc)); a simdgroup computes the hc rows c E + i of one i, each row as

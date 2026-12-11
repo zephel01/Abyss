@@ -28,3 +28,15 @@
 - 保存点のコピー（blit、4096 位置 121 MB）：save / restore とも中央値 0.68 ms（約 178 GB/s）。
 - テスト：abyss-metal-test 521 件 OK、host テスト 70290 件 OK、test_abyss_log 11 件 OK、test_docs_pairs OK。
 - 判断：既定にする（短い読み込みは gemv の方が、T=3 で約 90 → 20 ms、T=17 で約 225 → 96 ms 速い。md5 の約束は SMALL=0 で保たれる）。
+- コミット 54599a0（metal に push 済み）。CI：tests・metal-build とも成功。
+
+### 2. MLX 版（mlx-community/Qwen4-35B-A3B-oQ4e-mtp）を読む（ステップ 1：動かす）
+
+- 12-12 00:00 頃開始（ユーザーの指示で最優先。設計は MLX.ja.md）。
+- 中身：`--model <MLX のディレクトリ>` で safetensors を読む。量子化テンソルは affine のブロック型（A4G64 / A6G64 / A8G64 / A8G128）に詰め直し、PLE の表（4 bit / group 32、約 12.8 GB）はコピーなしで包む。gemv / gemv_gu / gemv_rg の affine 版、embed_a8g64、ple_gather_mlx を足した。prefill は gemv の経路。
+- 結果：日本語・コードとも正しい文が出る。decode 75.9 tok/s（GGUF 版 gemv 77〜81）。MTP は受理 0.735 だが速くならない。
+- `--score`：自然な文章 4 本の nll が GGUF 版とほぼ同じ（code 2.336 / 2.333、en 1.110 / 1.136、ja 3.271 / 3.277、md 2.494 / 2.465）。表は MLX.ja.md の 7 節。
+- GGUF の経路：md5 9 組（2 回ずつ）すべて基準どおり。abyss-metal-test 541 件、host テスト 70290 件、test_abyss_log 11 件、test_docs_pairs OK。
+- 途中で直したこと：safetensors の配列が奇数バイト目から始まるファイルがあり（3 本目）、PLE の scale / bias を 1 バイトずつ読むようにした。
+- 判断：GGUF の経路は変わらないので入れる。速くするのは次（MLX.ja.md の 8 節）。
+

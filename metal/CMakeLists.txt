@@ -56,7 +56,7 @@ add_custom_target(abyss_commit ALL
   BYPRODUCTS ${ABYSS_COMMIT_H}
   COMMENT "" VERBATIM)
 
-set(ABYSS_COMMON_SRC src/gguf.cpp src/mtl.mm src/model.mm src/forward.mm)
+set(ABYSS_COMMON_SRC src/gguf.cpp src/mtl.mm src/model.mm src/model_mlx.mm src/forward.mm)
 
 add_executable(abyss-metal src/main.mm ${ABYSS_COMMON_SRC})
 add_executable(abyss-metal-test tests/kernels.mm ${ABYSS_COMMON_SRC})

@@ -100,7 +100,13 @@ static void put_h(uint8_t *p, float v) { f16 h = (f16) v; memcpy(p, &h, 2); }
 struct QType { uint32_t t; const char *name; int blk, bytes; };
 static const QType QT[] = {{T_F32, "f32", 1, 4},       {T_F16, "f16", 1, 2},          {T_BF16, "bf16", 1, 2},
                            {T_Q8_0, "q8_0", 32, 34},   {T_IQ4_NL, "iq4_nl", 32, 18}, {T_Q4_K, "q4_k", 256, 144},
-                           {T_Q5_K, "q5_k", 256, 176}, {T_Q6_K, "q6_k", 256, 210}};
+                           {T_Q5_K, "q5_k", 256, 176}, {T_Q6_K, "q6_k", 256, 210},
+                           // MLX affine (QT[8..12]): bf16 scale, bf16 bias, then the values as a little-endian bit stream
+                           {T_A4G64, "a4g64", 64, 36}, {T_A6G64, "a6g64", 64, 52}, {T_A8G64, "a8g64", 64, 68},
+                           {T_A8G128, "a8g128", 128, 132}, {T_A4G32, "a4g32", 32, 20}};
+static float bf2f(const uint8_t *p) { uint32_t u = (uint32_t) (p[0] | (p[1] << 8)) << 16; float v; memcpy(&v, &u, 4); return v; }
+static void put_bf(uint8_t *p, float v) { uint32_t u; memcpy(&u, &v, 4); p[0] = (u >> 16) & 255; p[1] = u >> 24; }
+static int abits(uint32_t t) { return t == T_A6G64 ? 6 : t == T_A8G64 || t == T_A8G128 ? 8 : 4; }
 
 static void k_scale_min(int j, const uint8_t *q, int &d, int &m) {
     if (j < 4) { d = q[j] & 63; m = q[j + 4] & 63; }
@@ -180,6 +186,18 @@ static void dequant(const QType &q, const uint8_t *row, int n, double *y) {
                 }
         }
         break;
+    case T_A4G64: case T_A6G64: case T_A8G64: case T_A8G128: case T_A4G32: {
+        const int bits = abits(q.t);
+        for (int b = 0; b < n / q.blk; ++b) {
+            const uint8_t *p = row + b * q.bytes, *v = p + 4;
+            const double sc = bf2f(p), bi = bf2f(p + 2);
+            for (int j = 0; j < q.blk; ++j) {
+                const int bit = j * bits;
+                const uint32_t w = (uint32_t) v[bit / 8] | (bit / 8 + 1 < q.bytes - 4 ? (uint32_t) v[bit / 8 + 1] << 8 : 0);
+                y[b * q.blk + j] = sc * ((w >> (bit % 8)) & ((1u << bits) - 1)) + bi;
+            }
+        }
+    } break;
     }
 }
 
@@ -199,6 +217,11 @@ static std::vector<uint8_t> qrows(const QType &q, int rows, int n) {
             case T_Q8_0: case T_IQ4_NL: put_h(p, urand(0.001f, 0.01f)); break;
             case T_Q4_K: case T_Q5_K: put_h(p, urand(0.0005f, 0.002f)); put_h(p + 2, urand(0.0005f, 0.002f)); break;
             case T_Q6_K: put_h(p + 208, urand(0.0005f, 0.002f)); break;
+            case T_A4G64: case T_A6G64: case T_A8G64: case T_A8G128: case T_A4G32: {
+                const float sc = urand(0.0005f, 0.002f) * 16.f / (float) (1 << abits(q.t));
+                put_bf(p, sc);
+                put_bf(p + 2, -sc * (float) (1 << (abits(q.t) - 1)) * urand(0.8f, 1.2f));
+            } break;
             }
         }
     }
@@ -1943,6 +1966,7 @@ int main(int argc, char **argv) {
         test_gu(QT[6], "gemv_gu_q5_k", 2048, 512, 6, {4, 0, 2, 5}, 512);
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 512, 1, {}, 0);
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 37, 3, {2, 1}, 40);   // a ragged M, gaps between the rows written
+        for (int i = 8; i <= 12; ++i) test_gu(QT[i], (std::string("gemv_gu_") + QT[i].name).c_str(), 2048, 37, 3, {2, 1}, 40);
     }
     if (want("router")) {
         test_rg(QT[0], "gemv_rg_f32", 2048, 256);
@@ -1950,6 +1974,7 @@ int main(int argc, char **argv) {
         test_rg(QT[0], "gemv_rg_f32", 512, 37);
         test_rg(QT[3], "gemv_rg_q8_0", 2048, 128);
         test_rg(QT[1], "gemv_rg_f16", 1024, 64);
+        for (int i = 8; i <= 12; ++i) test_rg(QT[i], (std::string("gemv_rg_") + QT[i].name).c_str(), 2048, 255);
     }
     if (want("moe")) { test_moe_topk(256, 8); test_moe_topk(128, 4); test_moe_misc(); }
     if (want("guq5w")) { test_guq5w(2048, 512, 12, {3, 0, 11, 7, 7, 1, 9, 4}, 512); test_guq5w(768, 37, 3, {2, 0}, 40); }

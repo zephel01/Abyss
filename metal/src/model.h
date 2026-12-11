@@ -44,6 +44,7 @@ struct Hparams {
 
 class Model {
 public:
+    // path: a GGUF file, or an MLX directory (config.json + *.safetensors: load_mlx, model_mlx.mm)
     bool load(Mtl &m, const std::string &path, const std::string &table, std::string &err);
     Hparams hp;
     std::vector<Layer> layers;
@@ -52,10 +53,20 @@ public:
     // when the GGUF has no block
     bool has_mtp = false;
     WRef mtp_enorm, mtp_hnorm, mtp_eh, mtp_hc_norm, mtp_hc_down, mtp_hc_up;
-    Gguf &main_file() { return *main_; }
+    // an MLX directory: the weights repacked into engine buffers (T_A* rows, F32 / F16 small tensors); the PLE table
+    // left in the safetensors files (no-copy wraps of each file's shard range, ple_tabs) with ple_shards: a shard's
+    // {tab index, weight, scales, biases offsets} (uint64 x 4), rows ple_shard_rows a shard, A4G32 split in 3 arrays
+    bool mlx = false;
+    uint64_t mlx_weight_bytes = 0, mlx_ple_bytes = 0;
+    std::vector<id<MTLBuffer>> ple_tabs;
+    id<MTLBuffer> ple_shards = nil;
+    uint32_t ple_shard_rows = 0, ple_nshard = 0;
+    float ple_wscale = 1.f;
+    Gguf &main_file() { return *main_; }   // GGUF only (mlx false)
     Gguf *table_file() { return table_.get(); }
 
 private:
+    bool load_mlx(Mtl &m, const std::string &dir, std::string &err);
     WRef ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool required, std::string &err);
     std::unique_ptr<Gguf> main_, table_;
     id<MTLBuffer> main_buf_ = nil, table_buf_ = nil;

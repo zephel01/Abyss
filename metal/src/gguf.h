@@ -13,6 +13,9 @@ enum GgmlType : uint32_t {
     T_Q2_K = 10, T_Q3_K = 11, T_Q4_K = 12, T_Q5_K = 13, T_Q6_K = 14, T_Q8_K = 15,
     T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ3_XXS = 18, T_IQ1_S = 19, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ2_S = 22,
     T_IQ4_XS = 23, T_I8 = 24, T_I16 = 25, T_I32 = 26, T_I64 = 27, T_F64 = 28, T_IQ1_M = 29, T_BF16 = 30,
+    // MLX affine (docs/metal/MLX.ja.md), repacked at load: a block of G elements is {bf16 scale, bf16 bias, the G BITS-bit
+    // values low bits first}; w = scale q + bias.  Not GGUF types: ids past GGUF's
+    T_A4G64 = 200, T_A6G64 = 201, T_A8G64 = 202, T_A8G128 = 203, T_A4G32 = 204,
 };
 
 const char *type_name(uint32_t t);

@@ -951,8 +951,13 @@ int main(int argc, char **argv) {
         }
         if (LOG) {
             LogLine l("model");
-            l.kv("file", base_name(model)).kv("size_mb", (unsigned long long) (md.main_file().file_size() >> 20))
-                .kv("sha1m", head_sha(md.main_file())).kv("mtp", md.has_mtp);
+            if (md.mlx)   // an MLX dir: its weights as copied, and the PLE table's mapped shards
+                l.kv("file", base_name(model)).kv("format", "mlx")
+                    .kv("size_mb", (unsigned long long) (md.mlx_weight_bytes >> 20))
+                    .kv("ple_mb", (unsigned long long) (md.mlx_ple_bytes >> 20)).kv("mtp", md.has_mtp);
+            else
+                l.kv("file", base_name(model)).kv("size_mb", (unsigned long long) (md.main_file().file_size() >> 20))
+                    .kv("sha1m", head_sha(md.main_file())).kv("mtp", md.has_mtp);
             if (md.table_file())
                 l.kv("engram", base_name(table)).kv("engram_mb", (unsigned long long) (md.table_file()->file_size() >> 20))
                     .kv("engram_sha1m", head_sha(*md.table_file()));
@@ -961,6 +966,10 @@ int main(int argc, char **argv) {
             l.emit();
         }
         if (mode == "--tensors") {
+            if (md.mlx) {
+                fprintf(stderr, "abyss-metal: --tensors reads a GGUF only\n");
+                return 1;
+            }
             print_tensors(md.main_file());
             if (md.table_file()) print_tensors(*md.table_file());
             return 0;
@@ -1011,10 +1020,11 @@ int main(int argc, char **argv) {
                                                               : (uint64_t) m.dev.recommendedMaxWorkingSetSize;
             if (LOG) {   // log memory: the check's terms by the buffers' labels (MB)
                 std::map<std::string, uint64_t> by = m.bytes_by_label();
-                const uint64_t w = md.main_file().map_size(), eg = md.table_file() ? md.table_file()->map_size() : 0;
+                const uint64_t w = md.mlx ? md.mlx_weight_bytes : md.main_file().map_size(),
+                               eg = md.mlx ? md.mlx_ple_bytes : md.table_file() ? md.table_file()->map_size() : 0;
                 uint64_t kv = 0, st = 0, sc = 0;
                 for (auto &x : by) {
-                    if (x.first.empty()) continue;   // the no-copy weights and engram
+                    if (x.first.empty() || x.first == "mlx") continue;   // the weights and engram
                     if (x.first == "K" || x.first == "V" || x.first == "ik" || x.first == "pooled") kv += x.second;
                     else if (x.first == "conv_state" || x.first == "ssm_state") st += x.second;
                     else sc += x.second;

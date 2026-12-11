@@ -21,6 +21,11 @@ static const char *gemv_kernel(uint32_t type) {
     case T_Q4_K: return "gemv_q4_k";
     case T_Q5_K: return "gemv_q5_k";
     case T_Q6_K: return "gemv_q6_k";
+    case T_A4G64: return "gemv_a4g64";
+    case T_A6G64: return "gemv_a6g64";
+    case T_A8G64: return "gemv_a8g64";
+    case T_A8G128: return "gemv_a8g128";
+    case T_A4G32: return "gemv_a4g32";
     default: return nullptr;
     }
 }
@@ -132,7 +137,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const char *pf = getenv("ABYSS_PREFILL");
         if (pf && std::string(pf) != "gemm" && std::string(pf) != "gemv")
             fprintf(stderr, "abyss-metal: ABYSS_PREFILL=%s: gemm or gemv; gemm used\n", pf);
-        if (!(pf && std::string(pf) == "gemv") && fuse_hc && !profile) {
+        // an MLX model has no GEMM kernels for its block types yet: every read through gemv
+        if (!(pf && std::string(pf) == "gemv") && fuse_hc && !profile && !md.mlx) {
             ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : UB_DEFAULT;
             ub = std::max(NCOL, ub);   // no upper bound: encode_ub splits an ubatch into command buffers (ub_split)
             ub = std::min(ub, std::max(NCOL, (ctx_ + 31) / 32 * 32));   // no wider than the context
@@ -368,6 +374,11 @@ static const char *gu_kernel(uint32_t t) {
     case T_Q8_0: return "gemv_gu_q8_0";
     case T_Q4_K: return "gemv_gu_q4_k";
     case T_Q5_K: return "gemv_gu_q5_k";
+    case T_A4G64: return "gemv_gu_a4g64";
+    case T_A6G64: return "gemv_gu_a6g64";
+    case T_A8G64: return "gemv_gu_a8g64";
+    case T_A8G128: return "gemv_gu_a8g128";
+    case T_A4G32: return "gemv_gu_a4g32";
     default: return nullptr;
     }
 }
@@ -454,6 +465,11 @@ static const char *rg_kernel(uint32_t t) {
     case T_F16: return "gemv_rg_f16";
     case T_BF16: return "gemv_rg_bf16";
     case T_Q8_0: return "gemv_rg_q8_0";
+    case T_A4G64: return "gemv_rg_a4g64";
+    case T_A6G64: return "gemv_rg_a6g64";
+    case T_A8G64: return "gemv_rg_a8g64";
+    case T_A8G128: return "gemv_rg_a8g128";
+    case T_A4G32: return "gemv_rg_a4g32";
     default: return nullptr;
     }
 }
@@ -1023,6 +1039,8 @@ void Engine::moe(int il, int nc) {
     col_ = c0;
 }
 
+static const char *embed_kernel(const WRef &w) { return w.type == T_A8G64 ? "embed_a8g64" : "embed_iq4nl"; }
+
 static PleGatherArgs ple_gather_args(const Model &md) {
     const Hparams &h = md.hp;
     PleGatherArgs ga{};
@@ -1048,10 +1066,20 @@ void Engine::ple(int il, int p, int nc) {
         col_ = c0 + c;
         ga.p = (uint32_t) (p + c);
         set(0, B(hist_));
-        [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
         setw(2, B(emb_));
         bytes(3, ga);
-        dispatch("ple_gather", MTLSizeMake(nh, 1, 1), MTLSizeMake(128, 1, 1));
+        if (md_->mlx) {
+            const Model &md = *md_;
+            for (int i = 0; i < 4; ++i)
+                [enc_ setBuffer:md.ple_tabs[std::min<size_t>(i, md.ple_tabs.size() - 1)] offset:0 atIndex:(i ? 3 + i : 1)];
+            [enc_ setBuffer:md.ple_shards offset:0 atIndex:7];
+            const PleMlxArgs pm{md.ple_shard_rows, md.ple_nshard, md.ple_wscale, 0};
+            bytes(8, pm);
+            dispatch("ple_gather_mlx", MTLSizeMake(nh, 1, 1), MTLSizeMake(128, 1, 1));
+        } else {
+            [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
+            dispatch("ple_gather", MTLSizeMake(nh, 1, 1), MTLSizeMake(128, 1, 1));
+        }
     }
     col_ = c0;
     gemv_n(l.ple_key, emb_, pk_, nc);
@@ -1096,7 +1124,7 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
         set(1, B(hist_));
         setw(2, B(R_));
         bytes(3, ea);
-        dispatch("embed_iq4nl", MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
+        dispatch(embed_kernel(md_->token_embd), MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
     }
     col_ = 0;
     pend_ = 0;
@@ -1293,7 +1321,7 @@ void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int 
     set(1, B(hist_));
     setw(2, B(mtp_e_));
     bytes(3, ea);
-    dispatch("embed_iq4nl", MTLSizeMake(E / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_embed");
+    dispatch(embed_kernel(md_->token_embd), MTLSizeMake(E / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_embed");
     RmsArgs re{E, E, (float) h.eps, 0};
     set(0, B(mtp_e_));
     [enc_ setBuffer:md_->mtp_enorm.buf offset:md_->mtp_enorm.off atIndex:1];

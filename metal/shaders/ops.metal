@@ -12,6 +12,16 @@ kernel void embed_iq4nl(device const uchar *W [[buffer(0)]], device const int *h
     for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
 }
 
+// ---- the same from an MLX 8-bit row (groups of 64: bf16 scale, bf16 bias, 64 bytes; model_mlx.mm)
+kernel void embed_a8g64(device const uchar *W [[buffer(0)]], device const int *hist [[buffer(1)]],
+                        device float *R [[buffer(2)]], constant EmbedArgs &a [[buffer(3)]],
+                        uint i [[thread_position_in_grid]]) {
+    if (i >= a.E) return;
+    device const uchar *b = W + (uint64_t) hist[a.p] * a.row_bytes + (i / 64) * 68;
+    const float v = bf16f(*(device const ushort *) b) * (float) b[4 + i % 64] + bf16f(*(device const ushort *) (b + 2));
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
+}
+
 // ---- y_row = x_row / rms(x_row) * w_row  (one threadgroup a row)
 kernel void rms_rows(device const float *x [[buffer(0)]], device const float *w [[buffer(1)]],
                      device float *y [[buffer(2)]], constant RmsArgs &a [[buffer(3)]],
@@ -749,8 +759,8 @@ kernel void hc_pre2(device float *R [[buffer(0)]], device const float *w [[buffe
 
 // ---- PLE: the token's n-gram hash rows (history before the start, or before an eos in the window, is eos),
 //      dequantized from the IQ4_NL table: one head a threadgroup, a thread an element
-static inline void ple_gather_body(device const int *hist, device const uchar *tab, device float *emb,
-                                   constant PleGatherArgs &a, int p, uint hh, ushort tid, ushort ntg) {
+// the table row of head hh at position p (integer math only)
+static inline uint64_t ple_row(device const int *hist, constant PleGatherArgs &a, int p, uint hh) {
     uint64_t sh[4];
     for (uint s = 0; s < a.ngram; ++s) {
         const int src = p - (int) s;
@@ -767,9 +777,34 @@ static inline void ple_gather_body(device const int *hist, device const uchar *t
     const uint n = hh / a.hpn + 2;
     uint64_t mixed = sh[0] * a.mult[0];
     for (uint j = 1; j < n; ++j) mixed ^= sh[j] * a.mult[j];
-    const uint64_t row = mixed % a.size[hh] + a.off[hh];
-    device const uchar *r = tab + row * a.row_bytes;
+    return mixed % a.size[hh] + a.off[hh];
+}
+static inline void ple_gather_body(device const int *hist, device const uchar *tab, device float *emb,
+                                   constant PleGatherArgs &a, int p, uint hh, ushort tid, ushort ntg) {
+    device const uchar *r = tab + ple_row(hist, a, p, hh) * a.row_bytes;
     for (uint i = tid; i < 128; i += ntg) emb[hh * 128 + i] = dq_iq4nl(r, i);
+}
+// an MLX table (model_mlx.mm): the shards' 4-bit rows, groups of 32 with bf16 scale / bias in their own arrays,
+// in up to 4 buffers; shards[s] = {buffer, weight, scales, biases offsets}
+kernel void ple_gather_mlx(device const int *hist [[buffer(0)]], device const uchar *t0 [[buffer(1)]],
+                           device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                           device const uchar *t1 [[buffer(4)]], device const uchar *t2 [[buffer(5)]],
+                           device const uchar *t3 [[buffer(6)]], device const ulong *shards [[buffer(7)]],
+                           constant PleMlxArgs &m [[buffer(8)]], uint hh [[threadgroup_position_in_grid]],
+                           ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    const uint64_t row = ple_row(hist, a, (int) a.p, hh);
+    const uint s = (uint) (row / m.shard_rows);
+    const uint64_t lr = row % m.shard_rows;
+    device const ulong *d = shards + 4 * s;
+    device const uchar *t = d[0] == 0 ? t0 : d[0] == 1 ? t1 : d[0] == 2 ? t2 : t3;
+    device const uchar *w = t + d[1] + lr * 64;
+    // the scales / biases are bf16, read a byte at a time: a safetensors file's arrays may start at an odd byte
+    device const uchar *sc = t + d[2] + lr * 8, *bi = t + d[3] + lr * 8;
+    for (uint i = tid; i < 128; i += ntg) {
+        const uint q = (w[i / 2] >> (4 * (i % 2))) & 15, g = 2 * (i / 32);
+        const float s = bf16f((ushort) (sc[g] | (sc[g + 1] << 8))), b = bf16f((ushort) (bi[g] | (bi[g + 1] << 8)));
+        emb[hh * 128 + i] = (s * (float) q + b) * m.wscale;
+    }
 }
 kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
                        device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],

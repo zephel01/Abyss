@@ -41,6 +41,11 @@ const char *type_name(uint32_t t) {
         case T_F64: return "F64";
         case T_IQ1_M: return "IQ1_M";
         case T_BF16: return "BF16";
+        case T_A4G64: return "A4G64";
+        case T_A6G64: return "A6G64";
+        case T_A8G64: return "A8G64";
+        case T_A8G128: return "A8G128";
+        case T_A4G32: return "A4G32";
         default: return "?";
     }
 }
@@ -75,6 +80,11 @@ void type_block(uint32_t t, int64_t &be, int64_t &bb) {
         case T_I32: bb = 4; break;
         case T_I64: case T_F64: bb = 8; break;
         case T_IQ1_M: be = 256; bb = 56; break;
+        case T_A4G64: be = 64; bb = 4 + 32; break;
+        case T_A6G64: be = 64; bb = 4 + 48; break;
+        case T_A8G64: be = 64; bb = 4 + 64; break;
+        case T_A8G128: be = 128; bb = 4 + 128; break;
+        case T_A4G32: be = 32; bb = 4 + 16; break;
         default: be = 0; bb = 0; break;
     }
 }

@@ -1,6 +1,8 @@
 // model.mm - see model.h.
 #include "model.h"
 
+#include <sys/stat.h>
+
 namespace abyss {
 
 WRef Model::ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool required, std::string &err) {
@@ -20,6 +22,10 @@ WRef Model::ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool 
 }
 
 bool Model::load(Mtl &m, const std::string &path, const std::string &table, std::string &err) {
+    {
+        struct stat st;
+        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return load_mlx(m, path, err);
+    }
     main_ = std::make_unique<Gguf>();
     if (!main_->open(path, err)) return false;
     Gguf &g = *main_;
