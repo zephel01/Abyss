@@ -5,10 +5,13 @@
 #include <map>
 #include <vector>
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 
+#include <mach-o/dyld.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 
 namespace abyss {
 
@@ -52,8 +55,23 @@ bool Mtl::init(std::string &err) {
     }
     queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
     event = [dev newSharedEvent];
-    const char *env = getenv("ABYSS_METALLIB");
-    NSString *path = [NSString stringWithUTF8String:env ? env : ABYSS_METALLIB_PATH];
+    // the kernels: ABYSS_METALLIB, else abyss.metallib next to the executable (the prebuilt archive), else the build
+    // directory's (ABYSS_METALLIB_PATH, compiled in)
+    std::string lib_path = ABYSS_METALLIB_PATH;
+    if (const char *env = getenv("ABYSS_METALLIB")) {
+        lib_path = env;
+    } else {
+        char exe[4096];
+        uint32_t n = sizeof exe;
+        if (_NSGetExecutablePath(exe, &n) == 0) {
+            char real[PATH_MAX];
+            const char *e = realpath(exe, real) ? real : exe;
+            std::string dir(e);
+            dir = dir.substr(0, dir.find_last_of('/') + 1);
+            if (access((dir + "abyss.metallib").c_str(), R_OK) == 0) lib_path = dir + "abyss.metallib";
+        }
+    }
+    NSString *path = [NSString stringWithUTF8String:lib_path.c_str()];
     NSError *e = nil;
     lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
     if (!lib) {
