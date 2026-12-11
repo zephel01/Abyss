@@ -41,6 +41,8 @@ while todo:
                 todo.append(r / "tools" / f"{name}.py")
 print("tools:", " ".join(sorted(seen)))
 PY
+# the log reader start.sh --report uses (docs/metal/LOG.ja.md)
+cp "$R/metal/tools/abyss_log.py" "$D/tools/"
 # the build's commit, for reports
 (cd "$R" && git rev-parse --short HEAD 2>/dev/null || echo unknown) > "$D/COMMIT"
 if command -v codesign >/dev/null; then   # ad hoc (unsigned for Gatekeeper)

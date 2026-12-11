@@ -35,8 +35,10 @@ line, or System Settings > Privacy & Security > Open Anyway.  Downloading with c
 
 The engine alone:  ./abyss-metal --model <gguf> --ple <engram> --serve   (the wire serve/server.py speaks)
 
-Reports (please include the first lines of abyss-metal.log, your Mac and macOS version, and COMMIT):
-https://github.com/zephel01/Abyss/issues    Building from source: docs/metal/README.md on the metal branch.
+Reports: https://github.com/zephel01/Abyss/issues    Building from source: docs/metal/README.md on the metal branch.
+To report a problem: start with ./start.sh --debug (detailed records in abyss-metal.log), reproduce it, stop the
+server, then run ./start.sh --report.  It writes report-<time>.tar.gz with this Mac's model and macOS, COMMIT,
+metal.json and the log's last lines (home folders shown as ~; no prompts or answers).  Look inside, then attach it.
 
 ----------------------------------------------------------------------------------------------------------
 
@@ -64,5 +66,7 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 （Apple の公証は受けていません。macOS 15 では右クリック →「開く」では通らないので、上の xattr か、システム設定 →
 プライバシーとセキュリティ →「このまま開く」を使ってください。curl でダウンロードすれば、この印は付きません。）
 
-不具合の報告：https://github.com/zephel01/Abyss/issues （abyss-metal.log の最初の数行、Mac の機種、macOS の版、
-COMMIT の中身を書いてください）。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
+不具合の報告：https://github.com/zephel01/Abyss/issues 。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
+報告のしかた：./start.sh --debug で起動し（abyss-metal.log に詳しい記録が残ります）、不具合を再現してサーバーを止め、
+./start.sh --report を実行します。Mac の機種と macOS の版、COMMIT、metal.json、ログの最後の部分をまとめた
+report-<日時>.tar.gz ができます（ホームフォルダーは ~ に置き換え、プロンプトと回答は入りません）。中を確かめてから添付してください。

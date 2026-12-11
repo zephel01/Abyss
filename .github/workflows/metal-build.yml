@@ -71,6 +71,13 @@ jobs:
           .venv/bin/python tools/strata_tokenizer.py --help >/dev/null
           echo "imports ok"
           bash -n start.sh && ./start.sh --help
+          test -x abyss-metal-test && test -f tools/abyss_log.py
+          ./start.sh --report && tar -tzf report-*.tar.gz
+      - name: Server tests on macOS (no GPU; the archive's venv packages only)
+        run: |
+          python3 -m venv /tmp/sv && /tmp/sv/bin/pip install -q jinja2 regex
+          /tmp/sv/bin/python -m unittest discover -s serve -p "test_*.py" -t .
+          /tmp/sv/bin/python -m unittest discover -s metal/tools -p "test_*.py"
       - uses: actions/upload-artifact@v4
         with:
           name: abyss-metal-macos-arm64
