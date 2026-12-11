@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <random>
 #include <functional>
 #include <string>
 #include <vector>
@@ -994,6 +995,87 @@ static void test_mm(const QType &q, int K, int M, int T, bool xf32) {
     cmpf(nm, g.data(), ref, xf32 ? 1e-5 : 4e-3);
     if (gap) report(std::string(nm) + " gaps", false, (double) gap, "written");
 }
+// G2: moe_map (the rows per expert in token order, the pieces) and mm_id_<type> against a double reference.
+// nexp experts of M x K stacked; T tokens x k slots, each token k distinct experts (skewed: low ids more often, so
+// some experts get more than 32 rows and some none).  per_slot: x a slot apart (down's act), else one x a token.
+static void test_mm_id(const QType &q, int K, int M, int T, int k, int nexp, bool per_slot, bool xf32) {
+    const uint64_t rb = (uint64_t) K / q.blk * q.bytes;
+    std::vector<uint8_t> w = qrows(q, nexp * M, K);
+    std::mt19937 rng(1234 + T + nexp);
+    const uint32_t es = 16;   // eid column stride
+    std::vector<int32_t> eid((size_t) T * es, -1);
+    for (int t = 0; t < T; ++t) {
+        std::vector<int> used;
+        while ((int) used.size() < k) {
+            const double u = std::uniform_real_distribution<double>(0, 1)(rng);
+            const int e = (int) (u * u * nexp);
+            if (std::find(used.begin(), used.end(), e) == used.end()) used.push_back(e);
+        }
+        for (int j = 0; j < k; ++j) eid[(size_t) t * es + j] = used[j];
+    }
+    const uint32_t x_ss = per_slot ? K + 32 : 0, x_ts = per_slot ? (k + 1) * x_ss : K + 32;
+    const uint32_t y_ss = M + 8, y_ts = (k + 1) * y_ss;
+    auto x = fvec((size_t) T * x_ts, -2, 2);
+    std::vector<double> wd((size_t) nexp * M * K);
+    for (int r = 0; r < nexp * M; ++r) dequant(q, w.data() + r * rb, K, wd.data() + (size_t) r * K);
+    std::vector<double> ref((size_t) T * y_ts, 0.0);
+    std::vector<float> y0((size_t) T * y_ts, 777.f);
+    std::vector<char> live((size_t) T * y_ts, 0);
+    for (int t = 0; t < T; ++t)
+        for (int j = 0; j < k; ++j) {
+            const int e = eid[(size_t) t * es + j];
+            const float *xr = x.data() + (size_t) t * x_ts + (size_t) j * x_ss;
+            for (int m = 0; m < M; ++m) {
+                const double *wr = wd.data() + ((size_t) e * M + m) * K;
+                double s = 0;
+                for (int i = 0; i < K; ++i) s += wr[i] * xr[i];
+                ref[(size_t) t * y_ts + j * y_ss + m] = s;
+                live[(size_t) t * y_ts + j * y_ss + m] = 1;
+            }
+        }
+    const uint32_t wmax = (uint32_t) ((T * k + 31) / 32 + nexp);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), by = vbuf(y0), be = vbuf(eid);
+    id<MTLBuffer> bm = zbuf((4 + 4 * (size_t) wmax + (size_t) T * k) * 4);
+    MoeMapArgs ma{(uint32_t) T, (uint32_t) k, (uint32_t) nexp, es, wmax, {0, 0, 0}};
+    run("moe_map", {{0, be}, {1, bm}}, &ma, sizeof ma, 2, S1(1), S1(256));
+    char nm[112];
+    // the map: pieces in expert order, each expert's rows in token order, every row once
+    {
+        const uint32_t *mp = (const uint32_t *) bm.contents;
+        std::vector<uint32_t> want_rows, got_rows;
+        std::vector<uint32_t> want_w, got_w;
+        for (int e = 0; e < nexp; ++e) {
+            std::vector<uint32_t> rs;
+            for (int i = 0; i < T * k; ++i)
+                if (eid[(size_t) (i / k) * es + i % k] == e) rs.push_back((uint32_t) i);
+            for (size_t j = 0; j < rs.size(); j += 32) {
+                want_w.push_back(e); want_w.push_back((uint32_t) (want_rows.size() + j));
+                want_w.push_back((uint32_t) std::min<size_t>(32, rs.size() - j));
+            }
+            want_rows.insert(want_rows.end(), rs.begin(), rs.end());
+        }
+        const uint32_t nw = mp[0];
+        for (uint32_t j = 0; j < nw && j < wmax; ++j)
+            for (int i = 0; i < 3; ++i) got_w.push_back(mp[4 + 4 * j + i]);
+        got_rows.assign(mp + 4 + 4 * wmax, mp + 4 + 4 * wmax + T * k);
+        snprintf(nm, sizeof nm, "moe_map T%d k%d E%d", T, k, nexp);
+        const bool ok = nw == want_w.size() / 3 && got_w == want_w && got_rows == want_rows;
+        report(nm, ok, (double) nw, "pieces");
+    }
+    MmIdArgs a{};
+    a.K = K; a.M = M; a.k = k; a.wmax = wmax; a.x_ts = x_ts; a.x_ss = x_ss; a.y_ts = y_ts; a.y_ss = y_ss;
+    a.row_bytes = rb; a.w_bstride = (uint64_t) M * rb;
+    const std::string kn = std::string("mm_id_") + q.name + (xf32 ? "_xf32" : "");
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, by}, {4, bm}}, &a, sizeof a, 3, S1((M + 63) / 64, wmax), S1(128));
+    auto g = rd<float>(by, (size_t) T * y_ts);
+    size_t gap = 0;
+    for (size_t i = 0; i < g.size(); ++i)
+        if (!live[i]) { gap += g[i] != 777.f; g[i] = 0; }
+    snprintf(nm, sizeof nm, "%s %dx%d T%d k%d E%d%s", kn.c_str(), K, M, T, k, nexp, per_slot ? " slot" : "");
+    cmpf(nm, g.data(), ref, xf32 ? 1e-5 : 4e-3);
+    if (gap) report(std::string(nm) + " gaps", false, (double) gap, "written");
+}
+
 // TFLOPS of mm_<type> at the shapes of the prefill (2 M K T flops)
 static void bench_mm() {
     struct G { const QType *q; const char *what; int K, M; };
@@ -1932,6 +2014,17 @@ int main(int argc, char **argv) {
             test_mm(QT[1], 512, 96, 40, xf);                                        // F16
             test_mm(QT[0], 2048, 256, 33, xf);                                      // F32 (the router's)
         }
+    }
+    if (want("g2")) {
+        for (bool xf : {false, true}) {
+            test_mm_id(QT[5], 256, 96, 1, 8, 256, false, xf);      // Q4_K, one token
+            test_mm_id(QT[5], 512, 128, 77, 8, 32, false, xf);     // experts with more than 32 rows
+            test_mm_id(QT[6], 512, 70, 40, 8, 256, false, xf);     // Q5_K, a ragged M
+            test_mm_id(QT[7], 256, 128, 33, 8, 64, true, xf);      // Q6_K, x a slot (down)
+            test_mm_id(QT[3], 256, 64, 129, 4, 16, true, xf);      // Q8_0, k 4
+        }
+        test_mm_id(QT[5], 2048, 512, 512, 8, 256, false, false);   // the model's gate / up shape
+        test_mm_id(QT[7], 512, 2048, 300, 8, 256, true, false);    // and down's
     }
     if (want("g1")) {
         for (int T : {1, 5, 33}) test_t_small(T);

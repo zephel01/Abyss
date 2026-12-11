@@ -298,7 +298,15 @@ struct Runner {
         int32_t *hist = e->hist();
         const double t0 = now_ms();
         // the prompt: the trunk, then MTP's K / V row, a position
-        for (int p = 0; p < n0 - 1;) {
+        for (int p = 0; e->ub > 0 && p < n0 - 1;) {   // G2: an ubatch of the trunk as GEMMs, then MTP's rows
+            const int T = std::min(n0 - 1 - p, e->ub);
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            e->encode_ub(enc, p, T, true);
+            e->end(cb, enc);
+            p += T;
+        }
+        for (int p = 0; e->ub == 0 && p < n0 - 1;) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             const int b = std::min(n0 - 1, p + prefill_chunk);
@@ -512,6 +520,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "abyss-metal: loaded in %.1f s, ctx %d, %.2f GB resident%s\n", (now_ms() - t0) / 1000, e.ctx(),
                 m.tracked_bytes() / 1e9, e.barriers ? ", barriers" : "");
         if (e.ub) fprintf(stderr, "abyss-metal: prefill as GEMM, ubatch %d\n", e.ub);
+        if (getenv("ABYSS_MEM")) m.print_buffers();
         Runner r{&m, &md, &e};
 
         if (mode == "--score") {

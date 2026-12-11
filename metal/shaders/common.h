@@ -28,6 +28,15 @@ struct MmArgs {
     uint64_t row_bytes;
 };
 
+// G2: moe_map / mm_id_<type> (mm.metal)
+#define MOE_MAP_ROWS 8192   // T x k at most (1024 x 8)
+struct MoeMapArgs { uint32_t T, k, n_exp, eid_stride, wmax, pad[3]; };
+struct MmIdArgs {
+    uint32_t K, M, k, wmax;
+    uint32_t x_ts, x_ss, y_ts, y_ss;   // floats a token and a slot apart
+    uint64_t row_bytes, w_bstride;
+};
+
 struct EmbedArgs { uint32_t p, E, hc, pad; uint64_t row_bytes; };
 struct RmsArgs { uint32_t n, w_stride; float eps; uint32_t pad; };
 struct HcArgs { uint32_t E, hc, nlo, has_inject; };

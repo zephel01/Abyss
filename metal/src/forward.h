@@ -30,12 +30,16 @@ public:
     // G1 (docs/metal/PREFILL_GEMM.ja.md): ABYSS_PREFILL=gemm, the prefill ubatch positions [p, p + T) at once, the
     // dense weights as GEMMs over the T columns (mm_<type>); ub is the largest T (ABYSS_UBATCH, 512, at most 1024), 0: off
     int ub = 0;
-    void encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T);
+    // mtp_rows (ABYSS_MTP): after the T columns, the pending residual write applied to R_ and MTP's K / V rows a
+    // column at a time, each from its column of R_ (encode_mtp with rcol)
+    void encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_rows = false);
     static constexpr int QCH = 64;   // the per-query attention scratch (sc, sel, list, part_*) columns in encode_ub
     // MTP (blk.L, docs/metal/MTP.ja.md): the draft step at position p from the trunk's R at p (Rsave slot rslot) and the
     // token hist[p + 1]; its argmax to out[slot] and, with write_hist, to hist[p + 2].  rows_only: only the block's
     // K / V row at p (a position whose next token is already known: the prompt, an accepted non-last column)
-    void encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist);
+    // rcol >= 0: the trunk's R from column rcol of R_ (encode_ub's), not Rsave slot rslot
+    void encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist,
+                    int rcol = -1);
     bool has_mtp() const { return md_ && md_->has_mtp; }
     // ABYSS_MTP_EIDS=1 (measurement only): the experts each column of the last encode chose, [layer][column][n_used]
     bool eid_log = false;
@@ -139,6 +143,13 @@ private:
     int qch_ = 0;
     // G1: y (T columns, offset yo) = w . x (offset xo); mm_<type> (xf32: the float-x kernel), else a GEMV a column
     void mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo = 0, uint64_t yo = 0, bool xf32 = false);
+    // G2: the routed experts of T columns as GEMMs over map_ (moe_map): x slot s at x + s x_ss (0: one x a token),
+    // y slot s at y + s y_ss
+    void mm_id(const WRef &w, const Scr &x, uint32_t x_ss, const Scr &y, uint32_t y_ss, int T);
+    uint32_t map_wmax(int T) const;
+    id<MTLBuffer> map_ = nil;   // moe_map's pieces and rows (ub > 0)
+    bool mmid_ = false;         // ABYSS_MM_ID (default 1 with ub > 0)
+    bool mm_xf32_ = false;      // ABYSS_MM_XF32: every mm / mm_id with X as float (a diagnostic: what half costs)
     void mix_ub(const WRef &norm, const WRef &down, const WRef &up, int T);
     void gdn_ub(int il, int p, int T);
     void attn_ub(int il, int p, int T);

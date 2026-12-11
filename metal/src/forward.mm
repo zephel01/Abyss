@@ -212,6 +212,12 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     apv_ = S(nparts_, "argmax_v", NCOL);
     api_ = S(nparts_, "argmax_i", NCOL);
     dummy_ = m.alloc(256, "dummy");
+    if (ub > 0) {
+        mm_xf32_ = getenv("ABYSS_MM_XF32") && atoi(getenv("ABYSS_MM_XF32")) != 0;
+        mmid_ = h.n_exp <= 256 && (uint64_t) ub * h.n_used <= MOE_MAP_ROWS &&
+                !(getenv("ABYSS_MM_ID") && atoi(getenv("ABYSS_MM_ID")) == 0);
+        if (mmid_) map_ = m.alloc((4 + 4 * (uint64_t) map_wmax(ub) + (uint64_t) ub * h.n_used) * 4, "moe_map");
+    }
     un_ = m.alloc((1 + 2 * MOE_UMAX) * 4, "moe_union");
     union_stat = getenv("ABYSS_UNION_STAT") && atoi(getenv("ABYSS_UNION_STAT")) != 0;
     if (union_stat) ustat_ = m.alloc((uint64_t) USTAT_MAX * 4, "ustat");
@@ -1179,7 +1185,8 @@ void Engine::head(int p, bool write_hist, int slot, int nc) {
 // R = eh_proj [enorm(e) | hnorm(h)_c] a stream c (e: the embedding of hist[p + 1], h: the trunk's R at p as one
 // row of hc E), then blk.L as an attention layer with dense attention (no indexer selection; its own K / V cache,
 // RoPE at p), its MoE, the nextn hc_head mixer (no inject) and the trunk's output head.
-void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist) {
+void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist,
+                        int rcol) {
     if (prof_slot_ < 0) enc_ = enc;   // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc
     col_ = 0;
     const Hparams &h = md_->hp;
@@ -1199,7 +1206,8 @@ void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int 
     bytes(3, re);
     dispatch("rms_rows", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1), "mtp_enorm");
     RmsArgs rh{hcE, hcE, (float) h.eps, 0};
-    set(0, B(Rsave_, (uint64_t) rslot * hcE));
+    if (rcol >= 0) set(0, Buf{R_.b, (uint64_t) rcol * R_.cs * 4, (uint64_t) rcol * R_.cs * 4 + (uint64_t) hcE * 4});
+    else set(0, B(Rsave_, (uint64_t) rslot * hcE));
     [enc_ setBuffer:md_->mtp_hnorm.buf offset:md_->mtp_hnorm.off atIndex:1];
     setw(2, B(mtp_hn_));
     bytes(3, rh);
@@ -1275,7 +1283,7 @@ void Engine::tok(int p, int T, std::initializer_list<uint64_t> s, uint32_t n) {
 }
 
 void Engine::mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo, uint64_t yo, bool xf32) {
-    const char *kn = mm_kernel(w.type, xf32);
+    const char *kn = mm_kernel(w.type, xf32 || mm_xf32_);
     if (!kn || w.ne[2] != 1 || w.ne[0] % 32 != 0) {
         const int c0 = col_;
         for (int c = 0; c < T; ++c) {
@@ -1303,6 +1311,42 @@ void Engine::mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo, u
     std::string tag;
     if (count || !skip.empty() || !dup.empty()) tag = std::string(kn) + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
     dispatch(kn, MTLSizeMake((a.M + 63) / 64, (T + 31) / 32, 1), MTLSizeMake(128, 1, 1), tag);
+}
+
+uint32_t Engine::map_wmax(int T) const {
+    const Hparams &h = md_->hp;
+    return (uint32_t) (((uint64_t) T * h.n_used + 31) / 32 + h.n_exp);
+}
+
+void Engine::mm_id(const WRef &w, const Scr &x, uint32_t x_ss, const Scr &y, uint32_t y_ss, int T) {
+    const Hparams &h = md_->hp;
+    static std::map<uint32_t, std::string> names;
+    std::string &kn = names[w.type];
+    if (kn.empty()) kn = std::string("mm_id_") + (mm_kernel(w.type, false) + 3);
+    const std::string kx = kn + "_xf32";
+    MmIdArgs a{};
+    a.K = (uint32_t) w.ne[0];
+    a.M = (uint32_t) w.ne[1];
+    a.k = (uint32_t) h.n_used;
+    a.wmax = map_wmax(T);
+    a.x_ts = (uint32_t) x.cs;
+    a.x_ss = x_ss;
+    a.y_ts = (uint32_t) y.cs;
+    a.y_ss = y_ss;
+    a.row_bytes = w.row_bytes;
+    a.w_bstride = w.nbytes / (uint64_t) w.ne[2];
+    [enc_ setBuffer:w.buf offset:w.off atIndex:0];
+    const Buf bx = Bn(x, T), by = Bn(y, T);
+    [enc_ setBuffer:bx.b offset:bx.off atIndex:1];
+    [enc_ setBuffer:by.b offset:by.off atIndex:2];
+    // slots 0..k-1 of the T columns (the shared expert's slot k is apart)
+    hz_.read((__bridge const void *) x.b, bx.off, bx.off + ((uint64_t) (T - 1) * x.cs + (uint64_t) x_ss * (a.k - 1) + a.K) * 4);
+    hz_.write((__bridge const void *) y.b, by.off, by.off + ((uint64_t) (T - 1) * y.cs + (uint64_t) y_ss * a.k) * 4);
+    bytes(3, a);
+    set(4, B(map_));
+    std::string tag;
+    if (count || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
+    dispatch(mm_xf32_ ? kx.c_str() : kn.c_str(), MTLSizeMake((a.M + 63) / 64, a.wmax, 1), MTLSizeMake(128, 1, 1), tag);
 }
 
 // the hc mixer (mix()'s maths): hc_pre2_t (the pending residual write, the norms), t = down . xn, hc_lo_t,
@@ -1450,9 +1494,21 @@ void Engine::moe_ub(int il, int T) {
         }
         col_ = c0;
     }
-    // the routed experts: a GEMV a column for now (G2: mm_id)
-    const bool fgu = fuse_gu && gu_ok(l.gate_exps, l.up_exps);
-    for (int c = 0; c < T; ++c) {
+    // G2: the routed experts as GEMMs: moe_map sorts the (token, slot) rows per expert, gate and up into g_ / up_
+    // (slots 0..k-1), swiglu_t over every slot with the shared expert's, down into d_
+    const bool gid = mmid_ && mm_kernel(l.gate_exps.type, false) && l.gate_exps.type == l.up_exps.type &&
+                     mm_kernel(l.down_exps.type, false) && l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;
+    if (gid) {
+        MoeMapArgs ma{(uint32_t) T, k, (uint32_t) h.n_exp, (uint32_t) eid_.cs, map_wmax(T), {0, 0, 0}};
+        set(0, Bn(eid_, T));
+        setw(1, B(map_));
+        bytes(2, ma);
+        dispatch("moe_map", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+        mm_id(l.gate_exps, x_, 0, g_, ff, T);
+        mm_id(l.up_exps, x_, 0, up_, ff, T);
+    }
+    const bool fgu = !gid && fuse_gu && gu_ok(l.gate_exps, l.up_exps);
+    for (int c = 0; c < T && !gid; ++c) {
         col_ = c0 + c;
         if (fgu) {
             gemv(l.gate_exps, B(x_), B(act_), (int) k, B(eid_), 0, ff, &l.up_exps);
@@ -1472,7 +1528,8 @@ void Engine::moe_ub(int il, int T) {
     setw(2, Bn(act_, T, so));
     tok(0, T, {g_.cs, up_.cs, act_.cs}, na);
     dispatch("swiglu_t", MTLSizeMake((na + 255) / 256, T, 1), MTLSizeMake(256, 1, 1));
-    for (int c = 0; c < T; ++c) {
+    if (gid) mm_id(l.down_exps, act_, ff, d_, E, T);
+    for (int c = 0; c < T && !gid; ++c) {
         col_ = c0 + c;
         gemv(l.down_exps, B(act_), B(d_), (int) k, B(eid_), ff, E);
     }
@@ -1509,7 +1566,7 @@ void Engine::ple_ub(int il, int p, int T) {
     ple_mix_cols(il, p, T);   // the ring: a column at a time for now
 }
 
-void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T) {
+void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T, bool mtp_rows) {
     if (prof_slot_ < 0) enc_ = enc;
     disp_count.clear();
     hz_.count_from_here();
@@ -1532,6 +1589,24 @@ void Engine::encode_ub(id<MTLComputeCommandEncoder> enc, int p, int T) {
         pend_ = 1;
         mix_ub(l.hc_ffn_norm, l.hc_ffn_di, l.hc_ffn_up, T);
         moe_ub(il, T);
+    }
+    if (mtp_rows) {
+        // the pending residual write, as the head's hc_pre would do it (xn_ written and not used), then MTP's rows.
+        // encode_mtp works in column 0 of the scratch (R_ too), so column 0 goes first.
+        const int pend = pend_;
+        HcPreArgs pa{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) pend, (uint32_t) h.n_used, (float) h.eps, 0, 0, 0};
+        setrw(0, Bn(R_, T));
+        [enc_ setBuffer:md_->out_hc_norm.buf offset:md_->out_hc_norm.off atIndex:1];
+        setw(2, Bn(xn_, T));
+        set(3, pend == 1 ? Bn(y_, T) : pend == 2 ? Bn(d_, T) : B(dummy_));
+        set(4, pend ? Bn(inj_, T) : B(dummy_));
+        set(5, pend == 2 ? Bn(ewt_, T) : B(dummy_));
+        set(6, pend == 2 ? Bn(sgr_, T) : B(dummy_));
+        bytes(7, pa);
+        tok(0, T, {R_.cs, xn_.cs, pend == 1 ? y_.cs : d_.cs, inj_.cs, ewt_.cs, sgr_.cs});
+        dispatch("hc_pre2_t", MTLSizeMake(h.hc, T, 1), MTLSizeMake(1024, 1, 1));
+        pend_ = 0;
+        for (int c = 0; c < T; ++c) encode_mtp(enc, p + c, 0, 0, true, false, c);
     }
     pend_ = 0;
 }

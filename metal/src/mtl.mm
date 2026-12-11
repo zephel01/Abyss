@@ -1,6 +1,10 @@
 // mtl.mm - see mtl.h.
 #include "mtl.h"
 
+#include <algorithm>
+#include <map>
+#include <vector>
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -67,6 +71,19 @@ id<MTLBuffer> Mtl::alloc(uint64_t len, const char *label) {
     b.label = [NSString stringWithUTF8String:label];
     track(b);
     return b;
+}
+
+void Mtl::print_buffers() const {
+    std::map<std::string, std::pair<uint64_t, int>> by;
+    for (id<MTLBuffer> b : tracked_) {
+        auto &v = by[b.label ? std::string(b.label.UTF8String) : std::string("(weights)")];
+        v.first += b.length;
+        ++v.second;
+    }
+    std::vector<std::pair<uint64_t, std::string>> o;
+    for (auto &kv : by) o.push_back({kv.second.first, kv.first});
+    std::sort(o.rbegin(), o.rend());
+    for (auto &x : o) fprintf(stderr, "MEM %-14s %4d buffers %10.2f MB\n", x.second.c_str(), by[x.second].second, x.first / 1e6);
 }
 
 uint64_t Mtl::tracked_bytes() const {

@@ -27,6 +27,7 @@ public:
     void track(id<MTLBuffer> b) { tracked_.push_back(b); }
     bool make_resident(std::string &err);
     uint64_t tracked_bytes() const;
+    void print_buffers() const;   // ABYSS_MEM=1: the bytes by label (the weights' no-copy buffers unlabelled)
 
 private:
     std::map<std::string, id<MTLComputePipelineState>> psos_;
