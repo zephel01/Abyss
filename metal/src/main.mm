@@ -53,6 +53,21 @@ static int prefix_max() {
     told = true;
     return def;
 }
+// ABYSS_PREFILL_SMALL (gemm prefill): a read of fewer tokens than this goes through the gemv path; 0 turns it off (the
+// gemm path for every read: the GEMM md5s, the gemm promises); below 0 is not valid - the default then (once)
+static constexpr int PREFILL_SMALL_DEF = 32;
+static int prefill_small() {
+    const char *v = getenv("ABYSS_PREFILL_SMALL");
+    if (!v) return PREFILL_SMALL_DEF;
+    char *end = nullptr;
+    const long n = strtol(v, &end, 10);
+    if (end != v && *end == 0 && n >= 0) return (int) std::min<long>(n, 1 << 20);
+    static bool told = false;
+    if (!told) fprintf(stderr, "abyss-metal: ABYSS_PREFILL_SMALL=%s is not valid (a token count, 0: off): %d used\n", v,
+                       PREFILL_SMALL_DEF);
+    told = true;
+    return PREFILL_SMALL_DEF;
+}
 static double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -85,6 +100,11 @@ struct Runner {
     Model *md;
     Engine *e;
     int prefill_chunk = 32;   // positions a command buffer while no logits are needed
+    // a short read through the gemv path even with ubatches: a read of fewer than small_n tokens (ABYSS_PREFILL_SMALL,
+    // 0: never).  The GEMM's fixed cost - the small-M dense GEMMs, about 90 ms at T = 3 on an M3 Max - is past the
+    // gemv's per-position cost below it (docs/metal/PREFILL_GEMM.ja.md)
+    int small_n = prefill_small();
+    bool small_read = false;   // the last read_prompt() went through the gemv path for it
     // batch prefill: positions through encode() prefill_nc columns at a time (the shared weights read once for the
     // columns, the experts as their union); ABYSS_PREFILL_NC=1 is a position at a time
     int prefill_nc = getenv("ABYSS_PREFILL_NC") ? std::max(1, std::min(8, atoi(getenv("ABYSS_PREFILL_NC")))) : 8;
@@ -254,7 +274,7 @@ struct Runner {
     // on a gemm serve)
     bool force_nc = false;
     void prefill(int a, int b, bool mtp) {
-        if (e->ub > 0 && !force_nc) {
+        if (e->ub > 0 && !force_nc && !small_read) {
             for (int p = a; p < b; p += e->ub) {
                 prefill_ub(p, std::min(b - p, e->ub), mtp);
                 r_slot = Engine::RLAST_SLOT;   // encode_ub put the last column's R there
@@ -340,7 +360,9 @@ struct Runner {
         }
         live_tok = -1;
         r_slot = r_col = -1;
+        small_read = false;
         if (check && read_from > 0) check_resume();
+        small_read = e->ub > 0 && !force_nc && n0 - 1 - read_from < small_n;
         int a = read_from;
         for (int64_t L : save_at) {
             if (L <= a || L > n0 - 1) continue;
@@ -965,6 +987,7 @@ int main(int argc, char **argv) {
             const bool pon = getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0;
             l.kv("ctx", e.ctx()).kv("ctx_src", ctx_src)
                 .kv("prefill", e.ub ? "gemm" : "gemv").kv("prefill_src", src("ABYSS_PREFILL"))
+                .kv("prefill_small", e.ub ? prefill_small() : 0).kv("prefill_small_src", src("ABYSS_PREFILL_SMALL"))
                 .kv("ubatch", e.ub).kv("ubatch_src", src("ABYSS_UBATCH"))
                 .kv("ub_split", e.ub_split).kv("ub_split_src", src("ABYSS_UB_SPLIT"))
                 .kv("mtp", mtp_wanted() && e.has_mtp()).kv("mtp_src", src("ABYSS_MTP"))
@@ -1507,13 +1530,13 @@ int main(int argc, char **argv) {
             }
             if (prefix_on)
                 // the Metal allocation (the device's currentAllocatedSize): the snapshots' growth shows here
-                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu%s, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers), metal %.0f MB\n",
+                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu%s, saved [%s], prefill gpu %.1f ms (%s), %d checkpoints (%d buffers), metal %.0f MB\n",
                         gemv_read ? "gemv-read" : plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
                         reused, prompt.size(), r.row_rewritten ? " (MTP row rewritten)" : "", [&] {
                             std::string t;
                             for (int64_t L : saved_at) t += (t.empty() ? "" : " ") + std::to_string(L);
                             return t;
-                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n, [m.dev currentAllocatedSize] / 1e6);
+                        }().c_str(), r.pre_gpu_ms, e.ub && !gemv_read && !r.small_read ? "gemm" : "gemv", cache.size(), snap_n, [m.dev currentAllocatedSize] / 1e6);
             if (!ok) {
                 if (LOG) log_error(req_n, rid, err.compare(0, 7, "prefill") == 0 ? "read" : "gen", err);
                 last_n = req_n;
@@ -1540,6 +1563,7 @@ int main(int argc, char **argv) {
                     .kv("resume", gemv_read ? "gemv" : plan.from == abyss::host::PrefixCache::kFresh ? "fresh"
                                   : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint")
                     .kv("at", reused).kv("saves", saved_at.size()).kv("row_rewritten", r.row_rewritten)
+                    .kv("pf_path", e.ub && !gemv_read && !r.small_read ? "gemm" : "gemv")
                     .kv("pf_gpu_ms", r.pre_gpu_ms).kv("pf_wall_ms", pp).kv("gen", ng).kv("gen_wall_ms", dec);
                 if (ng > 1) l.kv("gen_ms_tok", r.gpu_dec_ms / (ng - 1), 3);
                 else l.kv("gen_ms_tok", "-");

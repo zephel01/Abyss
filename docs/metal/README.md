@@ -169,6 +169,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 |---|---|---|
 | `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
+| `ABYSS_PREFILL_SMALL` | 32 | With `ABYSS_PREFILL=gemm`, a read of fewer tokens than this (a short follow-up turn, a short prompt) goes through the gemv path, which is faster there. 0: the GEMM path for every read |
 | `ABYSS_PREFIX` | 0 | 1: serve's conversation cache. A request that starts with the last one's prompt and answer, or with a saved point (the last turn, or the end of a system prompt of 2048 tokens or more), reads only the rest. About 66 MB per saved point |
 | `ABYSS_PREFIX_MAX` | 6 | How many points the cache keeps |
 | `ABYSS_PREFIX_LIVE` | 1 | 0: resume only from saved points, never from the last request's state. With `ABYSS_PREFILL=gemm` that keeps the output exactly the same as without the cache (live: the answer went through generation, whose rounding is not the GEMM prefill's) |

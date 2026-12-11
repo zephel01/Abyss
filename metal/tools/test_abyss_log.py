@@ -18,10 +18,10 @@ abyss-metal: log model file=Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf size_mb
 abyss-metal: log engine commit=2ccda18-dirty metallib=~/Abyss/build-metal/abyss.metallib mode=serve env.ABYSS_LOG=1 env.ABYSS_PREFIX=1 ctx=8192 ctx_src=arg prefill=gemm prefill_src=default ubatch=2048 ubatch_src=default mtp=1 mtp_src=default prefix=1 prefix_src=env
 abyss-metal: log memory weights_mb=23574.0 engram_mb=10986.6 kv_mb=231.0 state_mb=125.6 scratch_mb=949.6 ckpt_mb=443.4 total_mb=36310.2 rec_ws_mb=53084.2 fits=1
 abyss-metal: prompt n 600 h256 aa,bb
-abyss-metal: log req n=1 rid=1 prompt=600 resume=fresh at=0 saves=1 row_rewritten=0 pf_gpu_ms=800.0 pf_wall_ms=830.1 gen=32 gen_wall_ms=310.7 gen_ms_tok=9.5 mtp_acc=15 mtp_off=17 finish=length alloc_mb=35930 thermal=0
+abyss-metal: log req n=1 rid=1 prompt=600 resume=fresh at=0 saves=1 row_rewritten=0 pf_path=gemm pf_gpu_ms=800.0 pf_wall_ms=830.1 gen=32 gen_wall_ms=310.7 gen_ms_tok=9.5 mtp_acc=15 mtp_off=17 finish=length alloc_mb=35930 thermal=0
 abyss-metal: log ub n=1 i=1 p=0 t=600 cbs=5 gpu_ms=790.10
 abyss-metal: prompt n 620 h256 aa,bb
-abyss-metal: log req n=2 rid=2 prompt=620 resume=live at=600 saves=0 row_rewritten=0 pf_gpu_ms=150.0 pf_wall_ms=170.0 gen=10 gen_wall_ms=100 gen_ms_tok=10.5 mtp_acc=5 mtp_off=8 finish=stop alloc_mb=35940 thermal=1
+abyss-metal: log req n=2 rid=2 prompt=620 resume=live at=600 saves=0 row_rewritten=0 pf_path=gemv pf_gpu_ms=150.0 pf_wall_ms=170.0 gen=10 gen_wall_ms=100 gen_ms_tok=10.5 mtp_acc=5 mtp_off=8 finish=stop alloc_mb=35940 thermal=1
 abyss-metal: prompt n 300 h256 cc
 abyss-metal: log req n=3 rid=- prompt=300 resume=fresh at=0 saves=0 row_rewritten=0 pf_gpu_ms=400.0 pf_wall_ms=420.0 gen=1 gen_wall_ms=10 gen_ms_tok=- mtp_acc=- mtp_off=- finish=eof alloc_mb=35940 thermal=0
 abyss-metal: prompt n 640 h256 aa,bb
@@ -70,6 +70,9 @@ class Summary(unittest.TestCase):
         self.assertAlmostEqual(s["reused_share"], round(600 / 1520, 4))
         self.assertEqual(s["gen_ms_tok"]["n"], 2)
         self.assertEqual(s["prefill_gpu_ms_by_resume"]["live"]["median"], 150.0)
+        # pf_path: n=3 has none (an older engine's line) - "-"
+        self.assertEqual({k: v["n"] for k, v in s["prefill_gpu_ms_by_path"].items()}, {"-": 1, "gemm": 1, "gemv": 1})
+        self.assertIn("read as gemv: median 150.0 ms", abyss_log.text(s))
         self.assertEqual(len(s["errors"]), 1)
         self.assertEqual(s["errors"][0]["reason"], 'prefill= takes "gemv" or gemm')
         self.assertEqual(s["exits"][0]["reason"], "quit")

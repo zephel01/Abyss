@@ -158,6 +158,9 @@ def summarise(recs, prompts, slots=None):
         "prefill_gpu_ms": dist([num(r.get("pf_gpu_ms")) for r in reqs]),
         "prefill_gpu_ms_by_resume": {k: dist([num(r.get("pf_gpu_ms")) for r in reqs if r.get("resume") == k])
                                      for k in sorted({r.get("resume", "-") for r in reqs})},
+        # pf_path: the read's kernels, gemm or gemv (a short read under ABYSS_PREFILL_SMALL; "-" in an older log)
+        "prefill_gpu_ms_by_path": {k: dist([num(r.get("pf_gpu_ms")) for r in reqs if r.get("pf_path", "-") == k])
+                                   for k in sorted({r.get("pf_path", "-") for r in reqs})},
         "gen_ms_tok": dist([num(r.get("gen_ms_tok")) for r in reqs]),
         "mtp_acceptance": round(acc / off, 4) if off else None,
         "alloc_mb": dist([num(r.get("alloc_mb")) for r in reqs]),
@@ -182,7 +185,7 @@ def text(s):
     if "engine" in st:
         e = st["engine"]
         w.append(f"engine: {e.get('commit', '?')} {e.get('mode', '')}, ctx {e.get('ctx', '?')}, prefill "
-                 f"{e.get('prefill', '?')} ub {e.get('ubatch', '?')}, mtp {e.get('mtp', '?')}, prefix {e.get('prefix', '?')}")
+                 f"{e.get('prefill', '?')} ub {e.get('ubatch', '?')} small {e.get('prefill_small', '-')}, mtp {e.get('mtp', '?')}, prefix {e.get('prefix', '?')}")
         env = " ".join(f"{k[4:]}={v}" for k, v in e.items() if k.startswith("env."))
         if env:
             w.append(f"  env: {env}")
@@ -201,6 +204,9 @@ def text(s):
     w.append(f"  prefill GPU: {d(s['prefill_gpu_ms'], ' ms')}")
     for k, v in s["prefill_gpu_ms_by_resume"].items():
         w.append(f"    {k}: {d(v, ' ms')}")
+    if set(s["prefill_gpu_ms_by_path"]) != {"-"}:
+        for k, v in s["prefill_gpu_ms_by_path"].items():
+            w.append(f"    read as {k}: {d(v, ' ms')}")
     w.append(f"  decode GPU: {d(s['gen_ms_tok'], ' ms/token')}; MTP acceptance {s['mtp_acceptance']}")
     w.append(f"  Metal allocated: {d(s['alloc_mb'], ' MiB')}")
     if s["ub"]:
