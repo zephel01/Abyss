@@ -194,6 +194,122 @@ void retention() {
     PCHECK(eviction_victim(st, 4, 1) == 0, "below 2 slots the pin is off");
 }
 
+void contracts() {
+    std::mt19937_64 rng(4);
+    PrefixCacheConfig cfg;
+    cfg.max_checkpoints = 3;
+    cfg.root_min = 100;
+    // LRU: mounting an older checkpoint is a use, so the NEWER untouched one leaves first
+    {
+        Sim s(cfg);
+        std::vector<int32_t> sys{TT};
+        add(sys, seq(rng, 199));
+        std::vector<int32_t> a = sys;                  // chat A: root 200, turn point ta
+        add(a, header(rng)); add(a, seq(rng, 30));
+        const int64_t ta = (int64_t) a.size();
+        add(a, header(rng));
+        s.run(a, seq(rng, 5), rng);                    // saves 200, ta
+        std::vector<int32_t> a2(a.begin(), a.begin() + ta);
+        add(a2, header(rng)); add(a2, seq(rng, 20));
+        const int64_t tb = (int64_t) a2.size();
+        add(a2, header(rng));
+        s.run(a2, seq(rng, 5), rng);                   // resumes at ta, saves tb: chain 200, ta, tb (full)
+        PCHECK(s.pc.lengths() == (std::vector<int64_t>{200, ta, tb}), "chain before the mount");
+        std::vector<int32_t> a3(a.begin(), a.begin() + ta); // back to ta (drops tb: past resume) ...
+        add(a3, header(rng)); add(a3, seq(rng, 7));
+        const int64_t tc = (int64_t) a3.size();
+        add(a3, header(rng));
+        auto pl = s.run(a3, seq(rng, 5), rng);
+        PCHECK(pl.resume == ta && s.pc.lengths() == (std::vector<int64_t>{200, ta, tc}),
+               "mounting ta keeps it; the branch past it is dropped");
+    }
+    {
+        // (Whether a mount counts as a use cannot change an eviction here: the kept items are prefixes of the prompt
+        // no longer than resume, so the mounted one is always the longest and newest.  It is kept for parity with the
+        // CUDA engine.)  Root and turn from one read:
+        PrefixCacheConfig c2 = cfg;
+        c2.root_min = 10;
+        PrefixCache pc(c2);
+        std::vector<int32_t> pr{TT}; add(pr, seq(rng, 19));          // root at 20
+        add(pr, {TT}); add(pr, seq(rng, 9));                         // turn at 30
+        add(pr, {TT}); add(pr, seq(rng, 3));
+        auto pl = pc.begin(pr);
+        for (int64_t L : pl.save_at) pc.saved(L);
+        pc.finish(std::vector<int32_t>(pr.begin(), pr.end() - 1), true);
+        PCHECK(pc.lengths() == (std::vector<int64_t>{20, 30}), "root and turn saved (%d)", pc.size());
+    }
+    // a request abandoned without finish(): live is off
+    {
+        PrefixCache pc(cfg);
+        std::vector<int32_t> pr = seq(rng, 50);
+        pc.begin(pr);
+        pc.finish(std::vector<int32_t>(pr.begin(), pr.end() - 1), true);
+        PCHECK(pc.live_ok(), "live after a finished request");
+        std::vector<int32_t> pr2 = pr; add(pr2, seq(rng, 5));
+        auto pl = pc.begin(pr2);
+        PCHECK(pl.from == PrefixCache::kLive, "an extending prompt uses live");
+        std::vector<int32_t> pr3 = pr2; add(pr3, seq(rng, 5));
+        pl = pc.begin(pr3);   // the previous request never called finish()
+        PCHECK(pl.from != PrefixCache::kLive, "live must be off after an abandoned request");
+        pc.finish({}, false);
+    }
+    // finish() checks consumed: it must start with prompt[0, n - 1)
+    {
+        PrefixCache pc(cfg);
+        std::vector<int32_t> pr = seq(rng, 40);
+        pc.begin(pr);
+        std::vector<int32_t> bad(pr.begin(), pr.end() - 2);   // one short: the state would be behind
+        pc.finish(bad, true);
+        PCHECK(!pc.live_ok(), "consumed shorter than prompt[0, n-1) must not become live");
+        pc.begin(pr);
+        std::vector<int32_t> wrong(pr.begin(), pr.end());
+        wrong[3] ^= 1;
+        pc.finish(wrong, true);
+        PCHECK(!pc.live_ok(), "consumed that differs from the prompt must not become live");
+    }
+    // saved() only for the plan's pending save points, each once
+    {
+        PrefixCache pc(cfg);
+        std::vector<int32_t> pr{TT}; add(pr, seq(rng, 150)); add(pr, {TT}); add(pr, seq(rng, 20)); add(pr, {TT}); add(pr, seq(rng, 2));
+        auto pl = pc.begin(pr);
+        PCHECK(pl.save_at.size() == 2, "two save points (%zu)", pl.save_at.size());
+        PCHECK(pc.saved(7) == -1, "an L that is not a save point is refused");
+        PCHECK(pc.saved(pl.save_at[0]) >= 0 && pc.saved(pl.save_at[0]) == -1, "a save point is taken once");
+        PCHECK(pc.size() == 1, "nothing recorded for refused saves (%d)", pc.size());
+        pc.finish(std::vector<int32_t>(pr.begin(), pr.end() - 1), true);
+        // clear() between requests: everything dropped, live off
+        pc.take_dropped();
+        pc.clear();
+        PCHECK(pc.size() == 0 && !pc.live_ok() && pc.take_dropped().size() == 1, "clear() drops all and live");
+    }
+    // the cache off: no saves and no live (as --prompt-cache 0)
+    {
+        PrefixCacheConfig off;
+        off.max_checkpoints = 0;
+        PrefixCache pc(off);
+        std::vector<int32_t> pr = seq(rng, 30);
+        pc.begin(pr);
+        pc.finish(std::vector<int32_t>(pr.begin(), pr.end() - 1), true);
+        std::vector<int32_t> pr2 = pr; add(pr2, seq(rng, 3));
+        auto pl = pc.begin(pr2);
+        PCHECK(pl.from == PrefixCache::kFresh && pl.resume == 0, "max_checkpoints 0 reads every prompt from 0");
+    }
+    // root only for a prompt read from 0
+    {
+        PrefixCacheConfig c3;
+        c3.root_min = 10;
+        PrefixCache pc(c3);
+        std::vector<int32_t> pr = seq(rng, 30);
+        pc.begin(pr);
+        pc.finish(std::vector<int32_t>(pr.begin(), pr.end() - 1), true);
+        std::vector<int32_t> pr2 = pr;
+        add(pr2, {TT}); add(pr2, seq(rng, 20)); add(pr2, {TT}); add(pr2, seq(rng, 20)); add(pr2, {TT}); add(pr2, seq(rng, 2));
+        auto pl = pc.begin(pr2);
+        PCHECK(pl.from == PrefixCache::kLive && pl.save_at.size() == 1, "resumed past 0: the turn point only, no root (%zu)",
+               pl.save_at.size());
+    }
+}
+
 void random_sim() {
     // thousands of requests: chats that grow, regenerate, branch, restart, share system prompts, fail mid-read
     std::mt19937_64 rng(3);
@@ -229,6 +345,7 @@ void random_sim() {
 void run_prefix_cache_tests(int& pass, int& fail) {
     scenarios();
     retention();
+    contracts();
     random_sim();
     pass += pass_;
     fail += fail_;

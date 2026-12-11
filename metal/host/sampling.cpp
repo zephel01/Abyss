@@ -87,7 +87,7 @@ float philox_uniform(uint64_t seed, uint64_t counter) {
     return (float) (c0 >> 8) * (1.0f / 16777216.0f);
 }
 
-int32_t sample(const float* l, int n_vocab, const SamplingParams& p, uint64_t counter, const int32_t* hist,
+int32_t sample(const float* l, int n_vocab, const SamplingParams& p, uint64_t pos, const int32_t* hist,
                int n_hist) {
     if (n_vocab <= 0) return 0;
     const Counts w = window_counts(p, hist, n_hist, n_vocab);
@@ -141,7 +141,7 @@ int32_t sample(const float* l, int n_vocab, const SamplingParams& p, uint64_t co
     for (int i = 1; i < n_keep; ++i) smx = std::fmax(smx, scaled(i));
     double sum = 0.0;
     for (int i = 0; i < n_keep; ++i) sum += std::exp((double) scaled(i) - (double) smx);
-    const float u = philox_uniform(p.seed, counter);
+    const float u = philox_uniform(p.seed, pos);
     double cum = 0.0;
     int32_t pick = sel[n_keep - 1].id;
     for (int i = 0; i < n_keep; ++i) {
@@ -152,8 +152,10 @@ int32_t sample(const float* l, int n_vocab, const SamplingParams& p, uint64_t co
 }
 
 int verify_chain(const float* const* col_logits, int n_cols, int n_vocab, const int32_t* drafts, int n_drafts,
-                 const SamplingParams& p, uint64_t counter0, const int32_t* hist, int n_hist, int32_t* out) {
+                 const SamplingParams& p, uint64_t pos0, const int32_t* hist, int n_hist, int32_t* out) {
     if (n_cols <= 0) return 0;
+    if (n_drafts < 0) n_drafts = 0;
+    if (hist == nullptr || n_hist < 0) n_hist = 0;
     if (n_drafts > n_cols - 1) n_drafts = n_cols - 1;
     // row i's history: hist followed by drafts[0..i) (only the penalty window's tail is read)
     std::vector<int32_t> h;
@@ -164,7 +166,7 @@ int verify_chain(const float* const* col_logits, int n_cols, int n_vocab, const 
     }
     int n_out = 0;
     for (int i = 0; i <= n_drafts; ++i) {
-        const int32_t t = sample(col_logits[i], n_vocab, p, counter0 + (uint64_t) i, pen ? h.data() : nullptr,
+        const int32_t t = sample(col_logits[i], n_vocab, p, pos0 + (uint64_t) i, pen ? h.data() : nullptr,
                                  pen ? (int) h.size() : 0);
         out[n_out++] = t;
         if (i == n_drafts || t != drafts[i]) break;
@@ -178,9 +180,14 @@ SamplingParams parse_keys(const std::string& line, bool* seed_given) {
     bool seeded = false;
     std::istringstream ss(line);
     std::string tok;
+    bool in_keys = false;
     while (ss >> tok) {
         const size_t eq = tok.find('=');
-        if (eq == std::string::npos) continue;
+        if (eq == std::string::npos) {
+            if (in_keys) break;   // the ids (or GENI's file): the keys are over
+            continue;             // GEN, max_new
+        }
+        in_keys = true;
         const std::string key = tok.substr(0, eq);
         const char* v = tok.c_str() + eq + 1;
         const float fv = std::strtof(v, nullptr);

@@ -32,7 +32,8 @@
 namespace abyss::host {
 
 struct PrefixCacheConfig {
-    int max_checkpoints = 6;      // 0 turns the cache off (every request reads from 0; live is still used)
+    int max_checkpoints = 6;      // 0 turns the cache off: every request reads from 0 (live too, as the CUDA engine's
+                                  // --prompt-cache 0)
     int32_t turn_token = 248045;  // Qwen's <|im_start|>
     int64_t root_min = 2048;      // a system prompt shorter than this is cheaper to read again than to keep
 };
@@ -54,19 +55,25 @@ public:
     /// handles with take_dropped() and free them) and invalidates live until finish().
     Plan begin(const std::vector<int32_t>& prompt);
 
-    /// The engine saved the state after prompt[0, L) (L from the last plan's save_at).  Returns the new handle.
-    /// May evict: take_dropped() again afterwards.
+    /// The engine saved the state after prompt[0, L), L one of the last plan's save_at (each once).  Returns the new
+    /// handle, or -1 for an L that is not a pending save point (nothing is recorded; free what you saved).  May
+    /// evict - the new one too: take_dropped() again afterwards.
     int saved(int64_t L);
 
-    /// The request is over.  `consumed`: the tokens whose effect the session state holds - the prompt and every
-    /// answer token fed back (all emitted tokens but the last).  ok = false (an error, a cancelled read) leaves
-    /// live invalid; the checkpoints saved so far stay valid.
+    /// The request is over.  `consumed`: EXACTLY the tokens the non-positional state has stepped through, oldest
+    /// first - prompt[0, n - 1) after the read, then prompt[n - 1] and each answer token as the model consumes them
+    /// (with MTP: the tokens of the committed windows; never a rejected draft, never the last emitted token, which
+    /// has not been fed).  It must start with prompt[0, n - 1); anything else, or ok = false (an error, a read
+    /// cancelled part way), leaves live invalid.  The checkpoints saved so far stay valid either way.
+    /// A request abandoned without finish() also leaves live invalid (begin() turned it off).
     void finish(const std::vector<int32_t>& consumed, bool ok);
 
     /// Handles the engine should free now (dropped by begin() or evicted by saved()); clears the list.
     std::vector<int> take_dropped();
 
     /// Forget everything (a model or setting change that makes the saved states wrong).  take_dropped() lists all.
+    /// Only between requests (after finish(), before begin()).  If restoring the plan's checkpoint fails, call
+    /// clear() and begin() again: the new plan reads from 0.
     void clear();
 
     // for tests and logs
@@ -79,6 +86,7 @@ private:
     PrefixCacheConfig cfg_;
     std::vector<Item> chain_;            // sorted by length: each a prefix of the next
     std::vector<int32_t> live_, cur_;
+    std::vector<int64_t> pending_;      // the last plan's save points not saved yet
     bool live_ok_ = false;
     uint64_t clock_ = 0;
     int next_handle_ = 0;

@@ -12,8 +12,10 @@
 //   - top_p cuts the shortlist in double arithmetic, then min_p keeps the prefix with logit >= head + log(min_p),
 //     then temperature scales the survivors and ONE Philox 4x32-10 draw picks
 //   - greedy (temperature <= 0) is the argmax of the penalised logits, ties to the lowest id
-//   - the draw is philox(seed, counter): counter-based, so a token's draw depends on (seed, its index in the
-//     answer) and not on how many draws came before.  That is what makes MTP on/off give the same answer.
+//   - the draw is philox(seed, pos), pos the POSITION of the token whose logits row is sampled (the CUDA verifier's
+//     `sp.counter = pos0`, src/core/verify.cpp): the first answer token of an n-token prompt is drawn at n - 1.
+//     Counter-based, so a token's draw depends on (seed, its position) and not on how many draws came before or how
+//     the text was cut into verify windows.  That is what makes MTP on/off give the same answer.
 //
 // Builds on Linux and macOS with any C++17 compiler: metal/host/CMakeLists.txt, target abyss_host_tests.
 #pragma once
@@ -48,28 +50,31 @@ bool is_greedy(const SamplingParams& p);
 float philox_uniform(uint64_t seed, uint64_t counter);
 
 /// One token from one row of logits.
-///   counter  the draw index: 0 for the first answer token of a request, +1 per emitted token
+///   pos      the position of the token this row of logits comes from (n - 1 for the first answer token of an
+///            n-token prompt, then +1 per token); the Philox counter
 ///   hist     the tokens before this pick, oldest first (prompt and answer so far); only the last
 ///            penalty_last_n are counted, ids outside [0, n_vocab) are ignored.  May be null when n_hist == 0.
-int32_t sample(const float* logits, int n_vocab, const SamplingParams& p, uint64_t counter, const int32_t* hist,
+int32_t sample(const float* logits, int n_vocab, const SamplingParams& p, uint64_t pos, const int32_t* hist,
                int n_hist);
 
 /// MTP verify over a window of n_cols = n_drafts + 1 logits rows.
 ///   col_logits[i]  the logits after the last confirmed token (i == 0) or after draft i-1 (i >= 1)
-///   counter0       the draw index of row 0
+///   pos0           the position of the last confirmed token (row 0's input)
 ///   hist           the history before row 0's pick (it ends with the last confirmed token)
-/// Row i is sampled with counter0 + i and the history extended by drafts[0..i).  While the pick equals the draft,
+/// Row i is sampled at pos0 + i with the history extended by drafts[0..i).  While the pick equals the draft,
 /// the next row is read; the first pick that differs (or the last row's pick) ends the window.
 /// Writes the emitted tokens to `out` (room for n_cols) and returns their count, which is accepted drafts + 1.
 /// Every emitted token is exactly what `sample` gives token by token for the same answer - so the answer does not
 /// depend on whether or how far the engine drafted.
 int verify_chain(const float* const* col_logits, int n_cols, int n_vocab, const int32_t* drafts, int n_drafts,
-                 const SamplingParams& p, uint64_t counter0, const int32_t* hist, int n_hist, int32_t* out);
+                 const SamplingParams& p, uint64_t pos0, const int32_t* hist, int n_hist, int32_t* out);
 
-/// The sampler keys of one --serve request line (key=value words; other words are ignored), spelled as
+/// The sampler keys of one --serve request line, spelled as
 /// serve/server.py sends them: temperature top_p top_k min_p penalty_repeat penalty_freq penalty_present
 /// penalty_last_n seed (the qwen4exp parser's spelling and number parsing).  Other key=value words are left to
-/// the caller.  Starts from the defaults.  seed=0 or no seed means "pick one": `seed_given` reports false and
+/// the caller.  As the CUDA parser: words before the first key=value are skipped (GEN, max_new), and the first word
+/// without '=' after them (the ids) ends the keys.  Starts from the defaults.  temperature=nan is greedy here (the
+/// CUDA engine would sample; server.py never sends it).  seed=0 or no seed means "pick one": `seed_given` reports false and
 /// `seed` stays 0 - call `request_seed`.
 SamplingParams parse_keys(const std::string& line, bool* seed_given = nullptr);
 

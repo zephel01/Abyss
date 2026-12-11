@@ -152,6 +152,64 @@ void test_philox() {
           "philox ignores seed or counter");
 }
 
+void test_philox_kat() {
+    // known answers from the CUDA sampler's own philox_uniform (src/kernels/cuda/sampler.cu on main, compiled for
+    // HIP and run on an R9700, 2026-12-11): a transcription slip (rounds, round keys, word order, the 24-bit cut)
+    // changes these.  Includes a seed and counters past 2^32.
+    struct K { uint64_t seed, counter; uint32_t bits; } k[] = {
+        {0x0ull, 0x0ull, 0x3f7559f9u},
+        {0x1ull, 0x0ull, 0x3eaff422u},
+        {0x2aull, 0x0ull, 0x3ebc962cu},
+        {0x2aull, 0xfbbull, 0x3f702f00u},
+        {0xffffffffull, 0x1ull, 0x3debc188u},
+        {0x123456789abcdefull, 0x100000000ull, 0x3f07d701u},
+        {0x7ull, 0xffffffffffffffffull, 0x3f188e2bu},
+        {0xdeadbeefcafef00dull, 0x1cbe991a14ull, 0x3eafe1f6u},
+    };
+    for (const K& x : k) {
+        const float u = philox_uniform(x.seed, x.counter);
+        uint32_t b;
+        std::memcpy(&b, &u, 4);
+        CHECK(b == x.bits, "philox(%llx, %llx) = %08x, CUDA gives %08x", (unsigned long long) x.seed,
+              (unsigned long long) x.counter, b, x.bits);
+    }
+}
+
+void test_edges() {
+    // hand-made rows the random cases never produce; each compared with the reference AND with a stated answer
+    auto both = [](const std::vector<float>& l, const SamplingParams& p, uint64_t pos, const std::vector<int32_t>& h,
+                   int want, const char* what) {
+        const int got = sample(l.data(), (int) l.size(), p, pos, h.data(), (int) h.size());
+        const int ref = reference(l, p, pos, h).pick;
+        CHECK(got == ref && (want < 0 || got == want), "%s: got %d, reference %d, expected %d", what, got, ref, want);
+    };
+    SamplingParams p;
+    p.temperature = 1.0f; p.top_k = 64; p.top_p = 1.0f; p.seed = 5;
+    const float nan = std::nanf(""), inf = INFINITY;
+    // NaN sorts below everything: with top_k 1 the head is the best number, never the NaN at id 0
+    SamplingParams k1 = p; k1.top_k = 1;
+    both({nan, -3.0f, -2.0f, nan}, k1, 0, {}, 2, "NaN must sort below every number");
+    // -0 ties with +0: the lower id first, whichever sign it has
+    both({-1.0f, 0.0f, -0.0f, -5.0f}, k1, 0, {}, 1, "+0 at id 1 before -0 at id 2");
+    both({-1.0f, -0.0f, 0.0f, -5.0f}, k1, 0, {}, 1, "-0 at id 1 before +0 at id 2");
+    // an infinite logit: the same arithmetic as the CUDA chain (exp(inf - inf) is NaN there too)
+    for (uint64_t pos = 0; pos < 8; ++pos) both({1.0f, inf, 0.5f, -inf}, p, pos, {}, -1, "+inf logit");
+    both({-inf, -inf, -inf}, p, 0, {}, -1, "all -inf, sampled");
+    // top_p exactly on a cumulative: two equal logits give 0.5 each; top_p 0.5 keeps only the first (cum >= top_p)
+    SamplingParams tp = p; tp.top_p = 0.5f; tp.top_k = 2;
+    for (uint64_t pos = 0; pos < 32; ++pos) both({3.0f, 3.0f, -50.0f}, tp, pos, {}, 0, "top_p cut exactly at 0.5");
+    // min_p over 1 set directly in the struct is clamped to 1: only the head (and its exact ties) survive
+    SamplingParams mp = p; mp.min_p = 3.0f;
+    for (uint64_t pos = 0; pos < 16; ++pos) both({2.0f, 1.0f, 0.0f}, mp, pos, {}, 0, "min_p 3 clamps to 1");
+    // the penalty window is capped at 4096: a token seen only in the oldest 904 of 5000 is not penalised
+    std::vector<int32_t> h(5000, 9);
+    for (int i = 0; i < 904; ++i) h[(size_t) i] = 0;
+    SamplingParams pen; pen.penalty_last_n = 5000; pen.penalty_repeat = 100.0f;   // greedy
+    both({5.0f, 4.0f, 0, 0, 0, 0, 0, 0, 0, 0}, pen, 0, h, 0, "a token outside the 4096 window is not penalised");
+    h[4500] = 0;
+    both({5.0f, 4.0f, 0, 0, 0, 0, 0, 0, 0, 0}, pen, 0, h, 1, "a token inside the window is");
+}
+
 void test_greedy() {
     SamplingParams p;   // defaults: greedy
     CHECK(is_greedy(p), "default params must be greedy (a request without temperature)");
@@ -300,6 +358,8 @@ void test_parse_keys() {
     CHECK(is_greedy(p), "top_p alone must stay greedy (qwen4exp: greedy unless temperature > 0)");
     p = parse_keys("temperature=1 min_p=3 penalty_last_n=-4 seed=0", &sg);
     CHECK(p.min_p == 1.0f && p.penalty_last_n == 0 && !sg, "min_p clamp / penalty_last_n floor / seed=0 as absent");
+    p = parse_keys("GEN 64 temperature=0.5 12,13,14 seed=9", &sg);
+    CHECK(!is_greedy(p) && !sg, "keys after the ids must not be read (the CUDA parser stops at the ids)");
     uint64_t cnt = 0;
     const uint64_t a = request_seed(cnt, 1000), b = request_seed(cnt, 1000);
     CHECK(a != 0 && b != 0 && a != b, "request_seed: same tick must still give different, non-zero seeds");
@@ -332,6 +392,8 @@ void test_speed() {
 
 int main() {
     test_philox();
+    test_philox_kat();
+    test_edges();
     test_greedy();
     test_against_reference();
     test_order_is_observable();

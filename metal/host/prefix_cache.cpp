@@ -26,7 +26,8 @@ PrefixCache::Plan PrefixCache::begin(const std::vector<int32_t>& prompt) {
     Plan pl;
     cur_ = prompt;
     const int64_t n = (int64_t) prompt.size();
-    if (live_ok_ && usable_prefix(live_, prompt)) {
+    pending_.clear();
+    if (cfg_.max_checkpoints > 0 && live_ok_ && usable_prefix(live_, prompt)) {
         pl.resume = (int64_t) live_.size();
         pl.from = kLive;
     }
@@ -71,10 +72,14 @@ PrefixCache::Plan PrefixCache::begin(const std::vector<int32_t>& prompt) {
     };
     for (int64_t L : {root_at, turn_at})
         if (L > pl.resume && !have(L)) pl.save_at.push_back(L);
+    pending_ = pl.save_at;
     return pl;
 }
 
 int PrefixCache::saved(int64_t L) {
+    auto pit = std::find(pending_.begin(), pending_.end(), L);
+    if (pit == pending_.end()) return -1;   // not a save point of this plan (or saved already)
+    pending_.erase(pit);
     Item it;
     it.ids.assign(cur_.begin(), cur_.begin() + std::min<int64_t>(L, (int64_t) cur_.size()));
     it.used = ++clock_;
@@ -98,8 +103,12 @@ int PrefixCache::saved(int64_t L) {
 }
 
 void PrefixCache::finish(const std::vector<int32_t>& consumed, bool ok) {
-    live_ = consumed;
-    live_ok_ = ok && !consumed.empty();
+    pending_.clear();
+    const size_t base = cur_.empty() ? 0 : cur_.size() - 1;   // prompt[0, n - 1): what the read leaves in the state
+    live_ok_ = ok && !consumed.empty() && consumed.size() >= base &&
+               std::equal(cur_.begin(), cur_.begin() + (std::ptrdiff_t) base, consumed.begin());
+    if (live_ok_) live_ = consumed;
+    else live_.clear();
 }
 
 std::vector<int> PrefixCache::take_dropped() {
@@ -109,6 +118,7 @@ std::vector<int> PrefixCache::take_dropped() {
 }
 
 void PrefixCache::clear() {
+    pending_.clear();
     for (const Item& it : chain_) dropped_.push_back(it.handle);
     chain_.clear();
     live_.clear();
