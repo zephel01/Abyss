@@ -1,0 +1,205 @@
+# abyss-metal（Apple シリコン版、試験版）
+
+Abyss の Apple シリコン（Metal）用エンジンです。Qwen4-35B-A3B（UD-Q4_K_XL）と engram（PLE）を Mac の GPU で動かし、Abyss 共通の `serve/server.py` から OpenAI 互換の API で使えます。
+
+**試験版です。** 下の「確かめた範囲」の外では動作を確かめていません。
+
+English: [README.md](README.md)
+
+## 確かめた範囲
+
+| 項目 | 内容 |
+|---|---|
+| Mac | MacBook Pro、M3 Max（GPU 40 コア）、メモリ 64 GB |
+| macOS | 27.0（26A428） |
+| 文脈の長さ | 8192 トークンまで（既定も上限も 8192） |
+| 生成 | 貪欲生成（greedy）のみ。MTP（下書きで先読み）あり・なしの両方 |
+| サーバー | `serve/server.py`（変更なし）。OpenAI 互換の `/v1/chat/completions`、ストリーミングあり・なし、2 ターンの会話、途中で接続を切る |
+| 再現性 | 同じ入力で 2 回流すと同じ出力（md5 一致） |
+
+ほかの Mac（M1・M2・M4、メモリ 48 GB 以下など）では、まだ確かめていません。
+
+## 動く条件
+
+- Apple シリコン（M1 以降。Metal の Apple7 ファミリー）
+- macOS 15 以降（`MTLResidencySet` を使うため）
+- GPU が使えるメモリ（`recommendedMaxWorkingSetSize`）が、下の「必要なメモリ」より大きいこと
+- ビルド：Xcode のコマンドラインツール（`metal` コンパイラーを含む）、CMake 3.20 以降
+
+### 必要なメモリ（文脈 8192、実測）
+
+| 中身 | 量 |
+|---|---|
+| モデル（UD-Q4_K_XL） | 24.72 GB |
+| engram（IQ4_NL） | 11.52 GB |
+| KV・作業用（ub 2048） | 約 1.4 GB |
+| **合計（ub 2048、既定）** | **37.61 GB** |
+| 合計（`ABYSS_UBATCH=512`） | 36.88 GB |
+
+- 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。
+- 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して止まります（再起動で元に戻ります）。
+
+  ```
+  sudo sysctl iogpu.wired_limit_mb=<案内の値>
+  ```
+
+  macOS とほかのアプリのために数 GB は残してください。メモリの小さい Mac では未確認です。
+
+## ビルド
+
+```sh
+git clone https://github.com/zephel01/Abyss.git
+cd Abyss
+git checkout metal
+cmake -S metal -B build-metal -DCMAKE_BUILD_TYPE=Release
+cmake --build build-metal -j
+./build-metal/abyss-metal-test        # 単体テスト（OK: 521 passed）
+```
+
+`build-metal/abyss-metal`（エンジン）と `build-metal/abyss.metallib`（GPU のカーネル）ができます。
+
+## モデル
+
+| ファイル | 例 |
+|---|---|
+| モデル（GGUF、分割の 1 つ目を指定） | `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` |
+| engram（PLE） | `Qwen4-35B-A3B-engram-IQ4_NL.gguf_file` |
+
+## 起動の確かめ（エンジンだけ）
+
+```sh
+M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+echo QUIT | ./build-metal/abyss-metal --model $M --ple $E --serve
+```
+
+標準エラーに次のような行が出て、`READY 8192 stop` で準備ができます。
+
+```
+abyss-metal: system: chip Apple M3 Max, memory 64 GB, macOS 27.0 (26A428), recommendedMaxWorkingSetSize 53084 MB, iogpu.wired_limit_mb 0 (the macOS default)
+abyss-metal: loaded in 1.2 s, ctx 8192, 37.61 GB resident
+abyss-metal: prefill as GEMM, ubatch 2048
+```
+
+1 行目（`system:`）は不具合の報告に使います。
+
+止まるときは、理由を書いてから `ERR ...` を出して終わります。
+
+| 理由 | 出る内容 |
+|---|---|
+| macOS 15 より古い | `macOS 15 or later is needed ...` |
+| Metal のデバイスがない、M1 より前の GPU | `no Metal device ...`、`... is not Apple7 or later ...` |
+| metallib が読めない | `cannot load <path>: <理由>` |
+| メモリが足りない | 必要な量と `sudo sysctl iogpu.wired_limit_mb=...` の案内 |
+| 文脈が 8192 を超える | `ERR context N > 8192 (the checked limit)` |
+
+## server.py での使い方
+
+1. Python の環境を作ります（`jinja2` と `regex` が要ります）。
+
+   ```sh
+   python3 -m venv .venv
+   .venv/bin/pip install jinja2 regex
+   ```
+
+2. GGUF からトークナイザを書き出します。
+
+   ```sh
+   .venv/bin/python tools/strata_tokenizer.py --gguf $M --out ~/models/qwen4/tok
+   ```
+
+   `~/models/qwen4/tok/tokenizer/` ができます。
+
+3. 設定ファイル（例：`metal.json`）を書きます。パスは自分の環境に合わせてください。
+
+   ```json
+   {
+     "exe": "/Users/you/Abyss/build-metal/abyss-metal",
+     "args": ["--model", "/Users/you/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+              "--ple", "/Users/you/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"],
+     "tokenizer": "/Users/you/models/qwen4/tok/tokenizer",
+     "model_name": "qwen4-35b-a3b",
+     "log": "/Users/you/abyss-metal.log",
+     "env": {"ABYSS_MTP": "1"}
+   }
+   ```
+
+   `env` は省けます（MTP なしになります）。エンジンの標準エラーは `log` のファイルに書かれます。
+
+4. 起動します。
+
+   ```sh
+   .venv/bin/python -m serve.server --engine strata --config metal.json --port 8095
+   ```
+
+   `ready: http://127.0.0.1:8095/v1 ... context 8192 tokens` と出たら使えます。
+
+5. 試します。
+
+   ```sh
+   curl -s http://127.0.0.1:8095/v1/chat/completions -H 'Content-Type: application/json' \
+     -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"日本の首都はどこですか？一文で答えてください。"}],"max_tokens":300}'
+   ```
+
+   `"stream": true` でストリーミングになります。
+
+- `temperature`・`top_p`・`top_k`・`min_p`・`seed` は無視して、常に貪欲生成します。無視したときは、エンジンのログに `sampling ignored, greedy only in this preview: ...` を 1 行出します。
+
+## 主な環境変数
+
+| 変数 | 既定 | 意味 |
+|---|---|---|
+| `ABYSS_MTP` | 0 | 1 で MTP（下書き 1 トークン＋2 列の検証）。生成が速くなります。出力は貪欲生成のまま |
+| `ABYSS_PREFILL` | gemm | プロンプトの読み込み方。`gemv` は 1 位置ずつの基準の経路（遅い） |
+| `ABYSS_UBATCH` | 2048 | プロンプトを GPU にまとめて流す幅。512 にするとメモリが約 0.7 GB 減り、prefill は遅くなります |
+| `ABYSS_MM_X` | half | `float` で GEMM の入力を float にします（測定用） |
+| `ABYSS_METALLIB` | ビルドしたもの | `abyss.metallib` の場所 |
+| `ABYSS_CTX_UNCHECKED` | 0 | 1 で 8192 を超える文脈を警告つきで許します（未確認） |
+| `ABYSS_MEM_UNCHECKED` | 0 | 1 でメモリの確認を警告だけにします |
+| `ABYSS_MEM` | 0 | 1 で確保したメモリの内訳を出します |
+
+`--max-context N`（8192 まで）で文脈を短くできます。
+
+## 速さ（M3 Max 40 コア、64 GB、単位は tok/s）
+
+すでに測った値です（新しくは測っていません）。比べる相手は llama.cpp の Metal 版（llama-completion、`-fa on -b 4096 -ub 512`）で、同じモデル・同じ engram です。
+
+### prefill（プロンプトの読み込み）
+
+| | p512 | p4k | p8k（7900 トークン） |
+|---|---|---|---|
+| llama.cpp Metal | 1083.6 | 1025.0 | – |
+| abyss-metal gemm（ub 512） | 773.4 | 727.7 | 611〜616 |
+| abyss-metal gemm（ub 1024） | 774.2 | 829.1 | – |
+| abyss-metal gemm（ub 2048、既定） | – | – | 783〜835 |
+| abyss-metal gemv（基準の経路） | 195.1 | 188.9 | – |
+
+### 生成（MTP なし・あり）
+
+| | 短いプロンプトのあと | p4k のあと | p8k のあと |
+|---|---|---|---|
+| llama.cpp Metal（MTP なし） | 60.9 | 60.0 | – |
+| abyss-metal、MTP なし | 80.1〜81.1 | 76.9〜77.6 | 58.1 |
+| abyss-metal、MTP あり | 88.0（ja）、95.0（code） | 80.1 | 100.0 |
+
+- 生成は 128 または 256 トークン。測った日と条件はそれぞれ違います（`docs/metal/PREFILL_GEMM.ja.md`、`docs/metal/MTP.ja.md`）。
+- MTP の効き方は文章によって変わります（下書きの受理率が 0.57〜0.78）。
+
+## 既知の制限
+
+- **temperature などは未対応です。** 貪欲生成だけです（サンプリングの指定は無視して、ログに 1 行出します）。
+- **文脈は 8192 トークンまでです。** それを超える長さは確かめていません（`ABYSS_CTX_UNCHECKED=1` で動かせますが、保証しません）。
+- **会話の続きを再利用しません。** 毎回プロンプト全体を読み直すので、長い会話ではターンごとに prefill の時間がかかります。
+- **ほかの Mac では確かめていません。** M3 Max 64 GB、macOS 27.0 だけです。
+- 出力の md5 は、CUDA 版や llama.cpp とは一致しません（足す順番が違うため。品質は llama.cpp と同じ基準で確かめています）。
+
+## 不具合の報告
+
+https://github.com/zephel01/Abyss/issues に、次を書いてください。
+
+- 機種（例：MacBook Pro 14 インチ 2023）
+- チップ（例：M3 Max、GPU のコア数）
+- メモリ
+- macOS の版
+- 実行したコマンド（server.py なら設定ファイルも。パスは伏せてかまいません）
+- 起動時の 1 行（`abyss-metal: system: ...`）と、エラーの行（`ERR ...` やその前の行）

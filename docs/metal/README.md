@@ -1,0 +1,205 @@
+# abyss-metal (Apple silicon, preview)
+
+Abyss's engine for Apple silicon (Metal). It runs Qwen4-35B-A3B (UD-Q4_K_XL) with its engram (PLE) on the Mac's GPU, and serves an OpenAI-compatible API through Abyss's shared `serve/server.py`.
+
+**This is a preview.** Nothing outside "What was checked" below has been tested.
+
+日本語：[README.ja.md](README.ja.md)
+
+## What was checked
+
+| Item | Checked |
+|---|---|
+| Mac | MacBook Pro, M3 Max (40-core GPU), 64 GB |
+| macOS | 27.0 (26A428) |
+| Context | up to 8192 tokens (the default and the limit) |
+| Decoding | greedy only; with and without MTP (draft-and-verify) |
+| Server | `serve/server.py` (unchanged): OpenAI-compatible `/v1/chat/completions`, streaming and non-streaming, a 2-turn chat, a client that disconnects mid-stream |
+| Repeatability | the same input twice gives the same output (same md5) |
+
+Other Macs (M1, M2, M4, 48 GB or less, ...) have not been tried yet.
+
+## Requirements
+
+- Apple silicon (M1 or later: the Metal Apple7 family)
+- macOS 15 or later (`MTLResidencySet`)
+- GPU memory (`recommendedMaxWorkingSetSize`) above the total under "Memory" below
+- To build: the Xcode command line tools (with the `metal` compiler) and CMake 3.20 or later
+
+### Memory (context 8192, measured)
+
+| Part | Size |
+|---|---|
+| Model (UD-Q4_K_XL) | 24.72 GB |
+| engram (IQ4_NL) | 11.52 GB |
+| KV and work buffers (ub 2048) | about 1.4 GB |
+| **Total (ub 2048, the default)** | **37.61 GB** |
+| Total (`ABYSS_UBATCH=512`) | 36.88 GB |
+
+- On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.
+- If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then stops (the setting lasts until the next restart):
+
+  ```
+  sudo sysctl iogpu.wired_limit_mb=<the suggested value>
+  ```
+
+  Leave several GB for macOS and your other apps. Macs with less memory have not been tested.
+
+## Build
+
+```sh
+git clone https://github.com/zephel01/Abyss.git
+cd Abyss
+git checkout metal
+cmake -S metal -B build-metal -DCMAKE_BUILD_TYPE=Release
+cmake --build build-metal -j
+./build-metal/abyss-metal-test        # unit tests (OK: 521 passed)
+```
+
+This builds `build-metal/abyss-metal` (the engine) and `build-metal/abyss.metallib` (the GPU kernels).
+
+## Model files
+
+| File | Example |
+|---|---|
+| Model (GGUF; give the first part of the split) | `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` |
+| engram (PLE) | `Qwen4-35B-A3B-engram-IQ4_NL.gguf_file` |
+
+## Check that the engine starts
+
+```sh
+M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+echo QUIT | ./build-metal/abyss-metal --model $M --ple $E --serve
+```
+
+It prints lines like these on stderr, then `READY 8192 stop` when it is ready:
+
+```
+abyss-metal: system: chip Apple M3 Max, memory 64 GB, macOS 27.0 (26A428), recommendedMaxWorkingSetSize 53084 MB, iogpu.wired_limit_mb 0 (the macOS default)
+abyss-metal: loaded in 1.2 s, ctx 8192, 37.61 GB resident
+abyss-metal: prefill as GEMM, ubatch 2048
+```
+
+Copy the first line (`system:`) into bug reports.
+
+When it cannot run, it says why, then prints `ERR ...` and exits.
+
+| Cause | What it prints |
+|---|---|
+| macOS older than 15 | `macOS 15 or later is needed ...` |
+| No Metal device, or a GPU older than M1 | `no Metal device ...`, `... is not Apple7 or later ...` |
+| The metallib cannot be loaded | `cannot load <path>: <reason>` |
+| Not enough GPU memory | what it needs, and the `sudo sysctl iogpu.wired_limit_mb=...` advice |
+| Context over 8192 | `ERR context N > 8192 (the checked limit)` |
+
+## Using it with server.py
+
+1. Make a Python environment (`jinja2` and `regex` are needed):
+
+   ```sh
+   python3 -m venv .venv
+   .venv/bin/pip install jinja2 regex
+   ```
+
+2. Export the tokenizer from the GGUF:
+
+   ```sh
+   .venv/bin/python tools/strata_tokenizer.py --gguf $M --out ~/models/qwen4/tok
+   ```
+
+   This writes `~/models/qwen4/tok/tokenizer/`.
+
+3. Write a config file (e.g. `metal.json`) with your own paths:
+
+   ```json
+   {
+     "exe": "/Users/you/Abyss/build-metal/abyss-metal",
+     "args": ["--model", "/Users/you/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+              "--ple", "/Users/you/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"],
+     "tokenizer": "/Users/you/models/qwen4/tok/tokenizer",
+     "model_name": "qwen4-35b-a3b",
+     "log": "/Users/you/abyss-metal.log",
+     "env": {"ABYSS_MTP": "1"}
+   }
+   ```
+
+   `env` is optional (without it, no MTP). The engine's stderr goes to the `log` file.
+
+4. Start it:
+
+   ```sh
+   .venv/bin/python -m serve.server --engine strata --config metal.json --port 8095
+   ```
+
+   It is ready when it prints `ready: http://127.0.0.1:8095/v1 ... context 8192 tokens`.
+
+5. Try it:
+
+   ```sh
+   curl -s http://127.0.0.1:8095/v1/chat/completions -H 'Content-Type: application/json' \
+     -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"What is the capital of Japan? One sentence."}],"max_tokens":300}'
+   ```
+
+   Add `"stream": true` for streaming.
+
+- `temperature`, `top_p`, `top_k`, `min_p` and `seed` are ignored; decoding is always greedy. When a request sets them, the engine log gets one line: `sampling ignored, greedy only in this preview: ...`.
+
+## Main environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ABYSS_MTP` | 0 | 1: MTP (one draft token, two columns verified together). Faster generation; the output is still greedy |
+| `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
+| `ABYSS_UBATCH` | 2048 | How many prompt tokens go to the GPU together. 512 saves about 0.7 GB but prefill is slower |
+| `ABYSS_MM_X` | half | `float`: the GEMM's input in float (for measurements) |
+| `ABYSS_METALLIB` | the built one | Where `abyss.metallib` is |
+| `ABYSS_CTX_UNCHECKED` | 0 | 1: allow a context over 8192, with a warning (untested) |
+| `ABYSS_MEM_UNCHECKED` | 0 | 1: the memory check only warns |
+| `ABYSS_MEM` | 0 | 1: print the allocated memory by buffer |
+
+`--max-context N` (up to 8192) makes the context shorter.
+
+## Speed (M3 Max 40-core GPU, 64 GB, tok/s)
+
+These numbers were measured earlier; nothing new was measured for this preview. The comparison is llama.cpp's Metal backend (llama-completion, `-fa on -b 4096 -ub 512`) with the same model and engram.
+
+### Prefill (reading the prompt)
+
+| | p512 | p4k | p8k (7900 tokens) |
+|---|---|---|---|
+| llama.cpp Metal | 1083.6 | 1025.0 | – |
+| abyss-metal gemm (ub 512) | 773.4 | 727.7 | 611–616 |
+| abyss-metal gemm (ub 1024) | 774.2 | 829.1 | – |
+| abyss-metal gemm (ub 2048, the default) | – | – | 783–835 |
+| abyss-metal gemv (the reference path) | 195.1 | 188.9 | – |
+
+### Generation (without and with MTP)
+
+| | after a short prompt | after p4k | after p8k |
+|---|---|---|---|
+| llama.cpp Metal (no MTP) | 60.9 | 60.0 | – |
+| abyss-metal, no MTP | 80.1–81.1 | 76.9–77.6 | 58.1 |
+| abyss-metal, MTP | 88.0 (ja), 95.0 (code) | 80.1 | 100.0 |
+
+- 128 or 256 generated tokens. The days and conditions of the runs differ (see `docs/metal/PREFILL_GEMM.ja.md` and `docs/metal/MTP.ja.md`).
+- How much MTP helps depends on the text (draft acceptance 0.57–0.78).
+
+## Known limits
+
+- **No temperature or other sampling.** Greedy only (sampling settings are ignored, with one log line).
+- **Context up to 8192 tokens.** Longer contexts have not been checked (`ABYSS_CTX_UNCHECKED=1` runs them, without any promise).
+- **No reuse of the conversation so far.** Every request reads the whole prompt again, so each turn of a long chat pays its prefill again.
+- **Other Macs are untested.** Only M3 Max 64 GB on macOS 27.0.
+- The output's md5 does not match the CUDA build's or llama.cpp's (the sums are added in another order). Quality was checked against llama.cpp with the same criteria.
+
+## Reporting a problem
+
+Open an issue at https://github.com/zephel01/Abyss/issues with:
+
+- the Mac model (e.g. MacBook Pro 14-inch, 2023)
+- the chip (e.g. M3 Max, and the GPU core count)
+- memory
+- the macOS version
+- the command you ran (with server.py, the config file too; you may hide your paths)
+- the startup line (`abyss-metal: system: ...`) and the error lines (`ERR ...` and the lines just before it)
