@@ -41,3 +41,19 @@
 - 判断：GGUF の経路は変わらないので入れる。速くするのは次（MLX.ja.md の 8 節）。
 - コミット 38659d5（metal に push 済み）。CI：tests は成功。metal-build は 2 回とも GitHub の macOS arm64 ランナーが割り当てられず失敗（「The job was not acquired by Runner」、ビルドは走っていない）。コードの失敗ではないので戻さず、再実行で確かめる。手元のビルドとテストはすべて通っている。- 01:36 3 回目の再実行で metal-build も成功（tests・metal-build とも緑）。
 
+
+### 3. MLX の MTP を測る（30 分）→ MLX ではデフォルト OFF
+
+- 05:35〜05:45。ユーザーの指示（最適化の前に 30 分だけ測る。損益分岐 約 77% を超えそうになければ打ち切り）。
+- 受理率（--gen 256）：ja 73.5%、code 78.3%、md 79.0%、英文 92.5%。1 反復 GPU 22.1 ms、MTP なし 1 トークン 12.34 ms → 損益分岐 約 79%。
+- 内訳：verify 約 20.8 ms（幹の重みを列ごとに 2 回読む、lm_head 2 回）、draft head 約 1.3 ms、反復の間の CPU 約 1.5 ms（wall）。
+- verify のエキスパート：1 層 16 個（列ごと）。MTP なしは 8 個、union があれば 11.9〜12.9 個。
+- 判断：日本語で下回るので打ち切り。MLX ではデフォルト OFF にした（`ABYSS_MTP=1` で ON、GGUF はこれまでどおり ON）。詳しくは MLX.ja.md の 9 節。
+
+### 4. MLX の prefill を GEMM に（affine の mm / mm_id）
+
+- 05:45〜06:05。原因：affine 型に GEMM カーネルがなく ub = 0 で、prefill が 1 位置ずつの gemv（エキスパートも 1 列ずつ）だった。
+- 中身：mm.metal に `MqA<BITS, G>` を足して mm_<a*> / mm_id_<a*>、ops.metal に embed_a8g64_t / ple_gather_mlx_t。MLX でも GGUF と同じ ubatch の経路。`ABYSS_MLX_GEMM=0` で前の経路。
+- 結果（同じ条件で GGUF と比べる、tok/s）：ja 64 トークン 約 70 → 326（GGUF 302）、code 77 トークン 約 119 → 334（GGUF 309）、p4k 4028 トークン 131〜135 → 908〜918（GGUF 836〜877）。p4k 64 トークンの md5 は gemv の経路と同じ。
+- md5 が変わる（MLX の ja 256 トークン f20874cb → 72416275）ので `--score` を取り直した：7 本とも gemv の経路と丸めの差の範囲（nll は 5 本で小さい。表は MLX.ja.md の 10 節）。
+- 確認：GGUF の md5 9 組 × 2 回 × 2 周すべて基準どおり、abyss-metal-test 567 件（541 + affine の mm / mm_id 26 件）、host テスト 70290 件、test_docs_pairs、test_abyss_log すべて OK。

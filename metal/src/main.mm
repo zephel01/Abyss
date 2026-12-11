@@ -30,12 +30,15 @@
 #include <string>
 #include <vector>
 
-// ABYSS_MTP: the MTP drafts are on by default (the output is the same as token by token, and faster); ABYSS_MTP=0 turns
-// them off. explicit: the variable was set (a GGUF with no MTP block is then an error in --gen, a note otherwise)
-static bool mtp_wanted(bool *explicit_ = nullptr) {
+// ABYSS_MTP: the MTP drafts are on by default for a GGUF (the output is the same as token by token, and faster);
+// ABYSS_MTP=0 turns them off. An MLX directory has them off by default (ABYSS_MTP=1 turns them on): with no column
+// kernels for the affine types the 2-column verify reads the trunk twice, 22.1 ms an iteration against 12.3 ms a token,
+// so the drafts pay off only above ~79% acceptance (measured: ja 73.5%, code 78.3%, md 79.0%, en 92.5%).
+// explicit: the variable was set (a GGUF with no MTP block is then an error in --gen, a note otherwise)
+static bool mtp_wanted(bool *explicit_ = nullptr, bool mlx = false) {
     const char *v = getenv("ABYSS_MTP");
     if (explicit_) *explicit_ = v != nullptr;
-    return v ? atoi(v) != 0 : true;
+    return v ? atoi(v) != 0 : !mlx;
 }
 
 using namespace abyss;
@@ -999,7 +1002,7 @@ int main(int argc, char **argv) {
                 .kv("prefill_small", e.ub ? prefill_small() : 0).kv("prefill_small_src", src("ABYSS_PREFILL_SMALL"))
                 .kv("ubatch", e.ub).kv("ubatch_src", src("ABYSS_UBATCH"))
                 .kv("ub_split", e.ub_split).kv("ub_split_src", src("ABYSS_UB_SPLIT"))
-                .kv("mtp", mtp_wanted() && e.has_mtp()).kv("mtp_src", src("ABYSS_MTP"))
+                .kv("mtp", mtp_wanted(nullptr, e.is_mlx()) && e.has_mtp()).kv("mtp_src", src("ABYSS_MTP"))
                 .kv("prefix", pon).kv("prefix_src", src("ABYSS_PREFIX"))
                 .kv("prefix_max", pon ? prefix_max() : 0).kv("prefix_max_src", src("ABYSS_PREFIX_MAX"))
                 .kv("prefix_live", !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0)
@@ -1230,7 +1233,7 @@ int main(int argc, char **argv) {
 
         if (mode == "--gen") {
             bool mtp_set = false;
-            const bool mtp = mtp_wanted(&mtp_set) && (mtp_set || e.has_mtp());
+            const bool mtp = mtp_wanted(&mtp_set, e.is_mlx()) && (mtp_set || e.has_mtp());
             std::vector<int32_t> prompt(ids.begin(), ids.begin() + from);
             // the GEN line's keys (unknown words are skipped, as serve does); no seed: one from the clock
             bool seed_given = false;
@@ -1339,7 +1342,7 @@ int main(int argc, char **argv) {
         const char *exit_reason = "eof";
         // ABYSS_MTP (on by default): the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
         // by token (a verify writes up to 2 positions past the last token it emits)
-        bool serve_mtp = mtp_wanted();
+        bool serve_mtp = mtp_wanted(nullptr, e.is_mlx());
         if (serve_mtp && !e.has_mtp()) {
             fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
             serve_mtp = false;

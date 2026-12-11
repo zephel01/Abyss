@@ -2049,6 +2049,11 @@ int main(int argc, char **argv) {
             test_mm(QT[2], 2048, 128, 64, xf);                                      // BF16
             test_mm(QT[1], 512, 96, 40, xf);                                        // F16
             test_mm(QT[0], 2048, 256, 33, xf);                                      // F32 (the router's)
+            test_mm(QT[8], 2048, 512, 33, xf);                                      // MLX a4g64
+            test_mm(QT[9], 2048, 260, 33, xf);                                      // a6g64
+            test_mm(QT[10], 2048, 1003, 33, xf);                                    // a8g64, a ragged M
+            test_mm(QT[11], 512, 2048, 5, xf);                                      // a8g128
+            test_mm(QT[12], 256, 96, 40, xf);                                       // a4g32
         }
     }
     if (want("g2")) {
@@ -2058,6 +2063,10 @@ int main(int argc, char **argv) {
             test_mm_id(QT[6], 512, 70, 40, 8, 256, false, xf);     // Q5_K, a ragged M
             test_mm_id(QT[7], 256, 128, 33, 8, 64, true, xf);      // Q6_K, x a slot (down)
             test_mm_id(QT[3], 256, 64, 129, 4, 16, true, xf);      // Q8_0, k 4
+            test_mm_id(QT[8], 512, 128, 77, 8, 32, false, xf);     // MLX a4g64 (the experts' gate / up)
+            test_mm_id(QT[8], 512, 70, 33, 8, 256, true, xf);      // a4g64 x a slot (down), a ragged M
+            test_mm_id(QT[11], 256, 64, 40, 8, 64, false, xf);     // a8g128
+            test_mm_id(QT[9], 256, 96, 1, 8, 256, false, xf);      // a6g64, one token
         }
         test_mm_id(QT[5], 2048, 512, 512, 8, 256, false, false);   // the model's gate / up shape
         test_mm_id(QT[7], 512, 2048, 300, 8, 256, true, false);    // and down's

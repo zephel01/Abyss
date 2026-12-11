@@ -137,8 +137,9 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const char *pf = getenv("ABYSS_PREFILL");
         if (pf && std::string(pf) != "gemm" && std::string(pf) != "gemv")
             fprintf(stderr, "abyss-metal: ABYSS_PREFILL=%s: gemm or gemv; gemm used\n", pf);
-        // an MLX model has no GEMM kernels for its block types yet: every read through gemv
-        if (!(pf && std::string(pf) == "gemv") && fuse_hc && !profile && !md.mlx) {
+        // ABYSS_MLX_GEMM=0 keeps an MLX model's prefill on gemv (a position at a time, the step-1 path)
+        const bool mlx_gemv = md.mlx && getenv("ABYSS_MLX_GEMM") && atoi(getenv("ABYSS_MLX_GEMM")) == 0;
+        if (!(pf && std::string(pf) == "gemv") && fuse_hc && !profile && !mlx_gemv) {
             ub = getenv("ABYSS_UBATCH") ? atoi(getenv("ABYSS_UBATCH")) : UB_DEFAULT;
             ub = std::max(NCOL, ub);   // no upper bound: encode_ub splits an ubatch into command buffers (ub_split)
             ub = std::min(ub, std::max(NCOL, (ctx_ + 31) / 32 * 32));   // no wider than the context
@@ -1388,6 +1389,11 @@ static const char *mm_kernel(uint32_t type, int tile) {
     case T_Q4_K: n = "q4_k"; break;
     case T_Q5_K: n = "q5_k"; break;
     case T_Q6_K: n = "q6_k"; break;
+    case T_A4G64: n = "a4g64"; break;
+    case T_A6G64: n = "a6g64"; break;
+    case T_A8G64: n = "a8g64"; break;
+    case T_A8G128: n = "a8g128"; break;
+    case T_A4G32: n = "a4g32"; break;
     default: return nullptr;
     }
     static std::map<std::string, std::string> names;
@@ -1625,8 +1631,11 @@ void Engine::moe_ub(int il, int T) {
     }
     // G2: the routed experts as GEMMs: moe_map sorts the (token, slot) rows per expert, gate and up into g_ / up_
     // (slots 0..k-1), swiglu_t over every slot with the shared expert's, down into d_
-    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k only; other types: the per-column gemv below)
-    auto idk = [](uint32_t t) { return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K; };
+    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k and the MLX affine types; others: the per-column gemv below)
+    auto idk = [](uint32_t t) {
+        return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K || t == T_A4G64 || t == T_A6G64 || t == T_A8G64 ||
+               t == T_A8G128 || t == T_A4G32;
+    };
     const bool gid = mmid_ && idk(l.gate_exps.type) && l.gate_exps.type == l.up_exps.type && idk(l.down_exps.type) &&
                      l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;
     if (gid) {
@@ -1687,11 +1696,21 @@ void Engine::ple_ub(int il, int p, int T) {
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
     set(0, B(hist_));
-    [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
     setw(2, Bn(emb_, T));
     bytes(3, ga);
     tok(p, T, {emb_.cs});
-    dispatch("ple_gather_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+    if (md_->mlx) {
+        const Model &md = *md_;
+        for (int i = 0; i < 4; ++i)
+            [enc_ setBuffer:md.ple_tabs[std::min<size_t>(i, md.ple_tabs.size() - 1)] offset:0 atIndex:(i ? 3 + i : 1)];
+        [enc_ setBuffer:md.ple_shards offset:0 atIndex:7];
+        const PleMlxArgs pm{md.ple_shard_rows, md.ple_nshard, md.ple_wscale, 0};
+        bytes(8, pm);
+        dispatch("ple_gather_mlx_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+    } else {
+        [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
+        dispatch("ple_gather_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+    }
     mm(l.ple_key, emb_, pk_, T);
     mm(l.ple_value, emb_, pv_, T);
     ple_mix_cols(il, p, T);   // the ring: a column at a time for now
@@ -1716,7 +1735,8 @@ void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuf
     setw(2, Bn(R_, T));
     bytes(3, ea);
     tok(p, T, {R_.cs});
-    dispatch("embed_iq4nl_t", MTLSizeMake(h.E / 256, T, 1), MTLSizeMake(256, 1, 1));
+    dispatch(md_->token_embd.type == T_A8G64 ? "embed_a8g64_t" : "embed_iq4nl_t", MTLSizeMake(h.E / 256, T, 1),
+             MTLSizeMake(256, 1, 1));
     pend_ = 0;
     const int nl = layers_run > 0 ? std::min(layers_run, h.L) : h.L;
     for (int il = 0; il < nl; ++il) {

@@ -106,10 +106,10 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
 
 - gemv.metal：`DqA<BITS, G>`（1 単位 = 32 値の dot。Σ scale·q·x + bias·Σx）。gemv / gemv_rg / gemv_gu を 5 つの型で用意する（gemv_a4g64 など）。
 - ops.metal：
-  - `embed_a8g64`：埋め込みの 1 行を dequant する（MLX は ub = 0 なので、prefill 用の `_t` は作らなかった）。
+  - `embed_a8g64`：埋め込みの 1 行を dequant する。prefill 用の `embed_a8g64_t`（10 節で追加）。
   - `ple_gather_mlx`：n-gram のハッシュは ple_gather と同じ（共通の関数に切り出す。整数の計算なので GGUF の経路のビットは変わらない）。行 → shard = 行 / 1250028、shard の中の行 r。1 行 = 64 B の値、8 B の scale、8 B の bias。
     scale / bias は 1 バイトずつ読む（safetensors の配列はファイルの中で奇数バイト目から始まることがある。3 本目のファイルはデータの先頭が 4 で割って 3 余る）。
-- forward.mm：gemv_kernel / gu_kernel / rg_kernel に新しい型を足す。NC・union・GEMM・wide 系は対応しない（型が合わないので、今ある判定で 1 列ずつの gemv に落ちる）。MLX のときは ub = 0（gemv の prefill）。
+- forward.mm：gemv_kernel / gu_kernel / rg_kernel に新しい型を足す。NC・union・wide 系は対応しない（型が合わないので、今ある判定で 1 列ずつの gemv に落ちる）。GEMM（mm / mm_id）は 10 節で追加。
 - bf16 は ushort で読み、16 ビットずらして float にする（bfloat 型は使わない。M1 でも動く）。
 
 ## 6. 確かめ方
@@ -145,7 +145,60 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
 
 ## 8. 次（速くする順）
 
-1. MTP の検証を NC / union カーネルで（今は MTP で遅くなるので、MLX のときは ABYSS_MTP=0 が速い）。
-2. GEMM prefill（affine の GEMM カーネル）。
+1. ~~MTP の検証を NC / union カーネルで~~ → 9 節の計測で、いまは打ち切り（MLX ではデフォルト OFF）。
+2. ~~GEMM prefill（affine の GEMM カーネル）~~ → 10 節で済み。
 3. serve から MLX ディレクトリを指す配線（serve/server.py の変更は CUDA 版で壊れない形で、報告してから）。
 
+## 9. MTP の計測（2026-12-12 05:40）
+
+温度状態 0、`--gen 256`、MLX 版、MTP なしは 1 トークン GPU 12.34 ms。
+
+- 受理率と速さ：
+
+  | テキスト | 受理 | 受理率 | 1 反復 GPU | decode（MTP あり） | MTP なし |
+  |---|---|---|---|---|---|
+  | gen_ja（from 64） | 108/147 | 73.5% | 22.10 ms | 73.4 tok/s | 76.4 tok/s |
+  | gen_code（from 77） | 112/143 | 78.3% | 22.01 ms | 75.9 tok/s | — |
+  | kl_md（from 64） | 113/143 | 79.0% | 22.19 ms | 75.1 tok/s | — |
+  | kl_en（from 64、英文） | 123/133 | 92.5% | 22.09 ms | 81.3 tok/s | — |
+
+- 損益分岐：1 反復 22.1 ms ÷ 1 トークン 12.34 ms = 1.79 トークン → 受理率 約 79%。ja は下回り、code・md はほぼ同じ、英文だけが上回る（+6%）。
+- 1 反復の内訳（GPU 22.1 ms、wall 23.6 ms。draft head は ABYSS_PROFILE の MTP 専用カーネルの和を、プロファイルなしの GPU 時間に比例で直した見積もり）：
+
+  | 部分 | 時間 | 中身 |
+  |---|---|---|
+  | verify（2 列） | 約 20.8 ms（GPU） | 幹の重みを列ごとに 2 回読む（qkvz 2048x12288 が 60 回 / MTP なし 30 回）、lm_head 2 回（1 回 1.18 ms） |
+  | draft head | 約 1.3 ms（GPU） | MTP 層 1 層（注意 1 層 + エキスパート 8）と lm_head 1 回 |
+  | その他 | 約 1.5 ms（wall） | 反復の間の CPU 側の処理で GPU が空く時間（wall 23.6 − GPU 22.1） |
+
+- verify で読むエキスパート：MTP なしは 1 層 8 個。verify は affine の union カーネルがないので列ごとに読み、1 層 16 個（40 層で 1.13 GB / 反復、MTP なしは 0.57 GB / トークン）。union があれば 1 層 11.9〜12.9 個（重なり 3〜4 個）で済む。
+- 判断：日本語で損益分岐を下回り、コードもほぼ同じなので、MLX ではデフォルト OFF（`ABYSS_MTP=1` で ON）。GGUF はこれまでどおり ON。MTP を速くするには幹の 2 列 gemv（NC）と union の affine 版が要る（verify が 1 列 + α になれば分岐点は大きく下がる）。
+
+## 10. GEMM prefill（2026-12-12 06:00）
+
+- 原因：MLX の型には GEMM カーネルがなく ub = 0 で、prefill が 1 位置ずつの gemv だった（エキスパートも 1 列ずつ。重みをトークン数ぶん読み直す）。
+- 中身：mm.metal に `MqA<BITS, G>`（16 値の dequant）を足し、`mm_<a*>` と `mm_id_<a*>`（5 型 × half / xf / xf32）を作った。prefill 用に `embed_a8g64_t`、`ple_gather_mlx_t`。forward.mm の型表と mm_id の判定に affine を足し、MLX でも ub > 0（GGUF と同じ ubatch の経路）。`ABYSS_MLX_GEMM=0` で前の gemv の経路に戻る。
+- 結果（温度状態 0、--runs 3 の 2・3 回目、MTP なし）：
+
+  | プロンプト | MLX（gemv、前） | MLX（GEMM） | GGUF（GEMM、同じ条件） |
+  |---|---|---|---|
+  | ja 64 トークン | 約 70 tok/s | 326 tok/s | 302 tok/s |
+  | code 77 トークン | 約 119 tok/s | 334 tok/s | 309 tok/s |
+  | p4k 4028 トークン | 131〜135 tok/s | 908〜918 tok/s | 836〜877 tok/s |
+
+- 出力：p4k 64 トークンの md5 は gemv の経路と同じ（1e7acf40）。
+
+- 短いプロンプトの md5 は変わる（ja 256 トークン f20874cb → 72416275。GEMM は half のタイルで足す順が違う）。そこで `--score` を取り直した（7 節と同じ参照）：
+
+  | テキスト | top-1（gemv） | top-1（GEMM） | KL（gemv） | KL（GEMM） | nll（gemv） | nll（GEMM） |
+  |---|---|---|---|---|---|---|
+  | kl_code | 87.87% | 88.65% | 0.0672 | 0.0682 | 2.336 | 2.332 |
+  | kl_en | 91.39% | 91.39% | 0.0611 | 0.0629 | 1.110 | 1.101 |
+  | kl_ja | 84.34% | 82.19% | 0.0964 | 0.0987 | 3.271 | 3.260 |
+  | kl_md | 91.78% | 92.37% | 0.0374 | 0.0375 | 2.494 | 2.497 |
+  | gen_ja | 89.06% | 89.26% | 0.1583 | 0.1578 | 0.494 | 0.492 |
+  | gen_code | 92.97% | 92.77% | 0.0469 | 0.0459 | 0.300 | 0.297 |
+  | gen_p4k | 95.12% | 94.92% | 0.0293 | 0.0303 | 0.245 | 0.242 |
+
+  - 丸めの違いの範囲（nll は 7 本中 5 本で GEMM の方が小さい）。kl_ja の top-1 は 2 点下がるが、nll は下がっているので、僅差の 1 位が入れ替わっただけと判断した。
+  - gen_p4k の `--score` は 38.3 s → 12.6 s。

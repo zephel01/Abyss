@@ -98,6 +98,34 @@ struct MqQ6_K {
     }
 };
 
+// an MLX affine row (model_mlx.mm): blocks {ushort scale (bf16), ushort bias (bf16), uint q[G BITS / 32]}; a unit
+// of 32 weights sits in one group (G >= 32), its half h is 16 BITS / 32 whole words (4: 2, 6: 3, 8: 4)
+template <int BITS, int G>
+struct MqA {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const uchar *b = row + (u * 32 / G) * (4 + G * BITS / 8);
+        const float sc = bf16f(*(device const ushort *) b), bi = bf16f(*(device const ushort *) (b + 2));
+        device const uint *q = (device const uint *) (b + 4) + ((u * 32 % G) + h * 16) * BITS / 32;
+        if (BITS == 4) {
+            for (int w = 0; w < 2; ++w)
+                for (int i = 0; i < 8; ++i) o[8 * w + i] = sc * (float) ((q[w] >> (4 * i)) & 15) + bi;
+        } else if (BITS == 8) {
+            for (int w = 0; w < 4; ++w)
+                for (int i = 0; i < 4; ++i) o[4 * w + i] = sc * (float) ((q[w] >> (8 * i)) & 255) + bi;
+        } else {   // 6: 16 values in 3 words as a 96-bit little-endian stream
+            const ulong lo = (ulong) q[0] | ((ulong) q[1] << 32);
+            for (int i = 0; i < 10; ++i) o[i] = sc * (float) ((lo >> (6 * i)) & 63) + bi;
+            o[10] = sc * (float) ((q[1] >> 28) | ((q[2] & 3) << 4)) + bi;
+            for (int i = 11; i < 16; ++i) o[i] = sc * (float) ((q[2] >> (6 * i - 64)) & 63) + bi;
+        }
+    }
+};
+typedef MqA<4, 64> MqA4G64;
+typedef MqA<6, 64> MqA6G64;
+typedef MqA<8, 64> MqA8G64;
+typedef MqA<8, 128> MqA8G128;
+typedef MqA<4, 32> MqA4G32;
+
 // the K loop of a 64-row x 32-token tile: W rows from wrow (this thread's row; wok false: zeros), X rows from xrow
 // (this thread's token; xok false: zeros); acc[i][j] = tokens st + 8 i, rows sm + 8 j of the tile
 template <typename Q, typename TA, typename TB>
@@ -188,6 +216,11 @@ MM_ALL("q8_0", MqQ8_0)
 MM_ALL("q4_k", MqQ4_K)
 MM_ALL("q5_k", MqQ5_K)
 MM_ALL("q6_k", MqQ6_K)
+MM_ALL("a4g64", MqA4G64)
+MM_ALL("a6g64", MqA6G64)
+MM_ALL("a8g64", MqA8G64)
+MM_ALL("a8g128", MqA8G128)
+MM_ALL("a4g32", MqA4G32)
 
 // ---- G2: the routed experts as GEMMs (llama.cpp の kernel_mul_mm_id を参考: the (token, slot) rows sorted per expert,
 // a list of 32-row pieces of work, a GEMM per piece).  Our own code.
@@ -282,3 +315,8 @@ MMID_ALL("q8_0", MqQ8_0)
 MMID_ALL("q4_k", MqQ4_K)
 MMID_ALL("q5_k", MqQ5_K)
 MMID_ALL("q6_k", MqQ6_K)
+MMID_ALL("a4g64", MqA4G64)
+MMID_ALL("a6g64", MqA6G64)
+MMID_ALL("a8g64", MqA8G64)
+MMID_ALL("a8g128", MqA8G128)
+MMID_ALL("a4g32", MqA4G32)

@@ -786,13 +786,11 @@ static inline void ple_gather_body(device const int *hist, device const uchar *t
 }
 // an MLX table (model_mlx.mm): the shards' 4-bit rows, groups of 32 with bf16 scale / bias in their own arrays,
 // in up to 4 buffers; shards[s] = {buffer, weight, scales, biases offsets}
-kernel void ple_gather_mlx(device const int *hist [[buffer(0)]], device const uchar *t0 [[buffer(1)]],
-                           device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
-                           device const uchar *t1 [[buffer(4)]], device const uchar *t2 [[buffer(5)]],
-                           device const uchar *t3 [[buffer(6)]], device const ulong *shards [[buffer(7)]],
-                           constant PleMlxArgs &m [[buffer(8)]], uint hh [[threadgroup_position_in_grid]],
-                           ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
-    const uint64_t row = ple_row(hist, a, (int) a.p, hh);
+static inline void ple_gather_mlx_body(device const int *hist, device const uchar *t0, device float *emb,
+                                       constant PleGatherArgs &a, device const uchar *t1, device const uchar *t2,
+                                       device const uchar *t3, device const ulong *shards, constant PleMlxArgs &m,
+                                       int p, uint hh, ushort tid, ushort ntg) {
+    const uint64_t row = ple_row(hist, a, p, hh);
     const uint s = (uint) (row / m.shard_rows);
     const uint64_t lr = row % m.shard_rows;
     device const ulong *d = shards + 4 * s;
@@ -805,6 +803,14 @@ kernel void ple_gather_mlx(device const int *hist [[buffer(0)]], device const uc
         const float s = bf16f((ushort) (sc[g] | (sc[g + 1] << 8))), b = bf16f((ushort) (bi[g] | (bi[g + 1] << 8)));
         emb[hh * 128 + i] = (s * (float) q + b) * m.wscale;
     }
+}
+kernel void ple_gather_mlx(device const int *hist [[buffer(0)]], device const uchar *t0 [[buffer(1)]],
+                           device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                           device const uchar *t1 [[buffer(4)]], device const uchar *t2 [[buffer(5)]],
+                           device const uchar *t3 [[buffer(6)]], device const ulong *shards [[buffer(7)]],
+                           constant PleMlxArgs &m [[buffer(8)]], uint hh [[threadgroup_position_in_grid]],
+                           ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    ple_gather_mlx_body(hist, t0, emb, a, t1, t2, t3, shards, m, (int) a.p, hh, tid, ntg);
 }
 kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar *tab [[buffer(1)]],
                        device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
@@ -1032,6 +1038,17 @@ kernel void embed_iq4nl_t(device const uchar *W [[buffer(0)]], device const int 
     for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
 }
 
+kernel void embed_a8g64_t(device const uchar *W [[buffer(0)]], device const int *hist [[buffer(1)]],
+                          device float *R [[buffer(2)]], constant EmbedArgs &a [[buffer(3)]],
+                          constant TokArgs &t [[buffer(20)]], uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, tok = gid.y;
+    if (i >= a.E) return;
+    R += (uint64_t) tok * t.s[0];
+    device const uchar *b = W + (uint64_t) hist[t.p0 + tok] * a.row_bytes + (i / 64) * 68;
+    const float v = bf16f(*(device const ushort *) b) * (float) b[4 + i % 64] + bf16f(*(device const ushort *) (b + 2));
+    for (uint c = 0; c < a.hc; ++c) R[c * a.E + i] = v;
+}
+
 // s: t, lo, inj
 kernel void hc_lo_t(device const float *tt [[buffer(0)]], device float *lo [[buffer(1)]], device float *inj [[buffer(2)]],
                     constant HcArgs &a [[buffer(3)]], constant TokArgs &t [[buffer(20)]],
@@ -1120,6 +1137,17 @@ kernel void ple_gather_t(device const int *hist [[buffer(0)]], device const ucha
                          uint2 tid2 [[thread_position_in_threadgroup]], uint2 ntg2 [[threads_per_threadgroup]]) {
     const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
     ple_gather_body(hist, tab, emb + (uint64_t) tg.y * t.s[0], a, (int) (t.p0 + tg.y), tg.x, tid, ntg);
+}
+
+kernel void ple_gather_mlx_t(device const int *hist [[buffer(0)]], device const uchar *t0 [[buffer(1)]],
+                             device float *emb [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                             device const uchar *t1 [[buffer(4)]], device const uchar *t2 [[buffer(5)]],
+                             device const uchar *t3 [[buffer(6)]], device const ulong *shards [[buffer(7)]],
+                             constant PleMlxArgs &m [[buffer(8)]], constant TokArgs &t [[buffer(20)]],
+                             uint2 tg [[threadgroup_position_in_grid]], uint2 tid2 [[thread_position_in_threadgroup]],
+                             uint2 ntg2 [[threads_per_threadgroup]]) {
+    ple_gather_mlx_body(hist, t0, emb + (uint64_t) tg.y * t.s[0], a, t1, t2, t3, shards, m, (int) (t.p0 + tg.y), tg.x,
+                        (ushort) tid2.x, (ushort) ntg2.x);
 }
 
 // s: qg, kraw, vraw, qr, iqraw, ikraw, iqr   (threadgroup (as attn_prep's, token); position p0 + token).  The

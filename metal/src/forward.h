@@ -63,6 +63,7 @@ public:
     void encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist,
                     int rcol = -1);
     bool has_mtp() const { return md_ && md_->has_mtp; }
+    bool is_mlx() const { return md_ && md_->mlx; }
     // ABYSS_MTP_EIDS=1 (measurement only): the experts each column of the last encode chose, [layer][column][n_used]
     bool eid_log = false;
     // ABYSS_UNION_STAT (measurement only): un[0] of every union, copied into ustat_ (host side: nc k of each)
