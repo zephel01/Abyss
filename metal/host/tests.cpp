@@ -19,6 +19,8 @@
 
 using namespace abyss::host;
 
+void run_prefix_cache_tests(int& pass, int& fail);   // prefix_tests.cpp
+
 static int g_fail = 0, g_pass = 0;
 #define CHECK(cond, ...)                                                   \
     do {                                                                   \
@@ -337,6 +339,7 @@ int main() {
     test_verify_chain();
     test_parse_keys();
     test_speed();
+    run_prefix_cache_tests(g_pass, g_fail);
     std::printf("abyss_host_tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
