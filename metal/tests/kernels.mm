@@ -1312,6 +1312,45 @@ static void test_hc_up8(uint32_t has_inject, uint32_t nlo) {
     }
 }
 
+// ---------------------------------------------------------------- an MLX model's hc GEMVs: gemv_r1_<a> against gemv_<a>,
+// hc_up8_<a> against hc_lo + gemv_<a> + hc_combine (bits)
+static uint64_t arow(const QType &q, int K) { return (uint64_t) K / q.blk * q.bytes; }
+static void test_hc_aff(const QType &q, int M, int K, uint32_t has_inject, uint32_t nlo) {
+    std::vector<uint8_t> w = qrows(q, M, K);
+    auto x = fvec(K, -2, 2);
+    GemvArgs ga{};
+    ga.K = K; ga.M = M; ga.row_bytes = arow(q, K);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), y0 = zbuf(M * 4), y1 = zbuf(M * 4);
+    const std::string gk = std::string("gemv_") + q.name;
+    run(gk.c_str(), {{0, bw}, {1, bx}, {2, y0}, {4, zbuf(16)}}, &ga, sizeof ga, 3,
+        S1((M + GEMV_NSG * GEMV_NR - 1) / (GEMV_NSG * GEMV_NR)), S1(32 * GEMV_NSG));
+    const std::string rk = std::string("gemv_r1_") + q.name;
+    run(rk.c_str(), {{0, bw}, {1, bx}, {2, y1}}, &ga, sizeof ga, 3, S1(M), S1(32));
+    size_t bad = bitdiff(rd<float>(y0, M), rd<float>(y1, M));
+    report(rk + " M " + std::to_string(M) + " K " + std::to_string(K), bad == 0, (double) bad, "bits");
+    // hc_up8_<a>
+    const uint32_t E = 2048, hc = 4;
+    auto xn = fvec(hc * E, -3, 3), inj = fvec(hc, 0, 2), t = fvec(nlo + hc, -4, 4);
+    std::vector<uint8_t> wu = qrows(q, hc * E, nlo);
+    const uint64_t rb = arow(q, nlo);
+    id<MTLBuffer> bwu = vbuf(wu), bxn = vbuf(xn), bt = vbuf(t), lo = zbuf(nlo * 4), u = zbuf(hc * E * 4), x0 = zbuf(E * 4),
+                  inj0 = vbuf(inj), x1 = zbuf(E * 4), inj1 = vbuf(inj);
+    HcArgs ha{E, hc, nlo, has_inject};
+    run("hc_lo", {{0, bt}, {1, lo}, {2, inj0}}, &ha, sizeof ha, 3, S1((nlo + 255) / 256), S1(256));
+    GemvArgs gu{};
+    gu.K = nlo; gu.M = hc * E; gu.row_bytes = rb;
+    run(gk.c_str(), {{0, bwu}, {1, lo}, {2, u}, {4, zbuf(16)}}, &gu, sizeof gu, 3,
+        S1(hc * E / (GEMV_NSG * GEMV_NR)), S1(32 * GEMV_NSG));
+    run("hc_combine", {{0, u}, {1, bxn}, {2, x0}}, &ha, sizeof ha, 3, S1(E / 256), S1(256));
+    HcUpArgs ua{E, hc, nlo, has_inject, rb};
+    const std::string uk = std::string("hc_up8_") + q.name;
+    run(uk.c_str(), {{0, bwu}, {1, bt}, {2, bxn}, {3, x1}, {4, inj1}}, &ua, sizeof ua, 5, S1(E / 16), S1(128));
+    bad = bitdiff(rd<float>(x0, E), rd<float>(x1, E)) + bitdiff(rd<float>(inj0, hc), rd<float>(inj1, hc));
+    char name[80];
+    snprintf(name, sizeof name, "%s nlo %u inject %u", uk.c_str(), nlo, has_inject);
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 // ---------------------------------------------------------------- hc_pre2 against hc_pre, moe_topk4 against moe_topk
 // (bits: the same sums in the same order)
 static void test_hc_pre2(uint32_t pend) {
@@ -1981,6 +2020,14 @@ int main(int argc, char **argv) {
     if (want("q8w")) { test_q8w(260, 8192); test_q8w(256, 8192); test_q8w(37, 256); test_q8w(2048, 2048); }
     if (want("q5w")) { test_q5w(512, 2048, 12, {3, 0, 11, 7, 7, 1, 9, 4}); test_q5w(768, 37, 3, {2, 0}); test_q5w(256, 37, 3, {2, 0, 1}); test_q5w(512, 300, 4, {3, 3}); }
     if (want("hc_up8")) for (uint32_t inj : {0u, 1u}) for (uint32_t nlo : {256u, 128u}) test_hc_up8(inj, nlo);
+    if (want("hc_aff")) {
+        test_hc_aff(QT[10], 260, 8192, 1, 256);
+        test_hc_aff(QT[10], 37, 256, 0, 128);
+        test_hc_aff(QT[8], 260, 2048, 1, 256);
+        test_hc_aff(QT[9], 100, 1024, 0, 256);
+        test_hc_aff(QT[11], 260, 1024, 1, 256);
+        test_hc_aff(QT[12], 64, 512, 0, 64);
+    }
     if (want("topk4")) { test_topk4(256, 8, false); test_topk4(256, 8, true); test_topk4(128, 4, true); test_topk4(250, 8, false); }
     if (want("hc_pre2")) for (uint32_t pend : {0u, 1u, 2u}) test_hc_pre2(pend);
     if (want("ple")) {

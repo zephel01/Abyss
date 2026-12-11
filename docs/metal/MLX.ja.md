@@ -208,3 +208,18 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
 - serve/server.py は変えていない。エンジンとの受け渡しは GGUF と同じで、`--model <MLX のフォルダー>` を渡すだけで動く。
 - start.sh：`--model` にフォルダーを渡すと MLX として扱う（config.json があるか確かめ、`--ple` は付けない、MTP はデフォルト OFF）。MLX のフォルダーには GGUF のヘッダーがないので、トークナイザーとチャットテンプレート（tok/）は初回だけ `--tok-gguf <Qwen4 の GGUF>` から作る（ヘッダーだけ読む）。
 - 確認：package.sh で作ったフォルダーで `./start.sh --model ~/models/qwen4/mlx-oQ4e-mtp --tok-gguf <gguf>` → venv と tok/ を作って ready。/v1/chat/completions（日本語・コード、stream あり・なし）と /v1/models が正しく返る。エンジンのログは「prefill as GEMM, ubatch 2048」「serve, MTP off」。
+
+## 12. decode：hyper-connection の GEMV（2026-12-12 06:40）
+
+- プロファイルで、MLX の hc の mix が GGUF 用の経路（gemv_q8w_r1s1、hc_up8_a4）に乗らず、gemv（8192→260、33 threadgroup）＋ hc_lo ＋ gemv（256→8192）＋ hc_combine の 4 本だった（プロファイルで 3.65 ms/トークン、GGUF は 2.29 ms）。
+- 中身：gemv.metal に `gemv_r1_<a>`（1 行を 32 スレッドの threadgroup 1 つ、8192→260 を 260 個に分ける）と `hc_up8_<a>`（hc_lo + up + hc_combine を 1 本、8 レーンで 1 出力）。行の和は gemv_t<Q> と同じ順なので、結果のビットは前と同じ（テスト 12 件で確認、md5 も同じ）。`ABYSS_OLD=hc_gemv` で前の経路。
+- 結果（温度状態 0、--gen 256、MTP なし、新旧を交互に 3 回、中央値）：
+
+  | テキスト | 前 decode | 後 decode | 前 GPU | 後 GPU | md5 |
+  |---|---|---|---|---|---|
+  | ja | 75.8 tok/s | 84.0 tok/s | 12.46 ms | 11.18 ms | 72416275（同じ） |
+  | code | 75.8 tok/s | 84.6 tok/s | 12.45 ms | 11.16 ms | f436bb3e（同じ） |
+
+  - GPU 時間で 10% 短い。GGUF の gemv の経路（77〜81 tok/s）より速くなった。
+  - MTP を測り直した（`ABYSS_MTP=1`、温度状態 1）：反復 24.7 ms（ja、受理 0.723）、24.1 ms（code、受理 0.711）。1 反復で 1.72 トークンなので 1 トークン 14.3 ms で、MTP なしの 11.17 ms より遅い。損益分岐は 24.7 ÷ 11.17 = 2.2 トークン/反復で、受理率 100% でも届かない。MLX で MTP を OFF にした判断はそのまま。
+

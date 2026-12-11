@@ -64,4 +64,13 @@
 - 06:00〜06:05。serve/server.py は変えていない（受け渡しは GGUF と同じ）。
 - start.sh：`--model` がフォルダーなら MLX（`--ple` なし、MTP はデフォルト OFF）。トークナイザーは `--tok-gguf <gguf>` のヘッダーから初回だけ作る。README.txt（英・日）に使い方を足した。
 - 確認：package.sh で作ったフォルダーから起動して ready、/v1/chat/completions（日本語・コード、stream あり・なし）と /v1/models が正しく返る。エンジンのバイナリは 18af6b5 から変えていないので、GGUF の md5 9 組と 567 件はその時の結果のまま（test_docs_pairs、`bash -n start.sh` は OK）。
+- commit 28676ab。CI：tests、metal-build とも成功。
+
+### 6. MLX の decode：hc の GEMV を affine 用に
+
+- 06:30〜06:45。プロファイルで、MLX の hyper-connection の mix が GGUF 用の速い経路に乗らず、4 本のカーネル（8192→260 の gemv は 33 threadgroup しか使わない）だった。
+- 中身：`gemv_r1_<a>`（1 行を 1 threadgroup）と `hc_up8_<a>`（hc_lo + up + hc_combine を 1 本）。行の和の順は前と同じで、ビットも同じ（テスト 12 件、md5 も同じなので `--score` は不要）。`ABYSS_OLD=hc_gemv` で前の経路。
+- 結果（新旧を交互に 3 回の中央値）：decode ja 75.8 → 84.0 tok/s、code 75.8 → 84.6 tok/s（GPU 12.45 → 11.17 ms/トークン、−10%）。3% を超えるのでデフォルトにした。
+- MTP を測り直した：反復 24.7 ms、1 トークン 14.3 ms で MTP なし（11.17 ms）より遅い。受理率 100% でも損益分岐に届かないので、MLX の MTP は OFF のまま。
+- 確認：abyss-metal-test 579 件 OK、GGUF の md5 9 組を 2 回ずつ 2 巡すべて一致、host テスト 70290 件 OK、test_docs_pairs OK、test_abyss_log OK。
 

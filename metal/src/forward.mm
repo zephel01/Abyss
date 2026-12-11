@@ -606,6 +606,11 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
     const bool q8w = wide_hcgemv && down.type == T_Q8_0 && down.ne[2] == 1 && down.ne[0] % 32 == 0 &&
                      down.off % 2 == 0 && down.row_bytes % 2 == 0;
     const bool up8 = fuse_hc && up.type == T_Q8_0 && h.hc <= HC_MAX && h.hc_lr <= HC_NLO_MAX && h.hc_lr % 32 == 0;
+    // an MLX model (affine down / up): the same spread of the work (gemv_r1_<a>, hc_up8_<a>), gemv_t's row sums (bits);
+    // a column at a time (no NC kernels).  ABYSS_OLD=hc_gemv: gemv + hc_lo + gemv + hc_combine
+    auto aff = [](uint32_t t) { return t == T_A4G64 || t == T_A6G64 || t == T_A8G64 || t == T_A8G128 || t == T_A4G32; };
+    const bool hca = wide_hcgemv && fuse_hc && aff(down.type) && aff(up.type) && down.ne[2] == 1 && h.hc <= HC_MAX &&
+                     h.hc_lr <= 256 && h.hc_lr % 32 == 0;
     if (nc > 1 && !(nc_kernel(nc) && q8w && up8 && wide_hcgemv && h.hc_lr <= 256)) {
         // no NC kernels for this path: a column at a time
         const int pend = pend_;
@@ -654,9 +659,23 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         std::string tag;
         if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
         dispatch(kn.c_str(), MTLSizeMake(a.M, 1, 1), MTLSizeMake(32, 1, 1), tag);
+    } else if (hca) {
+        GemvArgs a{};
+        a.K = (uint32_t) down.ne[0];
+        a.M = (uint32_t) down.ne[1];
+        a.row_bytes = down.row_bytes;
+        [enc_ setBuffer:down.buf offset:down.off atIndex:0];
+        set(1, B(xn_));
+        setw(2, B(t_));
+        bytes(3, a);
+        if (profile) nbytes_ = (double) a.M * down.row_bytes + 4.0 * (a.K + a.M);
+        const std::string kn = std::string("gemv_r1_") + (gemv_kernel(down.type) + 5);
+        std::string tag;
+        if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
+        dispatch(kn.c_str(), MTLSizeMake(a.M, 1, 1), MTLSizeMake(32, 1, 1), tag);
     } else
         gemv(down, B(xn_), B(t_));   // nc = 1 here
-    if (up8) {
+    if (up8 || hca) {
         [enc_ setBuffer:up.buf offset:up.off atIndex:0];
         set(1, Bn(t_, nc));
         set(2, Bn(xn_, nc));
@@ -674,7 +693,10 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         }
         HcUpArgs ua{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u, up.row_bytes};
         bytes(5, ua);
-        if (wide_hcgemv && h.hc_lr <= 256)   // 8 lanes an output, 16 outputs a threadgroup (bits equal to hc_up_q8_0)
+        if (hca)
+            dispatch((std::string("hc_up8_") + (gemv_kernel(up.type) + 5)).c_str(), MTLSizeMake((h.E + 15) / 16, 1, 1),
+                     MTLSizeMake(128, 1, 1));
+        else if (wide_hcgemv && h.hc_lr <= 256)   // 8 lanes an output, 16 outputs a threadgroup (bits equal to hc_up_q8_0)
             dispatch("hc_up8_a4", MTLSizeMake((h.E + 15) / 16, 1, 1), MTLSizeMake(128, 1, 1));
         else
             dispatch("hc_up_q8_0", MTLSizeMake((h.E + GEMV_NSG - 1) / GEMV_NSG, 1, 1), MTLSizeMake(32 * GEMV_NSG, 1, 1));
