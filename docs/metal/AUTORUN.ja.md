@@ -39,4 +39,5 @@
 - GGUF の経路：md5 9 組（2 回ずつ）すべて基準どおり。abyss-metal-test 541 件、host テスト 70290 件、test_abyss_log 11 件、test_docs_pairs OK。
 - 途中で直したこと：safetensors の配列が奇数バイト目から始まるファイルがあり（3 本目）、PLE の scale / bias を 1 バイトずつ読むようにした。
 - 判断：GGUF の経路は変わらないので入れる。速くするのは次（MLX.ja.md の 8 節）。
+- コミット 38659d5（metal に push 済み）。CI：tests は成功。metal-build は 2 回とも GitHub の macOS arm64 ランナーが割り当てられず失敗（「The job was not acquired by Runner」、ビルドは走っていない）。コードの失敗ではないので戻さず、再実行で確かめる。手元のビルドとテストはすべて通っている。- 01:36 3 回目の再実行で metal-build も成功（tests・metal-build とも緑）。
 
