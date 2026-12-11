@@ -76,6 +76,13 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
 
 - UD-Q4_K_XL の `00002-of-00002` は要りません。中身は engram と同じもの（同じ 11.52 GB）で、engram は `--ple` で別に渡すためです。
 - abyss-metal は `00001` だけで読めます（`00001` だけを置いた状態で起動を確かめました）。
+- 2026-12-07 に unsloth が MTP の層（blk.40）を更新しました。abyss-metal はこの更新版（`00001` の sha256 が `df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6`）で確かめています。12/7 より前にダウンロードした場合は、次の手順で更新できます。
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF MTP/graft_mtp.py --local-dir <作業用の場所>
+python <作業用の場所>/MTP/graft_mtp.py <00001 のパス>
+shasum -a 256 <00001 のパス>   # df7f699d… になれば更新済み
+```
 
 ## 起動の確かめ（エンジンだけ）
 

@@ -76,6 +76,13 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
 
 - The UD-Q4_K_XL part `00002-of-00002` is not needed. It holds the same data as the engram (the same 11.52 GB), and the engram is given separately with `--ple`.
 - abyss-metal reads `00001` alone (checked: the engine starts with only `00001` in place).
+- On 2026-12-07 unsloth updated the MTP layer (blk.40). abyss-metal was checked with this updated version (sha256 of `00001`: `df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6`). If you downloaded before 12/7, you can update the file this way:
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF MTP/graft_mtp.py --local-dir <work dir>
+python <work dir>/MTP/graft_mtp.py <path to 00001>
+shasum -a 256 <path to 00001>   # updated when it prints df7f699d…
+```
 
 ## Check that the engine starts
 
