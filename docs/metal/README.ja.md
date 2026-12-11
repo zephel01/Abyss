@@ -13,7 +13,7 @@ English: [README.md](README.md)
 | Mac | MacBook Pro、M3 Max（GPU 40 コア）、メモリ 64 GB |
 | macOS | 27.0（26A428） |
 | 文脈の長さ | 8192 トークンまで（既定も上限も 8192） |
-| 生成 | 貪欲生成（greedy）のみ。MTP（下書きで先読み）あり・なしの両方 |
+| 生成 | 貪欲生成（greedy）とサンプリング（temperature・top_k・top_p・min_p・penalty_*・seed）。MTP（下書きで先読み）あり・なしの両方 |
 | サーバー | `serve/server.py`（変更なし）。OpenAI 互換の `/v1/chat/completions`、ストリーミングあり・なし、2 ターンの会話、途中で接続を切る |
 | 再現性 | 同じ入力で 2 回流すと同じ出力（md5 一致） |
 
@@ -161,13 +161,13 @@ abyss-metal: prefill as GEMM, ubatch 2048
 
    `"stream": true` でストリーミングになります。
 
-- `temperature`・`top_p`・`top_k`・`min_p`・`seed` は無視して、常に貪欲生成します。無視したときは、エンジンのログに `sampling ignored, greedy only in this preview: ...` を 1 行出します。
+- `temperature`・`top_p`・`top_k`・`min_p`・`seed`・`penalty_repeat`・`penalty_freq`・`penalty_present`・`penalty_last_n` が使えます。`temperature` がない（または 0 以下）ときは貪欲生成です。サンプリングは CPU で行い（`metal/host/`、CUDA 版の sampler と同じ規則）、同じ seed なら MTP あり・なしで同じ出力になります。`seed` がないときは時計から決めます（エンジンのログに 1 行出します）。
 
 ## 主な環境変数
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成）。0 で切る |
+| `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成でも、同じ seed のサンプリングでも）。0 で切る |
 | `ABYSS_PREFILL` | gemm | プロンプトの読み込み方。`gemv` は 1 位置ずつの基準の経路（遅い） |
 | `ABYSS_UBATCH` | 2048 | プロンプトを GPU にまとめて流す幅。512 にするとメモリが約 0.7 GB 減り、prefill は遅くなります |
 | `ABYSS_MM_X` | half | `float` で GEMM の入力を float にします（測定用） |
@@ -206,7 +206,6 @@ abyss-metal: prefill as GEMM, ubatch 2048
 
 ## 既知の制限
 
-- **temperature などは未対応です。** 貪欲生成だけです（サンプリングの指定は無視して、ログに 1 行出します）。
 - **文脈は 8192 トークンまでです。** それを超える長さは確かめていません（`ABYSS_CTX_UNCHECKED=1` で動かせますが、保証しません）。
 - **会話の続きを再利用しません。** 毎回プロンプト全体を読み直すので、長い会話ではターンごとに prefill の時間がかかります。
 - **ほかの Mac では確かめていません。** M3 Max 64 GB、macOS 27.0 だけです。

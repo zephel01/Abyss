@@ -262,6 +262,8 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
 id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
     [cb encodeWaitForEvent:m_->event value:ev_];
+    if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];   // before any command: the host's token is in hist
+    gwait_ = 0;
     cb_ = cb;
     prof_slot_ = profile && prof_slot >= 0 ? prof_slot : -1;
     if (prof_slot_ >= 0) {

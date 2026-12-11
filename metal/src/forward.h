@@ -93,6 +93,16 @@ public:
     std::string state_md5() const;
     int32_t *hist() { return (int32_t *) hist_.contents; }
     const float *logits() const { return (const float *) logits_.b.contents; }
+    const float *logits(int c) const { return (const float *) logits_.b.contents + (uint64_t) c * logits_.cs; }
+    // the sampled decode: gate() makes the next begin()'s buffer also wait for a value of a second shared event (its
+    // own, so the chain's values ev_ stay as they are), which the host signals with open_gate() once it wrote the
+    // token that buffer reads.  Every gate taken must be opened, or the queue stops there.
+    uint64_t gate() {
+        if (!gev_) gev_ = [m_->dev newSharedEvent];
+        gwait_ = ++gv_;
+        return gv_;
+    }
+    void open_gate(uint64_t v) { gev_.signaledValue = v; }
     int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
@@ -235,6 +245,8 @@ private:
     int ctx_ = 0;
     id<MTLComputeCommandEncoder> enc_ = nil;
     uint64_t ev_ = 0;
+    id<MTLSharedEvent> gev_ = nil;   // the host's gate (gate / open_gate), gv_ its last value, gwait_ the next wait
+    uint64_t gv_ = 0, gwait_ = 0;
     Hazards hz_;
     int pend_ = 0;   // 3b: the residual write left for the next hc_pre (0 none, 1 attention / GDN y_, 2 the MoE's d_)
 

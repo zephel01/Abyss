@@ -13,7 +13,7 @@ Abyss's engine for Apple silicon (Metal). It runs Qwen4-35B-A3B (UD-Q4_K_XL) wit
 | Mac | MacBook Pro, M3 Max (40-core GPU), 64 GB |
 | macOS | 27.0 (26A428) |
 | Context | up to 8192 tokens (the default and the limit) |
-| Decoding | greedy only; with and without MTP (draft-and-verify) |
+| Decoding | greedy and sampling (temperature, top_k, top_p, min_p, penalty_*, seed); with and without MTP (draft-and-verify) |
 | Server | `serve/server.py` (unchanged): OpenAI-compatible `/v1/chat/completions`, streaming and non-streaming, a 2-turn chat, a client that disconnects mid-stream |
 | Repeatability | the same input twice gives the same output (same md5) |
 
@@ -161,13 +161,13 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
    Add `"stream": true` for streaming.
 
-- `temperature`, `top_p`, `top_k`, `min_p` and `seed` are ignored; decoding is always greedy. When a request sets them, the engine log gets one line: `sampling ignored, greedy only in this preview: ...`.
+- `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `penalty_repeat`, `penalty_freq`, `penalty_present` and `penalty_last_n` are supported. Without `temperature` (or with 0 or less) decoding is greedy. Sampling runs on the CPU (`metal/host/`, the same rules as the CUDA sampler), and with the same seed the output is the same with and without MTP. Without `seed`, one is taken from the clock (the engine log gets one line).
 
 ## Main environment variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy). 0 turns it off |
+| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
 | `ABYSS_UBATCH` | 2048 | How many prompt tokens go to the GPU together. 512 saves about 0.7 GB but prefill is slower |
 | `ABYSS_MM_X` | half | `float`: the GEMM's input in float (for measurements) |
@@ -206,7 +206,6 @@ These numbers were measured earlier; nothing new was measured for this preview. 
 
 ## Known limits
 
-- **No temperature or other sampling.** Greedy only (sampling settings are ignored, with one log line).
 - **Context up to 8192 tokens.** Longer contexts have not been checked (`ABYSS_CTX_UNCHECKED=1` runs them, without any promise).
 - **No reuse of the conversation so far.** Every request reads the whole prompt again, so each turn of a long chat pays its prefill again.
 - **Other Macs are untested.** Only M3 Max 64 GB on macOS 27.0.

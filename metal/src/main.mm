@@ -1,10 +1,14 @@
 // main.mm - abyss-metal: load, then one of
 //   --tensors                                  the tensor table (name type dims bytes), sorted
 //   --score --ids F --from C [--ref R] [--out O] [--rows W]   each position from C-1 on, scored against ref/*.top20
-//   --gen N --ids F --from C [--runs K] [--toks T]   greedy from the first C ids: md5 of the tokens, tok/s
+//   --gen N --ids F --from C [--runs K] [--toks T] [--sample "k=v ..."] [--seed-step] [--head H]
+//                                              from the first C ids: md5 of the tokens, tok/s; greedy unless --sample
+//                                              (serve's GEN keys, metal/host/sampling.hpp); --seed-step: run k with seed + k;
+//                                              --head H: each run's first H tokens on a HEAD line
 //   --serve                                    the server.py wire (READY / GEN / T / DONE / STOP / QUIT)
 #include "forward.h"
 #include "topk_score.h"
+#include "sampling.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach_time.h>
@@ -265,6 +269,39 @@ struct Runner {
         }
         return true;
     }
+    // the request's sampler keys (metal/host/sampling.hpp).  host_picks(): the token is drawn on the CPU from the
+    // logits (unified memory) by abyss::host::sample / verify_chain; otherwise (greedy, no penalty) the GPU's argmax
+    // stays, and with it the greedy md5s.  samp_ms: the picks' time, samp_n: their count (the last generate*());
+    // samp_n0: the prompt's length, so a draw's counter is its answer index (0 for the first answer token), not
+    // its KV position
+    abyss::host::SamplingParams samp;
+    double samp_ms = 0;
+    int samp_n = 0, samp_n0 = 0;
+    bool host_picks() const {
+        if (!abyss::host::is_greedy(samp)) return true;
+        return samp.penalty_last_n > 0 &&
+               (samp.penalty_repeat != 1.0f || samp.penalty_freq != 0.0f || samp.penalty_present != 0.0f);
+    }
+    // the pick from logits column c that goes to hist[pos + 1] (hist[0 .. pos]: the prompt and the answer so far)
+    int pick(int c, int pos) {
+        const double t = now_ms();
+        const int tok = abyss::host::sample(e->logits(c), md->hp.n_vocab, samp, (uint64_t) (pos + 1 - samp_n0), e->hist(),
+                                            pos + 1);
+        samp_ms += now_ms() - t;
+        ++samp_n;
+        return tok;
+    }
+    // MTP's window (1 draft d = hist[q + 2]'s guess): column 0 follows hist[q + 1], column 1 follows d.  win gets the
+    // emitted tokens (column 0's pick; column 1's too when the draft was accepted); returns their count (1 or 2)
+    int verify2(int q, int d, int *win) {
+        const double t = now_ms();
+        const float *cols[2] = {e->logits(0), e->logits(1)};
+        const int n = abyss::host::verify_chain(cols, 2, md->hp.n_vocab, &d, 1, samp, (uint64_t) (q + 2 - samp_n0),
+                                                e->hist(), q + 2, win);
+        samp_ms += now_ms() - t;
+        samp_n += n;
+        return n;
+    }
     bool is_stop(int t) const {
         return std::find(md->hp.stop_ids.begin(), md->hp.stop_ids.end(), t) != md->hp.stop_ids.end();
     }
@@ -294,12 +331,23 @@ struct Runner {
             [cb waitUntilCompleted];
             e->print_astat();
         }
+        // sampled: the head does not write hist; the next buffer is committed behind a gate (a shared event value)
+        // that the host opens once it wrote the picked token to hist, so its encoding still overlaps the GPU
+        const bool sm = host_picks();
+        samp_ms = 0;
+        samp_n = 0;
+        samp_n0 = n0;
+        uint64_t gate = 0;
         auto submit = [&](int t) {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
-            e->encode(enc, n0 - 1 + t, true, true, t & 1);
+            e->encode(enc, n0 - 1 + t, true, !sm, t & 1);
             e->end(cb, enc);
             return cb;
+        };
+        auto open = [&]() {
+            if (gate) e->open_gate(gate);
+            gate = 0;
         };
         id<MTLCommandBuffer> cur = submit(0), next = nil;
         double t1 = 0, prev_end = 0;
@@ -307,16 +355,22 @@ struct Runner {
         tm = Tm{};
         for (int t = 0; t < max_new; ++t) @autoreleasepool {
             const double ta = now_ms();
+            if (sm && t + 1 < max_new) gate = e->gate();
             next = t + 1 < max_new ? submit(t + 1) : nil;
             const double tb = now_ms();
             // t == 0: the prefill's own error first (a failed buffer can make the later ones fail too)
             bool ok = wait_ok(cur, err);
             if (t == 0 && !prefill_ok(err)) ok = false;
             if (!ok) {
+                open();
                 if (next) [next waitUntilCompleted];
                 return false;
             }
             const double tc = now_ms(), hw = host_s();
+            if (sm) {   // the token the next buffer reads, then its gate
+                e->hist()[n0 + t] = pick(0, n0 - 1 + t);
+                open();
+            }
             if (t == 0) {
                 t1 = now_ms();
                 pp_ms = t1 - t0;
@@ -331,7 +385,7 @@ struct Runner {
             }
             prev_end = cur.GPUEndTime;
             if (e->profile && t >= prof_a && t < prof_b) prof_add(t & 1, (cur.GPUEndTime - cur.GPUStartTime) * 1e3);
-            const int tok = e->out(t & 1);
+            const int tok = sm ? e->hist()[n0 + t] : e->out(t & 1);
             ++n_gen;
             const bool stop = is_stop(tok);
             if (!on_token(tok) || stop) {
@@ -409,6 +463,19 @@ struct Runner {
         }
         memcpy(e->hist(), prompt.data(), n0 * 4);
         int32_t *hist = e->hist();
+        // sampled: each emitted token is drawn on the CPU from the trunk's logits column at its position (counter: its
+        // answer index), the draft (MTP's argmax) only tells whether column 1's input was right: column 0's pick a0 is
+        // emitted; if a0 == the draft, column 1 followed the right token and its pick a1 is emitted too
+        // (abyss::host::verify_chain).  Every token is then the one token-by-token decoding draws with the same seed
+        // (the logits are the same bits)
+        const bool sm = host_picks();
+        if (sm && (seq || vcols > 2)) {   // seq: both columns' logits land in column 0; vcols > 2: measurement only
+            err = "sampling needs the 2-column verify (no ABYSS_MTP_SEQ, no ABYSS_MTP_VCOLS)";
+            return false;
+        }
+        samp_ms = 0;
+        samp_n = 0;
+        samp_n0 = n0;
         const double t0 = now_ms();
         // the prompt: the trunk, then MTP's K / V row, a position
         pre_reset();
@@ -432,10 +499,11 @@ struct Runner {
         {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
-            e->encode(enc, q, true, true, 3, rs);
+            e->encode(enc, q, true, !sm, 3, rs);
             e->end(cb, enc);
             const bool ok = wait_ok(cb, err);
             if (!prefill_ok(err) || !ok) return false;
+            if (sm) hist[q + 1] = pick(0, q);
         }
         if (getenv("ABYSS_STATE_MD5")) print_state();
         if (e->union_stat) print_ustat();
@@ -459,7 +527,7 @@ struct Runner {
             }
             return n_gen < max_new;
         };
-        if (!emit(e->out(3))) {
+        if (!emit(hist[q + 1])) {
             dec_ms = now_ms() - t1;
             return true;
         }
@@ -527,8 +595,12 @@ struct Runner {
                     ++eid_layers;
                 }
             }
-            const int a0 = e->out(0), a1 = e->out(1), d = e->out(2);
+            const int d = e->out(2);
             if (chain > 1) chain_it.push_back({q, {d, e->out(8), chain > 2 ? e->out(9) : -1}});
+            // the window's tokens: a0 (column 0) and, when a0 is the draft, a1 (column 1, which followed d)
+            int win[2] = {e->out(0), e->out(1)};
+            const int n_win = sm ? verify2(q, d, win) : (win[0] == d ? 2 : 1);
+            const int a0 = win[0];
             if (e->mtp_logits()) {
                 const double pr = top_prob(e->mtp_logits(), md->hp.n_vocab);
                 if (pr >= 0.75) {
@@ -539,15 +611,20 @@ struct Runner {
                 ++conf_n[b];
                 conf_acc[b] += a0 == d;
             }
-            if (a0 == d) {
+            if (n_win == 2) {   // a0 == d
                 ++mtp_accepted;
                 hist[q + 2] = d;
+                if (!emit(d)) {
+                    if (sm) --samp_n;   // a1 was drawn, not emitted
+                    break;
+                }
+                const int a1 = win[1];
                 hist[q + 3] = a1;
                 rows_p = q + 1;
                 rows_rs = c0;
                 rs = c1;
                 q += 2;
-                if (!emit(d) || !emit(a1)) break;
+                if (!emit(a1)) break;
             } else {
                 hist[q + 2] = a0;
                 rows_p = -1;
@@ -565,7 +642,7 @@ static int usage() {
     fprintf(stderr,
             "usage: abyss-metal --model M.gguf --ple T.gguf_file [--max-context N (default and limit 8192)]\n"
             "         (--tensors | --score --ids F --from C [--ref R] [--out O] | --gen N --ids F --from C [--runs K]"
-            " | --serve)\n");
+            " [--sample \"temperature=0.7 seed=3 ...\"] [--seed-step] [--head H] | --serve)\n");
     return 2;
 }
 
@@ -580,10 +657,26 @@ static void print_tensors(const Gguf &g) {
     }
 }
 
+// the sampler keys on one line (the stderr log of a sampled request)
+static std::string samp_str(const abyss::host::SamplingParams &p) {
+    char b[320];
+    snprintf(b, sizeof b,
+             "temperature=%g top_k=%d top_p=%g min_p=%g penalty_last_n=%d penalty_repeat=%g penalty_freq=%g "
+             "penalty_present=%g seed=%llu",
+             p.temperature, p.top_k, p.top_p, p.min_p, p.penalty_last_n, p.penalty_repeat, p.penalty_freq,
+             p.penalty_present, (unsigned long long) p.seed);
+    return b;
+}
+
+// the requests without a seed: abyss::host::request_seed mixes the clock with this count
+static uint64_t g_seed_count = 0;
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         std::string model, table, ids_path, ref, outp, mode, rows_path, toks_path;
-        int ctx = 0, from = 0, gen_n = 0, runs = 1;
+        int ctx = 0, from = 0, gen_n = 0, runs = 1, head = 0;
+        std::string sample;
+        bool seed_step = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             auto nxt = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -597,6 +690,9 @@ int main(int argc, char **argv) {
             else if (a == "--rows") rows_path = nxt();
             else if (a == "--toks") toks_path = nxt();
             else if (a == "--runs") runs = atoi(nxt().c_str());
+            else if (a == "--sample") sample = nxt();
+            else if (a == "--seed-step") seed_step = true;
+            else if (a == "--head") head = atoi(nxt().c_str());
             else if (a == "--tensors" || a == "--score" || a == "--serve" || a == "--rcmp") mode = a;
             else if (a == "--gen") { mode = a; gen_n = atoi(nxt().c_str()); }
             else return usage();
@@ -853,7 +949,14 @@ int main(int argc, char **argv) {
             bool mtp_set = false;
             const bool mtp = mtp_wanted(&mtp_set) && (mtp_set || e.has_mtp());
             std::vector<int32_t> prompt(ids.begin(), ids.begin() + from);
+            // the GEN line's keys (unknown words are skipped, as serve does); no seed: one from the clock
+            bool seed_given = false;
+            abyss::host::SamplingParams sp = abyss::host::parse_keys(sample, &seed_given);
+            if (!seed_given) sp.seed = abyss::host::request_seed(g_seed_count, mach_absolute_time());
             for (int k = 0; k < runs; ++k) {
+                r.samp = sp;
+                if (seed_step) r.samp.seed = sp.seed + (uint64_t) k;
+                if (r.host_picks()) fprintf(stderr, "abyss-metal: sampling %s\n", samp_str(r.samp).c_str());
                 std::vector<int32_t> toks;
                 double pp = 0, dec = 0;
                 int ng = 0;
@@ -870,6 +973,9 @@ int main(int argc, char **argv) {
                     snprintf(extra, sizeof extra, " mtp accepted %d/%d (%.3f) iters %d gpu %.3f ms/iter", r.mtp_accepted,
                              r.mtp_drafts, r.mtp_drafts ? (double) r.mtp_accepted / r.mtp_drafts : 0.0, r.mtp_iters,
                              r.mtp_iters ? r.gpu_dec_ms / r.mtp_iters : 0.0);
+                if (r.host_picks())
+                    snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " sample %.4f ms/pick (%d)",
+                             r.samp_n ? r.samp_ms / r.samp_n : 0.0, r.samp_n);
                 if (mtp && e.mtp_keep_logits)
                     snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " conf>=0.75 %d/%d accepted %d (%.3f)",
                              r.mtp_conf_n, r.mtp_drafts, r.mtp_conf_acc,
@@ -882,6 +988,11 @@ int main(int argc, char **argv) {
                        k, ng, md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "", extra);
+                if (head > 0) {
+                    printf("HEAD run %d seed %llu:", k, (unsigned long long) r.samp.seed);
+                    for (int i = 0; i < std::min(head, (int) toks.size()); ++i) printf(" %d", toks[i]);
+                    printf("\n");
+                }
                 if (mtp && r.eid_layers) {
                     // the bytes a column reads: the weights of layers 0..L-1 apart from the routed experts, the head, and
                     // the routed experts it chose (n_used an expert-layer); 2 columns: the union of the experts
@@ -940,7 +1051,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
             serve_mtp = false;
         }
-        fprintf(stderr, "abyss-metal: serve, greedy, %s\n", serve_mtp ? "MTP on" : "MTP off");
+        fprintf(stderr, "abyss-metal: serve, %s\n", serve_mtp ? "MTP on" : "MTP off");
         printf("INFO engine=abyss-metal ctx=%d\n", e.ctx());
         printf("READY %d stop\n", e.ctx());
         char *line = nullptr;
@@ -958,19 +1069,18 @@ int main(int argc, char **argv) {
             int max_new = 0;
             in >> max_new;
             std::string tok, ids_s;
-            std::string ignored;   // k=v options before the ids: the preview decodes greedily only
+            // k=v words before the ids: the sampler keys (abyss::host::parse_keys, every one server.py sends); the
+            // others (think_end, stop_ids, ...) are skipped
+            std::string keys;
             while (in >> tok) {
-                if (!ids_s.empty()) {
-                    const size_t eq = ids_s.find('=');
-                    const std::string k = eq == std::string::npos ? "" : ids_s.substr(0, eq), v = ids_s.substr(eq + 1);
-                    const bool greedy = (k == "temperature" && atof(v.c_str()) <= 0) || (k == "top_p" && atof(v.c_str()) >= 1);
-                    if (!greedy && (k == "temperature" || k == "top_p" || k == "top_k" || k == "min_p" || k == "seed"))
-                        ignored += " " + ids_s;
-                }
+                if (!ids_s.empty()) keys += ids_s + " ";
                 ids_s = tok;
             }
-            if (!ignored.empty())   // (stderr: server.py's engine log)
-                fprintf(stderr, "abyss-metal: sampling ignored, greedy only in this preview:%s\n", ignored.c_str());
+            bool seed_given = false;
+            abyss::host::SamplingParams sp = abyss::host::parse_keys(keys, &seed_given);
+            if (!seed_given) sp.seed = abyss::host::request_seed(g_seed_count, mach_absolute_time());
+            r.samp = sp;
+            if (r.host_picks()) fprintf(stderr, "abyss-metal: sampling %s\n", samp_str(sp).c_str());   // server.py's engine log
             std::vector<int32_t> prompt;
             {
                 std::stringstream ss(ids_s);
