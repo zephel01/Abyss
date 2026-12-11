@@ -44,9 +44,18 @@ jobs:
           cmake -S metal/host -B build-host -DCMAKE_BUILD_TYPE=Release
           cmake --build build-host -j
           ./build-host/abyss_host_tests
-      - name: Kernel tests (needs a Metal device; the runner may not give one)
-        continue-on-error: true
-        run: ./build-metal/abyss-metal-test
+      - name: Kernel tests (on a real Apple GPU; skipped on the runner's paravirtual one)
+        run: |
+          set +e
+          out=$(./build-metal/abyss-metal-test 2>&1); rc=$?
+          set -e
+          echo "$out" | tail -5
+          # GitHub's macOS runners show an "Apple Paravirtual device", not Apple7+: the engine refuses it by design
+          if [ $rc -ne 0 ] && echo "$out" | grep -q "Paravirtual device is not Apple7"; then
+            echo "::notice title=Kernel tests skipped::the runner has no Apple GPU (Apple Paravirtual device); a Mac runs them"
+            exit 0
+          fi
+          exit $rc
       - name: Engine starts (usage line)
         run: ./build-metal/abyss-metal 2>&1 | head -5 || true
       - name: Package
