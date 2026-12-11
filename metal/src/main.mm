@@ -77,6 +77,37 @@ struct Runner {
     //   gpu   the GPU busy (GPUEndTime - GPUStartTime, every buffer of the unit)
     //   gap   the GPU idle in front of the unit (its first buffer's start - the last buffer's end)
     //   wake  the last buffer's end -> the CPU running again
+    // ABYSS_MTP_CHAIN (measurement): each iteration's q and its chained drafts (for hist[q + 2 ..]), the tokens emitted
+    struct ChainIt { int q, d[3]; };
+    std::vector<ChainIt> chain_it;
+    std::vector<int32_t> chain_out;
+    // the drafts against the tokens emitted: draft j's hits given drafts 1 .. j - 1 hit, and the mean accepted length
+    // with N drafts (the leading hits, at most N); n0: the prompt's length (chain_out[0] is the token at n0)
+    void chain_print(int n0) const {
+        if (chain_it.empty()) return;
+        int n[3] = {0, 0, 0}, a[3] = {0, 0, 0}, nl = 0;
+        double len[3] = {0, 0, 0};
+        const int nd = chain_it[0].d[2] >= 0 ? 3 : 2;
+        for (const ChainIt &c : chain_it) {
+            if (c.q + 1 + nd - n0 >= (int) chain_out.size()) continue;   // drafts past the tokens emitted
+            ++nl;
+            int lead = 0;
+            for (int j = 0; j < nd; ++j) {
+                if (lead < j) break;
+                ++n[j];
+                if (c.d[j] == chain_out[c.q + 2 + j - n0]) {   // draft j: the token at q + 2 + j
+                    ++a[j];
+                    ++lead;
+                }
+            }
+            for (int k = 0; k < nd; ++k) len[k] += std::min(lead, k + 1);
+        }
+        printf("CHAIN iters %d", nl);
+        for (int j = 0; j < nd; ++j) printf(" d%d %d/%d (%.3f)", j + 1, a[j], n[j], n[j] ? (double) a[j] / n[j] : 0.0);
+        printf(" meanlen");
+        for (int k = 0; k < nd; ++k) printf(" N%d %.3f", k + 1, nl ? len[k] / nl : 0.0);
+        printf("\n");
+    }
     struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0; };
     Tm tm;
     void tm_print(const char *what, double dec_ms) const {
@@ -347,13 +378,32 @@ struct Runner {
         // ABYSS_MTP_SPLIT=1 the draft in a command buffer of its own (its GPU time apart from the verify's)
         const bool seq = getenv("ABYSS_MTP_SEQ") && atoi(getenv("ABYSS_MTP_SEQ")) != 0;
         const bool split = getenv("ABYSS_MTP_SPLIT") && atoi(getenv("ABYSS_MTP_SPLIT")) != 0;
+        // measurement only (docs/metal/MTP.ja.md, 下書きを 2〜3 個に): ABYSS_MTP_CHAIN=N (2..3) chains N - 1 more draft
+        // steps after the draft, each from the step before: the token it drafted (hist) and its own residual R_
+        // (column 0, after the final mixer's pending write) as the next step's h - the trunk's R at p is the first
+        // step's h, the step's R the next's (CUDA 版 Abyss の q4x_drafter と同じつなぎ方; llama.cpp の draft-mtp も、前の
+        // 下書きのトークンと MTP の層の出力の hidden を次の段に渡す).  The extra drafts go to out[8 ..] and
+        // hist[q + 3 ..] and are only counted against the tokens emitted (the decode stays the 1-draft one, the same
+        // tokens).  ABYSS_MTP_VCOLS=K (3..4), for the verify's GPU time only: the verify runs K columns (the extra ones
+        // over the chained drafts), only columns 0 and 1 read.  The output is not the greedy one then: the GDN state
+        // is 2 buffers by the position's parity, and column 2 overwrites the one after column 0 that a rejected
+        // column 1 goes back to (a real N-draft verify needs a state per column).
+        const int chain = getenv("ABYSS_MTP_CHAIN") ? std::clamp(atoi(getenv("ABYSS_MTP_CHAIN")), 1, 3) : 1;
+        const int vcols = getenv("ABYSS_MTP_VCOLS") ? std::clamp(atoi(getenv("ABYSS_MTP_VCOLS")), 2, 4) : 2;
+        if (vcols > 2 && (chain < vcols - 1 || seq)) {
+            err = "ABYSS_MTP_VCOLS=K needs ABYSS_MTP_CHAIN >= K - 1 (and no ABYSS_MTP_SEQ)";
+            return false;
+        }
+        const int wide = std::max(chain + 1, vcols);   // the positions a window reaches past q + 1
+        chain_it.clear();
+        chain_out.clear();
         double prev_end = 0;
         if (!e->has_mtp()) {
             err = "ABYSS_MTP: the GGUF has no MTP block";
             return false;
         }
         if (!check_prompt(prompt, err)) return false;
-        if (max_new < 1 || (int64_t) n0 + max_new + 2 > e->ctx()) {   // + 2: a verify writes up to 2 past the last emitted
+        if (max_new < 1 || (int64_t) n0 + max_new + wide > e->ctx()) {   // a window writes up to `wide` past the last emitted
             err = "prompt + max_new exceeds the context";
             return false;
         }
@@ -401,6 +451,7 @@ struct Runner {
         gpu_dec_ms = 0;
         auto emit = [&](int tok) {
             ++n_gen;
+            if (chain > 1) chain_out.push_back(tok);
             const bool stop = is_stop(tok);
             if (!on_token(tok) || stop) {
                 stopped = stop;
@@ -413,7 +464,8 @@ struct Runner {
             return true;
         }
         for (int it = 0;; ++it) @autoreleasepool {
-            const int c0 = (it & 1) * 2, c1 = c0 + 1;   // the window's Rsave slots (not the ones this buffer reads)
+            // the window's Rsave slots (not the ones this buffer reads)
+            const int c0 = (it & 1) * (vcols > 2 ? 4 : 2), c1 = c0 + 1;
             const double ta = now_ms();
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cbd = nil;
@@ -421,6 +473,7 @@ struct Runner {
                 cbd = e->begin(enc);
                 if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
                 e->encode_mtp(enc, q, rs, 2, false, true);
+                for (int j = 1; j < chain; ++j) e->encode_mtp(enc, q + j, 0, 7 + j, false, true, 0);
                 e->end(cbd, enc);
             }
             const bool prof_it = e->profile && !split && it >= prof_a && it < prof_b;
@@ -428,12 +481,13 @@ struct Runner {
             if (!split) {
                 if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
                 e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
+                for (int j = 1; j < chain; ++j) e->encode_mtp(enc, q + j, 0, 7 + j, false, true, 0);
             }
             if (seq) {
                 e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
                 e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
             } else {
-                e->encode(enc, q + 1, true, false, 0, c0, 2);   // a0 and a1, the 2 columns together
+                e->encode(enc, q + 1, true, false, 0, c0, vcols);   // a0 and a1, the 2 columns together
             }
             e->end(cb, enc);
             const double tb = now_ms();
@@ -474,6 +528,7 @@ struct Runner {
                 }
             }
             const int a0 = e->out(0), a1 = e->out(1), d = e->out(2);
+            if (chain > 1) chain_it.push_back({q, {d, e->out(8), chain > 2 ? e->out(9) : -1}});
             if (e->mtp_logits()) {
                 const double pr = top_prob(e->mtp_logits(), md->hp.n_vocab);
                 if (pr >= 0.75) {
@@ -853,6 +908,7 @@ int main(int argc, char **argv) {
                            (other + head + ex1 * per_un * md.hp.L) / 1e6, ex1 * (per_un - md.hp.n_used) * md.hp.L / 1e6);
                 }
                 r.tm_print(mtp ? "iter" : "tok", dec * r.tm.n / std::max(1, mtp ? r.mtp_iters : ng - 1));
+                if (mtp) r.chain_print(from);
                 fflush(stdout);
                 if (k == 0 && !toks_path.empty())
                     if (FILE *f = fopen(toks_path.c_str(), "w")) {
