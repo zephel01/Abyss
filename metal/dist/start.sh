@@ -46,7 +46,8 @@ if [ ! -f "$CFG" ]; then
 import json, sys
 d, m, e, cfg = sys.argv[1:]
 json.dump({"exe": f"{d}/abyss-metal", "args": ["--model", m, "--ple", e], "tokenizer": f"{d}/tok/tokenizer",
-           "model_name": "qwen4-35b-a3b", "log": f"{d}/abyss-metal.log"}, open(cfg, "w"), indent=2)
+           "model_name": "qwen4-35b-a3b", "backend": "metal",  # serve's label (its default is "cuda")
+           "log": f"{d}/abyss-metal.log"}, open(cfg, "w"), indent=2)
 EOF
     echo "start.sh: wrote $CFG"
 fi
