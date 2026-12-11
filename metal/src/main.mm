@@ -571,7 +571,14 @@ int main(int argc, char **argv) {
         std::string err;
         Mtl m;
         Model md;
-        if (!m.init(err) || !md.load(m, model, table, err)) {
+        if (!m.init(err)) {
+            fprintf(stderr, "abyss-metal: system: %s\n", Mtl::system_line(m.dev).c_str());
+            fprintf(stderr, "abyss-metal: cannot start Metal: %s\n", err.c_str());
+            printf("ERR %s\n", err.c_str());
+            return 1;
+        }
+        fprintf(stderr, "abyss-metal: system: %s\n", Mtl::system_line(m.dev).c_str());
+        if (!md.load(m, model, table, err)) {
             printf("ERR %s\n", err.c_str());
             return 1;
         }
@@ -581,7 +588,38 @@ int main(int argc, char **argv) {
             return 0;
         }
         Engine e;
-        if (!e.init(m, md, ctx, err) || !m.make_resident(err)) {
+        if (!e.init(m, md, ctx, err)) {
+            printf("ERR %s\n", err.c_str());
+            return 1;
+        }
+        {   // all of the weights and buffers must fit in the GPU's working set, or the page-in thrashes
+            const uint64_t need = m.tracked_bytes();
+            // ABYSS_TEST_WSET_MB: pretend the limit is this many MB (to try this check on a large Mac)
+            const uint64_t lim = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
+                                                              : (uint64_t) m.dev.recommendedMaxWorkingSetSize;
+            if (need > lim) {
+                const uint64_t mb = need / 1048576 + 2048, mem_mb = (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
+                fprintf(stderr,
+                        "abyss-metal: need %.2f GB of GPU memory (weights + KV + work buffers, ctx %d), but "
+                        "recommendedMaxWorkingSetSize is %.2f GB.\n",
+                        need / 1e9, e.ctx(), lim / 1e9);
+                if (mb + 6144 <= mem_mb)
+                    fprintf(stderr,
+                            "  raise the limit (until the next restart):  sudo sysctl iogpu.wired_limit_mb=%llu\n"
+                            "  (this Mac has %llu MB; leave several GB for macOS and other apps)\n",
+                            (unsigned long long) mb, (unsigned long long) mem_mb);
+                else
+                    fprintf(stderr, "  this Mac has %llu MB of memory, which is probably too small for this model.\n",
+                            (unsigned long long) mem_mb);
+                fprintf(stderr, "  a smaller --max-context or ABYSS_UBATCH=512 needs a little less.\n");
+                if (!getenv("ABYSS_MEM_UNCHECKED")) {
+                    printf("ERR need %.2f GB, recommendedMaxWorkingSetSize %.2f GB (see iogpu.wired_limit_mb)\n", need / 1e9, lim / 1e9);
+                    return 1;
+                }
+                fprintf(stderr, "abyss-metal: going on anyway (ABYSS_MEM_UNCHECKED)\n");
+            }
+        }
+        if (!m.make_resident(err)) {
             printf("ERR %s\n", err.c_str());
             return 1;
         }

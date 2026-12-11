@@ -8,11 +8,48 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <sys/sysctl.h>
+
 namespace abyss {
 
+static std::string sysctl_str(const char *name) {
+    char buf[256] = {0};
+    size_t n = sizeof(buf) - 1;
+    if (sysctlbyname(name, buf, &n, nullptr, 0) != 0) return "?";
+    return buf;
+}
+
+static long long sysctl_int(const char *name) {
+    long long v = 0;   // the kernel writes 4 or 8 bytes; little-endian, so a zeroed 8-byte value reads both
+    size_t n = sizeof(v);
+    if (sysctlbyname(name, &v, &n, nullptr, 0) != 0) return -1;
+    return v;
+}
+
+std::string Mtl::system_line(id<MTLDevice> dev) {
+    char b[512];
+    const long long wl = sysctl_int("iogpu.wired_limit_mb");
+    snprintf(b, sizeof(b), "chip %s, memory %.0f GB, macOS %s (%s), recommendedMaxWorkingSetSize %s, iogpu.wired_limit_mb %s",
+             dev ? dev.name.UTF8String : sysctl_str("machdep.cpu.brand_string").c_str(), sysctl_int("hw.memsize") / 1073741824.0,
+             sysctl_str("kern.osproductversion").c_str(), sysctl_str("kern.osversion").c_str(),
+             dev ? (std::to_string(dev.recommendedMaxWorkingSetSize / 1048576) + " MB").c_str() : "? (no device)",
+             wl < 0 ? "?" : wl == 0 ? "0 (the macOS default)" : std::to_string(wl).c_str());
+    return b;
+}
+
 bool Mtl::init(std::string &err) {
+    // MTLResidencySet (make_resident) needs macOS 15; simdgroup_matrix needs the Apple7 family (M1 and later)
+    if (![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){15, 0, 0}]) {
+        err = "macOS 15 or later is needed (MTLResidencySet); this is " +
+              std::string([NSProcessInfo processInfo].operatingSystemVersionString.UTF8String);
+        return false;
+    }
     dev = MTLCreateSystemDefaultDevice();
-    if (!dev) { err = "no Metal device"; return false; }
+    if (!dev) { err = "no Metal device (MTLCreateSystemDefaultDevice returned nil)"; return false; }
+    if (![dev supportsFamily:MTLGPUFamilyApple7]) {
+        err = std::string("the GPU ") + dev.name.UTF8String + " is not Apple7 or later (Apple silicon M1 or later is needed)";
+        return false;
+    }
     queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
     event = [dev newSharedEvent];
     const char *env = getenv("ABYSS_METALLIB");

@@ -29,6 +29,9 @@ public:
     uint64_t tracked_bytes() const;
     void print_buffers() const;   // ABYSS_MEM=1: the bytes by label (the weights' no-copy buffers unlabelled)
 
+    // one line for bug reports: chip, memory, macOS, recommendedMaxWorkingSetSize, iogpu.wired_limit_mb (dev may be nil)
+    static std::string system_line(id<MTLDevice> dev);
+
 private:
     std::map<std::string, id<MTLComputePipelineState>> psos_;
     std::vector<id<MTLBuffer>> tracked_;
