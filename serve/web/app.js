@@ -235,21 +235,22 @@ function renderModelLine() {
 }
 
 // ------------------------------------------------------------------ Monitor
+// gpu: a card NVML / sysfs fills - hidden where there is neither (abyss-metal on a Mac: backend "metal")
 const METRICS = [
-  {key: "gpu", label: "GPU active", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
+  {key: "gpu", gpu: true, label: "GPU active", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
    tip: "NVIDIA's counter: the share of time any GPU kernel is running. While Abyss answers it reads 100% - between "
         + "bursts of work the GPU waits (inside a kernel) for experts from RAM and the CPU. Power shows how hard it "
         + "really works."},
-  {key: "vram", label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "power", label: "Power", icon: "bolt", unit: "W", series: "gpu_power"},
-  {key: "temp", label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
+  {key: "vram", gpu: true, label: "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
+  {key: "power", gpu: true, label: "Power", icon: "bolt", unit: "W", series: "gpu_power"},
+  {key: "temp", gpu: true, label: "GPU temp", icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
+  {key: "pcie", gpu: true, label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
   {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
   {key: "ram", label: "System RAM", icon: "memory", unit: "GB", series: "ram_used", tone: "info"},
   {key: "disk", label: "Disk read", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card"${m.tip ? ` title="${esc(m.tip)}"` : ""}><div class="st-metric">
+  <div class="st-card metric-card" id="mc-${m.key}"${m.tip ? ` title="${esc(m.tip)}"` : ""}><div class="st-metric">
     <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
     <span class="st-metric__value" id="mv-${m.key}">–</span>
     <span class="st-metric__sub" id="ms-${m.key}"></span>
@@ -697,6 +698,8 @@ function renderTotals(t) {
 }
 const API_NAMES = {web: "Chat", openai: "OpenAI", anthropic: "Anthropic"};
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
+  const metal = eng.backend === "metal";   // (macOS: no NVML, no PCIe - those cards would only ever read "–")
+  for (const m of METRICS) if (m.gpu) $(`mc-${m.key}`).hidden = metal;
   // model state
   const prog = $("state-progress"), badge = $("state-badge");
   const took = (s) => (s == null ? "" : s < 90 ? ` · ${fmt(s)} s` : ` · ${fmt(Math.floor(s / 60))} min ${fmt(s % 60)} s`);
@@ -764,7 +767,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "");
   spark("sp-cpu", h.cpu, 100);
   if (hw.disk_read_mb == null) {
-    setMetric("disk", null, "", st.psutil ? "" : "needs psutil (setup installs it)");
+    setMetric("disk", null, "", st.psutil ? "" : eng.backend === "metal" ? "not read on this system" : "needs psutil (setup installs it)");
   } else {
     const big = hw.disk_read_mb >= 1000;
     setMetric("disk", big ? fmt(hw.disk_read_mb / 1024, 2) : fmt(hw.disk_read_mb, hw.disk_read_mb < 10 ? 1 : 0), big ? "GB/s" : "MB/s",
@@ -847,7 +850,7 @@ function renderAbout(eng, hw, st, storage) {
     ["Version", ver ? `Abyss v${ver}${eng.version ? ` · engine ${eng.version}` : ""}` : null],
     ["Model", eng.model],
     ["Engine", eng.engine_kind ? `${eng.engine_kind === "glm-fast" ? "GLM fast path" : eng.engine_kind}` : null],
-    ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens (Settings changes it)` : null],
+    ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens (Settings changes it${ctxInfo && ctxInfo.engine_max ? `, up to ${fmt(ctxInfo.engine_max)}` : ""})` : null],
     ["Trained for", eng.trained_context ? `up to ${fmt(eng.trained_context)} tokens` : null],
     ["KV cache", kv],
     ["Experts", eng.experts ? `${fmt(eng.experts)} routed; room for ${fmt(eng.expert_slots || 0)} in VRAM` +
@@ -860,7 +863,7 @@ function renderAbout(eng, hw, st, storage) {
   const pcie = gpus.length > 1 ? gpus.map((g) => `GPU ${g.index}: Gen${g.pcie_gen_max || g.pcie_gen || "?"}${g.pcie_width ? ` x${g.pcie_width}` : ""}`).join(" · ")
              : (hw.gpu_pcie_gen_max || hw.gpu_pcie_gen) ? `Gen${hw.gpu_pcie_gen_max || hw.gpu_pcie_gen}${hw.gpu_pcie_width ? ` x${hw.gpu_pcie_width}` : ""}` : null;
   facts($("facts-hw"), [
-    ["GPU", st.gpu_name ? `${gpuNames(st.gpu_name, gpus.length)}${hw.gpu_mem_total ? ` · ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : "not readable (NVML)"],
+    ["GPU", st.gpu_name ? `${gpuNames(st.gpu_name, gpus.length)}${hw.gpu_mem_total ? ` · ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : eng.backend === "metal" ? null : "not readable (NVML)"],
     ["PCIe", pcie],
     ["CPU", st.cpu_name ? `${st.cpu_name}${st.threads ? `, ${st.threads} threads` : ""}` : null],
     ["RAM", hw.ram_total ? `${gb(hw.ram_total, 0)} GB` : null],

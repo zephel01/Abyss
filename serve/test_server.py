@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
@@ -2334,6 +2335,7 @@ class DeathNote(unittest.TestCase):
 
     def test_abort_quotes_its_line(self):
         from serve.server import engine_death_note
+        engine_death_note = functools.partial(engine_death_note, platform="linux")   # (macOS: test_metal)
         tail = "glm fast: loading\nabyss: src/core/x.cu:12: void f(): Assertion `n > 0' failed.\n"
         for rc in (-6, 3):
             note = engine_death_note(rc, tail)
@@ -2345,11 +2347,13 @@ class DeathNote(unittest.TestCase):
 
     def test_crash(self):
         from serve.server import engine_death_note
+        engine_death_note = functools.partial(engine_death_note, platform="linux")   # (macOS: test_metal)
         for rc in (-11, 0xC0000005):
             self.assertIn("crashed", engine_death_note(rc, "glm fast: decode\n"))
 
     def test_illegal_instruction_and_fpe(self):
         from serve.server import engine_death_note
+        engine_death_note = functools.partial(engine_death_note, platform="linux")   # (macOS: test_metal)
         for rc in (-4, 0xC000001D, -1073741795):
             note = engine_death_note(rc, "glm fast: loading\n")
             self.assertIn("instruction this CPU does not have", note)
@@ -2365,6 +2369,7 @@ class DeathNote(unittest.TestCase):
     def test_own_error_exit_quotes_its_last_line(self):
         # (exit 1: the engine's own error, its last line says why - not a RAM shortage; Maya #1306's idea)
         from serve.server import engine_death_note
+        engine_death_note = functools.partial(engine_death_note, platform="linux")   # (macOS: test_metal)
         note = engine_death_note(1, "glm fast: loading\nqwen4exp: the QSA kernels take Flash-Next's geometry\n")
         self.assertIn("error of its own", note)
         self.assertIn("the QSA kernels take Flash-Next's geometry", note)
@@ -2373,6 +2378,7 @@ class DeathNote(unittest.TestCase):
 
     def test_killed_is_ram_and_watchdog_wins(self):
         from serve.server import engine_death_note
+        engine_death_note = functools.partial(engine_death_note, platform="linux")   # (macOS: test_metal)
         self.assertIn("running out of RAM", engine_death_note(-9, "glm fast: decode\n"))
         self.assertIn("running out of RAM", engine_death_note(None, ""))
         # a kill by the OOM killer is RAM even when an earlier line mentioned an assertion

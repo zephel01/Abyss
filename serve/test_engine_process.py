@@ -27,6 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # the fake engine: READY, then GEN -> T lines and DONE; QUIT ends it (exit 0) unless FAKE_MODE=ignore-quit;
 # STOP ends the request at the next token (FAKE_MODE=hang-after-stop: it goes silent instead); FAKE_MODE=no-ready
 # never says READY.  Every line it gets is appended to FAKE_LOG.
+# FAKE_MODE=metal...: abyss-metal's dialect (metal/src/main.mm --serve) - INFO engine=abyss-metal (ctx_max=$FAKE_CTX_MAX
+# when set), --max-context past 8192 refused with an ERR line on stdout and exit 1, metal-load-error: a model it cannot
+# read (ERR on stdout only), the GEN line's think_* keys ignored: it writes "r" (reasoning it never closes) to max_new
+# unless the prompt ends with </think> ($FAKE_THINK_END, an id), then $FAKE_ANSWER (ids, the last the turn's end).
 FAKE_ENGINE = r"""#!/usr/bin/env python3
 import os, queue, sys, threading, time
 mode = os.environ.get("FAKE_MODE", "")
@@ -41,8 +45,25 @@ if mode == "warm-fault":   # (#66) the warm-up's GPU fault while STRATA_GLM_WARM
     if tries < int(os.environ.get("FAKE_FAULTS", "1")):
         print(f"RETRY STRATA_GLM_RESERVE_MB={reserve + 2048} STRATA_GLM_WARM_RETRY={tries + 1}", flush=True)
         sys.exit(1)
-print("INFO engine=fake kv=1", flush=True)
-print("READY 4096 stop", flush=True)
+metal = mode.startswith("metal")
+if metal:
+    a = sys.argv[1:]
+    ctx = int(a[a.index("--max-context") + 1]) if "--max-context" in a else 8192
+    log.write(f"start:{ctx}\n"); log.flush()
+    if ctx > 8192:
+        sys.stderr.write(f"abyss-metal: context {ctx} > 8192: this preview is checked up to 8192 tokens\n")
+        print(f"ERR context {ctx} > 8192 (the checked limit)", flush=True)
+        sys.exit(1)
+    sys.stderr.write("abyss-metal: system: FAKE Apple M3 Max, macOS 27.0\n"); sys.stderr.flush()
+    if mode == "metal-load-error":
+        print("ERR model.gguf: architecture 'qwen3', not qwen4exp", flush=True)
+        sys.exit(1)
+    cap = os.environ.get("FAKE_CTX_MAX")
+    print(f"INFO engine=abyss-metal ctx={ctx}" + (f" ctx_max={cap}" if cap else ""), flush=True)
+    print(f"READY {ctx} stop", flush=True)
+else:
+    print("INFO engine=fake kv=1", flush=True)
+    print("READY 4096 stop", flush=True)
 box = queue.Queue()
 def reader():
     for line in sys.stdin:
@@ -61,6 +82,14 @@ while True:
         sys.exit(0)
     if line.startswith("GEN"):
         n = int(line.split()[1])
+        toks, fin = [100 + i for i in range(n)], "stop"
+        if metal:
+            answer = [int(x) for x in os.environ.get("FAKE_ANSWER", "").split(",") if x]
+            if line.split()[-1].split(",")[-1] == os.environ.get("FAKE_THINK_END"):
+                toks, fin = answer[:n], "stop" if len(answer) <= n else "length"
+            else:
+                toks, fin = [114] * n, "length"
+            n = len(toks)
         for i in range(n):
             try:
                 nxt = box.get(timeout=0.02)
@@ -74,9 +103,9 @@ while True:
                 break
             if nxt is not None and nxt.startswith("QUIT"):
                 sys.exit(0)
-            print(f"T {100 + i}", flush=True)
+            print(f"T {toks[i]}", flush=True)
         else:
-            print(f"DONE {n} 1 1.0 1.0 stop", flush=True)
+            print(f"DONE {n} 1 1.0 1.0 {fin}", flush=True)
 """
 
 # the fake vision encoder: READY, then no answer to ENC

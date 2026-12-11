@@ -67,6 +67,25 @@ try:                        # Project Maya's release (the dashboard's About; the
     MAYA_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() or None
 except OSError:
     MAYA_VERSION = None
+METAL_CONTEXT_MAX = 8192    # abyss-metal's checked context limit (main.mm), when its INFO line names none (ctx_max=N)
+
+
+def is_metal(backend: str | None = None, info: dict | None = None) -> bool:
+    """Whether the engine is abyss-metal (macOS): the run config's "backend": "metal" (start.sh writes it), or the
+    engine's own name (INFO engine=abyss-metal...)."""
+    return backend == "metal" or str((info or {}).get("engine") or "").startswith("abyss-metal")
+
+
+def engine_can(cap: str, backend: str | None = None, info: dict | None = None) -> bool:
+    """Whether the engine does `cap` itself ("think_budget": it closes a reasoning block at the GEN line's
+    think_budget).  An engine that announces its capabilities (INFO caps=a,b,...) is taken at its word; else every
+    engine but abyss-metal, which reads the sampler's keys only, does."""
+    caps = (info or {}).get("caps")
+    if caps is not None:
+        return cap in str(caps).split(",")
+    return not is_metal(backend, info)
+
+
 def wait_gpu_release(pid: int, timeout: float = 60.0):
     """An engine that has ended still holds its GPU memory for a few seconds - the driver frees tens of GB of VRAM and
     its pinned RAM tier after the process is gone - and an engine started at once finds the cards full (the split
@@ -94,7 +113,9 @@ CONTEXT_MIN = 4096          # the dashboard's Context size: the smallest it offe
 CONTEXT_FALLBACK_MAX = 262144   # ... and the largest when the model file does not say what it was trained for
 # the engine log's lines a report carries (abyss.py's --report reads the same ones)
 REPORT_LINES = re.compile(r"glm fast:|glm prefill: (?:CUDA|HIP)|glm split|glm stat|glm slots|glm prefill: \d|ERR|error|"
-                          r"failed|out of memory|WARNING", re.I)
+                          r"failed|out of memory|WARNING|"
+                          # abyss-metal (macOS): the Mac it runs on, and its ABYSS_LOG records but the per-request ones
+                          r"abyss-metal: system:|abyss-metal: log (?:system|engine|model|memory|error|exit)\b", re.I)
 IM_END = "<|im_end|>"
 LING_END = "<|role_end|>"   # (Ling-3.x: the Bailing V3 template's turn end)
 HYMT_END = "<eos:6124c78e>"   # (Tencent Hy-MT3: the template's eos_token, which ends an assistant turn)
@@ -420,9 +441,11 @@ def narrate_start(log_path: str, offset: int, args: list, done: threading.Event,
 
 
 def engine_model_path(args: list[str]) -> str:
-    """The model the engine's arguments name, for /props: `--native`, `--glm-pack` (GLM, V4.1, Ornith) or `--pack`."""
-    paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--glm-pack", "--pack")}
-    return paths.get("--native") or paths.get("--glm-pack") or paths.get("--pack", "pack/full")
+    """The model the engine's arguments name, for /props: `--native`, `--glm-pack` (GLM, V4.1, Ornith), `--pack`, or
+    abyss-metal's `--model` (a GGUF)."""
+    paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--glm-pack", "--pack", "--model")}
+    return (paths.get("--native") or paths.get("--glm-pack") or paths.get("--pack") or paths.get("--model")
+            or "pack/full")
 
 
 # --- systemd-oomd (Linux): a big model's start is where the user slice's memory pressure peaks, and systemd-oomd then
@@ -627,9 +650,11 @@ _FPE_RCS = {-8, 0xC0000094, -1073741676}
 _ABORT_MARKS = ("Assertion", "assertion", "terminate called", "what():", "Aborted", "abort()")
 
 
-def engine_death_note(rc, tail: str) -> str:
+def engine_death_note(rc, tail: str, platform: str | None = None) -> str:
     """Why the engine most likely ended: `rc` its exit code (None: not known), `tail` the end of its log.  Its own
-    watchdog (issue #29), an abort or a crash (the log line that says what), else the usual cause, RAM."""
+    watchdog (issue #29), an abort or a crash (the log line that says what), else the usual cause, RAM.  `platform`:
+    sys.platform (a test's own) - on macOS the Mac's words: memory pressure, Activity Monitor, the log."""
+    mac = (sys.platform if platform is None else platform) == "darwin"
     lines = [ln.strip() for ln in (tail or "").splitlines() if ln.strip()]
     for line in reversed(lines):
         if "issue #29" in line:
@@ -637,6 +662,9 @@ def engine_death_note(rc, tail: str) -> str:
                     "line: " + line + " - please report it at github.com/zephel01/Abyss/issues.")
     mark = next((ln for ln in reversed(lines) if any(m in ln for m in _ABORT_MARKS)), "")
     code = "" if rc is None else f" (exit code {rc})"
+    if rc in _ILLEGAL_RCS and mac:
+        return ("The engine stopped on an instruction this Mac's CPU does not have" + code + ", not for lack of "
+                "memory. Please report it at github.com/zephel01/Abyss/issues with the log.")
     if rc in _ILLEGAL_RCS:
         return ("The engine stopped on an instruction this CPU does not have" + code + ", not for lack of RAM. The "
                 "prebuilt engine needs an x86-64 CPU with AVX2; on an older CPU build the engine on this PC (run the "
@@ -656,6 +684,10 @@ def engine_death_note(rc, tail: str) -> str:
         return ("The engine stopped on an error of its own" + code + ", not for lack of RAM. Its last log line: " +
                 lines[-1] + " - if it does not say how to fix it, please report it at "
                 "github.com/zephel01/Abyss/issues with the log.")
+    if mac:
+        return ("The usual cause is memory pressure: macOS ends the program that holds the most memory when the Mac "
+                "runs out (Activity Monitor's Memory tab shows the pressure; the end of the engine's log may say "
+                "more). Close other apps, or use a smaller context.")
     return ("The usual cause is running out of RAM: Linux then ends the biggest program (check: sudo dmesg | "
             "grep -i -E 'killed process|out of memory'); Windows slows down instead. Close other programs or use a "
             "smaller model (Q2_0 / IQ2_XS).")
@@ -690,8 +722,9 @@ class StrataEngine:
     gpu_busy = None   # () -> bool: the engine's GPUs are working (the service's telemetry); kept across restarts
 
     def __init__(self, exe: str, args: list[str], cwd: str | None = None, log: str | None = None,
-                 env: dict | None = None):
+                 env: dict | None = None, backend: str | None = None):
         self.spawn = (exe, list(args), cwd, log, env)   # to start it again after it died (issue #27)
+        self.backend = backend           # the run config's ("metal": no GPU-release wait, no thinking budget)
         self.model_path = engine_model_path(args)
         self.log_path = log
         self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
@@ -739,6 +772,7 @@ class StrataEngine:
         start_s = env_seconds("STRATA_ENGINE_START_S", 1800)
         deadline = time.monotonic() + start_s if start_s > 0 else None
         retry = None                     # a RETRY line: the env to start the engine again with (#66)
+        errs = []                        # its ERR lines before READY: why a start failed (the last ones)
         while True:
             try:
                 line = self.lines.get(timeout=None if deadline is None else max(0.1, deadline - time.monotonic()))
@@ -754,6 +788,8 @@ class StrataEngine:
                 print("[abyss] " + line[5:].strip(), flush=True)
             if line.startswith("RETRY "):
                 retry = warm_retry_env(line, penv)
+            if line.startswith("ERR"):
+                errs = (errs + [line[3:].strip() or "an error it did not name"])[-3:]
             if line.startswith("INFO "):
                 for kv in line.split()[1:]:
                     k, _, v = kv.partition("=")
@@ -777,17 +813,18 @@ class StrataEngine:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=20)
-            wait_gpu_release(self.proc.pid)
+            self._wait_gpu_release()
             print(f"[abyss] the engine's expert warm-up hit a GPU fault - starting it again with "
                   f"STRATA_GLM_RESERVE_MB={retry['STRATA_GLM_RESERVE_MB']} (retry {retry[WARM_RETRY_ENV]} of "
                   f"{WARM_RETRY_MAX})", flush=True)
             if log:
                 self.log.close()
-            self.__init__(exe, args, cwd, log, {**(os.environ if env is None else env), **retry})
+            self.__init__(exe, args, cwd, log, {**(os.environ if env is None else env), **retry}, backend)
             return
         if self.max_context <= 0:
             clear_run_marker(self.run_marker)
-            raise RuntimeError("the engine exited before it was ready" + (f" (see {log})" if log else ""))
+            raise RuntimeError("the engine exited before it was ready" +
+                               (": " + "; ".join(errs)[:600] if errs else "") + (f" (see {log})" if log else ""))
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
         if self.info.get("engine"):
@@ -926,6 +963,12 @@ class StrataEngine:
             pass
         return engine_death_note(rc, tail)
 
+    def _wait_gpu_release(self):
+        """wait_gpu_release() for the process that just ended - not for abyss-metal: its memory is the process's own,
+        back when it ends, and with no NVML on a Mac the wait is the 5 s sleep every time."""
+        if not is_metal(getattr(self, "backend", None), getattr(self, "info", None)):
+            wait_gpu_release(self.proc.pid)
+
     def alive(self) -> bool:
         return not getattr(self, "ended", False) and self.proc.poll() is None
 
@@ -988,10 +1031,10 @@ class StrataEngine:
             self.proc.wait(timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             pass
-        wait_gpu_release(self.proc.pid)
+        self._wait_gpu_release()
         info = dict(self.info)
         self.ended = False
-        self.__init__(*self.spawn)
+        self.__init__(*self.spawn, backend=getattr(self, "backend", None))
         self.info = {**info, **self.info}
 
     def _parse_done(self, line):
@@ -2342,9 +2385,17 @@ class Service:
         """The dashboard's Context size: the range it offers and the engine's measured cost of the current one."""
         info = dict(getattr(self.engine, "info", {}) or {})
         top = self.trained_context or CONTEXT_FALLBACK_MAX
+        # the engine's own limit: the one it announces (INFO ctx_max=N), else abyss-metal's checked 8192 - a larger
+        # one only fails the reload (the context it runs with now stays offered: ABYSS_CTX_UNCHECKED=1)
+        cap = info.get("ctx_max")
+        if not (isinstance(cap, int) and cap > 0):
+            cap = METAL_CONTEXT_MAX if is_metal(self.label.get("backend"), info) else None
+        if cap:
+            top = min(top, cap)
         with self.status_lock:
             reload = dict(self.reload) if self.reload else None
-        return {"context": self.engine.max_context, "min": CONTEXT_MIN, "max": max(top, self.engine.max_context),
+        return {"context": self.engine.max_context, "min": min(CONTEXT_MIN, top),
+                "max": max(top, self.engine.max_context), "engine_max": cap,
                 "trained": self.trained_context, "kv_gb": info.get("kv_gb"), "kv_ctx": info.get("kv_ctx"),
                 "vram_gb": info.get("vram_gb"), "vram_slots": info.get("vram_slots"), "reload": reload}
 
@@ -2436,6 +2487,12 @@ class Service:
                f"GPU: {st.get('gpu_name') or 'not readable'} ({gib(hw.get('gpu_mem_total'))} VRAM)",
                f"CPU: {st.get('cpu_name') or '?'}, {st.get('threads') or '?'} threads; RAM {gib(hw.get('ram_total'))}",
                f"Model: {self.model}, context {self.engine.max_context}"]
+        try:                                            # a packed release's commit (abyss-metal's archive: COMMIT)
+            commit = (ROOT / "COMMIT").read_text(encoding="utf-8").strip()[:80]
+        except (OSError, ValueError):
+            commit = ""
+        if commit:
+            out.append(f"COMMIT: {commit}")
         info = dict(getattr(self.engine, "info", {}) or {})
         if info:
             out.append("Engine: " + " ".join(f"{k}={v}" for k, v in sorted(info.items())))
@@ -3236,6 +3293,13 @@ class Service:
                 # Nothing changes for an answer whose thinking stays within the budget.
                 rewrap_tokens = self.ink_rewrap_budget() if in_think and getattr(self, "ink_ids", None) else 0
                 reopen_cap, rewrap = None, False       # (the reasoning_tokens that close the reopened message)
+                # an engine that does not close the reasoning at think_budget itself (abyss-metal reads the sampler's
+                # keys only: max tokens 300 was 300 tokens of thinking and no answer): the server closes it the same
+                # way once the budget is used - the bridge and </think> after the reasoning so far, then the engine
+                # goes on from there (a new GEN; its prefix reuse, where it has one, holds what was read)
+                server_close = (in_think and getattr(self, "ink_ids", None) is None and
+                                not engine_can("think_budget", self.label.get("backend"),
+                                               getattr(self.engine, "info", None)))
                 if thinking and parser.state == "reasoning":
                     closed_by = "unclosed"
                 # the prompt does not open the reasoning (no <think> in its last tokens): the model opens it itself with
@@ -3424,6 +3488,8 @@ class Service:
                                         late_hold, late_tokens = [], 0
                                 elif reopen_cap is not None and reasoning_tokens >= reopen_cap:
                                     rewrap = True       # (a reopened thinking message past the budget: closed below)
+                                elif server_close and in_think and n >= think_budget:
+                                    rewrap = True       # (the engine has no budget: the server closes it below)
                             refused = any(ev.kind == "calls_refused" for ev in evs)
                             if refused:
                                 refused_any = True
@@ -3472,6 +3538,34 @@ class Service:
                         if cancel.is_set():
                             finish = "cancel"
                             break
+                        if getattr(self, "ink_ids", None) is None:
+                            # the engine's budget, done here (server_close): the bridge's text is reasoning, </think>
+                            # closes it as the model's own does, and the answer is the next run's
+                            bridge = self.think_close_ids(ids)
+                            text = held + "".join(detok.push(x) for x in bridge) + detok.push(self.think_end_id)
+                            held = ""
+                            evs = parser.feed(text, think_end=True)
+                            if parser.state == "reasoning":   # (a parser that kept it open: close it as the marker does)
+                                parser.state, parser.lead = "content", True
+                            forced = bridge + [self.think_end_id]
+                            raw_ids += forced
+                            n += len(forced)
+                            reasoning_tokens += len(forced)
+                            in_think = False
+                            closed_by = "answer_room" if by_room else "budget"
+                            print(f"[abyss] thinking reached its {'answer room' if by_room else 'budget'} "
+                                  f"({think_budget} tokens{' of ' + str(max_new) if by_room else ''}): closed here "
+                                  "(this engine has no thinking budget of its own), answering", flush=True)
+                            if late_max > 0:            # (the model may close its thinking again: THINK_LATE_HOLD)
+                                late_hold, late_tokens = [], 0
+                            for ev in evs:
+                                yield "event", ev
+                            if n >= max_new:
+                                finish = "length"
+                                break
+                            run_ids, run_max = list(ids) + raw_ids, max_new - n
+                            run_sampling = engine_sampling(n, False)
+                            continue
                         # the reopened thinking message ends as the budget ends the first (the bridge, the end marker)
                         # and the answer message starts; the engine goes on from there without a budget
                         ink_mm, _, ink_tx, ink_em = self.ink_ids[:4]
@@ -5385,7 +5479,11 @@ def main() -> int:
         print("loading the model (the first start takes a minute or two) ...", flush=True)
         if len(gpu_list(cfg)) > 1:
             print(f"[abyss] layer split across GPUs {gpu_list(cfg)} ({cfg.get('layer_split') or 'auto'})", flush=True)
-        engine = StrataEngine(cfg["exe"], engine_args(cfg), cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env)
+        try:
+            engine = StrataEngine(cfg["exe"], engine_args(cfg), cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env,
+                                  backend=cfg.get("backend"))
+        except RuntimeError as e:                       # the start failed: its reason in one line, no traceback
+            raise SystemExit(f"[abyss] the model did not start: {e}") from None
         warn_tight_ram(engine.info.get("arena_mib"))
         if on_demand:
             lent = int(engine.info.get("vision_lend") or 0)
