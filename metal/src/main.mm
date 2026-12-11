@@ -10,10 +10,14 @@
 #include "topk_score.h"
 #include "sampling.hpp"
 #include "prefix_cache.hpp"
+#include "log.h"
+#include "commit.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach_time.h>
 #include <poll.h>
+#include <sys/sysctl.h>
+#include <csignal>
 #include <unistd.h>
 
 #include <algorithm>
@@ -36,6 +40,19 @@ static bool mtp_wanted(bool *explicit_ = nullptr) {
 
 using namespace abyss;
 
+// ABYSS_PREFIX_MAX (serve's conversation cache): the checkpoints kept; below 1 is not valid (ABYSS_PREFIX=0 turns the
+// cache off) - the default then, with a warning (once)
+static int prefix_max() {
+    const int def = abyss::host::PrefixCacheConfig{}.max_checkpoints;
+    if (!getenv("ABYSS_PREFIX_MAX")) return def;
+    const int v = atoi(getenv("ABYSS_PREFIX_MAX"));
+    if (v >= 1) return v;
+    static bool told = false;
+    if (!told) fprintf(stderr, "abyss-metal: ABYSS_PREFIX_MAX=%s is not valid (at least 1; ABYSS_PREFIX=0 turns the cache off): %d used\n",
+                       getenv("ABYSS_PREFIX_MAX"), def);
+    told = true;
+    return def;
+}
 static double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -198,9 +215,24 @@ struct Runner {
         pre_err_.clear();
         pre_gpu_ms = 0;
     }
+    // ABYSS_LOG=2: each ubatch's command buffers, for its GPU time once they are done (log ub, in prefill_ok)
+    int log_n = 0;   // serve's request number (log ub / mtp)
+    struct UbRec { int p, T; std::vector<id<MTLCommandBuffer>> cbs; };
+    std::vector<UbRec> ub_rec_;
+    void ub_log() {
+        for (size_t i = 0; i < ub_rec_.size(); ++i) {
+            double g = 0;
+            for (id<MTLCommandBuffer> cb : ub_rec_[i].cbs) g += (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+            LogLine("ub").kv("n", log_n).kv("i", (int) i).kv("p", ub_rec_[i].p).kv("t", ub_rec_[i].T)
+                .kv("cbs", (int) ub_rec_[i].cbs.size()).kv("gpu_ms", g, 2).emit();
+        }
+        ub_rec_.clear();
+    }
     bool prefill_ok(std::string &err) {   // every buffer waited for, even after a failure
         for (id<MTLCommandBuffer> cb : pre_) pre_check(cb);
         pre_.clear();
+        if (pre_err_.empty()) ub_log();
+        else ub_rec_.clear();
         if (pre_err_.empty()) return true;
         err = pre_err_;
         pre_err_.clear();
@@ -212,14 +244,22 @@ struct Runner {
             std::vector<id<MTLCommandBuffer>> cbs;
             e->encode_ub(p, T, mtp_rows, cbs);
             for (id<MTLCommandBuffer> cb : cbs) pre_keep(cb);
+            if (log_level() >= 2) ub_rec_.push_back({p, T, cbs});
         }
     }
     // positions [a, b) without the head, in command buffers of prefill_chunk (ubatches with ABYSS_PREFILL=gemm); no
     // wait.  mtp: MTP's K / V rows too, a position at a time after the trunk's (the trunk's columns save their R in
     // Rsave 0 .. nc - 1; with ubatches, from R_'s columns)
+    // force_nc: the encode path below even with ubatches (serve's GEN key prefill=gemv, a test path: the gemv md5s
+    // on a gemm serve)
+    bool force_nc = false;
     void prefill(int a, int b, bool mtp) {
-        if (e->ub > 0) {
-            for (int p = a; p < b; p += e->ub) prefill_ub(p, std::min(b - p, e->ub), mtp);
+        if (e->ub > 0 && !force_nc) {
+            for (int p = a; p < b; p += e->ub) {
+                prefill_ub(p, std::min(b - p, e->ub), mtp);
+                r_slot = Engine::RLAST_SLOT;   // encode_ub put the last column's R there
+                r_col = -1;
+            }
             return;
         }
         for (int p = a; p < b;) {
@@ -232,6 +272,8 @@ struct Runner {
                     e->encode(enc, p, false, false, 0, mtp ? 0 : -1, nc);
                     if (mtp)
                         for (int c = 0; c < nc; ++c) e->encode_mtp(enc, p + c, c, 0, true, false);
+                    r_slot = nc - 1;
+                    r_col = -1;
                     p += nc;
                 }
                 e->end(cb, enc);
@@ -248,6 +290,15 @@ struct Runner {
     std::vector<int64_t> save_at;
     std::function<id<MTLBuffer>(int64_t)> on_save;
     std::function<void(int64_t)> on_saved;
+    // where the last prefill() with mtp left the trunk's R at its last position (Rsave slot r_slot, or R_'s column
+    // r_col): a snapshot saved right after it carries that R, for MTP's row before a resume
+    int r_slot = -1, r_col = -1;
+    // live: MTP's row fed - 1 as finish() wrote it - from Rsave slot live_rslot and the token live_tok (hist[fed], the
+    // last emitted one); live_tok -1: no row (MTP off, or no finish())
+    int live_rslot = -1, live_tok = -1;
+    // the last read_prompt() rewrote MTP's row read_from - 1 (the resume's token at read_from differs from the one it
+    // was made from, or a checkpoint)
+    bool row_rewritten = false;
     bool mtp_rows = false;   // serve with MTP on: MTP's rows in every prompt read (a later request may resume on them)
     // after generate*(): hist[0, fed) are the tokens the state has stepped through (prefix_cache.hpp's consumed)
     int64_t fed = 0;
@@ -267,9 +318,28 @@ struct Runner {
         fprintf(stderr, "abyss-metal: prefix check at %d: %s\n", read_from, e->snap_diff(chk_a, chk_b, read_from).c_str());
         pre_keep(e->snap_copy(chk_a, read_from, false));
     }
+    // MTP's row read_from - 1 is made from R(read_from - 1) and hist[read_from]: a resume whose token at read_from is
+    // not the one the row was made from rewrites it (the draft's acceptance only: the trunk does not read it).  From a
+    // checkpoint, its R rides in the snapshot (always rewritten: the token at save time is not kept); from live, R is
+    // still in Rsave slot live_rslot (nothing runs between finish() and the next request)
+    void rewrite_row(int rslot) {
+        id<MTLComputeCommandEncoder> enc;
+        id<MTLCommandBuffer> cb = e->begin(enc);
+        e->encode_mtp(enc, read_from - 1, rslot, 0, true, false);
+        e->end(cb, enc);
+        pre_keep(cb);
+        row_rewritten = true;
+    }
     void read_prompt(int n0, bool mtp) {
         pre_reset();
+        row_rewritten = false;
         if (restore) pre_keep(e->snap_copy(restore, read_from, false));
+        if (mtp && read_from > 0 && e->has_mtp()) {
+            if (restore) rewrite_row(Engine::SNAP_RSLOT);
+            else if (live_tok >= 0 && e->hist()[read_from] != live_tok) rewrite_row(live_rslot);
+        }
+        live_tok = -1;
+        r_slot = r_col = -1;
         if (check && read_from > 0) check_resume();
         int a = read_from;
         for (int64_t L : save_at) {
@@ -278,7 +348,7 @@ struct Runner {
             a = (int) L;
             id<MTLBuffer> buf = on_save ? on_save(L) : nil;
             if (!buf) continue;
-            pre_keep(e->snap_copy(buf, (int) L, true));
+            pre_keep(e->snap_copy(buf, (int) L, true, mtp ? r_slot : -1, mtp ? r_col : -1));
             if (on_saved) on_saved(L);
         }
         prefill(a, n0 - 1, mtp);
@@ -572,6 +642,8 @@ struct Runner {
             dec_ms = now_ms() - t1;
             fed = q + 1;
             if (!mtp_rows) return true;
+            live_rslot = rs;
+            live_tok = hist[q + 1];
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
@@ -649,6 +721,13 @@ struct Runner {
             // the window's tokens: a0 (column 0) and, when a0 is the draft, a1 (column 1, which followed d)
             int win[2] = {e->out(0), e->out(1)};
             const int n_win = sm ? verify2(q, d, win) : (win[0] == d ? 2 : 1);
+            if (log_level() >= 2) {   // one command buffer (no ABYSS_MTP_SPLIT): the draft and the verify together
+                LogLine l("mtp");
+                l.kv("n", log_n).kv("step", it).kv("gpu_ms", g + gd, 3);
+                if (cbd) l.kv("draft_ms", gd, 3).kv("verify_ms", g, 3);
+                else l.kv("draft_ms", "-").kv("verify_ms", "-");
+                l.kv("acc", n_win - 1).emit();
+            }
             const int a0 = win[0];
             if (e->mtp_logits()) {
                 const double pr = top_prob(e->mtp_logits(), md->hp.n_vocab);
@@ -724,10 +803,58 @@ static std::string samp_str(const abyss::host::SamplingParams &p) {
 // the requests without a seed: abyss::host::request_seed mixes the clock with this count
 static uint64_t g_seed_count = 0;
 
+extern char **environ;
+
+// ABYSS_LOG=1's startup records (log.h)
+static void log_system(Mtl &m) {
+    char ver[64] = {0}, build[64] = {0}, chip[128] = {0};
+    size_t n = sizeof ver - 1;
+    sysctlbyname("kern.osproductversion", ver, &n, nullptr, 0);
+    n = sizeof build - 1;
+    sysctlbyname("kern.osversion", build, &n, nullptr, 0);
+    n = sizeof chip - 1;
+    sysctlbyname("machdep.cpu.brand_string", chip, &n, nullptr, 0);
+    uint64_t mem = 0;
+    n = sizeof mem;
+    sysctlbyname("hw.memsize", &mem, &n, nullptr, 0);
+    LogLine("system")
+        .kv("chip", m.dev ? std::string(m.dev.name.UTF8String) : std::string(chip))
+        .kv("gpu_cores", Mtl::gpu_cores())
+        .kv("mem_mb", (unsigned long long) (mem >> 20))
+        .kv("macos", ver)
+        .kv("build", build)
+        .kv("rec_ws_mb", (unsigned long long) (m.dev ? m.dev.recommendedMaxWorkingSetSize >> 20 : 0))
+        .kv("max_buf_mb", (unsigned long long) (m.dev ? m.dev.maxBufferLength >> 20 : 0))
+        .kv("max_tg", (unsigned long long) (m.dev ? m.dev.maxThreadsPerThreadgroup.width : 0))
+        .kv("family", "apple" + std::to_string(m.apple_family()))
+        .emit();
+}
+
+// the first 16 hex digits of the sha256 of the file's first MB (a quick name for "the same file")
+static std::string head_sha(const Gguf &g) {
+    unsigned char d[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(g.data(), (CC_LONG) std::min<uint64_t>(g.file_size(), 1 << 20), d);
+    char x[17];
+    for (int i = 0; i < 8; ++i) snprintf(x + 2 * i, 3, "%02x", d[i]);
+    return x;
+}
+
+static std::string base_name(const std::string &p) {
+    const size_t k = p.find_last_of('/');
+    return k == std::string::npos ? p : p.substr(k + 1);
+}
+
+static void log_error(int n, const std::string &rid, const char *stage, const std::string &reason) {
+    LogLine l("error");
+    if (n > 0) l.kv("n", n).kv("rid", rid);
+    l.kv("stage", stage).kv("reason", reason).emit();
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         std::string model, table, ids_path, ref, outp, mode, rows_path, toks_path;
         int ctx = 0, from = 0, gen_n = 0, runs = 1, head = 0;
+        std::string ctx_src = "default";   // log engine: --max-context (arg), the ids (ids), or the default
         std::string sample;
         bool seed_step = false;
         for (int i = 1; i < argc; ++i) {
@@ -735,7 +862,7 @@ int main(int argc, char **argv) {
             auto nxt = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
             if (a == "--model") model = nxt();
             else if (a == "--ple" || a == "--shard") table = nxt();
-            else if (a == "--max-context") ctx = atoi(nxt().c_str());
+            else if (a == "--max-context") { ctx = atoi(nxt().c_str()); ctx_src = "arg"; }
             else if (a == "--ids") ids_path = nxt();
             else if (a == "--from") from = atoi(nxt().c_str());
             else if (a == "--ref") ref = nxt();
@@ -763,6 +890,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             const int need = mode == "--score" ? (int) ids.size() : from + gen_n + 4;   // + 4: MTP's window
+            if (need > ctx) ctx_src = "ids";
             ctx = std::max(ctx, need);
         }
         // the preview is checked up to 8192 tokens of context: the default and the limit (ABYSS_CTX_UNCHECKED=1 lifts
@@ -783,16 +911,32 @@ int main(int argc, char **argv) {
         std::string err;
         Mtl m;
         Model md;
+        const int LOG = log_level();
         if (!m.init(err)) {
             fprintf(stderr, "abyss-metal: system: %s\n", Mtl::system_line(m.dev).c_str());
             fprintf(stderr, "abyss-metal: cannot start Metal: %s\n", err.c_str());
+            if (LOG) log_system(m), log_error(0, "", "init", err);
             printf("ERR %s\n", err.c_str());
             return 1;
         }
         fprintf(stderr, "abyss-metal: system: %s\n", Mtl::system_line(m.dev).c_str());
+        if (LOG) log_system(m);
         if (!md.load(m, model, table, err)) {
+            fprintf(stderr, "abyss-metal: cannot load the model: %s\n", err.c_str());
+            if (LOG) log_error(0, "", "load", err);
             printf("ERR %s\n", err.c_str());
             return 1;
+        }
+        if (LOG) {
+            LogLine l("model");
+            l.kv("file", base_name(model)).kv("size_mb", (unsigned long long) (md.main_file().file_size() >> 20))
+                .kv("sha1m", head_sha(md.main_file())).kv("mtp", md.has_mtp);
+            if (md.table_file())
+                l.kv("engram", base_name(table)).kv("engram_mb", (unsigned long long) (md.table_file()->file_size() >> 20))
+                    .kv("engram_sha1m", head_sha(*md.table_file()));
+            else
+                l.kv("engram", "-");
+            l.emit();
         }
         if (mode == "--tensors") {
             print_tensors(md.main_file());
@@ -801,21 +945,62 @@ int main(int argc, char **argv) {
         }
         Engine e;
         if (!e.init(m, md, ctx, err)) {
+            fprintf(stderr, "abyss-metal: cannot set up the engine: %s\n", err.c_str());
+            if (LOG) log_error(0, "", "init", err);
             printf("ERR %s\n", err.c_str());
             return 1;
+        }
+        if (LOG) {   // log engine: every ABYSS_* set, then the values used and where each came from (env / arg / default)
+            LogLine l("engine");
+            l.kv("commit", ABYSS_COMMIT).kv("metallib", log_path(m.lib_path)).kv("mode", mode.substr(2));
+            std::vector<std::string> env;
+            for (char **p = environ; *p; ++p)
+                if (strncmp(*p, "ABYSS_", 6) == 0) env.push_back(*p);
+            std::sort(env.begin(), env.end());
+            for (const std::string &x : env) {
+                const size_t k = x.find('=');
+                l.kv(("env." + x.substr(0, k)).c_str(), log_path(k == std::string::npos ? "" : x.substr(k + 1)));
+            }
+            auto src = [](const char *v) { return getenv(v) ? "env" : "default"; };
+            const bool pon = getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0;
+            l.kv("ctx", e.ctx()).kv("ctx_src", ctx_src)
+                .kv("prefill", e.ub ? "gemm" : "gemv").kv("prefill_src", src("ABYSS_PREFILL"))
+                .kv("ubatch", e.ub).kv("ubatch_src", src("ABYSS_UBATCH"))
+                .kv("ub_split", e.ub_split).kv("ub_split_src", src("ABYSS_UB_SPLIT"))
+                .kv("mtp", mtp_wanted() && e.has_mtp()).kv("mtp_src", src("ABYSS_MTP"))
+                .kv("prefix", pon).kv("prefix_src", src("ABYSS_PREFIX"))
+                .kv("prefix_max", pon ? prefix_max() : 0).kv("prefix_max_src", src("ABYSS_PREFIX_MAX"))
+                .kv("prefix_live", !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0)
+                .kv("prefix_live_src", src("ABYSS_PREFIX_LIVE"))
+                .emit();
         }
         {   // all of the weights and buffers must fit in the GPU's working set, or the page-in thrashes
             uint64_t need = m.tracked_bytes();
             // serve's conversation cache (ABYSS_PREFIX=1): its snapshots, allocated as it goes - at most one more than
             // the checkpoints (a save's buffer is taken before the oldest checkpoint is dropped)
             if (mode == "--serve" && getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0) {
-                const int mx = getenv("ABYSS_PREFIX_MAX") ? std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")))
-                                                          : abyss::host::PrefixCacheConfig{}.max_checkpoints;
-                need += (uint64_t) (mx + 1) * e.snap_bytes();
+                need += (uint64_t) (prefix_max() + 1) * e.snap_bytes();
+                // ABYSS_PREFIX_CHECK=1: its 2 buffers (check_resume)
+                if (getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0) need += 2 * e.snap_bytes();
             }
             // ABYSS_TEST_WSET_MB: pretend the limit is this many MB (to try this check on a large Mac)
             const uint64_t lim = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
                                                               : (uint64_t) m.dev.recommendedMaxWorkingSetSize;
+            if (LOG) {   // log memory: the check's terms by the buffers' labels (MB)
+                std::map<std::string, uint64_t> by = m.bytes_by_label();
+                const uint64_t w = md.main_file().map_size(), eg = md.table_file() ? md.table_file()->map_size() : 0;
+                uint64_t kv = 0, st = 0, sc = 0;
+                for (auto &x : by) {
+                    if (x.first.empty()) continue;   // the no-copy weights and engram
+                    if (x.first == "K" || x.first == "V" || x.first == "ik" || x.first == "pooled") kv += x.second;
+                    else if (x.first == "conv_state" || x.first == "ssm_state") st += x.second;
+                    else sc += x.second;
+                }
+                const uint64_t ck = need - m.tracked_bytes();
+                LogLine("memory").kv("weights_mb", w / 1048576.0).kv("engram_mb", eg / 1048576.0).kv("kv_mb", kv / 1048576.0)
+                    .kv("state_mb", st / 1048576.0).kv("scratch_mb", sc / 1048576.0).kv("ckpt_mb", ck / 1048576.0)
+                    .kv("total_mb", need / 1048576.0).kv("rec_ws_mb", lim / 1048576.0).kv("fits", need <= lim).emit();
+            }
             if (need > lim) {
                 const uint64_t mb = need / 1048576 + 2048, mem_mb = (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
                 fprintf(stderr,
@@ -832,6 +1017,8 @@ int main(int argc, char **argv) {
                             (unsigned long long) mem_mb);
                 fprintf(stderr, "  a smaller --max-context or ABYSS_UBATCH=512 needs a little less.\n");
                 if (!getenv("ABYSS_MEM_UNCHECKED")) {
+                    if (LOG) log_error(0, "", "memory", "need " + std::to_string(need >> 20) + " MB, recommendedMaxWorkingSetSize " +
+                                                            std::to_string(lim >> 20) + " MB");
                     printf("ERR need %.2f GB, recommendedMaxWorkingSetSize %.2f GB (see iogpu.wired_limit_mb)\n", need / 1e9, lim / 1e9);
                     return 1;
                 }
@@ -839,6 +1026,8 @@ int main(int argc, char **argv) {
             }
         }
         if (!m.make_resident(err)) {
+            fprintf(stderr, "abyss-metal: cannot make the buffers resident: %s\n", err.c_str());
+            if (LOG) log_error(0, "", "resident", err);
             printf("ERR %s\n", err.c_str());
             return 1;
         }
@@ -1105,6 +1294,16 @@ int main(int argc, char **argv) {
 
         // --serve
         setvbuf(stdout, nullptr, _IOLBF, 0);
+        // server.py ends the engine with QUIT or by closing stdin (EOF): a Ctrl-C in its terminal or a signal to the
+        // group must not cut a request in half, nor a write to a closed pipe end it (CUDA 版 Abyss の generate.cpp
+        // の serve と同じ)
+        signal(SIGINT, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGPIPE, SIG_IGN);
+        int req_n = 0, last_n = 0;          // log req's n: the GEN lines so far
+        std::string last_finish = "-", last_rid = "-";
+        bool eof_mid = false;               // stdin ended while a request was generating
+        const char *exit_reason = "eof";
         // ABYSS_MTP (on by default): the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
         // by token (a verify writes up to 2 positions past the last token it emits)
         bool serve_mtp = mtp_wanted();
@@ -1112,8 +1311,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
             serve_mtp = false;
         }
+        // the measurement switches are not for serve: ABYSS_MTP_VCOLS > 2 leaves the extra columns' steps in the state
+        // that the next request would continue from (live), ABYSS_MTP_CHAIN >= 2 runs into an ERR near the context's end
+        if ((getenv("ABYSS_MTP_VCOLS") && atoi(getenv("ABYSS_MTP_VCOLS")) > 2) ||
+            (getenv("ABYSS_MTP_CHAIN") && atoi(getenv("ABYSS_MTP_CHAIN")) >= 2)) {
+            fprintf(stderr, "abyss-metal: ABYSS_MTP_VCOLS > 2 and ABYSS_MTP_CHAIN >= 2 are measurement switches, not for --serve\n");
+            printf("ERR ABYSS_MTP_VCOLS / ABYSS_MTP_CHAIN are not for --serve\n");
+            return 1;
+        }
         fprintf(stderr, "abyss-metal: serve, %s\n", serve_mtp ? "MTP on" : "MTP off");
-        r.mtp_rows = serve_mtp;
         r.check = getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0;
         // v0.1.2, the conversation cache (metal/host/prefix_cache.hpp; CUDA 版 Abyss の qwen4exp の会話キャッシュと
         // 同じ決まり): ABYSS_PREFIX=1 turns it on (0, the default until checked: every request reads from 0).
@@ -1122,9 +1328,12 @@ int main(int argc, char **argv) {
         // turn's tokens may differ from ABYSS_PREFIX=0's), only from checkpoints
         const bool prefix_on = getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0;
         const bool prefix_live = !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0;
+        // MTP's rows in every prompt read and at the end of each answer only for the cache (a later request resumes
+        // on them); without it, each request writes its own
+        r.mtp_rows = serve_mtp && prefix_on;
         abyss::host::PrefixCacheConfig pcfg;
         if (!prefix_on) pcfg.max_checkpoints = 0;
-        else if (getenv("ABYSS_PREFIX_MAX")) pcfg.max_checkpoints = std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")));
+        else pcfg.max_checkpoints = prefix_max();
         abyss::host::PrefixCache cache(pcfg);
         std::map<int, id<MTLBuffer>> snaps;   // the checkpoints' snapshots by handle
         std::vector<id<MTLBuffer>> snap_pool;  // freed ones, for the next save (the GPU's copies are in order)
@@ -1158,12 +1367,17 @@ int main(int argc, char **argv) {
         while (getline(&line, &cap, stdin) > 0) @autoreleasepool {
             std::string s(line);
             while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
-            if (s == "QUIT") break;
+            if (s == "QUIT") {
+                exit_reason = "quit";
+                break;
+            }
             if (s == "STOP" || s.empty()) continue;
             if (s.compare(0, 4, "GEN ") != 0) {
+                if (LOG) log_error(0, "", "request", "unknown command");
                 printf("ERR unknown command\n");
                 continue;
             }
+            r.log_n = ++req_n;
             std::istringstream in(s.substr(4));
             int max_new = 0;
             in >> max_new;
@@ -1174,6 +1388,28 @@ int main(int argc, char **argv) {
             while (in >> tok) {
                 if (!ids_s.empty()) keys += ids_s + " ";
                 ids_s = tok;
+            }
+            // prefill=gemv (a test key, server.py never sends it): the prompt read by the encode path from 0 even on
+            // a gemm serve, without the cache - which is cleared first: the read rewrites the cells [0, n), and a
+            // checkpoint left behind would resume over them.  Nothing saved, no live state after it
+            bool gemv_read = false;
+            std::string rid = "-";   // server.py's request id (rid=<n>), for the log
+            {
+                std::istringstream ks(keys);
+                std::string w;
+                bool bad = false;
+                while (ks >> w) {
+                    if (w.compare(0, 4, "rid=") == 0) rid = w.substr(4);
+                    if (w.compare(0, 8, "prefill=") == 0) {
+                        if (w == "prefill=gemv") gemv_read = true;
+                        else if (w != "prefill=gemm") bad = true;
+                    }
+                }
+                if (bad) {
+                    if (LOG) log_error(req_n, rid, "request", "prefill= takes gemv or gemm");
+                    printf("ERR prefill= takes gemv or gemm\n");
+                    continue;
+                }
             }
             bool seed_given = false;
             abyss::host::SamplingParams sp = abyss::host::parse_keys(keys, &seed_given);
@@ -1188,10 +1424,12 @@ int main(int argc, char **argv) {
                     if (!x.empty()) prompt.push_back(atoi(x.c_str()));
             }
             if (max_new <= 0) {
+                if (LOG) log_error(req_n, rid, "request", "max_new must be at least 1");
                 printf("ERR max_new must be at least 1\n");
                 continue;
             }
             if (!r.check_prompt(prompt, err)) {   // also prompt + 1 <= ctx: max_new >= 1 below
+                if (LOG) log_error(req_n, rid, "request", err);
                 printf("ERR %s\n", err.c_str());
                 continue;
             }
@@ -1205,14 +1443,25 @@ int main(int argc, char **argv) {
                     if (k > 0 && strncmp(line, "STOP", 4) == 0) stop_req = true;
                     // QUIT: stop here (generate waits for the buffer in flight), then leave
                     if (k > 0 && strncmp(line, "QUIT", 4) == 0) stop_req = quit_req = true;
+                    // EOF (server.py gone): nobody reads the rest; stop here and leave
+                    if (k <= 0) eof_mid = stop_req = quit_req = true;
                 }
                 return !stop_req;
             };
             double pp = 0, dec = 0;
             int ng = 0;
             bool stopped = false;
-            const abyss::host::PrefixCache::Plan plan = cache.begin(prompt);
-            take_dropped();
+            abyss::host::PrefixCache::Plan plan;
+            if (gemv_read) {
+                cache.clear();
+                take_dropped();
+                plan.resume = 0;
+                plan.from = abyss::host::PrefixCache::kFresh;
+            } else {
+                plan = cache.begin(prompt);
+                take_dropped();
+            }
+            r.force_nc = gemv_read;
             const int reused = (int) plan.resume;
             r.read_from = reused;
             r.restore = plan.from >= 0 ? snaps.at(plan.from) : nil;
@@ -1237,17 +1486,39 @@ int main(int argc, char **argv) {
             {
                 std::vector<int32_t> consumed;
                 if (ok) consumed.assign(e.hist(), e.hist() + r.fed);
-                cache.finish(consumed, ok && prefix_live && (spec || !serve_mtp));
+                if (!gemv_read) cache.finish(consumed, ok && prefix_live && (spec || !serve_mtp));
+            }
+            r.force_nc = false;
+            if (prefix_on) {
+                // the prompt's prefixes for a later count of what a cache of several conversations would reuse:
+                // FNV-1a 64 of the token ids [0, 256 k) for every k with 256 k <= n (the ids, never the text)
+                std::string hs;
+                uint64_t hv = 1469598103934665603ull;
+                for (size_t i = 0; i < prompt.size(); ++i) {
+                    const uint32_t t = (uint32_t) prompt[i];
+                    for (int b = 0; b < 4; ++b) hv = (hv ^ ((t >> (8 * b)) & 0xff)) * 1099511628211ull;
+                    if ((i + 1) % 256 == 0) {
+                        char x[20];
+                        snprintf(x, sizeof x, "%s%016llx", hs.empty() ? "" : ",", (unsigned long long) hv);
+                        hs += x;
+                    }
+                }
+                fprintf(stderr, "abyss-metal: prompt n %zu h256 %s\n", prompt.size(), hs.empty() ? "-" : hs.c_str());
             }
             if (prefix_on)
-                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers)\n",
-                        plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
-                        reused, prompt.size(), [&] {
+                // the Metal allocation (the device's currentAllocatedSize): the snapshots' growth shows here
+                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu%s, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers), metal %.0f MB\n",
+                        gemv_read ? "gemv-read" : plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
+                        reused, prompt.size(), r.row_rewritten ? " (MTP row rewritten)" : "", [&] {
                             std::string t;
                             for (int64_t L : saved_at) t += (t.empty() ? "" : " ") + std::to_string(L);
                             return t;
-                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n);
+                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n, [m.dev currentAllocatedSize] / 1e6);
             if (!ok) {
+                if (LOG) log_error(req_n, rid, err.compare(0, 7, "prefill") == 0 ? "read" : "gen", err);
+                last_n = req_n;
+                last_rid = rid;
+                last_finish = "err";
                 printf("ERR %s\n", err.c_str());
                 // a failed buffer may have been a snapshot's copy: forget them all
                 cache.clear();
@@ -1259,6 +1530,24 @@ int main(int argc, char **argv) {
                        (prompt.size() - reused) * 1000.0 / std::max(pp, 1e-9), reused);
             else
                 printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
+            const char *fin = stopped ? "eos" : eof_mid ? "eof" : quit_req ? "quit" : stop_req ? "stop" : "length";
+            last_n = req_n;
+            last_rid = rid;
+            last_finish = fin;
+            if (LOG) {   // log req (no text: lengths, times, counts)
+                LogLine l("req");
+                l.kv("n", req_n).kv("rid", rid).kv("prompt", prompt.size())
+                    .kv("resume", gemv_read ? "gemv" : plan.from == abyss::host::PrefixCache::kFresh ? "fresh"
+                                  : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint")
+                    .kv("at", reused).kv("saves", saved_at.size()).kv("row_rewritten", r.row_rewritten)
+                    .kv("pf_gpu_ms", r.pre_gpu_ms).kv("pf_wall_ms", pp).kv("gen", ng).kv("gen_wall_ms", dec);
+                if (ng > 1) l.kv("gen_ms_tok", r.gpu_dec_ms / (ng - 1), 3);
+                else l.kv("gen_ms_tok", "-");
+                if (spec) l.kv("mtp_acc", r.mtp_accepted).kv("mtp_off", r.mtp_drafts);
+                else l.kv("mtp_acc", "-").kv("mtp_off", "-");
+                l.kv("finish", fin).kv("alloc_mb", (unsigned long long) ([m.dev currentAllocatedSize] >> 20))
+                    .kv("thermal", (int) [NSProcessInfo processInfo].thermalState).emit();
+            }
             // DONE generated prompt prefill_ms decode_ms finish, then server.py's optional fields: drafts accepted,
             // drafts offered, reused (no cache: 0), hits, lookups (no lookup decoding: 0 0, server.py's hit rate None),
             // verify steps - its timings' draft_n / draft_n_accepted and the tokens a step (generated / steps)
@@ -1268,9 +1557,16 @@ int main(int argc, char **argv) {
             else
                 printf("DONE %d %zu %.1f %.1f %s 0 0 %d\n", ng, prompt.size(), pp, dec,
                        stopped ? "stop" : stop_req ? "stopped" : "length", reused);
-            if (quit_req) break;
+            if (quit_req) {
+                if (!eof_mid) exit_reason = "quit";
+                break;
+            }
         }
         free(line);
+        if (LOG) {
+            if (eof_mid) log_error(last_n, last_rid, "gen", "eof");
+            LogLine("exit").kv("reason", exit_reason).kv("reqs", req_n).kv("last_n", last_n).kv("last_finish", last_finish).emit();
+        }
         return 0;
     }
 }

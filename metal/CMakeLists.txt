@@ -48,6 +48,14 @@ add_custom_target(abyss_metallib ALL DEPENDS ${ABYSS_METALLIB})
 # the sampler chain on the CPU (metal/host/, no Metal): abyss_host (its tests: build-host, metal/host/CMakeLists.txt)
 add_subdirectory(host EXCLUDE_FROM_ALL)
 
+# ABYSS_LOG's commit (log engine): gen/commit.h, rewritten only when the commit (or "-dirty") changes
+set(ABYSS_COMMIT_H ${CMAKE_CURRENT_BINARY_DIR}/gen/commit.h)
+add_custom_target(abyss_commit ALL
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/.. -DOUT=${ABYSS_COMMIT_H}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/commit.cmake
+  BYPRODUCTS ${ABYSS_COMMIT_H}
+  COMMENT "" VERBATIM)
+
 set(ABYSS_COMMON_SRC src/gguf.cpp src/mtl.mm src/model.mm src/forward.mm)
 
 add_executable(abyss-metal src/main.mm ${ABYSS_COMMON_SRC})
@@ -57,5 +65,7 @@ foreach(t abyss-metal abyss-metal-test)
   target_include_directories(${t} PRIVATE src tools)
   target_compile_options(${t} PRIVATE -Wall -Wno-unused-function $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
   target_compile_definitions(${t} PRIVATE ABYSS_METALLIB_PATH="${ABYSS_METALLIB}")
-  target_link_libraries(${t} PRIVATE abyss_host "-framework Metal" "-framework Foundation")
+  target_link_libraries(${t} PRIVATE abyss_host "-framework Metal" "-framework Foundation" "-framework IOKit")
 endforeach()
+add_dependencies(abyss-metal abyss_commit)
+target_include_directories(abyss-metal PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gen)

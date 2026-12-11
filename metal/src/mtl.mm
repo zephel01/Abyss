@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <IOKit/IOKitLib.h>
 #include <mach-o/dyld.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -38,6 +39,35 @@ std::string Mtl::system_line(id<MTLDevice> dev) {
              dev ? (std::to_string(dev.recommendedMaxWorkingSetSize / 1048576) + " MB").c_str() : "? (no device)",
              wl < 0 ? "?" : wl == 0 ? "0 (the macOS default)" : std::to_string(wl).c_str());
     return b;
+}
+
+int Mtl::gpu_cores() {
+    io_iterator_t it = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AGXAccelerator"), &it) != KERN_SUCCESS) return -1;
+    int n = -1;
+    for (io_object_t s; n < 0 && (s = IOIteratorNext(it));) {
+        CFTypeRef v = IORegistryEntryCreateCFProperty(s, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
+        if (v) {
+            if (CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef) v, kCFNumberIntType, &n);
+            CFRelease(v);
+        }
+        IOObjectRelease(s);
+    }
+    IOObjectRelease(it);
+    return n;
+}
+
+int Mtl::apple_family() const {
+    // MTLGPUFamilyApple1 is 1001, ... (values past the SDK's last name are simply not supported)
+    for (int k = 12; k >= 1; --k)
+        if (dev && [dev supportsFamily:(MTLGPUFamily) (1000 + k)]) return k;
+    return 0;
+}
+
+std::map<std::string, uint64_t> Mtl::bytes_by_label() const {
+    std::map<std::string, uint64_t> by;
+    for (id<MTLBuffer> b : tracked_) by[b.label ? std::string(b.label.UTF8String) : std::string()] += b.length;
+    return by;
 }
 
 bool Mtl::init(std::string &err) {
@@ -71,6 +101,7 @@ bool Mtl::init(std::string &err) {
             if (access((dir + "abyss.metallib").c_str(), R_OK) == 0) lib_path = dir + "abyss.metallib";
         }
     }
+    this->lib_path = lib_path;
     NSString *path = [NSString stringWithUTF8String:lib_path.c_str()];
     NSError *e = nil;
     lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
@@ -97,6 +128,16 @@ id<MTLComputePipelineState> Mtl::pso(const std::string &name) {
         exit(2);
     }
     psos_[name] = p;
+    return p;
+}
+
+id<MTLComputePipelineState> Mtl::pso(const std::string &name, uint64_t threads) {
+    id<MTLComputePipelineState> p = pso(name);
+    if (threads > p.maxTotalThreadsPerThreadgroup) {
+        fprintf(stderr, "abyss-metal: pipeline %s takes at most %llu threads a threadgroup, the dispatch uses %llu\n",
+                name.c_str(), (unsigned long long) p.maxTotalThreadsPerThreadgroup, (unsigned long long) threads);
+        exit(2);
+    }
     return p;
 }
 
