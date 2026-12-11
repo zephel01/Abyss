@@ -1117,8 +1117,15 @@ int main(int argc, char **argv) {
                 continue;
             }
             printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
-            printf("DONE %d %zu %.1f %.1f %s 0 0 0\n", ng, prompt.size(), pp, dec,
-                   stopped ? "stop" : stop_req ? "stopped" : "length");
+            // DONE generated prompt prefill_ms decode_ms finish, then server.py's optional fields: drafts accepted,
+            // drafts offered, reused (no cache: 0), hits, lookups (no lookup decoding: 0 0, server.py's hit rate None),
+            // verify steps - its timings' draft_n / draft_n_accepted and the tokens a step (generated / steps)
+            if (spec)
+                printf("DONE %d %zu %.1f %.1f %s %d %d 0 0 0 %d\n", ng, prompt.size(), pp, dec,
+                       stopped ? "stop" : stop_req ? "stopped" : "length", r.mtp_accepted, r.mtp_drafts, r.mtp_iters);
+            else
+                printf("DONE %d %zu %.1f %.1f %s 0 0 0\n", ng, prompt.size(), pp, dec,
+                       stopped ? "stop" : stop_req ? "stopped" : "length");
             if (quit_req) break;
         }
         free(line);
