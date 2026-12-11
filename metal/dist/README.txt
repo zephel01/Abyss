@@ -28,6 +28,10 @@ Start:
 The first run makes .venv and tok/ in this folder and writes metal.json.  "ready: http://127.0.0.1:8095/v1 ..."
 means it is up.  --no-mtp turns the MTP drafts off (same answers, slower).  The engine's log is abyss-metal.log.
 
+The MLX build (mlx-community/Qwen4-35B-A3B-oQ4e-mtp, a folder):  ./start.sh --model <MLX folder> --tok-gguf <gguf>
+The folder has no GGUF header, so the tokenizer (tok/) is written once from any Qwen4 GGUF (--tok-gguf; only its
+header is read).  With an MLX folder MTP is off by default (it is not faster there); ABYSS_MTP=1 turns it on.
+
 If macOS says a file "cannot be opened" or "is damaged": the archive came through a browser and macOS marked it.
 start.sh clears that mark itself when run from Terminal; by hand:  xattr -dr com.apple.quarantine <this folder>
 (The binaries are not notarised by Apple.  On macOS 15, right-click > Open no longer bypasses this: use the xattr
@@ -60,6 +64,10 @@ https://www.python.org/downloads/macos/ か Homebrew の brew install python）�
 
 初回は、このフォルダーに .venv と tok/ を作り、metal.json を書きます。「ready: http://127.0.0.1:8095/v1 ...」と
 出たら使えます。--no-mtp で MTP を切れます（出力は同じで、遅くなります）。エンジンのログは abyss-metal.log です。
+
+MLX 版（mlx-community/Qwen4-35B-A3B-oQ4e-mtp、フォルダー）：  ./start.sh --model <MLX のフォルダー> --tok-gguf <gguf>
+フォルダーには GGUF のヘッダーがないので、トークナイザー（tok/）は初回だけ Qwen4 の GGUF から作ります（--tok-gguf、
+ヘッダーだけ読みます）。MLX のフォルダーでは MTP はデフォルト OFF です（速くならないため）。ABYSS_MTP=1 で ON。
 
 「開けません」「壊れています」と出たら、ブラウザーでダウンロードしたため macOS が印を付けています。ターミナルから
 start.sh を実行すれば自動で外します。手で外すときは：  xattr -dr com.apple.quarantine <このフォルダー>

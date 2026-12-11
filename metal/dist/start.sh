@@ -1,6 +1,8 @@
 #!/bin/bash
 # start.sh - abyss-metal's OpenAI-compatible server, from the prebuilt folder.
 #   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp] [--force] [--debug]
+#   ./start.sh --model <MLX folder> [--tok-gguf GGUF]   # the MLX build (no --ple: its PLE table is in the folder; the
+#                                   # tokenizer and chat template come from the GGUF's header once; MTP off by default)
 #   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
 # Defaults: the paths README.txt's download puts the files at (~/models/qwen4/...).  The first run makes .venv
 # (jinja2, regex, psutil) and the tokenizer (tok/, from the GGUF) in this folder; every run writes the model's paths
@@ -12,20 +14,22 @@ M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
 PORT=8095
 HOST=127.0.0.1
-MTP=1
+MTP=
+TG=$M        # the GGUF the tokenizer (tok/) is written from, the first time
 FORCE=${ABYSS_FORCE:-0}
 REPORT=0
 while [ $# -gt 0 ]; do
     case $1 in
         --model) M=$2; shift 2 ;;
         --ple) E=$2; shift 2 ;;
+        --tok-gguf) TG=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --host) HOST=$2; shift 2 ;;
         --no-mtp) MTP=0; shift ;;
         --force) FORCE=1; shift ;;
         --debug) export ABYSS_LOG=${ABYSS_LOG:-1}; shift ;;
         --report) REPORT=1; shift ;;
-        -h|--help) sed -n 2,8p "$0"; exit 0 ;;
+        -h|--help) sed -n 2,10p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -69,9 +73,25 @@ if [ "$GB" -lt 48 ] && [ "$FORCE" != 1 ]; then
     echo "  The engine would refuse at startup.  --force tries anyway." >&2
     exit 1
 fi
-for f in "$M" "$E"; do
-    [ -f "$f" ] || { echo "start.sh: $f not found (see README.txt, 'Model'; or pass --model / --ple)" >&2; exit 1; }
-done
+# --model a folder: the MLX build (config.json and its safetensors; the engine reads them, no --ple)
+MLX=0
+if [ -d "$M" ]; then
+    MLX=1
+    E=
+    [ -f "$M/config.json" ] || { echo "start.sh: $M has no config.json (an MLX model folder is expected)" >&2; exit 1; }
+    if [ ! -f "$D/tok/tokenizer/vocab.json" ] && [ ! -f "$TG" ]; then
+        echo "start.sh: the tokenizer is written from a GGUF's header the first time; $TG not found" >&2
+        echo "  (pass --tok-gguf <Qwen4-35B-A3B ...-00001-of-00002.gguf>; only its header is read)" >&2
+        exit 1
+    fi
+else
+    TG=$M
+    for f in "$M" "$E"; do
+        [ -f "$f" ] || { echo "start.sh: $f not found (see README.txt, 'Model'; or pass --model / --ple)" >&2; exit 1; }
+    done
+fi
+# MTP: on for a GGUF, off for MLX (its verify reads the weights twice: slower below ~79% acceptance; ABYSS_MTP=1 on)
+[ -n "$MTP" ] || { [ "$MLX" = 1 ] && MTP=0 || MTP=1; }
 # macOS marks files from a browser download; the engine and the kernels must not be
 xattr -dr com.apple.quarantine "$D" 2>/dev/null || true
 
@@ -101,7 +121,7 @@ fi
     echo "start.sh: psutil did not install (the dashboard's CPU / RAM cards stay empty; everything else works)" >&2
 if [ ! -f "$D/tok/tokenizer/vocab.json" ]; then   # (a first run stopped half way leaves the folder without it)
     echo "start.sh: writing the tokenizer from the GGUF ..."
-    "$D/.venv/bin/python" "$D/tools/strata_tokenizer.py" --gguf "$M" --out "$D/tok"
+    "$D/.venv/bin/python" "$D/tools/strata_tokenizer.py" --gguf "$TG" --out "$D/tok"
 fi
 CFG=$D/metal.json
 # every run: this folder's engine and today's --model / --ple; what else is there (the dashboard's --max-context,
@@ -123,7 +143,7 @@ while i < len(args):                                   # drop the old --model / 
         continue
     out.append(args[i])
     i += 1
-c.update({"exe": f"{d}/abyss-metal", "args": ["--model", m, "--ple", e] + out, "tokenizer": f"{d}/tok/tokenizer",
+c.update({"exe": f"{d}/abyss-metal", "args": ["--model", m] + (["--ple", e] if e else []) + out, "tokenizer": f"{d}/tok/tokenizer",
           "backend": "metal",                           # serve's label and its Metal paths (its default is "cuda")
           "log": f"{d}/abyss-metal.log"})
 c.setdefault("model_name", "qwen4-35b-a3b")

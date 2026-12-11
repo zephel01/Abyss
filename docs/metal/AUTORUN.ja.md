@@ -52,8 +52,16 @@
 
 ### 4. MLX の prefill を GEMM に（affine の mm / mm_id）
 
-- 05:45〜06:05。原因：affine 型に GEMM カーネルがなく ub = 0 で、prefill が 1 位置ずつの gemv（エキスパートも 1 列ずつ）だった。
+- 05:45〜06:00。原因：affine 型に GEMM カーネルがなく ub = 0 で、prefill が 1 位置ずつの gemv（エキスパートも 1 列ずつ）だった。
 - 中身：mm.metal に `MqA<BITS, G>` を足して mm_<a*> / mm_id_<a*>、ops.metal に embed_a8g64_t / ple_gather_mlx_t。MLX でも GGUF と同じ ubatch の経路。`ABYSS_MLX_GEMM=0` で前の経路。
 - 結果（同じ条件で GGUF と比べる、tok/s）：ja 64 トークン 約 70 → 326（GGUF 302）、code 77 トークン 約 119 → 334（GGUF 309）、p4k 4028 トークン 131〜135 → 908〜918（GGUF 836〜877）。p4k 64 トークンの md5 は gemv の経路と同じ。
 - md5 が変わる（MLX の ja 256 トークン f20874cb → 72416275）ので `--score` を取り直した：7 本とも gemv の経路と丸めの差の範囲（nll は 5 本で小さい。表は MLX.ja.md の 10 節）。
 - 確認：GGUF の md5 9 組 × 2 回 × 2 周すべて基準どおり、abyss-metal-test 567 件（541 + affine の mm / mm_id 26 件）、host テスト 70290 件、test_docs_pairs、test_abyss_log すべて OK。
+- commit 18af6b5（3・4 をまとめて）。CI：tests、metal-build とも成功。
+
+### 5. serve から MLX 版を使う（start.sh）
+
+- 06:00〜06:05。serve/server.py は変えていない（受け渡しは GGUF と同じ）。
+- start.sh：`--model` がフォルダーなら MLX（`--ple` なし、MTP はデフォルト OFF）。トークナイザーは `--tok-gguf <gguf>` のヘッダーから初回だけ作る。README.txt（英・日）に使い方を足した。
+- 確認：package.sh で作ったフォルダーから起動して ready、/v1/chat/completions（日本語・コード、stream あり・なし）と /v1/models が正しく返る。エンジンのバイナリは 18af6b5 から変えていないので、GGUF の md5 9 組と 567 件はその時の結果のまま（test_docs_pairs、`bash -n start.sh` は OK）。
+

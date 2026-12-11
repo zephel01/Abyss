@@ -147,7 +147,7 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
 
 1. ~~MTP の検証を NC / union カーネルで~~ → 9 節の計測で、いまは打ち切り（MLX ではデフォルト OFF）。
 2. ~~GEMM prefill（affine の GEMM カーネル）~~ → 10 節で済み。
-3. serve から MLX ディレクトリを指す配線（serve/server.py の変更は CUDA 版で壊れない形で、報告してから）。
+3. ~~serve から MLX ディレクトリを指す配線~~ → 11 節で済み（serve/server.py は変えていない）。
 
 ## 9. MTP の計測（2026-12-12 05:40）
 
@@ -202,3 +202,9 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
 
   - 丸めの違いの範囲（nll は 7 本中 5 本で GEMM の方が小さい）。kl_ja の top-1 は 2 点下がるが、nll は下がっているので、僅差の 1 位が入れ替わっただけと判断した。
   - gen_p4k の `--score` は 38.3 s → 12.6 s。
+
+## 11. serve から MLX 版を使う（2026-12-12 06:05）
+
+- serve/server.py は変えていない。エンジンとの受け渡しは GGUF と同じで、`--model <MLX のフォルダー>` を渡すだけで動く。
+- start.sh：`--model` にフォルダーを渡すと MLX として扱う（config.json があるか確かめ、`--ple` は付けない、MTP はデフォルト OFF）。MLX のフォルダーには GGUF のヘッダーがないので、トークナイザーとチャットテンプレート（tok/）は初回だけ `--tok-gguf <Qwen4 の GGUF>` から作る（ヘッダーだけ読む）。
+- 確認：package.sh で作ったフォルダーで `./start.sh --model ~/models/qwen4/mlx-oQ4e-mtp --tok-gguf <gguf>` → venv と tok/ を作って ready。/v1/chat/completions（日本語・コード、stream あり・なし）と /v1/models が正しく返る。エンジンのログは「prefill as GEMM, ubatch 2048」「serve, MTP off」。
