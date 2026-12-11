@@ -98,7 +98,11 @@ public:
     // pooled rows are cells at positions: kept below L, rewritten from L.
     uint64_t snap_bytes() const;
     id<MTLBuffer> snap_alloc();
-    id<MTLCommandBuffer> snap_copy(id<MTLBuffer> snap, int L, bool save);
+    // save with rslot >= 0 or rcol >= 0 (Rsave slot, or R_'s column): the trunk's R at L - 1 too, into the snapshot's
+    // tail (MTP's row L - 1 is made from it); a restore puts the tail into Rsave slot SNAP_RSLOT
+    id<MTLCommandBuffer> snap_copy(id<MTLBuffer> snap, int L, bool save, int rslot = -1, int rcol = -1);
+    static constexpr int SNAP_RSLOT = 0;
+    static constexpr int RLAST_SLOT = 7;   // encode_ub with mtp_rows: the last column's R (Rsave's last slot)
     // ABYSS_PREFIX_CHECK: two snapshots (both waited for) compared as floats - per kind (ssm, conv, ple), the elements
     // that differ and the largest difference, after [0, L)
     std::string snap_diff(id<MTLBuffer> a, id<MTLBuffer> b, int L) const;
@@ -266,6 +270,7 @@ private:
     std::vector<id<MTLBuffer>> kc_, vc_, ikc_, pooled_, conv_st_[2], ssm_st_[2];   // per layer (empty where n/a)
     // MTP: the trunk's final R a verify column (Rsave, RSAVE_N slots) and the draft block's input scratch
     static constexpr int RSAVE_N = 8;   // 4 for the verify windows; 8 for the batch prefill's columns
+    static_assert(RLAST_SLOT < RSAVE_N && SNAP_RSLOT < RSAVE_N, "the Rsave slots of the snapshot's R");
     id<MTLBuffer> eidlog_ = nil;
     id<MTLBuffer> ustat_ = nil;
     id<MTLBuffer> astat_ = nil;   // ABYSS_ACT_MAX: ASTAT_MAX uints (float bits)

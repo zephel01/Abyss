@@ -55,7 +55,7 @@ static double run(const char *k, std::vector<Bind> bs, const void *args, size_t 
                   MTLSize tg) {
     id<MTLCommandBuffer> cb = [M.queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:M.pso(k)];
+    [enc setComputePipelineState:M.pso(k, (uint64_t) tg.width * tg.height * tg.depth)];
     for (auto &x : bs) [enc setBuffer:x.b offset:x.off atIndex:x.idx];
     if (args) [enc setBytes:args length:argsz atIndex:argidx];
     [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];

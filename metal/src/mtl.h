@@ -17,6 +17,10 @@ public:
     id<MTLSharedEvent> event = nil;
 
     id<MTLComputePipelineState> pso(const std::string &name);   // created on first use, then cached
+    // the same, and stops when the pipeline cannot take a threadgroup of `threads` (its maxTotalThreadsPerThreadgroup
+    // depends on the kernel's registers and the GPU: on M1/M2 a 1024-thread kernel can get less, and a dispatch past it
+    // does not fail loudly)
+    id<MTLComputePipelineState> pso(const std::string &name, uint64_t threads);
 
     // a no-copy MTLBuffer over [ptr, ptr + len): ptr page-aligned, len a multiple of the page
     id<MTLBuffer> wrap(void *ptr, uint64_t len, std::string &err);

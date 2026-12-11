@@ -348,7 +348,7 @@ void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::str
         [enc_ setComputePipelineState:m_->pso("nop")];
         [enc_ dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     } else {
-        [enc_ setComputePipelineState:m_->pso(k)];
+        [enc_ setComputePipelineState:m_->pso(k, (uint64_t) tg.width * tg.height * tg.depth)];
         for (int i = 0; i < times; ++i) [enc_ dispatchThreadgroups:grid_tg threadsPerThreadgroup:tg];
     }
     if (prof_slot_ >= 0) {
@@ -1149,9 +1149,10 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
     head(p, write_hist, slot, nc);
 }
 
-// v0.1.2: the snapshot's pieces in order - each GDN layer's ssm state, then its conv state, then the PLE ring
+// v0.1.2: the snapshot's pieces in order - each GDN layer's ssm state, then its conv state, then the PLE ring; with
+// MTP, the trunk's R at L - 1 (hc E floats) last
 uint64_t Engine::snap_bytes() const {
-    uint64_t n = ple_ring_.length;
+    uint64_t n = ple_ring_.length + (Rsave_ ? (uint64_t) md_->hp.hc * md_->hp.E * 4 : 0);
     for (size_t il = 0; il < ssm_st_[0].size(); ++il)
         if (ssm_st_[0][il]) n += ssm_st_[0][il].length + conv_st_[0][il].length;
     return n;
@@ -1159,7 +1160,7 @@ uint64_t Engine::snap_bytes() const {
 
 id<MTLBuffer> Engine::snap_alloc() { return m_->alloc(snap_bytes(), "prefix_snapshot"); }
 
-id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save) {
+id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save, int rslot, int rcol) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
     [cb encodeWaitForEvent:m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];
@@ -1178,6 +1179,12 @@ id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save) {
             one(conv_st_[par][il]);
         }
     one(ple_ring_);
+    if (Rsave_) {
+        const uint64_t rb = (uint64_t) md_->hp.hc * md_->hp.E * 4;
+        if (!save) [bl copyFromBuffer:snap sourceOffset:off toBuffer:Rsave_ destinationOffset:(uint64_t) SNAP_RSLOT * rb size:rb];
+        else if (rcol >= 0) [bl copyFromBuffer:R_.b sourceOffset:(uint64_t) rcol * R_.cs * 4 toBuffer:snap destinationOffset:off size:rb];
+        else if (rslot >= 0) [bl copyFromBuffer:Rsave_ sourceOffset:(uint64_t) rslot * rb toBuffer:snap destinationOffset:off size:rb];
+    }
     [bl endEncoding];
     [cb encodeSignalEvent:m_->event value:++ev_];
     [cb commit];
@@ -1405,7 +1412,10 @@ void Engine::mm(const WRef &w, const Scr &x, const Scr &y, int T, uint64_t xo, u
 
 uint32_t Engine::map_wmax(int T) const {
     const Hparams &h = md_->hp;
-    return (uint32_t) (((uint64_t) T * h.n_used + 31) / 32 + h.n_exp);
+    // the tiles of 32 rows: sum over the experts of ceil(rows / 32) <= T * k / 32 + (the experts with a row), and at
+    // most T * k experts have one (3 tokens: 24, not 256 - the grid's threadgroups past the map's tiles only return)
+    const uint64_t rows = (uint64_t) T * h.n_used;
+    return (uint32_t) ((rows + 31) / 32 + std::min<uint64_t>(h.n_exp, rows));
 }
 
 void Engine::mm_id(const WRef &w, const Scr &x, uint32_t x_ss, const Scr &y, uint32_t y_ss, int T) {
@@ -1697,6 +1707,15 @@ void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuf
         // the pending residual write, then MTP's rows. encode_mtp works in column 0 of the scratch (R_ too), so column
         // 0 goes first.
         flush_ub(T);
+        // the last column's R to Rsave slot RSAVE_N - 1 first (encode_mtp's rows write R_'s column 0): a snapshot
+        // saved after this ubatch carries it, for MTP's row p + T - 1 on a resume (main.mm's read_prompt)
+        {
+            const uint64_t hcE = (uint64_t) md_->hp.hc * md_->hp.E, o = (uint64_t) (T - 1) * R_.cs * 4;
+            set(0, Buf{R_.b, o, o + hcE * 4});
+            setw(1, B(Rsave_, (uint64_t) RLAST_SLOT * hcE));
+            bytes(2, (uint32_t) hcE);
+            dispatch("copy_f32", MTLSizeMake((hcE + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1), "mtp_rlast");
+        }
         for (int c = 0; c < T; ++c) encode_mtp(enc_, p + c, 0, 0, true, false, c);
     } else if (r_flush || head) {
         flush_ub(T);   // head: encode_logits() then runs the head on encode()'s kernels, from R_

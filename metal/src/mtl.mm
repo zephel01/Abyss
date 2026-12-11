@@ -100,6 +100,16 @@ id<MTLComputePipelineState> Mtl::pso(const std::string &name) {
     return p;
 }
 
+id<MTLComputePipelineState> Mtl::pso(const std::string &name, uint64_t threads) {
+    id<MTLComputePipelineState> p = pso(name);
+    if (threads > p.maxTotalThreadsPerThreadgroup) {
+        fprintf(stderr, "abyss-metal: pipeline %s takes at most %llu threads a threadgroup, the dispatch uses %llu\n",
+                name.c_str(), (unsigned long long) p.maxTotalThreadsPerThreadgroup, (unsigned long long) threads);
+        exit(2);
+    }
+    return p;
+}
+
 id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err) {
     if (len > dev.maxBufferLength) {
         err = "mapping of " + std::to_string(len) + " bytes is over maxBufferLength " +

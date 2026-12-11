@@ -36,6 +36,19 @@ static bool mtp_wanted(bool *explicit_ = nullptr) {
 
 using namespace abyss;
 
+// ABYSS_PREFIX_MAX (serve's conversation cache): the checkpoints kept; below 1 is not valid (ABYSS_PREFIX=0 turns the
+// cache off) - the default then, with a warning (once)
+static int prefix_max() {
+    const int def = abyss::host::PrefixCacheConfig{}.max_checkpoints;
+    if (!getenv("ABYSS_PREFIX_MAX")) return def;
+    const int v = atoi(getenv("ABYSS_PREFIX_MAX"));
+    if (v >= 1) return v;
+    static bool told = false;
+    if (!told) fprintf(stderr, "abyss-metal: ABYSS_PREFIX_MAX=%s is not valid (at least 1; ABYSS_PREFIX=0 turns the cache off): %d used\n",
+                       getenv("ABYSS_PREFIX_MAX"), def);
+    told = true;
+    return def;
+}
 static double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -217,9 +230,16 @@ struct Runner {
     // positions [a, b) without the head, in command buffers of prefill_chunk (ubatches with ABYSS_PREFILL=gemm); no
     // wait.  mtp: MTP's K / V rows too, a position at a time after the trunk's (the trunk's columns save their R in
     // Rsave 0 .. nc - 1; with ubatches, from R_'s columns)
+    // force_nc: the encode path below even with ubatches (serve's GEN key prefill=gemv, a test path: the gemv md5s
+    // on a gemm serve)
+    bool force_nc = false;
     void prefill(int a, int b, bool mtp) {
-        if (e->ub > 0) {
-            for (int p = a; p < b; p += e->ub) prefill_ub(p, std::min(b - p, e->ub), mtp);
+        if (e->ub > 0 && !force_nc) {
+            for (int p = a; p < b; p += e->ub) {
+                prefill_ub(p, std::min(b - p, e->ub), mtp);
+                r_slot = Engine::RLAST_SLOT;   // encode_ub put the last column's R there
+                r_col = -1;
+            }
             return;
         }
         for (int p = a; p < b;) {
@@ -232,6 +252,8 @@ struct Runner {
                     e->encode(enc, p, false, false, 0, mtp ? 0 : -1, nc);
                     if (mtp)
                         for (int c = 0; c < nc; ++c) e->encode_mtp(enc, p + c, c, 0, true, false);
+                    r_slot = nc - 1;
+                    r_col = -1;
                     p += nc;
                 }
                 e->end(cb, enc);
@@ -248,6 +270,15 @@ struct Runner {
     std::vector<int64_t> save_at;
     std::function<id<MTLBuffer>(int64_t)> on_save;
     std::function<void(int64_t)> on_saved;
+    // where the last prefill() with mtp left the trunk's R at its last position (Rsave slot r_slot, or R_'s column
+    // r_col): a snapshot saved right after it carries that R, for MTP's row before a resume
+    int r_slot = -1, r_col = -1;
+    // live: MTP's row fed - 1 as finish() wrote it - from Rsave slot live_rslot and the token live_tok (hist[fed], the
+    // last emitted one); live_tok -1: no row (MTP off, or no finish())
+    int live_rslot = -1, live_tok = -1;
+    // the last read_prompt() rewrote MTP's row read_from - 1 (the resume's token at read_from differs from the one it
+    // was made from, or a checkpoint)
+    bool row_rewritten = false;
     bool mtp_rows = false;   // serve with MTP on: MTP's rows in every prompt read (a later request may resume on them)
     // after generate*(): hist[0, fed) are the tokens the state has stepped through (prefix_cache.hpp's consumed)
     int64_t fed = 0;
@@ -267,9 +298,28 @@ struct Runner {
         fprintf(stderr, "abyss-metal: prefix check at %d: %s\n", read_from, e->snap_diff(chk_a, chk_b, read_from).c_str());
         pre_keep(e->snap_copy(chk_a, read_from, false));
     }
+    // MTP's row read_from - 1 is made from R(read_from - 1) and hist[read_from]: a resume whose token at read_from is
+    // not the one the row was made from rewrites it (the draft's acceptance only: the trunk does not read it).  From a
+    // checkpoint, its R rides in the snapshot (always rewritten: the token at save time is not kept); from live, R is
+    // still in Rsave slot live_rslot (nothing runs between finish() and the next request)
+    void rewrite_row(int rslot) {
+        id<MTLComputeCommandEncoder> enc;
+        id<MTLCommandBuffer> cb = e->begin(enc);
+        e->encode_mtp(enc, read_from - 1, rslot, 0, true, false);
+        e->end(cb, enc);
+        pre_keep(cb);
+        row_rewritten = true;
+    }
     void read_prompt(int n0, bool mtp) {
         pre_reset();
+        row_rewritten = false;
         if (restore) pre_keep(e->snap_copy(restore, read_from, false));
+        if (mtp && read_from > 0 && e->has_mtp()) {
+            if (restore) rewrite_row(Engine::SNAP_RSLOT);
+            else if (live_tok >= 0 && e->hist()[read_from] != live_tok) rewrite_row(live_rslot);
+        }
+        live_tok = -1;
+        r_slot = r_col = -1;
         if (check && read_from > 0) check_resume();
         int a = read_from;
         for (int64_t L : save_at) {
@@ -278,7 +328,7 @@ struct Runner {
             a = (int) L;
             id<MTLBuffer> buf = on_save ? on_save(L) : nil;
             if (!buf) continue;
-            pre_keep(e->snap_copy(buf, (int) L, true));
+            pre_keep(e->snap_copy(buf, (int) L, true, mtp ? r_slot : -1, mtp ? r_col : -1));
             if (on_saved) on_saved(L);
         }
         prefill(a, n0 - 1, mtp);
@@ -572,6 +622,8 @@ struct Runner {
             dec_ms = now_ms() - t1;
             fed = q + 1;
             if (!mtp_rows) return true;
+            live_rslot = rs;
+            live_tok = hist[q + 1];
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc);
             if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
@@ -809,9 +861,9 @@ int main(int argc, char **argv) {
             // serve's conversation cache (ABYSS_PREFIX=1): its snapshots, allocated as it goes - at most one more than
             // the checkpoints (a save's buffer is taken before the oldest checkpoint is dropped)
             if (mode == "--serve" && getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0) {
-                const int mx = getenv("ABYSS_PREFIX_MAX") ? std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")))
-                                                          : abyss::host::PrefixCacheConfig{}.max_checkpoints;
-                need += (uint64_t) (mx + 1) * e.snap_bytes();
+                need += (uint64_t) (prefix_max() + 1) * e.snap_bytes();
+                // ABYSS_PREFIX_CHECK=1: its 2 buffers (check_resume)
+                if (getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0) need += 2 * e.snap_bytes();
             }
             // ABYSS_TEST_WSET_MB: pretend the limit is this many MB (to try this check on a large Mac)
             const uint64_t lim = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
@@ -1112,8 +1164,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
             serve_mtp = false;
         }
+        // the measurement switches are not for serve: ABYSS_MTP_VCOLS > 2 leaves the extra columns' steps in the state
+        // that the next request would continue from (live), ABYSS_MTP_CHAIN >= 2 runs into an ERR near the context's end
+        if ((getenv("ABYSS_MTP_VCOLS") && atoi(getenv("ABYSS_MTP_VCOLS")) > 2) ||
+            (getenv("ABYSS_MTP_CHAIN") && atoi(getenv("ABYSS_MTP_CHAIN")) >= 2)) {
+            fprintf(stderr, "abyss-metal: ABYSS_MTP_VCOLS > 2 and ABYSS_MTP_CHAIN >= 2 are measurement switches, not for --serve\n");
+            printf("ERR ABYSS_MTP_VCOLS / ABYSS_MTP_CHAIN are not for --serve\n");
+            return 1;
+        }
         fprintf(stderr, "abyss-metal: serve, %s\n", serve_mtp ? "MTP on" : "MTP off");
-        r.mtp_rows = serve_mtp;
         r.check = getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0;
         // v0.1.2, the conversation cache (metal/host/prefix_cache.hpp; CUDA 版 Abyss の qwen4exp の会話キャッシュと
         // 同じ決まり): ABYSS_PREFIX=1 turns it on (0, the default until checked: every request reads from 0).
@@ -1122,9 +1181,12 @@ int main(int argc, char **argv) {
         // turn's tokens may differ from ABYSS_PREFIX=0's), only from checkpoints
         const bool prefix_on = getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0;
         const bool prefix_live = !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0;
+        // MTP's rows in every prompt read and at the end of each answer only for the cache (a later request resumes
+        // on them); without it, each request writes its own
+        r.mtp_rows = serve_mtp && prefix_on;
         abyss::host::PrefixCacheConfig pcfg;
         if (!prefix_on) pcfg.max_checkpoints = 0;
-        else if (getenv("ABYSS_PREFIX_MAX")) pcfg.max_checkpoints = std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")));
+        else pcfg.max_checkpoints = prefix_max();
         abyss::host::PrefixCache cache(pcfg);
         std::map<int, id<MTLBuffer>> snaps;   // the checkpoints' snapshots by handle
         std::vector<id<MTLBuffer>> snap_pool;  // freed ones, for the next save (the GPU's copies are in order)
@@ -1175,6 +1237,24 @@ int main(int argc, char **argv) {
                 if (!ids_s.empty()) keys += ids_s + " ";
                 ids_s = tok;
             }
+            // prefill=gemv (a test key, server.py never sends it): the prompt read by the encode path from 0 even on
+            // a gemm serve, without the cache - which is cleared first: the read rewrites the cells [0, n), and a
+            // checkpoint left behind would resume over them.  Nothing saved, no live state after it
+            bool gemv_read = false;
+            {
+                std::istringstream ks(keys);
+                std::string w;
+                bool bad = false;
+                while (ks >> w)
+                    if (w.compare(0, 8, "prefill=") == 0) {
+                        if (w == "prefill=gemv") gemv_read = true;
+                        else if (w != "prefill=gemm") bad = true;
+                    }
+                if (bad) {
+                    printf("ERR prefill= takes gemv or gemm\n");
+                    continue;
+                }
+            }
             bool seed_given = false;
             abyss::host::SamplingParams sp = abyss::host::parse_keys(keys, &seed_given);
             if (!seed_given) sp.seed = abyss::host::request_seed(g_seed_count, mach_absolute_time());
@@ -1211,8 +1291,17 @@ int main(int argc, char **argv) {
             double pp = 0, dec = 0;
             int ng = 0;
             bool stopped = false;
-            const abyss::host::PrefixCache::Plan plan = cache.begin(prompt);
-            take_dropped();
+            abyss::host::PrefixCache::Plan plan;
+            if (gemv_read) {
+                cache.clear();
+                take_dropped();
+                plan.resume = 0;
+                plan.from = abyss::host::PrefixCache::kFresh;
+            } else {
+                plan = cache.begin(prompt);
+                take_dropped();
+            }
+            r.force_nc = gemv_read;
             const int reused = (int) plan.resume;
             r.read_from = reused;
             r.restore = plan.from >= 0 ? snaps.at(plan.from) : nil;
@@ -1237,16 +1326,34 @@ int main(int argc, char **argv) {
             {
                 std::vector<int32_t> consumed;
                 if (ok) consumed.assign(e.hist(), e.hist() + r.fed);
-                cache.finish(consumed, ok && prefix_live && (spec || !serve_mtp));
+                if (!gemv_read) cache.finish(consumed, ok && prefix_live && (spec || !serve_mtp));
+            }
+            r.force_nc = false;
+            if (prefix_on) {
+                // the prompt's prefixes for a later count of what a cache of several conversations would reuse:
+                // FNV-1a 64 of the token ids [0, 256 k) for every k with 256 k <= n (the ids, never the text)
+                std::string hs;
+                uint64_t hv = 1469598103934665603ull;
+                for (size_t i = 0; i < prompt.size(); ++i) {
+                    const uint32_t t = (uint32_t) prompt[i];
+                    for (int b = 0; b < 4; ++b) hv = (hv ^ ((t >> (8 * b)) & 0xff)) * 1099511628211ull;
+                    if ((i + 1) % 256 == 0) {
+                        char x[20];
+                        snprintf(x, sizeof x, "%s%016llx", hs.empty() ? "" : ",", (unsigned long long) hv);
+                        hs += x;
+                    }
+                }
+                fprintf(stderr, "abyss-metal: prompt n %zu h256 %s\n", prompt.size(), hs.empty() ? "-" : hs.c_str());
             }
             if (prefix_on)
-                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers)\n",
-                        plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
-                        reused, prompt.size(), [&] {
+                // the Metal allocation (the device's currentAllocatedSize): the snapshots' growth shows here
+                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu%s, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers), metal %.0f MB\n",
+                        gemv_read ? "gemv-read" : plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
+                        reused, prompt.size(), r.row_rewritten ? " (MTP row rewritten)" : "", [&] {
                             std::string t;
                             for (int64_t L : saved_at) t += (t.empty() ? "" : " ") + std::to_string(L);
                             return t;
-                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n);
+                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n, [m.dev currentAllocatedSize] / 1e6);
             if (!ok) {
                 printf("ERR %s\n", err.c_str());
                 // a failed buffer may have been a snapshot's copy: forget them all
