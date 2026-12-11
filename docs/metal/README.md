@@ -169,6 +169,10 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 |---|---|---|
 | `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
+| `ABYSS_PREFIX` | 0 | 1: serve's conversation cache. A request that starts with the last one's prompt and answer, or with a saved point (the last turn, or the end of a system prompt of 2048 tokens or more), reads only the rest. About 66 MB per saved point |
+| `ABYSS_PREFIX_MAX` | 6 | How many points the cache keeps |
+| `ABYSS_PREFIX_LIVE` | 1 | 0: resume only from saved points, never from the last request's state. With `ABYSS_PREFILL=gemm` that keeps the output exactly the same as without the cache (live: the answer went through generation, whose rounding is not the GEMM prefill's) |
+| `ABYSS_PREFIX_CHECK` | 0 | 1: after each resume, compare the restored state with the same prompt read again from 0, on stderr (debug; with gemm a live resume's later tokens change) |
 | `ABYSS_UBATCH` | 2048 | How many prompt tokens go to the GPU together. 512 saves about 0.7 GB but prefill is slower |
 | `ABYSS_MM_X` | half | `float`: the GEMM's input in float (for measurements) |
 | `ABYSS_METALLIB` | the built one | Where `abyss.metallib` is |

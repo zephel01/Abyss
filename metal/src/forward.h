@@ -91,6 +91,17 @@ public:
     // ABYSS_STATE_MD5=1 (checking the batch prefill): md5 of the state that crosses positions, by kind (K, V,
     // indexer K, pooled, GDN ssm, conv, PLE ring), whole buffers; the GPU must be idle
     std::string state_md5() const;
+    // v0.1.2, the conversation cache (metal/host/prefix_cache.hpp, --serve with ABYSS_PREFIX=1): the state that does
+    // not live at a position, after tokens [0, L) - each GDN layer's ssm and conv state on the side position L - 1
+    // wrote ((L - 1) & 1), and the PLE ring's 16 rows - copied into a snapshot buffer (save) or back from one, by a
+    // blit in a command buffer chained after the previous one (begun and committed here).  K, V, the indexer's K and
+    // pooled rows are cells at positions: kept below L, rewritten from L.
+    uint64_t snap_bytes() const;
+    id<MTLBuffer> snap_alloc();
+    id<MTLCommandBuffer> snap_copy(id<MTLBuffer> snap, int L, bool save);
+    // ABYSS_PREFIX_CHECK: two snapshots (both waited for) compared as floats - per kind (ssm, conv, ple), the elements
+    // that differ and the largest difference, after [0, L)
+    std::string snap_diff(id<MTLBuffer> a, id<MTLBuffer> b, int L) const;
     int32_t *hist() { return (int32_t *) hist_.contents; }
     const float *logits() const { return (const float *) logits_.b.contents; }
     const float *logits(int c) const { return (const float *) logits_.b.contents + (uint64_t) c * logits_.cs; }

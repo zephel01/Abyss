@@ -1149,6 +1149,72 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
     head(p, write_hist, slot, nc);
 }
 
+// v0.1.2: the snapshot's pieces in order - each GDN layer's ssm state, then its conv state, then the PLE ring
+uint64_t Engine::snap_bytes() const {
+    uint64_t n = ple_ring_.length;
+    for (size_t il = 0; il < ssm_st_[0].size(); ++il)
+        if (ssm_st_[0][il]) n += ssm_st_[0][il].length + conv_st_[0][il].length;
+    return n;
+}
+
+id<MTLBuffer> Engine::snap_alloc() { return m_->alloc(snap_bytes(), "prefix_snapshot"); }
+
+id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save) {
+    id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
+    [cb encodeWaitForEvent:m_->event value:ev_];
+    if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];
+    gwait_ = 0;
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    const int par = (L - 1) & 1;   // the side position L - 1 wrote; the read from L reads it (gdn_ub's prev)
+    uint64_t off = 0;
+    auto one = [&](id<MTLBuffer> b) {
+        if (save) [bl copyFromBuffer:b sourceOffset:0 toBuffer:snap destinationOffset:off size:b.length];
+        else [bl copyFromBuffer:snap sourceOffset:off toBuffer:b destinationOffset:0 size:b.length];
+        off += b.length;
+    };
+    for (size_t il = 0; il < ssm_st_[0].size(); ++il)
+        if (ssm_st_[0][il]) {
+            one(ssm_st_[par][il]);
+            one(conv_st_[par][il]);
+        }
+    one(ple_ring_);
+    [bl endEncoding];
+    [cb encodeSignalEvent:m_->event value:++ev_];
+    [cb commit];
+    return cb;
+}
+
+std::string Engine::snap_diff(id<MTLBuffer> a, id<MTLBuffer> b, int L) const {
+    struct K { uint64_t n = 0, diff = 0; double mx = 0; } k[3];   // ssm, conv, ple
+    const float *x = (const float *) a.contents, *y = (const float *) b.contents;
+    uint64_t off = 0;   // in floats, snap_copy's order
+    // the ring's slot L % 16 holds position L - 16's row, which no later position reads (ple_mix writes its own
+    // row before reading back at most 15): left out, since MTP's rejected draft column may have written it
+    const uint64_t row = ple_ring_.length / 4 / 16, dead_lo = (uint64_t) (L % 16) * row;
+    auto one = [&](K &c, uint64_t bytes, bool ring = false) {
+        for (uint64_t i = off; i < off + bytes / 4; ++i) {
+            if (ring && i - off >= dead_lo && i - off < dead_lo + row) continue;
+            ++c.n;
+            if (memcmp(&x[i], &y[i], 4) != 0) {
+                ++c.diff;
+                c.mx = std::max(c.mx, (double) std::fabs(x[i] - y[i]));
+            }
+        }
+        off += bytes / 4;
+    };
+    for (size_t il = 0; il < ssm_st_[0].size(); ++il)
+        if (ssm_st_[0][il]) {
+            one(k[0], ssm_st_[0][il].length);
+            one(k[1], conv_st_[0][il].length);
+        }
+    one(k[2], ple_ring_.length, true);
+    char buf[256];
+    snprintf(buf, sizeof buf, "ssm %llu/%llu differ (max %.3g), conv %llu/%llu (max %.3g), ple %llu/%llu (max %.3g)",
+             (unsigned long long) k[0].diff, (unsigned long long) k[0].n, k[0].mx, (unsigned long long) k[1].diff,
+             (unsigned long long) k[1].n, k[1].mx, (unsigned long long) k[2].diff, (unsigned long long) k[2].n, k[2].mx);
+    return buf;
+}
+
 std::string Engine::state_md5() const {
     auto one = [](const std::vector<id<MTLBuffer>> &v) {
         CC_MD5_CTX cx;

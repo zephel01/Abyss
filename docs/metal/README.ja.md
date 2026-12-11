@@ -169,6 +169,10 @@ abyss-metal: prefill as GEMM, ubatch 2048
 |---|---|---|
 | `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成でも、同じ seed のサンプリングでも）。0 で切る |
 | `ABYSS_PREFILL` | gemm | プロンプトの読み込み方。`gemv` は 1 位置ずつの基準の経路（遅い） |
+| `ABYSS_PREFIX` | 0 | 1 で serve の会話キャッシュを使います。前のリクエストのプロンプトと答えで始まるリクエストや、保存点（最後のターン、2048 トークン以上のシステムプロンプトの終わり）で始まるリクエストは、残りだけを読みます。保存点 1 つに約 66 MB |
+| `ABYSS_PREFIX_MAX` | 6 | キャッシュが持つ保存点の数 |
+| `ABYSS_PREFIX_LIVE` | 1 | 0 で保存点からだけ再開し、前のリクエストの状態からは続けません。`ABYSS_PREFILL=gemm` では、これで出力がキャッシュなしとまったく同じになります（live では答えが生成を通っていて、丸めが GEMM の prefill と違うため） |
+| `ABYSS_PREFIX_CHECK` | 0 | 1 で再開の直後の状態を、0 から読み直したものと比べて stderr に出します（デバッグ用。gemm の live では後のトークンが変わります） |
 | `ABYSS_UBATCH` | 2048 | プロンプトを GPU にまとめて流す幅。512 にするとメモリが約 0.7 GB 減り、prefill は遅くなります |
 | `ABYSS_MM_X` | half | `float` で GEMM の入力を float にします（測定用） |
 | `ABYSS_METALLIB` | ビルドしたもの | `abyss.metallib` の場所 |

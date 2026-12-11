@@ -9,6 +9,7 @@
 #include "forward.h"
 #include "topk_score.h"
 #include "sampling.hpp"
+#include "prefix_cache.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach_time.h>
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -178,9 +180,11 @@ struct Runner {
     static constexpr size_t PRE_MAX = 32;
     std::vector<id<MTLCommandBuffer>> pre_;
     std::string pre_err_;
+    double pre_gpu_ms = 0;   // the GPU time of the prefill's command buffers (the last read_prompt's)
     void pre_check(id<MTLCommandBuffer> cb) {
         std::string err;
         if (!wait_ok(cb, err) && pre_err_.empty()) pre_err_ = "prefill: " + err;
+        pre_gpu_ms += (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
     }
     void pre_keep(id<MTLCommandBuffer> cb) {
         if (pre_.size() >= PRE_MAX) {
@@ -192,6 +196,7 @@ struct Runner {
     void pre_reset() {
         pre_.clear();
         pre_err_.clear();
+        pre_gpu_ms = 0;
     }
     bool prefill_ok(std::string &err) {   // every buffer waited for, even after a failure
         for (id<MTLCommandBuffer> cb : pre_) pre_check(cb);
@@ -209,11 +214,12 @@ struct Runner {
             for (id<MTLCommandBuffer> cb : cbs) pre_keep(cb);
         }
     }
-    // positions [a, b) without the head, in command buffers of prefill_chunk (ubatches with ABYSS_PREFILL=gemm); no wait
-    void prefill(int a, int b) {
-        pre_reset();
+    // positions [a, b) without the head, in command buffers of prefill_chunk (ubatches with ABYSS_PREFILL=gemm); no
+    // wait.  mtp: MTP's K / V rows too, a position at a time after the trunk's (the trunk's columns save their R in
+    // Rsave 0 .. nc - 1; with ubatches, from R_'s columns)
+    void prefill(int a, int b, bool mtp) {
         if (e->ub > 0) {
-            for (int p = a; p < b; p += e->ub) prefill_ub(p, std::min(b - p, e->ub), false);
+            for (int p = a; p < b; p += e->ub) prefill_ub(p, std::min(b - p, e->ub), mtp);
             return;
         }
         for (int p = a; p < b;) {
@@ -223,13 +229,59 @@ struct Runner {
                 const int q = std::min(b, p + prefill_chunk);
                 while (p < q) {
                     const int nc = step_nc(q - p);
-                    e->encode(enc, p, false, false, 0, -1, nc);
+                    e->encode(enc, p, false, false, 0, mtp ? 0 : -1, nc);
+                    if (mtp)
+                        for (int c = 0; c < nc; ++c) e->encode_mtp(enc, p + c, c, 0, true, false);
                     p += nc;
                 }
                 e->end(cb, enc);
                 pre_keep(cb);
             }
         }
+    }
+    // v0.1.2, the conversation cache (--serve, ABYSS_PREFIX=1; metal/host/prefix_cache.hpp): the request's plan.
+    // read_from: tokens [0, read_from) are reused (their cells are in place); restore: the snapshot of the state
+    // after them (nil: the session holds it already, or read_from is 0); save_at: after [0, L) for each L, a snapshot
+    // into on_save(L)'s buffer (nil: none), on_saved(L) once the copy is encoded.  Reset by the caller per request.
+    int read_from = 0;
+    id<MTLBuffer> restore = nil;
+    std::vector<int64_t> save_at;
+    std::function<id<MTLBuffer>(int64_t)> on_save;
+    std::function<void(int64_t)> on_saved;
+    bool mtp_rows = false;   // serve with MTP on: MTP's rows in every prompt read (a later request may resume on them)
+    // after generate*(): hist[0, fed) are the tokens the state has stepped through (prefix_cache.hpp's consumed)
+    int64_t fed = 0;
+    // the prompt's read [read_from, n0 - 1), in pieces at the save points; no wait
+    // ABYSS_PREFIX_CHECK=1 (a debug path): after a resume, the state after [0, read_from) - restored or live -
+    // against the same read from 0 (its own cells [0, read_from) rewritten by it), on stderr; then the resumed state
+    // back.  With ABYSS_PREFILL=gemv every difference is 0 when nothing is missed
+    bool check = false;
+    id<MTLBuffer> chk_a = nil, chk_b = nil;
+    void check_resume() {
+        if (!chk_a) { chk_a = e->snap_alloc(); chk_b = e->snap_alloc(); }
+        pre_keep(e->snap_copy(chk_a, read_from, true));
+        prefill(0, read_from, false);
+        pre_keep(e->snap_copy(chk_b, read_from, true));
+        for (id<MTLCommandBuffer> cb : pre_) pre_check(cb);   // pre_err_ kept for prefill_ok
+        pre_.clear();
+        fprintf(stderr, "abyss-metal: prefix check at %d: %s\n", read_from, e->snap_diff(chk_a, chk_b, read_from).c_str());
+        pre_keep(e->snap_copy(chk_a, read_from, false));
+    }
+    void read_prompt(int n0, bool mtp) {
+        pre_reset();
+        if (restore) pre_keep(e->snap_copy(restore, read_from, false));
+        if (check && read_from > 0) check_resume();
+        int a = read_from;
+        for (int64_t L : save_at) {
+            if (L <= a || L > n0 - 1) continue;
+            prefill(a, (int) L, mtp);
+            a = (int) L;
+            id<MTLBuffer> buf = on_save ? on_save(L) : nil;
+            if (!buf) continue;
+            pre_keep(e->snap_copy(buf, (int) L, true));
+            if (on_saved) on_saved(L);
+        }
+        prefill(a, n0 - 1, mtp);
     }
     void print_state() {
         id<MTLComputeCommandEncoder> enc;
@@ -319,8 +371,9 @@ struct Runner {
             return false;
         }
         memcpy(e->hist(), prompt.data(), n0 * 4);
+        fed = 0;
         const double t0 = now_ms();
-        prefill(0, n0 - 1);
+        read_prompt(n0, mtp_rows);
         if (getenv("ABYSS_STATE_MD5")) print_state();
         if (e->union_stat) print_ustat();
         if (e->act_stat) {   // prefill() does not wait: an empty buffer after it, waited on, before the read
@@ -336,7 +389,9 @@ struct Runner {
         samp_ms = 0;
         samp_n = 0;
         uint64_t gate = 0;
+        int sub_max = -1;   // the last t submitted: its buffer steps through hist[n0 - 1 + t]
         auto submit = [&](int t) {
+            sub_max = t;
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
             e->encode(enc, n0 - 1 + t, true, !sm, t & 1);
@@ -394,6 +449,7 @@ struct Runner {
             cur = next;
         }
         dec_ms = now_ms() - t1;
+        fed = n0 + sub_max;   // every buffer submitted is done (the one in flight at a stop was waited for)
         return true;
     }
 
@@ -474,24 +530,9 @@ struct Runner {
         samp_ms = 0;
         samp_n = 0;
         const double t0 = now_ms();
-        // the prompt: the trunk, then MTP's K / V row, a position
-        pre_reset();
-        for (int p = 0; e->ub > 0 && p < n0 - 1; p += e->ub)   // G2: an ubatch of the trunk as GEMMs, then MTP's rows
-            prefill_ub(p, std::min(n0 - 1 - p, e->ub), true);
-        for (int p = 0; e->ub == 0 && p < n0 - 1;) @autoreleasepool {
-            id<MTLComputeCommandEncoder> enc;
-            id<MTLCommandBuffer> cb = e->begin(enc);
-            const int b = std::min(n0 - 1, p + prefill_chunk);
-            while (p < b) {
-                // the trunk's columns save their R in Rsave 0 .. nc - 1; MTP's K / V rows a column at a time after
-                const int nc = step_nc(b - p);
-                e->encode(enc, p, false, false, 0, 0, nc);
-                for (int c = 0; c < nc; ++c) e->encode_mtp(enc, p + c, c, 0, true, false);
-                p += nc;
-            }
-            e->end(cb, enc);
-            pre_keep(cb);
-        }
+        // the prompt: the trunk, then MTP's K / V rows
+        fed = 0;
+        read_prompt(n0, true);
         int q = n0 - 1, rs = 2, rows_p = -1, rows_rs = 0;
         {
             id<MTLComputeCommandEncoder> enc;
@@ -524,10 +565,21 @@ struct Runner {
             }
             return n_gen < max_new;
         };
-        if (!emit(hist[q + 1])) {
+        // the end (mtp_rows: serve, where a later request may resume here): MTP's K / V rows up to q - row p from the
+        // trunk's R at p and hist[p + 1], the last emitted token for q - so that hist[0 .. q], the tokens the state has
+        // stepped through (fed), have all their rows
+        auto finish = [&]() {
             dec_ms = now_ms() - t1;
-            return true;
-        }
+            fed = q + 1;
+            if (!mtp_rows) return true;
+            id<MTLComputeCommandEncoder> enc;
+            id<MTLCommandBuffer> cb = e->begin(enc);
+            if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
+            e->encode_mtp(enc, q, rs, 0, true, false);
+            e->end(cb, enc);
+            return wait_ok(cb, err);
+        };
+        if (!emit(hist[q + 1])) return finish();
         for (int it = 0;; ++it) @autoreleasepool {
             // the window's Rsave slots (not the ones this buffer reads)
             const int c0 = (it & 1) * (vcols > 2 ? 4 : 2), c1 = c0 + 1;
@@ -613,6 +665,11 @@ struct Runner {
                 hist[q + 2] = d;
                 if (!emit(d)) {
                     if (sm) --samp_n;   // a1 was drawn, not emitted
+                    // the state after column 0 (position q + 1, its side of the GDN state) is the one to keep:
+                    // column 1 followed d, whose answer is not emitted
+                    rows_p = -1;
+                    rs = c0;
+                    q += 1;
                     break;
                 }
                 const int a1 = win[1];
@@ -630,8 +687,7 @@ struct Runner {
                 if (!emit(a0)) break;
             }
         }
-        dec_ms = now_ms() - t1;
-        return true;
+        return finish();
     }
 };
 
@@ -749,7 +805,14 @@ int main(int argc, char **argv) {
             return 1;
         }
         {   // all of the weights and buffers must fit in the GPU's working set, or the page-in thrashes
-            const uint64_t need = m.tracked_bytes();
+            uint64_t need = m.tracked_bytes();
+            // serve's conversation cache (ABYSS_PREFIX=1): its snapshots, allocated as it goes - at most one more than
+            // the checkpoints (a save's buffer is taken before the oldest checkpoint is dropped)
+            if (mode == "--serve" && getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0) {
+                const int mx = getenv("ABYSS_PREFIX_MAX") ? std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")))
+                                                          : abyss::host::PrefixCacheConfig{}.max_checkpoints;
+                need += (uint64_t) (mx + 1) * e.snap_bytes();
+            }
             // ABYSS_TEST_WSET_MB: pretend the limit is this many MB (to try this check on a large Mac)
             const uint64_t lim = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
                                                               : (uint64_t) m.dev.recommendedMaxWorkingSetSize;
@@ -920,7 +983,8 @@ int main(int argc, char **argv) {
                 printf("%s | %.1f s (gemm, ubatch %d, first %d)\n", sc.summary().c_str(), (now_ms() - ts) / 1000, e.ub, t0);
                 return 0;
             }
-            r.prefill(0, from - 1);
+            r.pre_reset();
+            r.prefill(0, from - 1, false);
             if (!r.prefill_ok(err)) {
                 fprintf(stderr, "abyss-metal: %s\n", err.c_str());
                 return 1;
@@ -1049,6 +1113,44 @@ int main(int argc, char **argv) {
             serve_mtp = false;
         }
         fprintf(stderr, "abyss-metal: serve, %s\n", serve_mtp ? "MTP on" : "MTP off");
+        r.mtp_rows = serve_mtp;
+        r.check = getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0;
+        // v0.1.2, the conversation cache (metal/host/prefix_cache.hpp; CUDA 版 Abyss の qwen4exp の会話キャッシュと
+        // 同じ決まり): ABYSS_PREFIX=1 turns it on (0, the default until checked: every request reads from 0).
+        // ABYSS_PREFIX_MAX=N checkpoints (6); ABYSS_PREFIX_LIVE=0: never continue from the last request's state (its
+        // answer went through the decode, whose bits are not the GEMM prefill's: with ABYSS_PREFILL=gemm the next
+        // turn's tokens may differ from ABYSS_PREFIX=0's), only from checkpoints
+        const bool prefix_on = getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0;
+        const bool prefix_live = !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0;
+        abyss::host::PrefixCacheConfig pcfg;
+        if (!prefix_on) pcfg.max_checkpoints = 0;
+        else if (getenv("ABYSS_PREFIX_MAX")) pcfg.max_checkpoints = std::max(1, atoi(getenv("ABYSS_PREFIX_MAX")));
+        abyss::host::PrefixCache cache(pcfg);
+        std::map<int, id<MTLBuffer>> snaps;   // the checkpoints' snapshots by handle
+        std::vector<id<MTLBuffer>> snap_pool;  // freed ones, for the next save (the GPU's copies are in order)
+        int snap_n = 0;                        // snapshots allocated
+        auto take_dropped = [&]() {
+            for (int h : cache.take_dropped()) {
+                auto it = snaps.find(h);
+                if (it == snaps.end()) continue;
+                snap_pool.push_back(it->second);
+                snaps.erase(it);
+            }
+        };
+        if (prefix_on)
+            fprintf(stderr, "abyss-metal: prefix cache on, %d checkpoints of %.1f MB%s\n", pcfg.max_checkpoints,
+                    e.snap_bytes() / 1e6, prefix_live ? "" : ", no live state");
+        id<MTLBuffer> last_snap = nil;   // the buffer on_save gave last (on_saved files it)
+        r.on_save = [&](int64_t) -> id<MTLBuffer> {
+            if (!snap_pool.empty()) {
+                last_snap = snap_pool.back();
+                snap_pool.pop_back();
+            } else {
+                ++snap_n;
+                last_snap = e.snap_alloc();
+            }
+            return last_snap;
+        };
         printf("INFO engine=abyss-metal ctx=%d\n", e.ctx());
         printf("READY %d stop\n", e.ctx());
         char *line = nullptr;
@@ -1109,23 +1211,63 @@ int main(int argc, char **argv) {
             double pp = 0, dec = 0;
             int ng = 0;
             bool stopped = false;
-            printf("PP 0 %zu 0 0\n", prompt.size());
+            const abyss::host::PrefixCache::Plan plan = cache.begin(prompt);
+            take_dropped();
+            const int reused = (int) plan.resume;
+            r.read_from = reused;
+            r.restore = plan.from >= 0 ? snaps.at(plan.from) : nil;
+            r.save_at = plan.save_at;
+            std::vector<int64_t> saved_at;
+            r.on_saved = [&](int64_t L) {
+                const int h = cache.saved(L);
+                saved_at.push_back(L);
+                if (h >= 0) snaps[h] = last_snap;
+                else snap_pool.push_back(last_snap);
+                take_dropped();
+            };
+            if (prefix_on)
+                printf("PP %d %zu 0 0 %d 0\n", reused, prompt.size(), reused);
+            else
+                printf("PP 0 %zu 0 0\n", prompt.size());
             const bool spec = serve_mtp && (int64_t) prompt.size() + max_new + 2 <= e.ctx();
-            if (!(spec ? r.generate_spec(prompt, max_new, on_tok, pp, dec, ng, stopped, err)
-                       : r.generate(prompt, max_new, on_tok, pp, dec, ng, stopped, err))) {
+            const bool ok = spec ? r.generate_spec(prompt, max_new, on_tok, pp, dec, ng, stopped, err)
+                                 : r.generate(prompt, max_new, on_tok, pp, dec, ng, stopped, err);
+            // the cache: live is what the state stepped through; without MTP's rows for its answer (token by token
+            // with MTP on) or with ABYSS_PREFIX_LIVE=0, no live state (the checkpoints stay either way)
+            {
+                std::vector<int32_t> consumed;
+                if (ok) consumed.assign(e.hist(), e.hist() + r.fed);
+                cache.finish(consumed, ok && prefix_live && (spec || !serve_mtp));
+            }
+            if (prefix_on)
+                fprintf(stderr, "abyss-metal: prefix %s resume %d of %zu, saved [%s], prefill gpu %.1f ms, %d checkpoints (%d buffers)\n",
+                        plan.from == abyss::host::PrefixCache::kFresh ? "fresh" : plan.from == abyss::host::PrefixCache::kLive ? "live" : "checkpoint",
+                        reused, prompt.size(), [&] {
+                            std::string t;
+                            for (int64_t L : saved_at) t += (t.empty() ? "" : " ") + std::to_string(L);
+                            return t;
+                        }().c_str(), r.pre_gpu_ms, cache.size(), snap_n);
+            if (!ok) {
                 printf("ERR %s\n", err.c_str());
+                // a failed buffer may have been a snapshot's copy: forget them all
+                cache.clear();
+                take_dropped();
                 continue;
             }
-            printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
+            if (prefix_on)
+                printf("PP %zu %zu %.1f %.1f %d 0\n", prompt.size(), prompt.size(), pp,
+                       (prompt.size() - reused) * 1000.0 / std::max(pp, 1e-9), reused);
+            else
+                printf("PP %zu %zu %.1f %.1f\n", prompt.size(), prompt.size(), pp, prompt.size() * 1000.0 / std::max(pp, 1e-9));
             // DONE generated prompt prefill_ms decode_ms finish, then server.py's optional fields: drafts accepted,
             // drafts offered, reused (no cache: 0), hits, lookups (no lookup decoding: 0 0, server.py's hit rate None),
             // verify steps - its timings' draft_n / draft_n_accepted and the tokens a step (generated / steps)
             if (spec)
-                printf("DONE %d %zu %.1f %.1f %s %d %d 0 0 0 %d\n", ng, prompt.size(), pp, dec,
-                       stopped ? "stop" : stop_req ? "stopped" : "length", r.mtp_accepted, r.mtp_drafts, r.mtp_iters);
+                printf("DONE %d %zu %.1f %.1f %s %d %d %d 0 0 %d\n", ng, prompt.size(), pp, dec,
+                       stopped ? "stop" : stop_req ? "stopped" : "length", r.mtp_accepted, r.mtp_drafts, reused, r.mtp_iters);
             else
-                printf("DONE %d %zu %.1f %.1f %s 0 0 0\n", ng, prompt.size(), pp, dec,
-                       stopped ? "stop" : stop_req ? "stopped" : "length");
+                printf("DONE %d %zu %.1f %.1f %s 0 0 %d\n", ng, prompt.size(), pp, dec,
+                       stopped ? "stop" : stop_req ? "stopped" : "length", reused);
             if (quit_req) break;
         }
         free(line);
