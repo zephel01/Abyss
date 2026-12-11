@@ -15,6 +15,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # ---- shaders -> abyss.metallib (next to the binary; the engine also embeds its path)
+# The metallib targets the same oldest macOS as the binary (else it targets the SDK's, and an older macOS may not load
+# it): CMAKE_OSX_DEPLOYMENT_TARGET, else 15.0.
+if(CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(ABYSS_METAL_MACOS_MIN ${CMAKE_OSX_DEPLOYMENT_TARGET})
+else()
+  set(ABYSS_METAL_MACOS_MIN 15.0)
+endif()
 file(GLOB ABYSS_METAL_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.metal)
 set(ABYSS_AIR_FILES)
 foreach(src ${ABYSS_METAL_SHADERS})
@@ -22,7 +29,7 @@ foreach(src ${ABYSS_METAL_SHADERS})
   set(air ${CMAKE_CURRENT_BINARY_DIR}/${stem}.air)
   add_custom_command(
     OUTPUT ${air}
-    COMMAND xcrun -sdk macosx metal -std=metal3.1 -O3 -fno-fast-math
+    COMMAND xcrun -sdk macosx metal -std=metal3.1 -mmacosx-version-min=${ABYSS_METAL_MACOS_MIN} -O3 -fno-fast-math
             -I ${CMAKE_CURRENT_SOURCE_DIR}/shaders -c ${src} -o ${air}
     DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.h
     COMMENT "metal ${stem}.metal"

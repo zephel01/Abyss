@@ -4,6 +4,7 @@
 # <build dir> holds abyss-metal and abyss.metallib (cmake -S metal -B <build dir>).  Writes <out dir>/<name>.tar.gz
 # (default name abyss-metal-macos-arm64) and <name>.tar.gz.sha256.  The archive is one folder:
 #   abyss-metal, abyss.metallib     the engine and its GPU kernels (the engine loads the metallib next to itself)
+#   abyss-metal-test                the kernel tests against CPU references (no model; when the build has it)
 #   start.sh                        venv + tokenizer + config on the first run, then serve/server.py
 #   serve/, tools/ (the modules serve/ imports), VERSION   the server (unchanged from the repository)
 #   README.txt, LICENSE
@@ -16,6 +17,8 @@ trap 'rm -rf "$T"' EXIT
 D=$T/$N
 mkdir -p "$D/tools" "$O"
 cp "$B/abyss-metal" "$B/abyss.metallib" "$D/"
+# the kernel tests (no model needed): a Mac other than the tested one can check its GPU before the 36 GB download
+if [ -x "$B/abyss-metal-test" ]; then cp "$B/abyss-metal-test" "$D/"; fi
 cp "$R/metal/dist/start.sh" "$R/metal/dist/README.txt" "$R/LICENSE" "$R/VERSION" "$D/"
 chmod +x "$D/start.sh" "$D/abyss-metal"
 # the server: serve/ without its tests and test fixtures
@@ -38,8 +41,12 @@ while todo:
                 todo.append(r / "tools" / f"{name}.py")
 print("tools:", " ".join(sorted(seen)))
 PY
+# the log reader start.sh --report uses (docs/metal/LOG.ja.md)
+cp "$R/metal/tools/abyss_log.py" "$D/tools/"
 # the build's commit, for reports
 (cd "$R" && git rev-parse --short HEAD 2>/dev/null || echo unknown) > "$D/COMMIT"
-if command -v codesign >/dev/null; then codesign --force -s - "$D/abyss-metal"; fi   # ad hoc (unsigned for Gatekeeper)
+if command -v codesign >/dev/null; then   # ad hoc (unsigned for Gatekeeper)
+    for x in "$D/abyss-metal" "$D/abyss-metal-test"; do if [ -f "$x" ]; then codesign --force -s - "$x"; fi; done
+fi
 COPYFILE_DISABLE=1 tar -C "$T" -czf "$O/$N.tar.gz" "$N"
 (cd "$O" && shasum -a 256 "$N.tar.gz" > "$N.tar.gz.sha256" && cat "$N.tar.gz.sha256")

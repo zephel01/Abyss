@@ -1,9 +1,11 @@
 #!/bin/bash
 # start.sh - abyss-metal's OpenAI-compatible server, from the prebuilt folder.
-#   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp]
+#   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp] [--force] [--debug]
+#   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
 # Defaults: the paths README.txt's download puts the files at (~/models/qwen4/...).  The first run makes .venv
-# (jinja2, regex) and the tokenizer (tok/, from the GGUF) in this folder and writes metal.json; later runs reuse them
-# (delete metal.json to write it again).  Any other ABYSS_* variable you export reaches the engine.
+# (jinja2, regex, psutil) and the tokenizer (tok/, from the GGUF) in this folder; every run writes the model's paths
+# into metal.json (keeping what the dashboard saved there).  --debug: the engine's ABYSS_LOG=1 records in
+# abyss-metal.log (docs/metal/LOG.ja.md).  Any other ABYSS_* variable you export reaches the engine.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
@@ -11,6 +13,8 @@ E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
 PORT=8095
 HOST=127.0.0.1
 MTP=1
+FORCE=${ABYSS_FORCE:-0}
+REPORT=0
 while [ $# -gt 0 ]; do
     case $1 in
         --model) M=$2; shift 2 ;;
@@ -18,40 +22,120 @@ while [ $# -gt 0 ]; do
         --port) PORT=$2; shift 2 ;;
         --host) HOST=$2; shift 2 ;;
         --no-mtp) MTP=0; shift ;;
-        -h|--help) sed -n 2,6p "$0"; exit 0 ;;
+        --force) FORCE=1; shift ;;
+        --debug) export ABYSS_LOG=${ABYSS_LOG:-1}; shift ;;
+        --report) REPORT=1; shift ;;
+        -h|--help) sed -n 2,8p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+# --report: what an issue needs, home folders as ~ (look inside before you attach it: it has the log's tail)
+if [ "$REPORT" = 1 ]; then
+    T=$(date +%Y%m%d-%H%M%S)
+    R=$D/report-$T
+    mkdir -p "$R"
+    redact() { sed -e "s#$HOME#~#g" -e 's#/Users/[^/ "]*#/Users/~#g'; }
+    {
+        echo "date: $(date)"
+        sw_vers 2>/dev/null || true
+        echo "model: $(sysctl -n hw.model 2>/dev/null)  cpu: $(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+        echo "memory: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GB  cpus: $(sysctl -n hw.ncpu 2>/dev/null)"
+        echo "arch: $(uname -m)  arm64: $(sysctl -n hw.optional.arm64 2>/dev/null)"
+        echo "COMMIT: $(cat "$D/COMMIT" 2>/dev/null)  VERSION: $(cat "$D/VERSION" 2>/dev/null)"
+        echo "python: $("$D/.venv/bin/python" --version 2>&1 || echo none)"
+        echo "quarantined files: $(xattr -lr "$D" 2>/dev/null | grep -c com.apple.quarantine || true)"
+    } | redact > "$R/system.txt"
+    if [ -f "$D/metal.json" ]; then redact < "$D/metal.json" > "$R/metal.json"; fi
+    if [ -f "$D/abyss-metal.log" ]; then
+        tail -n 3000 "$D/abyss-metal.log" | redact > "$R/abyss-metal.log"
+        PYR=$D/.venv/bin/python
+        [ -x "$PYR" ] || PYR=python3
+        "$PYR" "$D/tools/abyss_log.py" "$R/abyss-metal.log" --slots > "$R/summary.txt" 2>&1 || true
+    fi
+    (cd "$D" && tar -czf "report-$T.tar.gz" "report-$T" && rm -rf "report-$T")
+    echo "start.sh: wrote $D/report-$T.tar.gz - look inside, then attach it to the issue"
+    echo "  (more detail next time: ./start.sh --debug, then --report after the problem)"
+    exit 0
+fi
+# this Mac first (before the model's paths): Apple silicon, macOS 15+, memory; --force skips the memory check only
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||
+    { echo "start.sh: abyss-metal needs Apple silicon (M1 or later); this Mac has an Intel CPU" >&2; exit 1; }
+OS=$(sw_vers -productVersion 2>/dev/null || echo 0)
+[ "${OS%%.*}" -ge 15 ] 2>/dev/null ||
+    { echo "start.sh: abyss-metal needs macOS 15 or later; this Mac has macOS $OS" >&2; exit 1; }
+GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+if [ "$GB" -lt 48 ] && [ "$FORCE" != 1 ]; then
+    echo "start.sh: the model needs a Mac with 48 GB of memory or more (64 GB recommended); this one has $GB GB." >&2
+    echo "  The engine would refuse at startup.  --force tries anyway." >&2
+    exit 1
+fi
 for f in "$M" "$E"; do
     [ -f "$f" ] || { echo "start.sh: $f not found (see README.txt, 'Model'; or pass --model / --ple)" >&2; exit 1; }
 done
 # macOS marks files from a browser download; the engine and the kernels must not be
 xattr -dr com.apple.quarantine "$D" 2>/dev/null || true
 
-PY=${PYTHON:-python3}
-"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null ||
-    { echo "start.sh: Python 3.10 or newer is needed ($PY; the Xcode command line tools or python.org have one)" >&2; exit 1; }
+# Python 3.10+: $PYTHON, else the first new enough of python.org's, Homebrew's and the PATH's (macOS's own python3,
+# from the Xcode command line tools, is 3.9: too old; it is tried last, as its stub may offer to install the tools)
+py_ok() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
+PY=
 if [ ! -x "$D/.venv/bin/python" ]; then
-    echo "start.sh: making .venv (jinja2, regex) ..."
+    for c in ${PYTHON:+"$PYTHON"} python3.13 python3.12 python3.11 python3.10 \
+             /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /opt/homebrew/bin/python3 \
+             /usr/local/bin/python3 python3; do
+        if command -v "$c" >/dev/null 2>&1 && py_ok "$c"; then PY=$c; break; fi
+    done
+    if [ -z "$PY" ]; then
+        echo "start.sh: Python 3.10 or newer is needed (macOS's own python3 is 3.9)." >&2
+        echo "  Install python.org's (https://www.python.org/downloads/macos/) or Homebrew's (brew install python)," >&2
+        echo "  or point PYTHON at one: PYTHON=/path/to/python3 ./start.sh" >&2
+        exit 1
+    fi
+    echo "start.sh: making .venv with $PY (jinja2, regex, psutil) ..."
     "$PY" -m venv "$D/.venv"
-    "$D/.venv/bin/pip" install -q jinja2 regex
+    "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check jinja2 regex   # not .venv/bin/pip: its #! line breaks on paths with spaces
 fi
-if [ ! -d "$D/tok/tokenizer" ]; then
+# psutil fills the dashboard's CPU / RAM / disk cards; a .venv from an older archive lacks it (not needed to run)
+"$D/.venv/bin/python" -c 'import psutil' 2>/dev/null ||
+    "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check psutil 2>/dev/null ||
+    echo "start.sh: psutil did not install (the dashboard's CPU / RAM cards stay empty; everything else works)" >&2
+if [ ! -f "$D/tok/tokenizer/vocab.json" ]; then   # (a first run stopped half way leaves the folder without it)
     echo "start.sh: writing the tokenizer from the GGUF ..."
     "$D/.venv/bin/python" "$D/tools/strata_tokenizer.py" --gguf "$M" --out "$D/tok"
 fi
 CFG=$D/metal.json
-if [ ! -f "$CFG" ]; then
-    "$D/.venv/bin/python" - "$D" "$M" "$E" "$CFG" <<'EOF'
-import json, sys
+# every run: this folder's engine and today's --model / --ple; what else is there (the dashboard's --max-context,
+# "env", "sampling", ...) stays
+"$D/.venv/bin/python" - "$D" "$M" "$E" "$CFG" <<'EOF'
+import json, os, sys
 d, m, e, cfg = sys.argv[1:]
-json.dump({"exe": f"{d}/abyss-metal", "args": ["--model", m, "--ple", e], "tokenizer": f"{d}/tok/tokenizer",
-           "model_name": "qwen4-35b-a3b", "backend": "metal",  # serve's label (its default is "cuda")
-           "log": f"{d}/abyss-metal.log"}, open(cfg, "w"), indent=2)
+c = {}
+if os.path.exists(cfg):
+    try:
+        c = json.load(open(cfg))
+    except ValueError:
+        os.replace(cfg, cfg + ".bad")
+        print(f"start.sh: {cfg} did not read as JSON; kept as {cfg}.bad, writing a new one", file=sys.stderr)
+args, out, i = c.get("args") or [], [], 0
+while i < len(args):                                   # drop the old --model / --ple pairs
+    if args[i] in ("--model", "--ple") and i + 1 < len(args):
+        i += 2
+        continue
+    out.append(args[i])
+    i += 1
+c.update({"exe": f"{d}/abyss-metal", "args": ["--model", m, "--ple", e] + out, "tokenizer": f"{d}/tok/tokenizer",
+          "backend": "metal",                           # serve's label and its Metal paths (its default is "cuda")
+          "log": f"{d}/abyss-metal.log"})
+c.setdefault("model_name", "qwen4-35b-a3b")
+env = c.setdefault("env", {})
+env.setdefault("STRATA_ENGINE_WRAP_S", "0")             # the engine has no WRAP: a stop does not wait 40 s for it
+new = json.dumps(c, indent=2)
+if not os.path.exists(cfg) or open(cfg).read() != new:
+    open(cfg, "w").write(new)
+    print(f"start.sh: wrote {cfg}")
 EOF
-    echo "start.sh: wrote $CFG"
-fi
 export ABYSS_MTP=${ABYSS_MTP:-$MTP}
 export MAYA_UPDATE_CHECK=0   # the update check looks at the CUDA releases; this folder is updated by a new archive
 cd "$D"
+echo "start.sh: if the engine stops before it is ready, the reason is in $D/abyss-metal.log"
 exec "$D/.venv/bin/python" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST"
