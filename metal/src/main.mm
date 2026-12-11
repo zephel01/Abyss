@@ -868,6 +868,14 @@ int main(int argc, char **argv) {
 
         // --serve
         setvbuf(stdout, nullptr, _IOLBF, 0);
+        // ABYSS_MTP=1: the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
+        // by token (a verify writes up to 2 positions past the last token it emits)
+        bool serve_mtp = getenv("ABYSS_MTP") && atoi(getenv("ABYSS_MTP")) != 0;
+        if (serve_mtp && !e.has_mtp()) {
+            fprintf(stderr, "abyss-metal: ABYSS_MTP: the GGUF has no MTP block; token by token\n");
+            serve_mtp = false;
+        }
+        fprintf(stderr, "abyss-metal: serve, greedy, %s\n", serve_mtp ? "MTP on" : "MTP off");
         printf("INFO engine=abyss-metal ctx=%d\n", e.ctx());
         printf("READY %d stop\n", e.ctx());
         char *line = nullptr;
@@ -885,7 +893,19 @@ int main(int argc, char **argv) {
             int max_new = 0;
             in >> max_new;
             std::string tok, ids_s;
-            while (in >> tok) ids_s = tok;   // k=v options before the ids: v0 is greedy only
+            std::string ignored;   // k=v options before the ids: the preview decodes greedily only
+            while (in >> tok) {
+                if (!ids_s.empty()) {
+                    const size_t eq = ids_s.find('=');
+                    const std::string k = eq == std::string::npos ? "" : ids_s.substr(0, eq), v = ids_s.substr(eq + 1);
+                    const bool greedy = (k == "temperature" && atof(v.c_str()) <= 0) || (k == "top_p" && atof(v.c_str()) >= 1);
+                    if (!greedy && (k == "temperature" || k == "top_p" || k == "top_k" || k == "min_p" || k == "seed"))
+                        ignored += " " + ids_s;
+                }
+                ids_s = tok;
+            }
+            if (!ignored.empty())   // (stderr: server.py's engine log)
+                fprintf(stderr, "abyss-metal: sampling ignored, greedy only in this preview:%s\n", ignored.c_str());
             std::vector<int32_t> prompt;
             {
                 std::stringstream ss(ids_s);
@@ -918,7 +938,9 @@ int main(int argc, char **argv) {
             int ng = 0;
             bool stopped = false;
             printf("PP 0 %zu 0 0\n", prompt.size());
-            if (!r.generate(prompt, max_new, on_tok, pp, dec, ng, stopped, err)) {
+            const bool spec = serve_mtp && (int64_t) prompt.size() + max_new + 2 <= e.ctx();
+            if (!(spec ? r.generate_spec(prompt, max_new, on_tok, pp, dec, ng, stopped, err)
+                       : r.generate(prompt, max_new, on_tok, pp, dec, ng, stopped, err))) {
                 printf("ERR %s\n", err.c_str());
                 continue;
             }
