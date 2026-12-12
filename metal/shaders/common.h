@@ -79,6 +79,9 @@ struct PleGatherArgs {
     uint64_t size[16];
     uint64_t off[16];
 };
+// ABYSS_PLE=host (docs/metal/SMALL_MAC.ja.md 3.3): the rows the host copied into the staging ring, position p at slot
+// p % ring (slot: the dispatch's first position's), nh rows of row_bytes a position
+struct PleStagedArgs { uint32_t slot, ring, nh, pad; uint64_t row_bytes; };
 struct PleMlxArgs { uint32_t shard_rows, nshard; float wscale; uint32_t pad; };
 struct PleMixArgs { uint32_t p, E, hc, ring; uint32_t kconv, dil; float eps; uint32_t pad; };
 // G1 (prefill as GEMM): the _t kernels take T token columns, token tok = the grid's y (or z); s[i]: the column stride

@@ -4,10 +4,14 @@
 #include "forward.h"
 
 #include "../shaders/common.h"
+#include "ple_host.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+
+#include <unistd.h>
 
 namespace abyss {
 
@@ -222,6 +226,14 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     d_ = S((k + 1) * E, "d");
     sgr_ = S(4, "sgr");
     emb_ = S(16 * 128, "ple_emb");
+    if (md.ple_host && h.ple_layer >= 0) {
+        // the ring: 2 ubatches (one encoded while the one before runs), at least 1024 positions (no wait in decode,
+        // MTP's windows or a gemv prefill's chunk); never more than the context
+        ring_ = (uint32_t) std::min(ctx_ + 1, std::max(2 * ub, 1024));
+        const uint64_t nh = (uint64_t) h.ple_hpn * (h.ngram - 1);
+        stage_ = m.alloc((uint64_t) ring_ * nh * md.ple_table.row_bytes, "ple_stage");
+        stage_use_.assign(ring_, 0);
+    }
     pk_ = S(hcE, "ple_key");
     pv_ = S(E, "ple_val");
     nparts_ = (uint32_t) ((h.n_vocab + chunk_ - 1) / chunk_);
@@ -1079,14 +1091,64 @@ static PleGatherArgs ple_gather_args(const Model &md) {
     return ga;
 }
 
+static double now_ms_() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static abyss::host::PleHash ple_hash(const Model &md) {
+    const PleGatherArgs ga = ple_gather_args(md);
+    abyss::host::PleHash a;
+    a.eos = ga.eos;
+    a.hpn = ga.hpn;
+    a.ngram = ga.ngram;
+    for (int i = 0; i < 4; ++i) a.mult[i] = ga.mult[i];
+    for (int i = 0; i < 16; ++i) { a.size[i] = ga.size[i]; a.off[i] = ga.off[i]; }
+    return a;
+}
+
+void Engine::ple_write(int p, int n) {
+    const double t = now_ms_();
+    abyss::host::ple_stage(hist(), ple_hash(*md_), md_->ple_host_tab, md_->ple_table.row_bytes, p, n,
+                           (uint8_t *) stage_.contents, ring_);
+    ple_copy_ms += now_ms_() - t;
+}
+
+void Engine::ple_stage(int p, int n) {
+    // a slot's last reader must be done before the host writes it; the buffer being encoded (ev_ + 1) never is
+    uint64_t need = 0;
+    for (int i = 0; i < n; ++i) need = std::max(need, stage_use_[(uint32_t) (p + i) % ring_]);
+    if (need > ev_) {
+        fprintf(stderr, "abyss-metal: ABYSS_PLE=host: %d positions in one command buffer exceed the staging ring (%u)\n",
+                n, ring_);
+        abort();
+    }
+    if (need > m_->event.signaledValue) {
+        const double t = now_ms_();
+        for (int k = 0; m_->event.signaledValue < need; ++k)
+            if (k > 64) usleep(50);
+        ple_wait_ms += now_ms_() - t;
+    }
+    for (int i = 0; i < n; ++i) stage_use_[(uint32_t) (p + i) % ring_] = ev_ + 1;
+    if (!ple_late) ple_write(p, n);
+}
+
 void Engine::ple(int il, int p, int nc) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
     const int c0 = col_;
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
+    if (stage_) ple_stage(p, nc);
     for (int c = 0; c < nc; ++c) {
         col_ = c0 + c;
+        if (stage_) {
+            const PleStagedArgs sa{(uint32_t) (p + c) % ring_, ring_, nh, 0, md_->ple_table.row_bytes};
+            set(1, B(stage_));
+            setw(2, B(emb_));
+            bytes(3, sa);
+            dispatch("ple_gather_staged", MTLSizeMake(nh, 1, 1), MTLSizeMake(128, 1, 1));
+            continue;
+        }
         ga.p = (uint32_t) (p + c);
         set(0, B(hist_));
         setw(2, B(emb_));
@@ -1717,21 +1779,31 @@ void Engine::ple_ub(int il, int p, int T) {
     const Layer &l = md_->layers[il];
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
-    set(0, B(hist_));
-    setw(2, Bn(emb_, T));
-    bytes(3, ga);
-    tok(p, T, {emb_.cs});
-    if (md_->mlx) {
-        const Model &md = *md_;
-        for (int i = 0; i < 4; ++i)
-            [enc_ setBuffer:md.ple_tabs[std::min<size_t>(i, md.ple_tabs.size() - 1)] offset:0 atIndex:(i ? 3 + i : 1)];
-        [enc_ setBuffer:md.ple_shards offset:0 atIndex:7];
-        const PleMlxArgs pm{md.ple_shard_rows, md.ple_nshard, md.ple_wscale, 0};
-        bytes(8, pm);
-        dispatch("ple_gather_mlx_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+    if (stage_) {
+        ple_stage(p, T);
+        const PleStagedArgs sa{(uint32_t) p % ring_, ring_, nh, 0, md_->ple_table.row_bytes};
+        set(1, B(stage_));
+        setw(2, Bn(emb_, T));
+        bytes(3, sa);
+        tok(p, T, {emb_.cs});
+        dispatch("ple_gather_staged_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
     } else {
-        [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
-        dispatch("ple_gather_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+        set(0, B(hist_));
+        setw(2, Bn(emb_, T));
+        bytes(3, ga);
+        tok(p, T, {emb_.cs});
+        if (md_->mlx) {
+            const Model &md = *md_;
+            for (int i = 0; i < 4; ++i)
+                [enc_ setBuffer:md.ple_tabs[std::min<size_t>(i, md.ple_tabs.size() - 1)] offset:0 atIndex:(i ? 3 + i : 1)];
+            [enc_ setBuffer:md.ple_shards offset:0 atIndex:7];
+            const PleMlxArgs pm{md.ple_shard_rows, md.ple_nshard, md.ple_wscale, 0};
+            bytes(8, pm);
+            dispatch("ple_gather_mlx_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+        } else {
+            [enc_ setBuffer:md_->ple_table.buf offset:md_->ple_table.off atIndex:1];
+            dispatch("ple_gather_t", MTLSizeMake(nh, T, 1), MTLSizeMake(128, 1, 1));
+        }
     }
     mm(l.ple_key, emb_, pk_, T);
     mm(l.ple_value, emb_, pv_, T);

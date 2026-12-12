@@ -3,6 +3,7 @@
 // sum |w x|); ids, ranks, selections and copies: exact.  Run before and after a kernel is replaced (STAGE1 2a).
 #include <tuple>
 #include "forward.h"
+#include "ple_host.hpp"
 
 #include "../shaders/common.h"
 
@@ -1831,6 +1832,69 @@ static void test_t_small(int T) {
     }
 }
 
+// ABYSS_PLE=host (docs/metal/SMALL_MAC.ja.md 手順 2): the host's ple_row against the GPU's over random histories
+// with eos mixed in, and the staged gather (rows the host copied) against the table gather, bit for bit
+static void test_ple_host() {
+    const QType &q = QT[4];
+    const uint32_t eos = 9, hpn = 8, ngram = 3, nh = hpn * (ngram - 1);
+    PleGatherArgs a{};
+    a.eos = eos; a.hpn = hpn; a.ngram = ngram; a.row_bytes = 128 / 32 * 18;
+    for (int i = 0; i < 4; ++i) a.mult[i] = rnd() | 1;
+    uint64_t off = 0;
+    for (uint32_t i = 0; i < nh; ++i) { a.size[i] = 1000003 + 7919 * i; a.off[i] = off; off += a.size[i]; }
+    abyss::host::PleHash h;
+    h.eos = eos; h.hpn = hpn; h.ngram = ngram;
+    for (int i = 0; i < 4; ++i) h.mult[i] = a.mult[i];
+    for (uint32_t i = 0; i < nh; ++i) { h.size[i] = a.size[i]; h.off[i] = a.off[i]; }
+    {   // ple_row: 10k cases
+        const int L = 4096, N = 10000;
+        std::vector<int> hist(L), ps(N);
+        std::vector<uint32_t> hs(N);
+        for (auto &v : hist) v = (rnd() % 16 == 0) ? (int) eos : (int) (rnd() % 248320);
+        for (int i = 0; i < N; ++i) { ps[i] = (int) (rnd() % L); hs[i] = (uint32_t) (rnd() % nh); }
+        for (int i = 0; i < 8; ++i) ps[i] = i % 3;   // the start
+        id<MTLBuffer> br = zbuf((size_t) N * 8);
+        const uint32_t n = N;
+        id<MTLBuffer> bn = buf(&n, 4);
+        run("ple_rows", {{0, vbuf(hist)}, {1, vbuf(ps)}, {2, vbuf(hs)}, {4, br}, {5, bn}}, &a, sizeof a, 3,
+            S1((N + 255) / 256), S1(256));
+        auto g = rd<uint64_t>(br, N);
+        size_t bad = 0;
+        for (int i = 0; i < N; ++i) bad += g[i] != abyss::host::ple_row(hist.data(), h, ps[i], hs[i]);
+        report("ple_row host == gpu (10k)", bad == 0, (double) bad, "diff");
+    }
+    {   // staged vs table gather (one position; T positions through a ring that wraps)
+        for (auto &s : a.size) s = 0;
+        off = 0;
+        for (uint32_t i = 0; i < nh; ++i) { a.size[i] = 53 + 7 * i; a.off[i] = off; off += a.size[i]; h.size[i] = a.size[i]; h.off[i] = off - a.size[i]; }
+        std::vector<uint8_t> tab = qrows(q, (int) off, 128);
+        const uint32_t p0 = 5, T = 7, ring = 4, ce = nh * 128 + 64;
+        std::vector<int> hist(p0 + T);
+        for (auto &v : hist) v = (int) (rnd() % 12);   // some eos
+        id<MTLBuffer> bh = vbuf(hist), bt = vbuf(tab), st = zbuf((size_t) ring * nh * a.row_bytes);
+        size_t bad = 0;
+        for (uint32_t p = 0; p < p0 + T; ++p) {
+            a.p = p;
+            abyss::host::ple_stage(hist.data(), h, tab.data(), a.row_bytes, (int) p, 1, (uint8_t *) st.contents, ring);
+            id<MTLBuffer> e1 = zbuf(nh * 128 * 4), e2 = zbuf(nh * 128 * 4);
+            run("ple_gather", {{0, bh}, {1, bt}, {2, e1}}, &a, sizeof a, 3, S1(nh), S1(128));
+            PleStagedArgs sa{p % ring, ring, nh, 0, a.row_bytes};
+            run("ple_gather_staged", {{1, st}, {2, e2}}, &sa, sizeof sa, 3, S1(nh), S1(128));
+            bad += bitdiff(rd<float>(e1, nh * 128), rd<float>(e2, nh * 128));
+        }
+        report("ple_gather_staged", bad == 0, (double) bad, "bits");
+        // T > ring would overwrite within one dispatch: stage T positions in a ring of T + 3 starting mid-ring
+        const uint32_t ring2 = T + 3;
+        id<MTLBuffer> st2 = zbuf((size_t) ring2 * nh * a.row_bytes), e1 = zbuf((size_t) T * ce * 4), e2 = zbuf((size_t) T * ce * 4);
+        abyss::host::ple_stage(hist.data(), h, tab.data(), a.row_bytes, (int) p0, (int) T, (uint8_t *) st2.contents, ring2);
+        run("ple_gather_t", {{0, bh}, {1, bt}, {2, e1}, {20, tokbuf(p0, T, {ce})}}, &a, sizeof a, 3, S1(nh, T), S1(128));
+        PleStagedArgs sa{p0 % ring2, ring2, nh, 0, a.row_bytes};
+        run("ple_gather_staged_t", {{1, st2}, {2, e2}, {20, tokbuf(p0, T, {ce})}}, &sa, sizeof sa, 3, S1(nh, T), S1(128));
+        const size_t bad2 = bitdiff(rd<float>(e1, (size_t) T * ce), rd<float>(e2, (size_t) T * ce));
+        report("ple_gather_staged_t (wrap)", bad2 == 0, (double) bad2, "bits");
+    }
+}
+
 // attn_prep_t + pool_ub against attn_prep a position at a time over [p0, p0 + T) (the pooled rows of the blocks
 // that close there, a block that began before p0 included)
 static void test_attn_prep_t(int p0, int T) {
@@ -2038,6 +2102,7 @@ int main(int argc, char **argv) {
         test_ple_gather(12, {1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14});
         test_ple_mix(2);
         test_ple_mix(20);
+        test_ple_host();
     }
     if (want("hazard")) test_hazards();
     if (want("argmax")) {

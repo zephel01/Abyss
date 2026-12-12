@@ -120,6 +120,15 @@ public:
     }
     void open_gate(uint64_t v) { gev_.signaledValue = v; }
     int32_t out(int slot) const { return ((const int32_t *) out_.contents)[slot]; }
+    // ABYSS_PLE=host (docs/metal/SMALL_MAC.ja.md 3.3, 手順 2): the PLE layer reads the engram rows the host copied
+    // into a staging ring (ple_gather_staged) instead of the table.  An encode writes the rows of its positions from
+    // hist as it encodes them, unless ple_late (the caller's, set around the encode): then the caller writes them with ple_write()
+    // once hist holds them (the GPU's or the host's token), before it opens the gate the buffer waits for.  A slot
+    // still read by a buffer in flight is waited for before it is written (ple_wait_ms: that time).
+    bool ple_host() const { return stage_ != nil; }
+    bool ple_late = false;
+    void ple_write(int p, int n);
+    double ple_wait_ms = 0, ple_copy_ms = 0;
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
     // prof_slot >= 0 (with profile): this buffer is timed into slot prof_slot (0 or 1, the pipeline's two buffers)
@@ -233,6 +242,10 @@ private:
     // x at j xss (floats) in its column and writes y at yo + j yss; up: gate + up + SwiGLU
     bool gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, uint32_t yss, int nc, const WRef *up = nullptr);
     void ple(int il, int p, int nc = 1);
+    void ple_stage(int p, int n);   // ABYSS_PLE=host: the slots of [p, p + n) waited for, claimed, written unless late
+    id<MTLBuffer> stage_ = nil;     // the staging ring: ring_ positions of nh rows
+    uint32_t ring_ = 0;
+    std::vector<uint64_t> stage_use_;   // a slot's last reader: the event value its command buffer signals
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});
     // bindings of engine buffers: set = read, setw = written, setrw = both (3a's hazards; the range is [off, end))
     void set(int i, Buf b) { bind(i, b, true, false); }

@@ -430,3 +430,27 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 **合格**：4096 の gpu ms/tok は上限なしと 0.1% の差。
 
 1024 は、gpu の時間は同じで、tok/s の中央値だけが低い。64〜72 tok/s まで落ちる回は上限なしにもあった（2 巡目と 4 巡目）。このため、分割のせいではなく、完了の知らせの遅れによる停止が、5 巡のうちたまたま 1024 の回に多く重なったものと見ている。バインドの数は区間の数によらず同じで（テンソルごとに 1 つ）、residency set の要素が 2 から 27 に増えても、GPU の時間に差は出ていない。
+
+### 手順 2：engram をホストで読む（2026-12-12）
+
+**変えたところ**（`ABYSS_PLE=host`。既定は `gpu` で、動きは今と同じ）
+
+- `metal/host/ple_host.cpp`：GPU の `ple_row`（n-gram の番号計算）を C++ に移したもの。整数の計算は同じ。`ple_stage` は、位置ごとに nh 行（16 行 × 72 バイト）を、表の mmap から staging の ring にコピーする。
+- engram は Metal のバッファで包まない。residency set にも `tracked_bytes` にも入らない。表は mmap のまま読み、`madvise(MADV_RANDOM)` を付ける。MLX のフォルダと host の組み合わせはエラーで止める。
+- staging（`ple_stage`、共有バッファ）：計画の「slot」ではなく、位置の ring にした。大きさは `min(ctx+1, max(2·ub, 1024))` 位置で、ub 2048 で 4.7 MB。位置 p はスロット `p % ring` に入る。スロットごとに、最後に読むコマンドバッファの event 値を持ち、上書きの前にその完了を待つ。1 つのコマンドバッファの中で ring が足りないときは止める（起こらない大きさにしてある）。
+- カーネル：`ple_gather_staged`、`ple_gather_staged_t`。staging の行を、今の gather と同じ `dq_iq4nl` で戻す。テスト用に `ple_rows` も足した。
+- トークンがまだ決まっていない位置（生成中の次のトークン）は、gate をコマンドバッファの先頭に置く。前のバッファが終わってトークンが決まったら、ホストが行を書いてから gate を開ける。greedy も、sampled と同じ gate の経路を通る。
+- MTP は、host では必ず split（`ABYSS_MTP_SPLIT` と同じ形）にする。下書きのバッファが終わって下書きのトークンが決まってから行を書き、検証のバッファの gate を開ける。stderr の `TIME` に、この待ち（`pgate`：下書きの GPU 終了 → 検証の GPU 開始、p50 と p99）を足した。host の MTP では、`enc` にもこの待ちが入る。
+- PLE 層の直前で待つ形、listener、行キャッシュ、prefill の先読みは手順 3。
+
+**結果**（Chrome 使用中。速さは測っていない）
+
+| 確認 | 結果 |
+|---|---|
+| (i) 単体テスト | `ple_row`：GPU と C++ が 1 万件で一致（eos を 1/16 混ぜた乱数の hist、表の大きさは約 100 万行）。`ple_gather_staged` と `ple_gather_staged_t`（ring が回り込む場合を含む）が、今の gather とビット単位で一致。abyss-metal-test 582 件（＋3） |
+| (ii) md5 と `ABYSS_STATE_MD5` | gen_ja／gen_code／p4k × 7 構成（gemv、gemm、gemm+MTP、ub 512 の gemm と gemm+MTP、sampled、sampled+MTP）× 2 回、256 トークン。21 構成すべてで、host と gpu の出力 md5 と状態の md5（K、V、ik、pooled、ssm、conv、ple）が一致。gpu 側の md5 は手順 1 と同じ |
+| (iii) `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` | 20 リクエストを 3 構成で。gemv（MTP なし・あり）：検査 13 回とも差 0。gemm+MTP：host と gpu で md5 と検査の値がすべて一致 |
+| (iv) メモリ | host：`engram_mb=0.0`、`total_mb` が 35867 → 24885 MB。`ABYSS_MEM` に `wrap engram` が出ず、`ple_stage 4.72 MB` が出る。常駐は 37.6 → 26.1 GB |
+| host のテスト、test_docs_pairs | 70313 件（＋23）、OK |
+
+(iii) の gemm+MTP では、チェックポイントからの再開（16、20、211、351、421 の位置）でも検査に差が出た。手順 2 の前の版（54d01fe）でも同じ値が出るので、手順 2 によるものではない。PREFIX.ja.md の表（gemm のチェックポイントは差 0）とは違うので、別に調べる。4030 からの再開は差 0。

@@ -158,12 +158,15 @@ struct Runner {
         for (int k = 0; k < nd; ++k) printf(" N%d %.3f", k + 1, nl ? len[k] / nl : 0.0);
         printf("\n");
     }
-    struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0; };
+    // pgate (ABYSS_PLE=host with MTP): the verify buffer's start after the draft's end, the GPU waiting for the host's
+    // rows (pg: each iteration's, for p50 / p99)
+    struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0, pgate = 0;
+                std::vector<double> pg; };
     Tm tm;
     // ABYSS_TIME_TRACE=<file>: generate() appends one line per decoded token n (n >= 1) at the end of each run - the host
     // time, gap, wake, GPU time and step (ms), the process's major and minor page faults and the system's page-ins since
     // the last token, then on mach_absolute_time in seconds: t1 CB n's GPUEndTime, t2 its completed handler called, t3 the
-    // host back from the wait, t4 the host opened CB n + 1's gate (sampled; 0 greedy), CB n + 1 committed, t5 CB n + 1's
+    // host back from the wait, t4 the host opened CB n + 1's gate (sampled or ABYSS_PLE=host; else 0), CB n + 1 committed, t5 CB n + 1's
     // GPUStartTime (0: none).  A stall is t5 - t1 > 50 ms; t2 - t1 long there is the completion's delay in macOS (the
     // GPU done, the handler late), t3 - t2 the host thread waking late, t5 - t4 the next buffer starting late.  Off: no
     // handler is added and nothing is timed; the buffers' work is the same either way
@@ -204,6 +207,11 @@ struct Runner {
         printf("TIME %s n %d wall %.3f enc %.3f wait %.3f gpu %.3f gap %.3f wake %.3f", what, tm.n, dec_ms * k, tm.enc * k,
                tm.wait * k, tm.gpu * k, tm.gap * k, tm.wake * k);
         if (tm.draft > 0) printf(" draft %.3f verify %.3f", tm.draft * k, tm.verify * k);
+        if (!tm.pg.empty()) {
+            std::vector<double> v = tm.pg;
+            std::sort(v.begin(), v.end());
+            printf(" pgate %.3f p50 %.3f p99 %.3f", tm.pgate * k, v[v.size() / 2], v[std::min(v.size() - 1, v.size() * 99 / 100)]);
+        }
         printf(" ms/unit\n");
     }
 
@@ -531,7 +539,9 @@ struct Runner {
             sub_max = t;
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
+            e->ple_late = t > 0 && e->ple_host();   // its token (hist[n0 - 1 + t]) is not known yet
             e->encode(enc, n0 - 1 + t, true, !sm, t & 1);
+            e->ple_late = false;
             if (trace_f) {   // ABYSS_TIME_TRACE's t2 (a handler only: the buffer's work is the same)
                 auto th = trace_ch;
                 [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
@@ -567,7 +577,7 @@ struct Runner {
         }
         for (int t = 0; t < max_new; ++t) @autoreleasepool {
             const double ta = now_ms();
-            if (sm && t + 1 < max_new) gate = e->gate();
+            if ((sm || e->ple_host()) && t + 1 < max_new) gate = e->gate();
             next = t + 1 < max_new ? submit(t + 1) : nil;
             const double tb = now_ms();
             // t == 0: the prefill's own error first (a failed buffer can make the later ones fail too)
@@ -580,8 +590,9 @@ struct Runner {
             }
             const double tc = now_ms(), hw = host_s();
             double t4 = 0;
-            if (sm) {   // the token the next buffer reads, then its gate
-                e->hist()[n0 + t] = pick(0, n0 - 1 + t);
+            if (sm || gate) {   // the token the next buffer reads (with ABYSS_PLE=host its engram rows), then its gate
+                if (sm) e->hist()[n0 + t] = pick(0, n0 - 1 + t);
+                if (gate && e->ple_host()) e->ple_write(n0 + t, 1);
                 open();
                 if (trace_f) t4 = host_s();
             }
@@ -659,7 +670,9 @@ struct Runner {
         // 段 4: the verify's 2 columns in one encode (nc = 2); ABYSS_MTP_SEQ=1 a column at a time (段 1-3);
         // ABYSS_MTP_SPLIT=1 the draft in a command buffer of its own (its GPU time apart from the verify's)
         const bool seq = getenv("ABYSS_MTP_SEQ") && atoi(getenv("ABYSS_MTP_SEQ")) != 0;
-        const bool split = getenv("ABYSS_MTP_SPLIT") && atoi(getenv("ABYSS_MTP_SPLIT")) != 0;
+        // ABYSS_PLE=host (SMALL_MAC.ja.md 手順 2): always split, the verify behind a gate at its start that the host
+        // opens once the draft is in hist and the window's engram rows are staged (手順 3 moves the wait to the PLE layer)
+        const bool split = (getenv("ABYSS_MTP_SPLIT") && atoi(getenv("ABYSS_MTP_SPLIT")) != 0) || e->ple_host();
         // measurement only (docs/metal/MTP.ja.md, 下書きを 2〜3 個に): ABYSS_MTP_CHAIN=N (2..3) chains N - 1 more draft
         // steps after the draft, each from the step before: the token it drafted (hist) and its own residual R_
         // (column 0, after the final mixer's pending write) as the next step's h - the trunk's R at p is the first
@@ -770,7 +783,9 @@ struct Runner {
                 e->end(cbd, enc);
             }
             const bool prof_it = e->profile && !split && it >= prof_a && it < prof_b;
+            const uint64_t pg = e->ple_host() ? e->gate() : 0;
             id<MTLCommandBuffer> cb = e->begin(enc, prof_it ? 0 : -1);
+            e->ple_late = pg != 0;
             if (!split) {
                 if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
                 e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
@@ -782,7 +797,17 @@ struct Runner {
             } else {
                 e->encode(enc, q + 1, true, false, 0, c0, vcols);   // a0 and a1, the 2 columns together
             }
+            e->ple_late = false;
             e->end(cb, enc);
+            if (pg) {   // the draft (and chained drafts) in hist: the window's rows, then the verify's gate
+                const bool ok = wait_ok(cbd, err);
+                if (ok) e->ple_write(q + 1, seq ? 2 : vcols);
+                e->open_gate(pg);
+                if (!ok) {
+                    [cb waitUntilCompleted];
+                    return false;
+                }
+            }
             const double tb = now_ms();
             if (!wait_ok(cb, err)) return false;
             const double tc = now_ms(), hw = host_s();
@@ -799,6 +824,10 @@ struct Runner {
                 tm.wake += (hw - cb.GPUEndTime) * 1e3;
                 tm.draft += gd;
                 tm.verify += cbd ? g : 0;
+                if (pg) {
+                    tm.pgate += (cb.GPUStartTime - cbd.GPUEndTime) * 1e3;
+                    tm.pg.push_back((cb.GPUStartTime - cbd.GPUEndTime) * 1e3);
+                }
             }
             if (prof_it) prof_add(0, g);
             prev_end = cb.GPUEndTime;
@@ -1086,6 +1115,7 @@ int main(int argc, char **argv) {
                 .kv("prefix_max", pon ? prefix_max() : 0).kv("prefix_max_src", src("ABYSS_PREFIX_MAX"))
                 .kv("prefix_live", !getenv("ABYSS_PREFIX_LIVE") || atoi(getenv("ABYSS_PREFIX_LIVE")) != 0)
                 .kv("prefix_live_src", src("ABYSS_PREFIX_LIVE"))
+                .kv("ple", md.ple_host ? "host" : "gpu").kv("ple_src", src("ABYSS_PLE"))
                 .emit();
         }
         {   // all of the weights and buffers must fit in the GPU's working set, or the page-in thrashes
@@ -1103,7 +1133,7 @@ int main(int argc, char **argv) {
             if (LOG) {   // log memory: the check's terms by the buffers' labels (MB)
                 std::map<std::string, uint64_t> by = m.bytes_by_label();
                 const uint64_t w = md.mlx ? md.mlx_weight_bytes : md.main_file().map_size(),
-                               eg = md.mlx ? md.mlx_ple_bytes : md.table_file() ? md.table_file()->map_size() : 0;
+                               eg = md.mlx ? md.mlx_ple_bytes : md.table_file() && !md.ple_host ? md.table_file()->map_size() : 0;
                 uint64_t kv = 0, st = 0, sc = 0;
                 for (auto &x : by) {
                     if (x.first.empty() || x.first == "mlx") continue;   // the weights and engram

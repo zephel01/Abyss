@@ -4,6 +4,7 @@
 //
 // Each check says what would be wrong if it failed.  The reference below is a slow, separate implementation
 // (full sort, no early exits) of the rules in sampling.hpp, so a shared mistake has to be made twice.
+#include "ple_host.hpp"
 #include "sampling.hpp"
 
 #include <algorithm>
@@ -388,6 +389,66 @@ void test_speed() {
     }
 }
 
+
+// the engram's hash rows (ple_host.hpp): the window's tokens as the GPU's ple_row takes them, and the stage copy
+void test_ple_host() {
+    PleHash a;
+    a.eos = 9;
+    a.hpn = 8;
+    a.ngram = 3;
+    a.mult[0] = 3;
+    a.mult[1] = 1000003;
+    a.mult[2] = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 16; ++i) { a.size[i] = 1000 + 7 * i; a.off[i] = 20000 * i; }
+    CHECK(a.heads() == 16, "heads %u", a.heads());
+    auto mix = [&](uint32_t hh, uint64_t s0, uint64_t s1, uint64_t s2) {
+        uint64_t m = s0 * a.mult[0] ^ s1 * a.mult[1];
+        if (hh / a.hpn + 2 > 2) m ^= s2 * a.mult[2];
+        return m % a.size[hh] + a.off[hh];
+    };
+    const int32_t h[6] = {5, 9, 7, 11, 13, 9};
+    for (uint32_t hh : {0u, 7u, 8u, 15u}) {
+        // before the start: eos
+        CHECK(ple_row(h, a, 0, hh) == mix(hh, 5, 9, 9), "p 0 head %u", hh);
+        // p's own eos does not cut: p 1 is eos itself, hist[0] stays
+        CHECK(ple_row(h, a, 1, hh) == mix(hh, 9, 5, 9), "p 1 head %u", hh);
+        // an eos before p: it and everything before it become eos
+        CHECK(ple_row(h, a, 2, hh) == mix(hh, 7, 9, 9), "p 2 head %u", hh);
+        CHECK(ple_row(h, a, 3, hh) == mix(hh, 11, 7, 9), "p 3 head %u", hh);
+        CHECK(ple_row(h, a, 5, hh) == mix(hh, 9, 13, 11), "p 5 head %u", hh);
+    }
+    // the stage: position p's head hh at (p * 16 + hh) rows, the table row's bytes
+    const uint64_t rb = 4, rows = 20000 * 16;
+    std::vector<uint8_t> tab(rows * rb), st(6 * 16 * rb, 0xEE);
+    for (uint64_t r = 0; r < rows; ++r)
+        for (uint64_t b = 0; b < rb; ++b) tab[r * rb + b] = (uint8_t) (r * 31 + b * 7);
+    ple_stage(h, a, tab.data(), rb, 2, 3, st.data(), 6);
+    int bad = 0;
+    for (int p = 0; p < 6; ++p)
+        for (uint32_t hh = 0; hh < 16; ++hh) {
+            const uint8_t *g = st.data() + ((uint64_t) p * 16 + hh) * rb;
+            for (uint64_t b = 0; b < rb; ++b) {
+                const uint8_t want = p >= 2 && p < 5 ? tab[ple_row(h, a, p, hh) * rb + b] : 0xEE;
+                bad += g[b] != want;
+            }
+        }
+    CHECK(bad == 0, "ple_stage: %d bytes differ", bad);
+    // a ring of 3 slots: positions 2, 3, 4 to slots 2, 0, 1
+    std::fill(st.begin(), st.end(), 0xEE);
+    ple_stage(h, a, tab.data(), rb, 2, 3, st.data(), 3);
+    bad = 0;
+    for (int s = 0; s < 6; ++s)
+        for (uint32_t hh = 0; hh < 16; ++hh) {
+            const uint8_t *g = st.data() + ((uint64_t) s * 16 + hh) * rb;
+            const int p = s == 2 ? 2 : s == 0 ? 3 : s == 1 ? 4 : -1;
+            for (uint64_t b = 0; b < rb; ++b) {
+                const uint8_t want = p >= 0 ? tab[ple_row(h, a, p, hh) * rb + b] : 0xEE;
+                bad += g[b] != want;
+            }
+        }
+    CHECK(bad == 0, "ple_stage ring 3: %d bytes differ", bad);
+}
+
 }  // namespace
 
 int main() {
@@ -401,6 +462,7 @@ int main() {
     test_verify_chain();
     test_parse_keys();
     test_speed();
+    test_ple_host();
     run_prefix_cache_tests(g_pass, g_fail);
     std::printf("abyss_host_tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

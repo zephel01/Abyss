@@ -818,6 +818,24 @@ kernel void ple_gather(device const int *hist [[buffer(0)]], device const uchar 
                        ushort ntg [[threads_per_threadgroup]]) {
     ple_gather_body(hist, tab, emb, a, (int) a.p, hh, tid, ntg);
 }
+// ABYSS_PLE=host: the row the host staged (metal/host/ple_host.cpp's ple_row picked it), the same dq_iq4nl
+static inline void ple_staged_body(device const uchar *stage, device float *emb, constant PleStagedArgs &a, uint slot,
+                                   uint hh, ushort tid, ushort ntg) {
+    device const uchar *r = stage + ((uint64_t) slot * a.nh + hh) * a.row_bytes;
+    for (uint i = tid; i < 128; i += ntg) emb[hh * 128 + i] = dq_iq4nl(r, i);
+}
+kernel void ple_gather_staged(device const uchar *stage [[buffer(1)]], device float *emb [[buffer(2)]],
+                              constant PleStagedArgs &a [[buffer(3)]], uint hh [[threadgroup_position_in_grid]],
+                              ushort tid [[thread_index_in_threadgroup]], ushort ntg [[threads_per_threadgroup]]) {
+    ple_staged_body(stage, emb, a, a.slot, hh, tid, ntg);
+}
+// the tests' check of the host's ple_row (tests/kernels.mm): rows[i] = ple_row(hist, a, ps[i], hs[i]), a thread each
+kernel void ple_rows(device const int *hist [[buffer(0)]], device const int *ps [[buffer(1)]],
+                     device const uint *hs [[buffer(2)]], constant PleGatherArgs &a [[buffer(3)]],
+                     device ulong *rows [[buffer(4)]], constant uint &n [[buffer(5)]],
+                     uint i [[thread_position_in_grid]]) {
+    if (i < n) rows[i] = ple_row(hist, a, ps[i], hs[i]);
+}
 
 // ---- PLE: key / query norms, the per-stream gate, the gated value, its norm into the history ring, the dilated
 //      depthwise conv over the ring, R += gated + silu(conv).  One stream a threadgroup.
@@ -1137,6 +1155,15 @@ kernel void ple_gather_t(device const int *hist [[buffer(0)]], device const ucha
                          uint2 tid2 [[thread_position_in_threadgroup]], uint2 ntg2 [[threads_per_threadgroup]]) {
     const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
     ple_gather_body(hist, tab, emb + (uint64_t) tg.y * t.s[0], a, (int) (t.p0 + tg.y), tg.x, tid, ntg);
+}
+
+// s: emb   (threadgroup (head, token); position p0 + token at slot (slot + token) % ring)
+kernel void ple_gather_staged_t(device const uchar *stage [[buffer(1)]], device float *emb [[buffer(2)]],
+                                constant PleStagedArgs &a [[buffer(3)]], constant TokArgs &t [[buffer(20)]],
+                                uint2 tg [[threadgroup_position_in_grid]], uint2 tid2 [[thread_position_in_threadgroup]],
+                                uint2 ntg2 [[threads_per_threadgroup]]) {
+    const ushort tid = (ushort) tid2.x, ntg = (ushort) ntg2.x;
+    ple_staged_body(stage, emb + (uint64_t) tg.y * t.s[0], a, (a.slot + tg.y) % a.ring, tg.x, tid, ntg);
 }
 
 kernel void ple_gather_mlx_t(device const int *hist [[buffer(0)]], device const uchar *t0 [[buffer(1)]],

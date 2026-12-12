@@ -63,6 +63,11 @@ public:
     id<MTLBuffer> ple_shards = nil;
     uint32_t ple_shard_rows = 0, ple_nshard = 0;
     float ple_wscale = 1.f;
+    // ABYSS_PLE=host (docs/metal/SMALL_MAC.ja.md 3.3, 手順 2): the engram table is read on the CPU from its mapping
+    // (ple_host_tab: the table's first row; ple_table keeps type, shape and row_bytes, buf nil when the table is a file
+    // of its own, which is then neither wrapped nor in the residency set).  gpu (the default): the GPU reads the table
+    bool ple_host = false;
+    const uint8_t *ple_host_tab = nullptr;
     Gguf &main_file() { return *main_; }   // GGUF only (mlx false)
     Gguf *table_file() { return table_.get(); }
 

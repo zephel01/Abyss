@@ -2,7 +2,9 @@
 #include "model.h"
 
 #include <algorithm>
+#include <cstring>
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -72,9 +74,16 @@ WRef Model::ref(const Gguf &g, const std::vector<Range> &rs, const std::string &
 }
 
 bool Model::load(Mtl &m, const std::string &path, const std::string &table, std::string &err) {
+    if (const char *v = getenv("ABYSS_PLE"); v && *v) {
+        if (!strcmp(v, "host")) ple_host = true;
+        else if (strcmp(v, "gpu")) { err = std::string("ABYSS_PLE=") + v + ": gpu or host"; return false; }
+    }
     {
         struct stat st;
-        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return load_mlx(m, path, err);
+        if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (ple_host) { err = "ABYSS_PLE=host: GGUF only (not an MLX folder)"; return false; }
+            return load_mlx(m, path, err);
+        }
     }
     main_ = std::make_unique<Gguf>();
     if (!main_->open(path, err)) return false;
@@ -222,11 +231,24 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
             if (table.empty()) { err = "the PLE table is not in the model file: --ple <engram gguf>"; return false; }
             table_ = std::make_unique<Gguf>();
             if (!table_->open(table, err)) return false;
-            // one tensor, so one buffer: over maxBufferLength it stops here (ABYSS_TEST_MAXBUF_MB is for the weights)
-            if (!wrap_file(m, *table_, "engram", (uint64_t) m.dev.maxBufferLength, table_rs_, err)) return false;
-            ple_table = ref(*table_, table_rs_, "per_layer_token_embd.weight", true, err);
-            if (!err.empty()) return false;
+            if (ple_host) {   // not wrapped: the host copies the rows it needs (random rows: no read-ahead)
+                const Tensor *t = table_->tensor("per_layer_token_embd.weight");
+                if (!t) { err = "missing tensor per_layer_token_embd.weight in " + table; return false; }
+                ple_table.nbytes = t->nbytes;
+                ple_table.row_bytes = t->row_bytes();
+                ple_table.type = t->type;
+                for (int d = 0; d < 4; ++d) ple_table.ne[d] = t->ne[d];
+                ple_host_tab = table_->data() + t->offset;
+                madvise((void *) table_->data(), table_->map_size(), MADV_RANDOM);
+            } else {
+                // one tensor, so one buffer: over maxBufferLength it stops here (ABYSS_TEST_MAXBUF_MB is for the weights)
+                if (!wrap_file(m, *table_, "engram", (uint64_t) m.dev.maxBufferLength, table_rs_, err)) return false;
+                ple_table = ref(*table_, table_rs_, "per_layer_token_embd.weight", true, err);
+                if (!err.empty()) return false;
+            }
         }
+        if (ple_host && !ple_host_tab)   // the table inside the model file: wrapped with the weights, read from there
+            ple_host_tab = g.data() + g.tensor("per_layer_token_embd.weight")->offset;
         if (ple_table.type != T_IQ4_NL || ple_table.ne[0] != 128) {
             err = "per_layer_token_embd: IQ4_NL rows of 128 expected";
             return false;
