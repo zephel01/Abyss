@@ -282,6 +282,8 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
                 ple_table.type = t->type;
                 for (int d = 0; d < 4; ++d) ple_table.ne[d] = t->ne[d];
                 ple_host_tab = table_->data() + t->offset;
+                ple_host_path = table;
+                ple_host_off = t->offset;
                 madvise((void *) table_->data(), table_->map_size(), MADV_RANDOM);
             } else {
                 // one tensor, so one buffer: over maxBufferLength it stops here (ABYSS_TEST_MAXBUF_MB is for the weights)
@@ -291,7 +293,7 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
             }
         }
         if (ple_host && !ple_host_tab)   // the table inside the model file: wrapped with the weights, read from there
-            ple_host_tab = g.data() + g.tensor("per_layer_token_embd.weight")->offset;
+            ple_host_tab = g.data() + g.tensor("per_layer_token_embd.weight")->offset;   // (no ple_host_path)
         if (ple_table.type != T_IQ4_NL || ple_table.ne[0] != 128) {
             err = "per_layer_token_embd: IQ4_NL rows of 128 expected";
             return false;

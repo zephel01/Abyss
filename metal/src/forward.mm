@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace abyss {
@@ -242,6 +243,23 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const uint64_t mb = cm && *cm ? (uint64_t) std::max(0, atoi(cm)) : 64;
         if (mb) pcache_ = std::make_unique<abyss::host::PleRowCache>(mb << 20, md.ple_table.row_bytes);
         if (const char *pp = getenv("ABYSS_PLE_PAR"); pp && *pp) ple_par = (uint32_t) std::max(0, atoi(pp));
+        if (const char *nc = getenv("ABYSS_PLE_NOCACHE"); nc && atoi(nc) != 0) {
+            if (md.ple_host_path.empty()) {
+                fprintf(stderr, "abyss-metal: ABYSS_PLE_NOCACHE=1 needs the engram as its own file (--ple)\n");
+                abort();
+            }
+            pfile_.fd = open(md.ple_host_path.c_str(), O_RDONLY);
+            if (pfile_.fd < 0 || fcntl(pfile_.fd, F_NOCACHE, 1) != 0) {
+                fprintf(stderr, "abyss-metal: ABYSS_PLE_NOCACHE: cannot open %s without the page cache\n",
+                        md.ple_host_path.c_str());
+                abort();
+            }
+            pfile_.off = md.ple_host_off;
+            pfile_.page = (uint32_t) getpagesize();   // 16 KB on Apple silicon
+            fprintf(stderr, "abyss-metal: ABYSS_PLE_NOCACHE=1: engram rows not in the %llu MB cache read from the SSD "
+                            "(F_NOCACHE, %u-byte pages)\n",
+                    (unsigned long long) mb, pfile_.page);
+        }
         if (md.embd_host) {
             // ABYSS_EMBED=host (手順 4 B): token_embd's rows staged like the engram's, a ring of ring_ rows; the embed
             // kernels read it through eidx_ (eidx_[i] = i % ring_, so T rows from any slot need no wrap of their own)
@@ -1140,7 +1158,7 @@ static abyss::host::PleHash ple_hash(const Model &md) {
 void Engine::ple_write(int p, int n) {
     const double t = now_ms_();
     abyss::host::ple_stage(hist(), ple_hash(*md_), md_->ple_host_tab, md_->ple_table.row_bytes, p, n,
-                           (uint8_t *) stage_.contents, ring_, pcache_.get(), ple_par);
+                           (uint8_t *) stage_.contents, ring_, pcache_.get(), ple_par, &pfile_);
     if (estage_) {   // ABYSS_EMBED=host: token_embd's rows of the same positions
         const uint64_t rb = md_->token_embd.row_bytes;
         const int32_t *hs = hist();

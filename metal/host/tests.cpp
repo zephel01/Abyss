@@ -11,12 +11,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numeric>
 #include <random>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using namespace abyss::host;
 
@@ -525,6 +527,43 @@ void test_ple_cache() {
     CHECK(bad == 0, "ple_stage with the cache / in parallel: %d calls differ", bad);
     CHECK(c.hits > 0 && c.misses > 0, "ple_stage cache hits %llu misses %llu", (unsigned long long) c.hits,
           (unsigned long long) c.misses);
+
+    // 手順 4 C: the misses read from a file (a header of 1000 bytes before the table; pages of 256 and 16384 bytes, so
+    // rows of 72 cross page edges and the last page is short) give the same bytes
+    const char *td = getenv("TMPDIR");
+    std::string ps = std::string(td && *td ? td : "/tmp") + "/abyss_ple_fileXXXXXX";
+    std::vector<char> path(ps.begin(), ps.end());
+    path.push_back(0);
+    const int fd = mkstemp(path.data());
+    CHECK(fd >= 0, "mkstemp");
+    if (fd >= 0) {
+        const uint64_t off = 1000;
+        std::vector<uint8_t> file(off, 0xEE);
+        file.insert(file.end(), tab.begin(), tab.end());
+        CHECK(write(fd, file.data(), file.size()) == (ssize_t) file.size(), "write the table file");
+        for (uint32_t page : {256u, 16384u}) {
+            PleFile f;
+            f.fd = fd;
+            f.off = off;
+            f.page = page;
+            PleRowCache c2(200 * rb2, rb2);
+            int bad2 = 0;
+            for (int p0 = 0, k = 0; p0 < 3000; ++k) {
+                const int n = k % 3 == 0 ? 1 : k % 3 == 1 ? 17 : 700;
+                const int m = std::min(n, 3000 - p0);
+                std::memset(got.data(), 0, got.size());
+                ple_stage(h.data(), a, tab.data(), rb2, p0, m, want.data(), ring);
+                ple_stage(h.data(), a, nullptr, rb2, p0, m, got.data(), ring, k & 1 ? &c2 : nullptr, k % 4 < 2 ? 1 : 0, &f);
+                for (int q = p0; q < p0 + m; ++q)   // only the slots written this call (got was cleared)
+                    bad2 += std::memcmp(want.data() + (uint64_t) (q % ring) * 16 * rb2,
+                                        got.data() + (uint64_t) (q % ring) * 16 * rb2, 16 * rb2) != 0;
+                p0 += m;
+            }
+            CHECK(bad2 == 0, "ple_stage from the file (page %u): %d positions differ", page, bad2);
+        }
+        close(fd);
+        unlink(path.data());
+    }
 }
 
 }  // namespace

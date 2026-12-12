@@ -70,6 +70,10 @@ public:
     // GPU reads the table.  host is the default for a GGUF (v0.2.2)
     bool ple_host = false;
     const uint8_t *ple_host_tab = nullptr;
+    // the engram file ple_host_tab is in (--ple) and the table's offset there (ABYSS_PLE_NOCACHE=1 reads the rows with
+    // pread; empty when the table is inside the model file)
+    std::string ple_host_path;
+    uint64_t ple_host_off = 0;
     // small Mac (SMALL_MAC.ja.md 手順 4 B): mtp_off (ABYSS_MTP=0) - the MTP block is not wrapped, has_mtp false;
     // embd_host (ABYSS_EMBED=host, needs ple_host and mtp_off) - token_embd is not wrapped either (buf nil), its rows
     // read on the host from embd_host_tab and staged with the engram's (forward.mm)

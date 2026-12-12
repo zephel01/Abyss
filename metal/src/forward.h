@@ -152,6 +152,9 @@ public:
     // (default 8; 0 never)
     std::unique_ptr<abyss::host::PleRowCache> pcache_;
     uint32_t ple_par = 8;
+    // ABYSS_PLE_NOCACHE=1 (手順 4 C, a measurement): the rows not in the cache read with pread from the engram opened
+    // with F_NOCACHE - every miss a read from the SSD, as on a Mac whose page cache cannot keep the engram
+    abyss::host::PleFile pfile_;
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
     // prof_slot >= 0 (with profile): this buffer is timed into slot prof_slot (0 or 1, the pipeline's two buffers)

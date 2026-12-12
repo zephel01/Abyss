@@ -60,4 +60,15 @@ private:
 void ple_stage(const int32_t *hist, const PleHash &a, const uint8_t *tab, uint64_t row_bytes, int p0, int n,
                uint8_t *stage, uint32_t ring, PleRowCache *cache, uint32_t par_min);
 
+// 手順 4 C (ABYSS_PLE_NOCACHE=1, a measurement): the rows not found read with pread from fd (opened with F_NOCACHE by
+// the engine, so macOS keeps none of it in the page cache: every miss is a read from the SSD), the page(s) of `page`
+// bytes holding the row, at file offset off + row * row_bytes.  The same bytes as ple_stage; tab is not read.
+struct PleFile {
+    int fd = -1;
+    uint64_t off = 0;
+    uint32_t page = 16384;
+};
+void ple_stage(const int32_t *hist, const PleHash &a, const uint8_t *tab, uint64_t row_bytes, int p0, int n,
+               uint8_t *stage, uint32_t ring, PleRowCache *cache, uint32_t par_min, const PleFile *file);
+
 }  // namespace abyss::host
