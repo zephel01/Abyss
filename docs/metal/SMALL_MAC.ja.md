@@ -277,7 +277,7 @@ CUDA 版はホストで番号を計算し、SSD から直接読み、行のキ�
 
 ## 6. 問 5：作業の順番と合否の条件
 
-**優先順位（2026-12-12 決定）**：Mac で開発しながら使うには、現実的に 32 GB か 48 GB 以上が要る。そこで、手順 0〜3（engram をホストで読む：36 GB で今のファイルが動き、48 GB に余裕ができる）→ 手順 4〜5（IQ4_XS・IQ3_S：32 GB 機）で一区切りにする。24 GB・16 GB 機向けの型（手順 6〜7）は保留。
+**優先順位（2026-12-12 決定）**：24〜32 GB の Mac で使えることを目標にする。手順 0〜3（engram をホストで読む：36 GB で今のファイルが動き、48 GB に余裕ができる）→ 手順 4〜5（IQ4_XS・IQ3_S：32 GB 機）→ 手順 6a（IQ3_XXS・IQ2_S：24 GB 機、推奨は UD-IQ2_M）で一区切りにする。16 GB 機向けの型（手順 6b・7）は保留。
 
 実機は M3 Max 64 GB の 1 台だけ（ほかの Mac は利用者の報告）。小さい機種は `ABYSS_TEST_WSET_MB`（main.mm:1021-1023、既存）と、新しく作る `ABYSS_TEST_MEM_MB`・`ABYSS_TEST_MAXBUF_MB` で真似る。
 M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は使わない。
@@ -289,8 +289,9 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 | 2 | engram をホストで読む（staging、`ple_gather_staged`、ホストの番号計算、gate は cb の先頭） | (i) 単体テスト：C++ の ple_row と GPU の ple_row が、eos を混ぜた乱数の hist 1 万件で一致。staged と今の gather で emb_ がビット単位で一致。(ii) `ABYSS_PLE=host` と `gpu` で、出力の md5 と `ABYSS_STATE_MD5` が一致（MTP あり／なし、sampled、prefill の ub 512/2048）。(iii) `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` が通る。(iv) host では `ABYSS_MEM` に engram が出ない |
 | 3 | 遅れを隠す（PLE 層の前で待つ、listener、行キャッシュ、prefill の先読み） | M3 Max で生成の tok/s が gpu モードの −2% 以内（MTP なし）、−3% 以内（MTP あり）。`sudo purge` の直後でも p99 の `ple_wait` が 0.5 ms 未満。prefill の tok/s が −2% 以内 |
 | 4 | IQ4_XS（Dq、Mq、GU、MM/MMID）、`embed_q5_k`、テスト用の `dq_` カーネル | 単体テスト：戻した値が C の参照とビット単位で一致（乱数のブロックと、実ファイルの 1000 行）。gemv は 1e-5、mm と mm_id は既存の基準。UD-IQ4_XS の 7 本で、llama.cpp（同じファイル）と比べて 2.5 節の基準を満たす |
-| 5 | IQ3_S（iq_tables.h を作る） | 同じ単体テスト。UD-Q3_K_XL で 7 本が基準を満たす。**ここで一区切り（32 GB 機まで）** |
-| 6 | 【保留】IQ3_XXS、IQ2_S、IQ2_XS、IQ2_XXS（24 GB・16 GB 機向け） | 利用者から要望が来たら。合否は同上（UD-IQ3_XXS、UD-Q2_K_XL、UD-IQ2_M、UD-IQ2_XXS） |
+| 5 | IQ3_S（iq_tables.h を作る） | 同じ単体テスト。UD-Q3_K_XL で 7 本が基準を満たす |
+| 6a | IQ3_XXS、IQ2_S（24 GB 機向け） | 同じ単体テスト。UD-Q2_K_XL、UD-IQ3_XXS、UD-IQ2_M で 7 本が基準を満たす。**ここで一区切り（24 GB 機まで）** |
+| 6b | 【保留】IQ2_XS、IQ2_XXS（16 GB 機向け） | 利用者から要望が来たら。合否は同上（UD-IQ2_XXS） |
 | 7 | 【保留】IQ1_M | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
 | 8 | 速さ（2.4 節の 1〜4） | 各変更で md5 が前の版と一致（足す順番を変えないもの）、または 7 本の基準を満たす。生成と prefill の tok/s を、同じファイルの llama.cpp と並べて記録する |
 | 9 | `--probe`、`--plan`、`ABYSS_AUTO`、start.sh の書き換え | `ABYSS_TEST_MEM_MB` と `ABYSS_TEST_WSET_MB` で 16／24／32／36／48／64 GB を真似る。選ばれた組（ファイル、モード、ub、ctx）が 4 節の表と一致し、理由の 1 行が出る |
@@ -312,20 +313,20 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 - **gate と up の型が層ごとに違うファイル**：gu と gid（forward.mm:1661）は同じ型を前提にしている。対象ファイルでは個数がそろっている【確認：表】が、層ごとの一致は `--tensors` で確かめる。違えば逃げ道（別々に流す）で動く。
 - **実機が 1 台**：M1・M2 の Apple7/8 での速さと上限の値は、利用者の報告に頼る。上限の見込み（2/3 と 75%）は新しい macOS で違う可能性がある（開発機は 81%）。だから式ではなく実測の値で決める。
 
-## 7. 16〜24 GB の Mac（保留中。やり方・使い方・制限を先に書いておく）
+## 7. 16〜24 GB の Mac（24 GB は手順 6a で対応、16 GB は保留。やり方・使い方・制限）
 
-手順 6〜7 は保留にしたが、利用者から聞かれたときと、再開するときのために、やり方と制限をまとめておく。数字は 4 節の見積もりで、実機では確かめていない。
+24 GB は手順 6a で対応し、16 GB（手順 6b・7）は保留にしたが、利用者から聞かれたときと、再開するときのために、やり方と制限をまとめておく。数字は 4 節の見積もりで、実機では確かめていない。
 
 ### 7.1 今の状態
 
-- abyss-metal は 16〜24 GB の Mac では動かない。start.sh がメモリを確かめて止める（--force で飛ばしても、エンジンが起動時の検査で断る）。
+- 今の abyss-metal は 16〜24 GB の Mac では動かない。start.sh がメモリを確かめて止める（--force で飛ばしても、エンジンが起動時の検査で断る）。
 - 今使うなら llama.cpp。unsloth の小さい量子化（UD-IQ2_XXS・UD-IQ2_M・UD-Q2_K_XL・UD-IQ3_XXS）か、日本語向けの
   zephel01/Qwen4-35B-A3B-ja-clean-GGUF（同じ量子化に、日本語の混入を抑えたテンソルを上書きしたもの）。コマンドは ja-clean の README のとおり：
   engram は `--ple` で渡し、`-ot per_layer_token_embd=CPU` で GPU の枠の外に置く。llama.cpp でも Mac での速さは確かめていない。
 
 ### 7.2 Abyss で対応するときのやり方
 
-- 型：手順 6（IQ3_XXS、IQ2_S、IQ2_XS、IQ2_XXS）。IQ1_M（手順 7）は質が低いので、16 GB で上限を上げたくない人向けの最後の手段。
+- 型：24 GB は手順 6a（IQ3_XXS、IQ2_S）、16 GB は手順 6b（IQ2_XS、IQ2_XXS）。IQ1_M（手順 7）は質が低いので、16 GB で上限を上げたくない人向けの最後の手段。
 - engram は手順 2〜3 のホスト読み（必須）。16 GB はさらに 4 節の C（MTP 層を読み込まない、token_embd もホスト、ctx 4096、ubatch 256）。
 - 重みのバッファの分割（手順 1）が必須。16 GB では、1 本のバッファの上限（maxBufferLength）がファイル 1 本より小さい見込み。
 - 既定値は `ABYSS_AUTO`（5 節）が、実際の上限と空きメモリから選ぶ。機種名では決めない。
