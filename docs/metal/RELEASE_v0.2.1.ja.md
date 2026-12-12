@@ -18,20 +18,23 @@ it was). Then `~/abyss-metal/current/start.sh`.
 
 ### Needs
 
-Apple silicon (M1 or later), macOS 15 or later, 48 GB of memory or more (64 GB recommended), Python 3.10+ for
-`start.sh`. Checked on an M3 Max 64 GB only. Same as 0.2.0.
+Apple silicon (M1 or later), macOS 15 or later, 48 GB of memory or more (48 GB not tried yet; 64 GB recommended), Python 3.10+ for
+`start.sh`. Checked on an M3 Max 64 GB only.
 
 ### The speed that varied (0.2.0's known issue, answered)
 
-0.2.0 said "speed varies by environment, about 30–90 tok/s (under investigation)". The cause:
+0.2.0 said "speed varies by environment, about 30–90 tok/s (under investigation)". The main causes are two:
 
-- **macOS reports the GPU's completion late.** The GPU finishes a token on time, but the notification that it has
-  finished sometimes comes 0.3–0.7 s later. Generation pauses for that long. It is not in Abyss's code and not on
-  Linux (the CUDA build on the same model does not show it).
-- **It happens more with Chrome and other apps that use the GPU.** Measured: 3–14 pauses per 1000 tokens. Generation was
-  up to about 30% slower in one measurement and barely slower in another; it depends on the pages open.
-- If speed matters, close those apps. `ABYSS_TIME_TRACE=<file>` (new) writes one line per token with the GPU's end time,
-  the completion notification and the next start, so a pause can be told apart from slow work.
+1. **macOS reports the GPU's completion late.** The GPU finishes a token on time, but the notification that it has
+   finished sometimes comes 0.4–0.6 s later. Generation pauses for that long. It is not in Abyss's code and not on
+   Linux (the CUDA build on the same model does not show it). It happens more with Chrome and other apps that use the
+   GPU: measured, 3–14 pauses per 1000 tokens; generation was up to about 30% slower in one measurement and barely
+   slower in another, depending on the pages open.
+2. **When memory runs short, macOS compresses and swaps, and generation slows down** (likely on a 48 GB Mac).
+   start.sh now checks the free memory before it starts and warns when it is short.
+
+If speed matters, close Chrome and other large apps. `ABYSS_TIME_TRACE=<file>` (new) writes one line per token with the GPU's end time,
+the completion notification and the next start, so a pause can be told apart from slow work.
 
 ### What's new since metal-v0.2.0-preview
 
@@ -80,20 +83,22 @@ curl -fsSL https://raw.githubusercontent.com/zephel01/Abyss/metal/metal/dist/ins
 
 ### 必要なもの
 
-Apple silicon（M1 以降）、macOS 15 以降、メモリ 48 GB 以上（64 GB 推奨）、`start.sh` に Python 3.10 以上。
-確かめたのは M3 Max 64 GB だけです。0.2.0 と同じです。
+Apple silicon（M1 以降）、macOS 15 以降、メモリ 48 GB 以上（48 GB はまだ試していない。64 GB 推奨）、`start.sh` に Python 3.10 以上。
+確かめたのは M3 Max 64 GB だけです。
 
 ### 速さのばらつき（0.2.0 の既知の問題への答え）
 
-0.2.0 では「速さが環境によって 30〜90 tok/s ほどばらつく（調査中）」と書きました。原因は次のとおりです。
+0.2.0 では「速さが環境によって 30〜90 tok/s ほどばらつく（調査中）」と書きました。主な原因は 2 つです。
 
-- **macOS が GPU の完了を知らせるのが遅れる。** GPU は時間どおりに 1 トークンを終えていますが、終わったという知らせが
-  ときどき 0.3〜0.7 秒遅れて届きます。その間、生成が止まります。Abyss のコードの問題ではなく、Linux では起きません
-  （同じモデルの CUDA 版では見られません）。
-- **Chrome など GPU を使うアプリを開いていると増える。** 測定では 1000 トークンに 3〜14 回。生成は、ある測定では最大で
-  約 3 割遅く、別の測定ではほとんど変わりませんでした。開いているページの中身で変わります。
-- 速さが気になるときは、それらのアプリを閉じてください。新しく入れた `ABYSS_TIME_TRACE=<ファイル>` は、1 トークンごとに
-  GPU の終了・完了の知らせ・次の開始の時刻を 1 行ずつ書くので、止まったのか処理が遅いのかを見分けられます。
+1. **macOS が GPU の完了を知らせるのが遅れる。** GPU は時間どおりに 1 トークンを終えていますが、終わったという知らせが
+   ときどき 0.4〜0.6 秒遅れて届きます。その間、生成が止まります。Abyss のコードの問題ではなく、Linux では起きません
+   （同じモデルの CUDA 版では見られません）。Chrome など GPU を使うアプリを開いていると増えます。測定では 1000 トークンに
+   3〜14 回。生成は、ある測定では最大で約 3 割遅く、別の測定ではほとんど変わりませんでした。開いているページの中身で変わります。
+2. **メモリが足りないと macOS が圧縮・スワップして遅くなる**（48 GB の Mac では起きやすい）。start.sh は起動の前に
+   空きメモリを確かめて警告するようにしました。
+
+速さが気になるときは、Chrome などの大きいアプリを閉じてください。新しく入れた `ABYSS_TIME_TRACE=<ファイル>` は、1 トークンごとに
+GPU の終了・完了の知らせ・次の開始の時刻を 1 行ずつ書くので、止まったのか処理が遅いのかを見分けられます。
 
 ### metal-v0.2.0-preview からの変更
 
