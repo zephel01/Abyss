@@ -46,7 +46,9 @@ Using it comfortably (the model keeps about 38 GB of memory for itself; the rest
 - While the server runs, the Mac does not go to sleep when idle (caffeinate -i; ./start.sh --allow-sleep to allow it).
   Closing a laptop's lid still sleeps it.
 - Known: about 1-3 times per 1000 tokens, generation pauses for 0.4-0.6 s.  The GPU has finished, but macOS reports
-  the completion late; Abyss cannot avoid it, and it is not seen on Linux.
+  the completion late; Abyss cannot avoid it, and it is not seen on Linux.  With Chrome or other apps that use the
+  GPU open, the pauses come more often (3-14 per 1000 tokens when measured, and generation up to about 30% slower);
+  close them when speed matters.
 
 The engine alone:  ./abyss-metal --model <gguf> --ple <engram> --serve   (the wire serve/server.py speaks)
 
@@ -94,7 +96,9 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 - サーバーが動いている間は、操作しなくても Mac がスリープしません（caffeinate -i。./start.sh --allow-sleep で
   スリープを許します）。ノートの蓋を閉じたときはスリープします。
 - 既知の制限：1000 トークンに 1〜3 回ほど、生成が 0.4〜0.6 秒止まります。GPU の計算は終わっているのに、macOS が
-  完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。
+  完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。Chrome など GPU を使うアプリを
+  開いていると、停止は増えます（測定では 1000 トークンに 3〜14 回、生成は最大で約 3 割遅くなりました）。速さが
+  気になるときは、それらのアプリを閉じてください。
 
 不具合の報告：https://github.com/zephel01/Abyss/issues 。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
 報告のしかた：./start.sh --debug で起動し（abyss-metal.log に詳しい記録が残ります）、不具合を再現してサーバーを止め、
