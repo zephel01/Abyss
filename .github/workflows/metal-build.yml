@@ -71,7 +71,7 @@ jobs:
           printf '[{"tag_name": "metal-v0.0.0-ci", "assets": [{"browser_download_url": "file://%s/abyss-metal-macos-arm64.tar.gz"}]}]' "$s" > api.json
           export ABYSS_METAL_API="file://$PWD/api.json" ABYSS_METAL_DIR="$RUNNER_TEMP/abyss-metal"
           bash metal/dist/install.sh
-          bash metal/dist/install.sh | grep -q "installed already"
+          out=$(bash metal/dist/install.sh); echo "$out" | grep "installed already"
           test "$(readlink "$ABYSS_METAL_DIR/current")" = metal-v0.0.0-ci
           cd "$ABYSS_METAL_DIR/current" && test -x abyss-metal && test -f abyss.metallib && ./start.sh --help > /dev/null
       - name: The packed server imports
