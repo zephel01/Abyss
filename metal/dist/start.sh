@@ -13,8 +13,9 @@
 # While it runs the Mac stays awake, display included (caffeinate -dims: what a Mac left serving needs, or it sleeps
 # and the server stops answering); --display-sleep lets the display go dark, --allow-sleep turns it all off.
 # Before it starts it warns when the free memory is short of the model's size (it names the apps holding the most).
-# Below 36 GB of memory it takes the small-Mac setting (UD-IQ2_XXS, no MTP layer, context 4096); when macOS's GPU limit
-# is below the model it stops and names the sysctl that raises it.
+# Below 36 GB of memory it takes a small-Mac setting: 24 to 35 GB UD-IQ2_M (no MTP layer, ubatch 512), 16 to 23
+# GB UD-IQ2_XXS (no MTP layer, context 4096); when macOS's GPU limit is below the model it stops and names the
+# sysctl that raises it.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
@@ -159,15 +160,30 @@ GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
 # ABYSS_TEST_MEM_MB: pretend this Mac has that much memory (to try these checks on a large Mac; with the engine's
 # ABYSS_TEST_WSET_MB for its own)
 [ -z "${ABYSS_TEST_MEM_MB:-}" ] || GB=$(( ABYSS_TEST_MEM_MB / 1024 ))
-# below 36 GB (v0.2.3): the small-Mac setting - UD-IQ2_XXS (11.9 GB) by default, no MTP layer, token_embd on the
-# host, context 4096, ubatch 256: about 11.5 GB on the GPU.  What you export yourself stays.
+# below 36 GB: a small-Mac setting.  What you export yourself stays.
+#   24 to 35 GB (v0.2.4): UD-IQ2_M (15.1 GB), no MTP layer (with the IQ weights MTP's verify costs more than it
+#     saves: on the M3 Max 2-25% slower, the same output), context 8192, ubatch 512: about 15.2 GB on the GPU;
+#     without UD-IQ2_M, UD-IQ2_XXS if it is there (the same setting; a line says UD-IQ2_M answers better)
+#   16 to 23 GB (v0.2.3): UD-IQ2_XXS (11.9 GB), no MTP layer, token_embd on the host, context 4096, ubatch 256:
+#     about 11.5 GB on the GPU
 SMALL=0
-if [ ! -d "$M" ] && [ "$GB" -lt 36 ]; then
-    SMALL=1
+IQ2M=~/models/qwen4/UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf
+IQ2XXS=~/models/qwen4/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+if [ ! -d "$M" ] && [ "$GB" -lt 36 ] && [ "$GB" -ge 24 ]; then
+    SMALL=2
     if [ "$MSET" = 0 ]; then
-        M=~/models/qwen4/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+        if [ -f "$IQ2M" ] || [ ! -f "$IQ2XXS" ]; then M=$IQ2M; else
+            M=$IQ2XXS
+            echo "start.sh: using UD-IQ2_XXS; on this Mac UD-IQ2_M (15.1 GB) answers better:" >&2
+            echo "  hf download unsloth/Qwen4-35B-A3B-GGUF UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf --local-dir ~/models/qwen4" >&2
+        fi
         TG=$M
     fi
+    [ -n "$MTP" ] || MTP=0
+    export ABYSS_UBATCH=${ABYSS_UBATCH:-512}
+elif [ ! -d "$M" ] && [ "$GB" -lt 24 ]; then
+    SMALL=1
+    if [ "$MSET" = 0 ]; then M=$IQ2XXS; TG=$M; fi
     [ -n "$MTP" ] || MTP=0
     # (token_embd on the host needs the MTP layer left out and the engram on the host: ABYSS_MTP=1 or ABYSS_PLE=gpu
     # keeps token_embd on the GPU)
@@ -176,7 +192,7 @@ if [ ! -d "$M" ] && [ "$GB" -lt 36 ]; then
 fi
 # the engram (11.5 GB) on the host (a GGUF's default since v0.2.2): about 26 GB stays resident; on the GPU
 # (ABYSS_PLE=gpu, or an MLX folder) about 38 GB
-if [ "$SMALL" = 1 ]; then MIN=16 RES=12; elif [ ! -d "$M" ] && [ "${ABYSS_PLE:-host}" != gpu ]; then MIN=36 RES=26; else MIN=48 RES=38; fi
+if [ "$SMALL" = 1 ]; then MIN=16 RES=12; elif [ "$SMALL" = 2 ]; then MIN=24 RES=15; elif [ ! -d "$M" ] && [ "${ABYSS_PLE:-host}" != gpu ]; then MIN=36 RES=26; else MIN=48 RES=38; fi
 if [ "$GB" -lt "$MIN" ] && [ "$FORCE" != 1 ]; then
     echo "start.sh: the model needs a Mac with $MIN GB of memory or more (64 GB recommended); this one has $GB GB." >&2
     echo "  It would not fit.  --force tries anyway." >&2
@@ -186,7 +202,7 @@ fi
 # what it needs on the GPU (the MTP layer and token_embd left out, KV and work buffers added).  macOS gives the GPU
 # 2/3 of 32 GB or less (16 GB: 10.7 GB), unless iogpu.wired_limit_mb is set.  ABYSS_TEST_WSET_MB: pretend the limit
 # (as the engine does).
-if [ "$SMALL" = 1 ] && [ -f "$M" ]; then
+if [ "$SMALL" != 0 ] && [ -f "$M" ]; then
     WL=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
     if [ -n "${ABYSS_TEST_WSET_MB:-}" ]; then LIM=$ABYSS_TEST_WSET_MB
     elif [ "${WL:-0}" -gt 0 ] 2>/dev/null; then LIM=$WL
@@ -237,7 +253,7 @@ free_mb() {   # free + inactive + speculative + purgeable pages: what macOS hand
         END {if (ps) print int(p * ps / 1048576); else print -1}'
 }
 # (the engram read on the host is not resident: the page cache keeps what it can, so it is not counted)
-if [ "$MIN" = 36 ]; then NEED=$(need_mb "$M"); else NEED=$(need_mb "$M" ${E:+"$E"}); fi
+if [ "$MIN" != 48 ]; then NEED=$(need_mb "$M"); else NEED=$(need_mb "$M" ${E:+"$E"}); fi
 FREE=$(free_mb)
 if [ "$FREE" -ge 0 ] && [ "$FREE" -lt "$NEED" ]; then
     echo "start.sh: about $((FREE / 1024)) GB is free now; the model needs about $((NEED / 1024)) GB.  It will start," >&2

@@ -132,6 +132,7 @@ typedef DqIQ<IqXXS2> DqIQ2_XXS;
 typedef DqIQ<IqXS2> DqIQ2_XS;
 typedef DqIQ<IqS2> DqIQ2_S;
 typedef DqIQ<IqXXS3> DqIQ3_XXS;
+typedef DqIQ<IqS3> DqIQ3_S;
 
 // MLX affine (docs/metal/MLX.ja.md): w = scale q + bias over groups of G elements, q BITS bits, the low bits first.
 // model_mlx.mm repacks a row into blocks {ushort scale (bf16), ushort bias (bf16), uint q[G BITS / 32]}
@@ -279,6 +280,7 @@ GEMV_INST("gemv_iq2_xxs", DqIQ2_XXS)
 GEMV_INST("gemv_iq2_xs", DqIQ2_XS)
 GEMV_INST("gemv_iq2_s", DqIQ2_S)
 GEMV_INST("gemv_iq3_xxs", DqIQ3_XXS)
+GEMV_INST("gemv_iq3_s", DqIQ3_S)
 
 // ---- step 3c: an expert's gate and up rows and SwiGLU in one dispatch: a simdgroup computes the same NR gate rows and
 //      NR up rows (each row as gemv_t does it, sharing the x loads) and writes act = silu(g) u.  The same bits as
@@ -336,6 +338,7 @@ GU_INST("gemv_gu_iq2_xxs", DqIQ2_XXS)
 GU_INST("gemv_gu_iq2_xs", DqIQ2_XS)
 GU_INST("gemv_gu_iq2_s", DqIQ2_S)
 GU_INST("gemv_gu_iq3_xxs", DqIQ3_XXS)
+GU_INST("gemv_gu_iq3_s", DqIQ3_S)
 
 // ---- step 3b: hc_lo + the up GEMV + hc_combine in one dispatch.  A threadgroup makes lo = silu(t / hc) in threadgroup
 //      memory (and inj = 2 sigmoid(t_inject / hc)); a simdgroup computes the hc rows c E + i of one i, each row as

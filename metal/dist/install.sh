@@ -74,17 +74,18 @@ mkdir -p "$DIR"
 mv "$T/x/$ASSET" "$DEST"
 ln -sfn "$TAG" "$DIR/current"
 
-# Python 3.10+ for start.sh (it finds one itself; a hint here saves a failed first run)
-PY=
-for p in python3.13 python3.12 python3.11 python3.10 python3; do
-    if command -v "$p" >/dev/null && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then PY=$p; break; fi
-done
+# which model this Mac's memory takes (start.sh picks the same; ABYSS_TEST_MEM_MB pretends, as there)
+GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+[ -z "${ABYSS_TEST_MEM_MB:-}" ] || GB=$(( ABYSS_TEST_MEM_MB / 1024 ))
+if [ "$GB" -le 0 ]; then MODEL="the model (about 23-36 GB with the engram, by this Mac's memory)"
+elif [ "$GB" -ge 36 ]; then MODEL="the model for this Mac's $GB GB (UD-Q4_K_XL, about 36 GB with the engram)"
+elif [ "$GB" -ge 24 ]; then MODEL="the model for this Mac's $GB GB (UD-IQ2_M, about 27 GB with the engram)"
+else MODEL="the model for this Mac's $GB GB (UD-IQ2_XXS, about 23 GB with the engram)"; fi
 cat <<EOF
 
 Installed: $DEST  ($DIR/current points here)
 Next:
   cd "$DIR/current"
   ./abyss-metal-test          # this Mac's GPU, no model needed (last line "OK: N passed, 0 failed")
-  # the model (about 36 GB) and ./start.sh: see README.txt in that folder
+  # $MODEL and ./start.sh: see README.txt in that folder
 EOF
-[ -n "$PY" ] || echo "Note: start.sh needs Python 3.10 or newer (python.org, or: brew install python); macOS's own python3 is 3.9."

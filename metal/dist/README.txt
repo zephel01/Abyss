@@ -13,7 +13,7 @@ check).
 Check this Mac's GPU before the download (no model needed):  ./abyss-metal-test
 (The last line is "OK: N passed, 0 failed"; please report a FAIL line.)
 
-Model (about 36 GB to download):
+Model for 36 GB or more (about 36 GB to download; below 36 GB, see "Using it comfortably"):
 
     hf download unsloth/Qwen4-35B-A3B-GGUF \
       UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
@@ -41,7 +41,15 @@ Using it comfortably (the model keeps about 26 GB of memory for itself; the rest
 and macOS keeps what it can of the engram (11.5 GB) in its file cache, which makes it faster):
 - 64 GB or more is recommended.  36 and 48 GB should fit (not tried yet), with about 10 and 22 GB left: close Chrome
   and large apps while you use it.  start.sh says so on a Mac with less than 64 GB.
-- 16 to 35 GB (from 0.2.3, not tried on a real Mac): start.sh uses UD-IQ2_XXS (11.88 GB) with no MTP, context
+- 24 to 35 GB (from 0.2.4, not tried on a real Mac): start.sh uses UD-IQ2_M (15.09 GB) with no MTP; it keeps
+  about 15.2 GB, under the GPU's limit (17.2 GB on 24 GB), no sysctl needed.  Download it with the engram:
+      hf download unsloth/Qwen4-35B-A3B-GGUF \
+        UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf \
+        engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+  About 9 GB is then left for everything else on 24 GB (about 17 GB on 32 GB): close Chrome and large apps.
+  Without UD-IQ2_M, start.sh uses UD-IQ2_XXS if it is there (and says UD-IQ2_M answers better).  A 2-bit file
+  answers less well than Q4.  Speed is not measured on these Macs (estimated about 29 tok/s on an M2 or M3).
+- 16 to 23 GB (from 0.2.3, not tried on a real Mac): start.sh uses UD-IQ2_XXS (11.88 GB) with no MTP, context
   4096; it keeps about 11.5 GB.  Download it with the engram:
       hf download unsloth/Qwen4-35B-A3B-GGUF \
         UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
@@ -85,7 +93,8 @@ Python、コンパイラー、Xcode、CMake は要りません。最初の ./sta
 ダウンロードの前に、この Mac の GPU で動くかを確かめられます（モデル不要）：  ./abyss-metal-test
 （最後の行が「OK: N passed, 0 failed」なら大丈夫です。FAIL と出たら報告をお願いします。）
 
-モデル（約 36 GB のダウンロード）：上の hf download のコマンドのとおりです（00002 は要りません）。
+モデル（36 GB 以上の Mac。約 36 GB のダウンロード）：上の hf download のコマンドのとおりです（00002 は要りません）。
+36 GB 未満の Mac は、下の「快適に使うために」のファイルです。
 
 起動：  ./start.sh   （モデルの場所が違うときは --model と --ple で指定）
 
@@ -105,7 +114,16 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 macOS がファイルのキャッシュに置ける分だけ置き、そのぶん速くなります）：
 - メモリは 64 GB 以上を推奨します。36 GB と 48 GB でも収まる計算です（試していません）が、残りは約 10 GB と約 22 GB です。
   使っている間は Chrome などの大きなアプリを閉じてください。64 GB 未満の Mac では start.sh が起動時にそう知らせます。
-- 16〜35 GB の Mac（0.2.3 から。実機では試していません）：start.sh は UD-IQ2_XXS（11.88 GB）を MTP なし、文脈 4096 で
+- 24〜35 GB の Mac（0.2.4 から。実機では試していません）：start.sh は UD-IQ2_M（15.09 GB）を MTP なしで使います。
+  約 15.2 GB を確保し、GPU の上限（24 GB で 17.2 GB）に収まるので sysctl は要りません。engram といっしょに
+  ダウンロードしてください：
+      hf download unsloth/Qwen4-35B-A3B-GGUF \
+        UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf \
+        engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+  24 GB では、ほかに残るのは約 9 GB です（32 GB では約 17 GB）。Chrome などの大きなアプリは閉じてください。
+  UD-IQ2_M がなく UD-IQ2_XXS があれば、start.sh はそちらを使います（UD-IQ2_M のほうが答えがよいと案内します）。
+  2 ビットのファイルは Q4 より答えの質が落ちます。これらの Mac での速さは測っていません（M2・M3 で約 29 tok/s の見込み）。
+- 16〜23 GB の Mac（0.2.3 から。実機では試していません）：start.sh は UD-IQ2_XXS（11.88 GB）を MTP なし、文脈 4096 で
   使います。約 11.5 GB を確保します。engram といっしょにダウンロードしてください：
       hf download unsloth/Qwen4-35B-A3B-GGUF \
         UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \

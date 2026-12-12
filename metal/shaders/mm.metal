@@ -146,6 +146,7 @@ typedef MqIQ<IqXXS2> MqIQ2_XXS;
 typedef MqIQ<IqXS2> MqIQ2_XS;
 typedef MqIQ<IqS2> MqIQ2_S;
 typedef MqIQ<IqXXS3> MqIQ3_XXS;
+typedef MqIQ<IqS3> MqIQ3_S;
 
 // the K loop of a 64-row x 32-token tile: W rows from wrow (this thread's row; wok false: zeros), X rows from xrow
 // (this thread's token; xok false: zeros); acc[i][j] = tokens st + 8 i, rows sm + 8 j of the tile
@@ -246,6 +247,7 @@ MM_ALL("iq2_xxs", MqIQ2_XXS)
 MM_ALL("iq2_xs", MqIQ2_XS)
 MM_ALL("iq2_s", MqIQ2_S)
 MM_ALL("iq3_xxs", MqIQ3_XXS)
+MM_ALL("iq3_s", MqIQ3_S)
 
 // ---- G2: the routed experts as GEMMs (llama.cpp の kernel_mul_mm_id を参考: the (token, slot) rows sorted per expert,
 // a list of 32-row pieces of work, a GEMM per piece).  Our own code.
@@ -349,6 +351,7 @@ MMID_ALL("iq2_xxs", MqIQ2_XXS)
 MMID_ALL("iq2_xs", MqIQ2_XS)
 MMID_ALL("iq2_s", MqIQ2_S)
 MMID_ALL("iq3_xxs", MqIQ3_XXS)
+MMID_ALL("iq3_s", MqIQ3_S)
 
 // ---- step 4 (tests): rows of W dequantized to float through deq16, the bytes the GEMMs read; a thread a (row, unit)
 template <typename Q>
@@ -369,3 +372,4 @@ DQ_INST("dq_iq2_xxs", MqIQ2_XXS)
 DQ_INST("dq_iq2_xs", MqIQ2_XS)
 DQ_INST("dq_iq2_s", MqIQ2_S)
 DQ_INST("dq_iq3_xxs", MqIQ3_XXS)
+DQ_INST("dq_iq3_s", MqIQ3_S)

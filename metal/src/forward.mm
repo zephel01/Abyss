@@ -35,6 +35,7 @@ static const char *gemv_kernel(uint32_t type) {
     case T_IQ2_XS: return "gemv_iq2_xs";
     case T_IQ2_S: return "gemv_iq2_s";
     case T_IQ3_XXS: return "gemv_iq3_xxs";
+    case T_IQ3_S: return "gemv_iq3_s";
     default: return nullptr;
     }
 }
@@ -441,6 +442,7 @@ static const char *gu_kernel(uint32_t t) {
     case T_IQ2_XS: return "gemv_gu_iq2_xs";
     case T_IQ2_S: return "gemv_gu_iq2_s";
     case T_IQ3_XXS: return "gemv_gu_iq3_xxs";
+    case T_IQ3_S: return "gemv_gu_iq3_s";
     default: return nullptr;
     }
 }
@@ -1591,6 +1593,7 @@ static const char *mm_kernel(uint32_t type, int tile) {
     case T_IQ2_XS: n = "iq2_xs"; break;
     case T_IQ2_S: n = "iq2_s"; break;
     case T_IQ3_XXS: n = "iq3_xxs"; break;
+    case T_IQ3_S: n = "iq3_s"; break;
     default: return nullptr;
     }
     static std::map<std::string, std::string> names;
@@ -1828,11 +1831,12 @@ void Engine::moe_ub(int il, int T) {
     }
     // G2: the routed experts as GEMMs: moe_map sorts the (token, slot) rows per expert, gate and up into g_ / up_
     // (slots 0..k-1), swiglu_t over every slot with the shared expert's, down into d_
-    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k, the MLX affine types and the four IQ types of step 4; others:
+    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k, the MLX affine types and the IQ types of steps 4 and 5; others:
     // the per-column gemv below)
     auto idk = [](uint32_t t) {
         return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K || t == T_A4G64 || t == T_A6G64 || t == T_A8G64 ||
-               t == T_A8G128 || t == T_A4G32 || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS;
+               t == T_A8G128 || t == T_A4G32 || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS ||
+               t == T_IQ3_S;
     };
     const bool gid = mmid_ && idk(l.gate_exps.type) && l.gate_exps.type == l.up_exps.type && idk(l.down_exps.type) &&
                      l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;

@@ -1,4 +1,4 @@
-// iq.h - ggml's IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS super-blocks (256 weights, the fp16 d first), read 8 weights at a
+// iq.h - ggml's IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S super-blocks (256 weights, the fp16 d first), read 8 weights at a
 // time: the unit j (32 weights, 0..7) of a block has 4 groups l of 8.  g8 gives a group's scale and its 8 grid values
 // with their signs; a weight is scale x value, the same float product as ggml's dequantize_row_iq* (so a dequantized
 // weight is bit-exact).  gemv.metal's dot32 and mm.metal's deq16 both read the bytes through g8.
@@ -11,6 +11,9 @@
 //            uchar qh[8] (a unit's byte: 2 high index bits a group, into iq2s_grid's 1024), uchar scales[8] (as IQ2_XS)
 //   IQ3_XXS  98 B: d, uchar qs[64] (2 indices a group into iq3xxs_grid, 4 values each), then a word a unit: the sign
 //            indices as IQ2_XXS's word 1 and the scale d (0.5 + s) / 2
+//   IQ3_S   110 B: d, uchar qs[64] (a group's 2 indices, low 8 bits), uchar qh[8] (a unit's byte: the indices' 9th
+//            bits, 2 a group), uchar signs[32] (a group's 8 sign bits as they are), uchar scales[4] (a nibble a unit,
+//            the low one for the even unit): d (1 + 2 s), into iq3s_grid's 512 (4 values each)
 // A sign index i (7 bits) stands for the 8 signs i | parity(i) << 7 (ggml's ksigns_iq2xs; computed here, the tests
 // check it against the table).
 #pragma once
@@ -66,5 +69,16 @@ struct IqXXS3 {
         const uint w = iq_u32(b + 66 + 4 * j);
         iq_apply(uint2(iq3xxs_grid[q[0]], iq3xxs_grid[q[1]]), iq_signs((w >> (7 * l)) & 127u), lo, hi);
         return d * (0.5f + (float) (w >> 28)) * 0.5f;
+    }
+};
+struct IqS3 {
+    enum { BYTES = 110 };
+    static float g8(device const uchar *b, uint j, uint l, thread float4 &lo, thread float4 &hi) {
+        const float d = (float) *(device const half *) b;
+        device const uchar *q = b + 2 + 8 * j + 2 * l;
+        const uint h = b[66 + j];
+        const uint i0 = (uint) q[0] | ((h << (8 - 2 * l)) & 256u), i1 = (uint) q[1] | ((h << (7 - 2 * l)) & 256u);
+        iq_apply(uint2(iq3s_grid[i0], iq3s_grid[i1]), b[74 + 4 * j + l], lo, hi);
+        return d * (float) (1u + 2u * ((b[106 + (j >> 1)] >> (4 * (j & 1))) & 15u));
     }
 };

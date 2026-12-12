@@ -107,10 +107,11 @@ static const QType QT[] = {{T_F32, "f32", 1, 4},       {T_F16, "f16", 1, 2},    
                            // MLX affine (QT[8..12]): bf16 scale, bf16 bias, then the values as a little-endian bit stream
                            {T_A4G64, "a4g64", 64, 36}, {T_A6G64, "a6g64", 64, 52}, {T_A8G64, "a8g64", 64, 68},
                            {T_A8G128, "a8g128", 128, 132}, {T_A4G32, "a4g32", 32, 20},
-                           // step 4: ggml's IQ quants (QT[13..16])
+                           // steps 4 and 5: ggml's IQ quants (QT[13..17])
                            {T_IQ2_XXS, "iq2_xxs", 256, 66}, {T_IQ2_XS, "iq2_xs", 256, 74}, {T_IQ2_S, "iq2_s", 256, 82},
-                           {T_IQ3_XXS, "iq3_xxs", 256, 98}};
-static bool is_iq(uint32_t t) { return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS; }
+                           {T_IQ3_XXS, "iq3_xxs", 256, 98}, {T_IQ3_S, "iq3_s", 256, 110}};
+static bool is_iq(uint32_t t) { return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS ||
+                                  t == T_IQ3_S; }
 static float bf2f(const uint8_t *p) { uint32_t u = (uint32_t) (p[0] | (p[1] << 8)) << 16; float v; memcpy(&v, &u, 4); return v; }
 static void put_bf(uint8_t *p, float v) { uint32_t u; memcpy(&u, &v, 4); p[0] = (u >> 16) & 255; p[1] = u >> 24; }
 static int abits(uint32_t t) { return t == T_A6G64 ? 6 : t == T_A8G64 || t == T_A8G128 ? 8 : 4; }
@@ -120,7 +121,7 @@ static void k_scale_min(int j, const uint8_t *q, int &d, int &m) {
     else { d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
 }
 
-// ggml's dequantize_row_iq2_xxs / _iq2_xs / _iq2_s / _iq3_xxs for one 256-weight block, read from the format
+// ggml's dequantize_row_iq2_xxs / _iq2_xs / _iq2_s / _iq3_xxs / _iq3_s for one 256-weight block, read from the format
 // (ggml-common.h's block_iq*, the grids and ksigns_iq2xs from iq_tables.h): a group of 8 weights is db x grid byte x
 // sign, float products in ggml's order, so a kernel's dequantized weight must equal this bit for bit
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t) p[3] << 24; }
@@ -146,6 +147,13 @@ static void iq_block(uint32_t t, const uint8_t *p, float *y) {
                 db = d * (0.5f + ((p[74 + ib] >> (4 * (l / 2))) & 15)) * 0.25f;
                 memcpy(g, &iq2s_grid[idx], 8);
                 sg = p[34 + 4 * ib + l];
+            } else if (t == T_IQ3_S) {   // the unit's scale nibble, a group's 2 indices with their 9th bits from qh
+                const int s = (p[106 + ib / 2] >> (4 * (ib % 2))) & 15;
+                db = d * (1 + 2 * s);
+                const int h = p[66 + ib];
+                memcpy(g, &iq3s_grid[p[2 + 8 * ib + 2 * l] | ((h << (8 - 2 * l)) & 256)], 4);
+                memcpy(g + 4, &iq3s_grid[p[3 + 8 * ib + 2 * l] | ((h << (7 - 2 * l)) & 256)], 4);
+                sg = p[74 + 4 * ib + l];
             } else {   // IQ3_XXS
                 const uint32_t a = le32(p + 66 + 4 * ib);
                 db = d * (0.5f + (a >> 28)) * 0.5f;
@@ -230,7 +238,7 @@ static void dequant(const QType &q, const uint8_t *row, int n, double *y) {
                 }
         }
         break;
-    case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS:
+    case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S:
         for (int b = 0; b < n / 256; ++b) {
             float f[256];
             iq_block(q.t, row + b * q.bytes, f);
@@ -268,7 +276,7 @@ static std::vector<uint8_t> qrows(const QType &q, int rows, int n) {
             case T_Q8_0: case T_IQ4_NL: put_h(p, urand(0.001f, 0.01f)); break;
             case T_Q4_K: case T_Q5_K: put_h(p, urand(0.0005f, 0.002f)); put_h(p + 2, urand(0.0005f, 0.002f)); break;
             case T_Q6_K: put_h(p + 208, urand(0.0005f, 0.002f)); break;
-            case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: put_h(p, urand(0.0005f, 0.002f)); break;
+            case T_IQ2_XXS: case T_IQ2_XS: case T_IQ2_S: case T_IQ3_XXS: case T_IQ3_S: put_h(p, urand(0.0005f, 0.002f)); break;
             case T_A4G64: case T_A6G64: case T_A8G64: case T_A8G128: case T_A4G32: {
                 const float sc = urand(0.0005f, 0.002f) * 16.f / (float) (1 << abits(q.t));
                 put_bf(p, sc);
@@ -2124,7 +2132,7 @@ int main(int argc, char **argv) {
         test_gemv(QT[3], 4096, 64, 1, {}, 0, 0);
     }
     if (want("dq")) {
-        for (int i = 13; i <= 16; ++i) { test_dq(QT[i], 37, 2048); test_dq(QT[i], 5, 512); }
+        for (int i = 13; i <= 17; ++i) { test_dq(QT[i], 37, 2048); test_dq(QT[i], 5, 512); }
         if (const char *p = getenv("ABYSS_TEST_IQ_GGUF")) test_dq_real(p, 1000);
     }
     if (want("embed")) test_embed();
@@ -2183,7 +2191,7 @@ int main(int argc, char **argv) {
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 512, 1, {}, 0);
         test_gu(QT[3], "gemv_gu_q8_0", 2048, 37, 3, {2, 1}, 40);   // a ragged M, gaps between the rows written
         for (int i = 8; i <= 12; ++i) test_gu(QT[i], (std::string("gemv_gu_") + QT[i].name).c_str(), 2048, 37, 3, {2, 1}, 40);
-        for (int i = 13; i <= 16; ++i) {
+        for (int i = 13; i <= 17; ++i) {
             test_gu(QT[i], (std::string("gemv_gu_") + QT[i].name).c_str(), 2048, 512, 6, {4, 0, 2, 5}, 512);
             test_gu(QT[i], (std::string("gemv_gu_") + QT[i].name).c_str(), 512, 37, 3, {2, 1}, 40);
         }
@@ -2283,7 +2291,7 @@ int main(int argc, char **argv) {
             test_mm(QT[10], 2048, 1003, 33, xf);                                    // a8g64, a ragged M
             test_mm(QT[11], 512, 2048, 5, xf);                                      // a8g128
             test_mm(QT[12], 256, 96, 40, xf);                                       // a4g32
-            for (int i = 13; i <= 16; ++i) {                                        // the IQ types (step 4)
+            for (int i = 13; i <= 17; ++i) {                                        // the IQ types (steps 4, 5)
                 test_mm(QT[i], 2048, 512, 33, xf);
                 test_mm(QT[i], 512, 70, 5, xf);
             }
@@ -2300,7 +2308,7 @@ int main(int argc, char **argv) {
             test_mm_id(QT[8], 512, 70, 33, 8, 256, true, xf);      // a4g64 x a slot (down), a ragged M
             test_mm_id(QT[11], 256, 64, 40, 8, 64, false, xf);     // a8g128
             test_mm_id(QT[9], 256, 96, 1, 8, 256, false, xf);      // a6g64, one token
-            for (int i = 13; i <= 16; ++i) {                       // the IQ types: gate / up, down (step 4)
+            for (int i = 13; i <= 17; ++i) {                       // the IQ types: gate / up, down (steps 4, 5)
                 test_mm_id(QT[i], 512, 128, 77, 8, 32, false, xf);
                 test_mm_id(QT[i], 256, 70, 33, 8, 64, true, xf);
             }
@@ -2309,6 +2317,7 @@ int main(int argc, char **argv) {
         test_mm_id(QT[7], 512, 2048, 300, 8, 256, true, false);    // and down's
         test_mm_id(QT[13], 2048, 512, 512, 8, 256, false, false);  // IQ2_XXS at the model's gate / up shape
         test_mm_id(QT[14], 512, 2048, 300, 8, 256, true, false);   // IQ2_XS at down's
+        test_mm_id(QT[17], 512, 2048, 300, 8, 256, true, false);   // IQ3_S at down's (UD-IQ2_M's experts' down)
     }
     if (want("g1")) {
         for (int T : {1, 5, 33}) test_t_small(T);
