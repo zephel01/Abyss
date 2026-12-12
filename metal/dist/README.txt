@@ -40,6 +40,9 @@ line, or System Settings > Privacy & Security > Open Anyway.  Downloading with c
 Using it comfortably (the model keeps about 38 GB of memory for itself; the rest is all macOS and your apps have):
 - 64 GB or more is recommended.  48 GB should fit (not tried yet), with about 10 GB left: close Chrome and large apps
   while you use it.  start.sh says so on a 48-63 GB Mac.
+- Less than 48 GB: not yet.  Planned: 36 GB with today's model file, 32 GB with smaller quantizations.  16-24 GB is on
+  hold (lower quality, little memory left for anything else); until then, llama.cpp with a small quantization works
+  there.  The plan and its limits: docs/metal/SMALL_MAC.ja.md on the metal branch.
 - start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
   holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
   Settings > Performance > Memory Saver helps.
@@ -91,6 +94,9 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 快適に使うために（モデルがメモリを約 38 GB 確保します。残りを macOS とほかのアプリで分け合います）：
 - メモリは 64 GB 以上を推奨します。48 GB でも収まる計算です（未確認）が、残りは約 10 GB です。使っている間は Chrome などの大きな
   アプリを閉じてください。48〜63 GB の Mac では start.sh が起動時にそう知らせます。
+- 48 GB 未満の Mac：今はまだ動きません。36 GB は今のモデルのファイルで、32 GB は小さい量子化で動くようにする予定です。
+  16〜24 GB は保留です（答えの質が落ち、ほかのアプリに使えるメモリもほとんど残らないため）。それまでは、小さい量子化と
+  llama.cpp の組み合わせで使えます。計画と制限は metal ブランチの docs/metal/SMALL_MAC.ja.md にあります。
 - start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
   メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の
   設定 → パフォーマンス → メモリセーバー も効きます。
