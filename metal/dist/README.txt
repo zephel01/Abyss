@@ -40,6 +40,9 @@ line, or System Settings > Privacy & Security > Open Anyway.  Downloading with c
 Using it comfortably (the model keeps about 38 GB of memory for itself; the rest is all macOS and your apps have):
 - 64 GB or more is recommended.  48 GB should fit (not tried yet), with about 10 GB left: close Chrome and large apps
   while you use it.  start.sh says so on a 48-63 GB Mac.
+- Less than 48 GB: not yet.  Planned: 36 GB with today's model file; 32, 24 and 16 GB with smaller quantizations
+  (lower quality the smaller it gets; on 16 GB little memory is left for anything else).  The plan and its limits:
+  docs/metal/SMALL_MAC.ja.md on the metal branch.
 - start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
   holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
   Settings > Performance > Memory Saver helps.
@@ -48,8 +51,8 @@ Using it comfortably (the model keeps about 38 GB of memory for itself; the rest
   battery, or with a laptop's lid closed, macOS may still sleep it.
 - Known: about 1-3 times per 1000 tokens, generation pauses for 0.4-0.6 s.  The GPU has finished, but macOS reports
   the completion late; Abyss cannot avoid it, and it is not seen on Linux.  With Chrome or other apps that use the
-  GPU open, the pauses come more often (3-14 per 1000 tokens when measured, and generation up to about 30% slower);
-  close them when speed matters.
+  GPU open, the pauses come more often (3-14 per 1000 tokens when measured; generation was up to about 30% slower in
+  one measurement and barely slower in another, depending on the pages open); close them when speed matters.
 
 The engine alone:  ./abyss-metal --model <gguf> --ple <engram> --serve   (the wire serve/server.py speaks)
 
@@ -91,6 +94,9 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 快適に使うために（モデルがメモリを約 38 GB 確保します。残りを macOS とほかのアプリで分け合います）：
 - メモリは 64 GB 以上を推奨します。48 GB でも収まる計算です（未確認）が、残りは約 10 GB です。使っている間は Chrome などの大きな
   アプリを閉じてください。48〜63 GB の Mac では start.sh が起動時にそう知らせます。
+- 48 GB 未満の Mac：今はまだ動きません。36 GB は今のモデルのファイルで、32・24・16 GB は小さい量子化で動くようにする
+  予定です（小さいほど答えの質は落ち、16 GB ではほかのアプリに使えるメモリがほとんど残りません）。計画と制限は
+  metal ブランチの docs/metal/SMALL_MAC.ja.md にあります。
 - start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
   メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の
   設定 → パフォーマンス → メモリセーバー も効きます。
@@ -99,8 +105,8 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
   バッテリー駆動のときや、ノートの蓋を閉じたときは、スリープすることがあります。
 - 既知の制限：1000 トークンに 1〜3 回ほど、生成が 0.4〜0.6 秒止まります。GPU の計算は終わっているのに、macOS が
   完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。Chrome など GPU を使うアプリを
-  開いていると、停止は増えます（測定では 1000 トークンに 3〜14 回、生成は最大で約 3 割遅くなりました）。速さが
-  気になるときは、それらのアプリを閉じてください。
+  開いていると、停止は増えます（測定では 1000 トークンに 3〜14 回。生成は、ある測定では最大で約 3 割遅く、別の測定では
+  ほとんど変わりませんでした。開いているページの中身で変わります）。速さが気になるときは、それらのアプリを閉じてください。
 
 不具合の報告：https://github.com/zephel01/Abyss/issues 。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
 報告のしかた：./start.sh --debug で起動し（abyss-metal.log に詳しい記録が残ります）、不具合を再現してサーバーを止め、
