@@ -213,27 +213,34 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
 ## Speed (M3 Max 40-core GPU, 64 GB, tok/s)
 
-These numbers were measured earlier; nothing new was measured for this preview. The comparison is llama.cpp's Metal backend (llama-completion, `-fa on -b 4096 -ub 512`) with the same model and engram.
+Measured on 2026-12-12 in two conditions. Each cell is "clean / Chrome in use", the median of 3 rounds. The thermal state was 0 in both.
+
+- Clean: Chrome quit. 4.7–8.6 GB free memory, memory pressure level 1, about 2.1 GB swap.
+- Chrome in use: 101 tabs, Chrome's memory (the sum of its RSS in ps) 6.3–8.3 GB. Free memory fell to about 1.5 GB by the end, and swap was about 2.3 GB.
+
+The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `-fa on -b 4096 -ub 512`, the same model and engram).
 
 ### Prefill (reading the prompt)
 
 | | p512 | p4k | p8k (7900 tokens) |
 |---|---|---|---|
-| llama.cpp Metal | 1083.6 | 1025.0 | – |
-| abyss-metal gemm (ub 512) | 773.4 | 727.7 | 611–616 |
-| abyss-metal gemm (ub 1024) | 774.2 | 829.1 | – |
-| abyss-metal gemm (ub 2048, the default) | – | – | 783–835 |
-| abyss-metal gemv (the reference path) | 195.1 | 188.9 | – |
+| llama.cpp Metal (earlier) | 1083.6 | 1025.0 | – |
+| abyss-metal gemm, no MTP (ub 2048, the default) | 779.4 / 781.5 | 876.4 / 870.0 | 844.4 / 842.6 |
+| abyss-metal gemm, MTP | 691.2 / 688.9 | 769.0 / 765.9 | 744.2 / 737.4 |
+| abyss-metal gemv (the reference path) | 194.4 / 194.5 | 186.9 / 186.1 | – |
 
 ### Generation (without and with MTP)
 
-| | after a short prompt | after p4k |
-|---|---|---|
-| llama.cpp Metal (no MTP) | 60.9 | 60.0 |
-| abyss-metal, no MTP | 80.1–81.1 | 76.9–77.6 |
-| abyss-metal, MTP | 88.0 (ja), 95.0 (code) | 80.1 |
+| | short prompt, ja | short prompt, code | after p512 | after p4k |
+|---|---|---|---|---|
+| llama.cpp Metal (no MTP, earlier) | 60.9 | – | – | 60.0 |
+| abyss-metal, no MTP | 68.4 / 65.8 | 68.9 / 68.7 | 80.2 / 80.0 | 72.5 / 73.1 |
+| abyss-metal, MTP | 87.2 / 87.7 | 96.7 / 96.9 | 94.3 / 94.2 | 84.2 / 84.6 |
+| Pauses over 50 ms per 1000 tokens, no MTP | 3.9 / 5.2 | 2.6 / 3.9 | 2.6 / 2.6 | 0 / 0 |
 
-- 128 or 256 generated tokens. The days and conditions of the runs differ (see `docs/metal/PREFILL_GEMM.ja.md` and `docs/metal/MTP.ja.md`).
+- ja and code generate 256 tokens; after p512 and p4k, 128 tokens.
+- Pauses were counted with `ABYSS_TIME_TRACE` (0.3–0.7 s each). It does not record runs with MTP, so those are not in the table. ja and code without MTP are slower than after p512 because these pauses fall inside their 256 tokens.
+- In these runs the medians of the two conditions differed little; with Chrome there were only slightly more pauses. The "up to about 30% slower" in the known limits comes from a separate measurement (500 tokens × 3 runs) ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)).
 - How much MTP helps depends on the text (draft acceptance 0.57–0.78).
 - Generation after p8k is left out. The p8k prompt is the same document twice, so all 256 generated tokens copied the prompt and MTP acceptance was 1.000; that does not show the speed on ordinary text.
 
