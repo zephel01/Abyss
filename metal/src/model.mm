@@ -1,19 +1,69 @@
 // model.mm - see model.h.
 #include "model.h"
 
+#include <algorithm>
+
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace abyss {
 
-WRef Model::ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool required, std::string &err) {
+bool Model::wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t limit, std::vector<Range> &out,
+                      std::string &err) {
+    const uint64_t page = (uint64_t) getpagesize(), size = g.map_size();
+    auto mb = [](uint64_t b) { return std::to_string(b >> 20) + " MB"; };
+    auto add = [&](uint64_t lo, uint64_t hi, uint64_t overlap) {
+        const std::string w = what + " [" + std::to_string(lo) + ", " + std::to_string(hi) + ")";
+        id<MTLBuffer> b = m.wrap((void *) (g.data() + lo), hi - lo, err, w, overlap);
+        if (!b) return false;
+        out.push_back({lo, hi, b});
+        return true;
+    };
+    if (size <= limit) return add(0, size, 0);
+    std::vector<const Tensor *> ts;
+    for (const Tensor &t : g.tensors()) ts.push_back(&t);
+    std::sort(ts.begin(), ts.end(), [](const Tensor *a, const Tensor *b) { return a->offset < b->offset; });
+    auto down = [&](uint64_t x) { return x / page * page; };
+    auto up = [&](uint64_t x) { return std::min(size, (x + page - 1) / page * page); };
+    uint64_t lo = 0, hi = 0, prev_hi = 0;
+    bool open = false;
+    for (const Tensor *t : ts) {
+        const uint64_t tl = down(t->offset), th = up(t->offset + t->nbytes);
+        if (th - tl > limit) {
+            err = what + ": tensor " + t->name + " is " + std::to_string(t->nbytes) + " bytes (" + mb(t->nbytes) +
+                  "), over the largest Metal buffer " + std::to_string(limit) + " bytes (" + mb(limit) + ")";
+            return false;
+        }
+        if (open && th - lo <= limit) { hi = std::max(hi, th); continue; }
+        if (open) {
+            if (!add(lo, hi, prev_hi > lo ? prev_hi - lo : 0)) return false;
+            prev_hi = hi;
+        }
+        lo = tl;
+        hi = th;
+        open = true;
+    }
+    if (open && !add(lo, hi, prev_hi > lo ? prev_hi - lo : 0)) return false;
+    return true;
+}
+
+WRef Model::ref(const Gguf &g, const std::vector<Range> &rs, const std::string &name, bool required, std::string &err) {
     WRef w;
     const Tensor *t = g.tensor(name);
     if (!t) {
         if (required && err.empty()) err = "missing tensor " + name;
         return w;
     }
-    w.buf = buf;
-    w.off = t->offset;
+    for (const Range &r : rs)
+        if (t->offset >= r.lo && t->offset + t->nbytes <= r.hi) {
+            w.buf = r.buf;
+            w.off = t->offset - r.lo;
+            break;
+        }
+    if (!w.buf) {   // wrap_file puts every tensor whole in a range
+        if (err.empty()) err = "tensor " + name + " is in no wrapped range";
+        return w;
+    }
     w.nbytes = t->nbytes;
     w.row_bytes = t->row_bytes();
     w.type = t->type;
@@ -31,8 +81,8 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
     Gguf &g = *main_;
     const std::string arch = g.get_str("general.architecture", "");
     if (arch != "qwen4exp") { err = path + ": architecture '" + arch + "', not qwen4exp"; return false; }
-    main_buf_ = m.wrap((void *) g.data(), g.map_size(), err);
-    if (!main_buf_) return false;
+    // the weights may be larger than one Metal buffer (maxBufferLength; a 16 / 24 GB Mac's is below the file): ranges
+    if (!wrap_file(m, g, "weights", m.max_buf(), main_rs_, err)) return false;
 
     auto I = [&](const char *k, int64_t d) { return (int) g.get_int(std::string("qwen4exp.") + k, d); };
     Hparams &h = hp;
@@ -100,7 +150,7 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
         l.gdn = il < h.L && (il < (int) rec.size() ? rec[il] != 0 : ((il + 1) % 4 != 0));
         l.ple = il == h.ple_layer;
         auto R = [&](const char *n, bool req = true) {
-            return ref(g, main_buf_, "blk." + std::to_string(il) + "." + n, req, err);
+            return ref(g, main_rs_, "blk." + std::to_string(il) + "." + n, req, err);
         };
         l.hc_attn_norm = R("hc_attn_norm.weight");
         l.hc_attn_di = R("hc_attn_down_inject.weight");
@@ -148,33 +198,33 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
     }
     if (has_mtp) {
         const std::string P = "blk." + std::to_string(h.L) + ".nextn.";
-        mtp_enorm = ref(g, main_buf_, P + "enorm.weight", true, err);
-        mtp_hnorm = ref(g, main_buf_, P + "hnorm.weight", true, err);
-        mtp_eh = ref(g, main_buf_, P + "eh_proj.weight", true, err);
-        mtp_hc_norm = ref(g, main_buf_, P + "hc_head_norm.weight", true, err);
-        mtp_hc_down = ref(g, main_buf_, P + "hc_head_down.weight", true, err);
-        mtp_hc_up = ref(g, main_buf_, P + "hc_head_up.weight", true, err);
+        mtp_enorm = ref(g, main_rs_, P + "enorm.weight", true, err);
+        mtp_hnorm = ref(g, main_rs_, P + "hnorm.weight", true, err);
+        mtp_eh = ref(g, main_rs_, P + "eh_proj.weight", true, err);
+        mtp_hc_norm = ref(g, main_rs_, P + "hc_head_norm.weight", true, err);
+        mtp_hc_down = ref(g, main_rs_, P + "hc_head_down.weight", true, err);
+        mtp_hc_up = ref(g, main_rs_, P + "hc_head_up.weight", true, err);
         if (!err.empty()) return false;
     }
-    token_embd = ref(g, main_buf_, "token_embd.weight", true, err);
-    output = ref(g, main_buf_, "output.weight", true, err);
-    out_hc_norm = ref(g, main_buf_, "output_hc_norm.weight", true, err);
-    out_hc_down = ref(g, main_buf_, "output_hc_down.weight", true, err);
-    out_hc_up = ref(g, main_buf_, "output_hc_up.weight", true, err);
+    token_embd = ref(g, main_rs_, "token_embd.weight", true, err);
+    output = ref(g, main_rs_, "output.weight", true, err);
+    out_hc_norm = ref(g, main_rs_, "output_hc_norm.weight", true, err);
+    out_hc_down = ref(g, main_rs_, "output_hc_down.weight", true, err);
+    out_hc_up = ref(g, main_rs_, "output_hc_up.weight", true, err);
     if (!err.empty()) return false;
     if (token_embd.type != T_IQ4_NL) { err = "token_embd: only IQ4_NL is handled"; return false; }
     h.n_vocab = (int) output.ne[1];
 
     if (h.ple_layer >= 0) {
         if (g.tensor("per_layer_token_embd.weight")) {
-            ple_table = ref(g, main_buf_, "per_layer_token_embd.weight", true, err);
+            ple_table = ref(g, main_rs_, "per_layer_token_embd.weight", true, err);
         } else {
             if (table.empty()) { err = "the PLE table is not in the model file: --ple <engram gguf>"; return false; }
             table_ = std::make_unique<Gguf>();
             if (!table_->open(table, err)) return false;
-            table_buf_ = m.wrap((void *) table_->data(), table_->map_size(), err);
-            if (!table_buf_) return false;
-            ple_table = ref(*table_, table_buf_, "per_layer_token_embd.weight", true, err);
+            // one tensor, so one buffer: over maxBufferLength it stops here (ABYSS_TEST_MAXBUF_MB is for the weights)
+            if (!wrap_file(m, *table_, "engram", (uint64_t) m.dev.maxBufferLength, table_rs_, err)) return false;
+            ple_table = ref(*table_, table_rs_, "per_layer_token_embd.weight", true, err);
             if (!err.empty()) return false;
         }
         if (ple_table.type != T_IQ4_NL || ple_table.ne[0] != 128) {

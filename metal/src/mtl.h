@@ -23,8 +23,13 @@ public:
     // does not fail loudly)
     id<MTLComputePipelineState> pso(const std::string &name, uint64_t threads);
 
-    // a no-copy MTLBuffer over [ptr, ptr + len): ptr page-aligned, len a multiple of the page
-    id<MTLBuffer> wrap(void *ptr, uint64_t len, std::string &err);
+    // a no-copy MTLBuffer over [ptr, ptr + len): ptr page-aligned, len a multiple of the page. what: one line for
+    // ABYSS_MEM (a weight range: "<file> [lo, hi)"); overlap: the bytes at its start that the previous wrap of the same
+    // file also covers (tracked_bytes and ABYSS_MEM count them once)
+    id<MTLBuffer> wrap(void *ptr, uint64_t len, std::string &err, const std::string &what = "", uint64_t overlap = 0);
+    // the largest buffer a wrap may be: the device's maxBufferLength, or ABYSS_TEST_MAXBUF_MB when it is smaller (to try
+    // the weights' split on a large Mac)
+    uint64_t max_buf() const;
     // an engine-owned buffer (shared storage: the CPU reads tokens / logits / debug values directly)
     id<MTLBuffer> alloc(uint64_t len, const char *label);
 
@@ -45,6 +50,8 @@ public:
 private:
     std::map<std::string, id<MTLComputePipelineState>> psos_;
     std::vector<id<MTLBuffer>> tracked_;
+    std::vector<std::pair<id<MTLBuffer>, std::string>> wraps_;   // the wraps with their ABYSS_MEM lines
+    uint64_t overlap_ = 0;
     id<MTLResidencySet> rset_ = nil;
 };
 

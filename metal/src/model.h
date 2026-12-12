@@ -7,7 +7,8 @@
 
 namespace abyss {
 
-// a weight: its buffer (the whole mapped file), byte offset, type and shape (ne[0] = the input length)
+// a weight: its buffer (the mapped file, or the range of it that holds the weight: Model::wrap_file), byte offset in
+// that buffer, type and shape (ne[0] = the input length)
 struct WRef {
     id<MTLBuffer> buf = nil;
     uint64_t off = 0, nbytes = 0, row_bytes = 0;
@@ -65,11 +66,22 @@ public:
     Gguf &main_file() { return *main_; }   // GGUF only (mlx false)
     Gguf *table_file() { return table_.get(); }
 
+    // a no-copy wrap of [lo, hi) of a mapped file (byte offsets from its start)
+    struct Range {
+        uint64_t lo = 0, hi = 0;
+        id<MTLBuffer> buf = nil;
+    };
+
 private:
     bool load_mlx(Mtl &m, const std::string &dir, std::string &err);
-    WRef ref(const Gguf &g, id<MTLBuffer> buf, const std::string &name, bool required, std::string &err);
+    // wraps a mapped GGUF in buffers of at most `limit` bytes: one buffer when the file fits, else ranges over the
+    // tensors in file order, each from the page its first tensor starts in to the page its last tensor ends in (so
+    // every tensor is whole in one range; neighbours share less than a page). Stops on a tensor larger than `limit`.
+    bool wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t limit, std::vector<Range> &out,
+                   std::string &err);
+    WRef ref(const Gguf &g, const std::vector<Range> &rs, const std::string &name, bool required, std::string &err);
     std::unique_ptr<Gguf> main_, table_;
-    id<MTLBuffer> main_buf_ = nil, table_buf_ = nil;
+    std::vector<Range> main_rs_, table_rs_;
 };
 
 }  // namespace abyss

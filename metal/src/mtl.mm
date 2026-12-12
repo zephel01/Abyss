@@ -67,6 +67,7 @@ int Mtl::apple_family() const {
 std::map<std::string, uint64_t> Mtl::bytes_by_label() const {
     std::map<std::string, uint64_t> by;
     for (id<MTLBuffer> b : tracked_) by[b.label ? std::string(b.label.UTF8String) : std::string()] += b.length;
+    if (by.count("")) by[""] -= overlap_;
     return by;
 }
 
@@ -141,7 +142,16 @@ id<MTLComputePipelineState> Mtl::pso(const std::string &name, uint64_t threads) 
     return p;
 }
 
-id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err) {
+uint64_t Mtl::max_buf() const {
+    uint64_t lim = (uint64_t) dev.maxBufferLength;
+    if (const char *v = getenv("ABYSS_TEST_MAXBUF_MB")) {
+        const uint64_t t = strtoull(v, nullptr, 10) * 1048576;
+        if (t > 0 && t < lim) lim = t;
+    }
+    return lim;
+}
+
+id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err, const std::string &what, uint64_t overlap) {
     if (len > dev.maxBufferLength) {
         err = "mapping of " + std::to_string(len) + " bytes is over maxBufferLength " +
               std::to_string((uint64_t) dev.maxBufferLength);
@@ -154,6 +164,8 @@ id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err) {
                                         deallocator:nil];
     if (!b) { err = "newBufferWithBytesNoCopy failed"; return nil; }
     track(b);
+    wraps_.push_back({b, what});
+    overlap_ += overlap;
     return b;
 }
 
@@ -176,16 +188,19 @@ void Mtl::print_buffers() const {
         v.first += b.length;
         ++v.second;
     }
+    if (by.count("(weights)")) by["(weights)"].first -= overlap_;   // the split's shared pages once
     std::vector<std::pair<uint64_t, std::string>> o;
     for (auto &kv : by) o.push_back({kv.second.first, kv.first});
     std::sort(o.rbegin(), o.rend());
     for (auto &x : o) fprintf(stderr, "MEM %-14s %4d buffers %10.2f MB\n", x.second.c_str(), by[x.second].second, x.first / 1e6);
+    for (auto &w : wraps_)
+        if (!w.second.empty()) fprintf(stderr, "MEM   wrap %s %10.2f MB\n", w.second.c_str(), w.first.length / 1e6);
 }
 
 uint64_t Mtl::tracked_bytes() const {
     uint64_t s = 0;
     for (id<MTLBuffer> b : tracked_) s += b.length;
-    return s;
+    return s - overlap_;
 }
 
 bool Mtl::make_resident(std::string &err) {
