@@ -44,16 +44,16 @@ Macs have not been tried on real hardware.
 
 | tok/s (v0.2.2 [v0.2.1]) | ja | code | after p512 | after p4k |
 |---|---|---|---|---|
-| Generation, no MTP | 83.5 [68.4] | 83.6 [68.9] | 77.7 [80.2] | 75.2 [72.5] |
-| Generation, MTP | 87.0 [87.2] | 94.9 [96.7] | 95.5 [94.3] | 84.1 [84.2] |
+| Generation, no MTP | 83.7 [68.4] | 83.7 [68.9] | 83.8 [80.2] | 75.4 [72.5] |
+| Generation, MTP | 87.1 [87.2] | 95.7 [96.7] | 94.7 [94.3] | 84.6 [84.2] |
 
 | tok/s (v0.2.2 [v0.2.1]) | p512 | p4k | p8k |
 |---|---|---|---|
-| Prefill, no MTP | 779.0 [779.4] | 829.2 [876.4] | 843.5 [844.4] |
-| Prefill, MTP | 686.8 [691.2] | 760.4 [769.0] | 740.2 [744.2] |
+| Prefill, no MTP | 765.2 [779.4] | 874.2 [876.4] | 841.7 [844.4] |
+| Prefill, MTP | 691.1 [691.2] | 767.4 [769.0] | 742.6 [744.2] |
 
-One round, thermal state 0, Chrome quit (v0.2.1: median of 3 rounds). A single run's noise of a few % is in these;
-compared in alternation, p4k prefill was 872.5 (host) vs 873.7 (gpu). Details: README.md "Speed".
+Median of 3 rounds, thermal state 0, Chrome quit (both versions). Prefill is within 0.3% of v0.2.1, except p512 without MTP (−1.8%).
+Details: README.md "Speed".
 
 ### Known issues
 
@@ -102,16 +102,16 @@ Apple silicon（M1 以降）、macOS 15 以降、メモリ 36 GB 以上（64 GB 
 
 | tok/s（v0.2.2 [v0.2.1]） | ja | code | p512 のあと | p4k のあと |
 |---|---|---|---|---|
-| 生成、MTP なし | 83.5 [68.4] | 83.6 [68.9] | 77.7 [80.2] | 75.2 [72.5] |
-| 生成、MTP あり | 87.0 [87.2] | 94.9 [96.7] | 95.5 [94.3] | 84.1 [84.2] |
+| 生成、MTP なし | 83.7 [68.4] | 83.7 [68.9] | 83.8 [80.2] | 75.4 [72.5] |
+| 生成、MTP あり | 87.1 [87.2] | 95.7 [96.7] | 94.7 [94.3] | 84.6 [84.2] |
 
 | tok/s（v0.2.2 [v0.2.1]） | p512 | p4k | p8k |
 |---|---|---|---|
-| prefill、MTP なし | 779.0 [779.4] | 829.2 [876.4] | 843.5 [844.4] |
-| prefill、MTP あり | 686.8 [691.2] | 760.4 [769.0] | 740.2 [744.2] |
+| prefill、MTP なし | 765.2 [779.4] | 874.2 [876.4] | 841.7 [844.4] |
+| prefill、MTP あり | 691.1 [691.2] | 767.4 [769.0] | 742.6 [744.2] |
 
-1 巡、熱の状態 0、Chrome は終了（v0.2.1 は 3 巡の中央値）。1 回ごとのぶれ（数 %）が入っています。交互に比べたときの p4k の
-prefill は host 872.5、gpu 873.7 でした。詳しくは README.ja.md の「速さ」。
+3 巡の中央値、熱の状態 0、Chrome は終了（どちらの版も）。prefill は v0.2.1 との差が 0.3% 以内です（p512 の MTP なしだけ −1.8%）。
+詳しくは README.ja.md の「速さ」。
 
 ### 既知の問題
 

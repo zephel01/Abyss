@@ -217,7 +217,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
 ## Speed (M3 Max 40-core GPU, 64 GB, tok/s)
 
-Measured on 2026-12-13 with v0.2.2's default (`ABYSS_PLE=host`), clean (Chrome quit), thermal state 0, one round. The p512 rows are a re-run: the first run, with the engram's page cache cold, read 648 tok/s. The previous version's numbers (`ABYSS_PLE=gpu`, 2026-12-12, median of 3 rounds, clean) are in brackets.
+Measured on 2026-12-13 with v0.2.2's default (`ABYSS_PLE=host`), clean (Chrome quit), thermal state 0, median of 3 rounds (re-measured the same day; the engram was read once beforehand so that it was in the page cache). The previous version's numbers (`ABYSS_PLE=gpu`, 2026-12-12, median of 3 rounds, clean) are in brackets.
 
 The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `-fa on -b 4096 -ub 512`, the same model and engram).
 
@@ -226,20 +226,20 @@ The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `
 | | p512 | p4k | p8k (7900 tokens) |
 |---|---|---|---|
 | llama.cpp Metal (earlier) | 1083.6 | 1025.0 | – |
-| abyss-metal gemm, no MTP (ub 2048, the default) | 779.0 [779.4] | 829.2 [876.4] | 843.5 [844.4] |
-| abyss-metal gemm, MTP | 686.8 [691.2] | 760.4 [769.0] | 740.2 [744.2] |
-| abyss-metal gemv (the reference path) | 194.8 [194.4] | 187.6 [186.9] | – |
+| abyss-metal gemm, no MTP (ub 2048, the default) | 765.2 [779.4] | 874.2 [876.4] | 841.7 [844.4] |
+| abyss-metal gemm, MTP | 691.1 [691.2] | 767.4 [769.0] | 742.6 [744.2] |
+| abyss-metal gemv (the reference path) | 194.4 [194.4] | 185.7 [186.9] | – |
 
 ### Generation (without and with MTP)
 
 | | short prompt, ja | short prompt, code | after p512 | after p4k |
 |---|---|---|---|---|
 | llama.cpp Metal (no MTP, earlier) | 60.9 | – | – | 60.0 |
-| abyss-metal, no MTP | 83.5 [68.4] | 83.6 [68.9] | 77.7 [80.2] | 75.2 [72.5] |
-| abyss-metal, MTP | 87.0 [87.2] | 94.9 [96.7] | 95.5 [94.3] | 84.1 [84.2] |
+| abyss-metal, no MTP | 83.7 [68.4] | 83.7 [68.9] | 83.8 [80.2] | 75.4 [72.5] |
+| abyss-metal, MTP | 87.1 [87.2] | 95.7 [96.7] | 94.7 [94.3] | 84.6 [84.2] |
 
 - ja and code generate 256 tokens; after p512 and p4k, 128 tokens.
-- One round, so a single run's noise (a few %) is in these numbers; the p4k prefill compared in alternation was 872.5 (host) vs 873.7 (gpu) tok/s ([SMALL_MAC.ja.md](SMALL_MAC.ja.md), step 3).
+- Prefill is within 0.3% of the previous version, except p512 without MTP (−1.8%). The first table for this version was one round and showed p4k at −5%; that was a single run's noise.
 - Generation without MTP on ja and code is faster than before mainly because of fewer pauses: with the engram on the host, a clean 1024-token run had 0 pauses over 50 ms per 1000 tokens, against 1–2 with `ABYSS_PLE=gpu` (step 3). With Chrome in use pauses still come more often; not measured again for this version.
 - How much MTP helps depends on the text (draft acceptance 0.57–0.78).
 - Generation after p8k is left out. The p8k prompt is the same document twice, so the generated tokens copy the prompt and MTP acceptance is 1.000; that does not show the speed on ordinary text.
