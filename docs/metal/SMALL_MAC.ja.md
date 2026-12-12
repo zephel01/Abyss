@@ -277,7 +277,7 @@ CUDA 版はホストで番号を計算し、SSD から直接読み、行のキ�
 
 ## 6. 問 5：作業の順番と合否の条件
 
-**優先順位（2026-12-12 決定）**：16 GB の Mac まで Abyss で動かす（「制限があるから llama.cpp を使って」とは案内しない）。持っている人の多い小さい機種から先に動かす。順番は、手順 0〜3（土台：engram をホストで読む、重みのバッファの分割。36 GB と 48 GB はここで使える）→ 手順 4（16 GB：UD-IQ2_XXS が使う 4 つの型を一度に）→ 手順 5（24 GB：＋IQ3_S で UD-IQ2_M）→ 手順 6（32 GB：＋IQ4_XS）→ 手順 7（IQ1_M：16 GB で上限を上げたくない人向け）。8 GB 機はどの型でも収まらないので対象外。
+**優先順位（2026-12-12 決定）**：16 GB の Mac まで Abyss で動かす（「制限があるから llama.cpp を使って」とは案内しない）。持っている人の多い小さい機種から先に動かす。順番は、手順 0〜3（土台：engram をホストで読む、重みのバッファの分割。36 GB と 48 GB はここで使える）→ 手順 4（16 GB：UD-IQ2_XXS が使う 4 つの型を一度に）→ 手順 5（24 GB：＋IQ3_S で UD-IQ2_M）で一区切り（ここまでで 16 GB 以上のすべての Mac で動く。32 GB 機も UD-IQ2_M を使える）。手順 6（32 GB で質を上げる：＋IQ4_XS）と手順 7（IQ1_M：16 GB で上限を上げたくない人向け）は、要望が来てから。8 GB 機はどの型でも収まらないので対象外。
 
 **合格の線（2026-12-12 決定）**：小さい Mac は「動くこと」と「それなりに使えること」が目標。Mac の利用者も無理のある構成だと分かっている。正しさ（2.5 節の top-1・KL）は譲らないが、速さは汎用の部品（Dq と GEMV_INST、既存の fallback）だけで、同じファイルの llama.cpp の 8 割ほど出ていればよい。型ごとの速い経路（手順 8）は、遅いという報告が来てから。
 
@@ -291,9 +291,9 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 | 2 | engram をホストで読む（staging、`ple_gather_staged`、ホストの番号計算、gate は cb の先頭） | (i) 単体テスト：C++ の ple_row と GPU の ple_row が、eos を混ぜた乱数の hist 1 万件で一致。staged と今の gather で emb_ がビット単位で一致。(ii) `ABYSS_PLE=host` と `gpu` で、出力の md5 と `ABYSS_STATE_MD5` が一致（MTP あり／なし、sampled、prefill の ub 512/2048）。(iii) `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` が通る。(iv) host では `ABYSS_MEM` に engram が出ない |
 | 3 | 遅れを隠す（PLE 層の前で待つ、listener、行キャッシュ、prefill の先読み） | M3 Max で生成の tok/s が gpu モードの −2% 以内（MTP なし）、−3% 以内（MTP あり）。`sudo purge` の直後でも p99 の `ple_wait` が 0.5 ms 未満。prefill の tok/s が −2% 以内 |
 | 4 | 16 GB 機：IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS（Dq、GEMV_INST、`gemv_kernel` の case、テスト用の `dq_` カーネル、iq_tables.h）と、4 節の C（MTP 層を読み込まない、token_embd をホスト、ctx 4096・ub 256） | 単体テスト：戻した値が C の参照とビット単位で一致（乱数のブロックと、実ファイルの 1000 行）。gemv は 1e-5、mm と mm_id は既存の基準。UD-IQ2_XXS の 7 本で、llama.cpp（同じファイル）と比べて 2.5 節の基準を満たす。C を `ABYSS_TEST_MEM_MB=16384` で真似て起動できる |
-| 5 | 24 GB 機：＋IQ3_S | 同じ単体テスト。UD-IQ2_M で 7 本が基準を満たす |
-| 6 | 32 GB 機：＋IQ4_XS と `embed_q5_k`（UD-IQ4_XS の token_embd が Q5_K） | 同じ単体テスト。UD-Q3_K_XL、UD-IQ4_XS、UD-Q2_K_XL、UD-IQ3_XXS で 7 本が基準を満たす |
-| 7 | IQ1_M（16 GB で上限を上げない場合） | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
+| 5 | 24 GB 機：＋IQ3_S | 同じ単体テスト。UD-IQ2_M で 7 本が基準を満たす。**ここで一区切り** |
+| 6 | 【要望が来てから】32 GB 機で質を上げる：＋IQ4_XS と `embed_q5_k`（UD-IQ4_XS の token_embd が Q5_K） | 同じ単体テスト。UD-Q3_K_XL、UD-IQ4_XS、UD-Q2_K_XL、UD-IQ3_XXS で 7 本が基準を満たす |
+| 7 | 【要望が来てから】IQ1_M（16 GB で上限を上げない場合） | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
 | 8 | 速さ（2.4 節の 1〜4） | 各変更で md5 が前の版と一致（足す順番を変えないもの）、または 7 本の基準を満たす。生成と prefill の tok/s を、同じファイルの llama.cpp と並べて記録する |
 | 9 | `--probe`、`--plan`、`ABYSS_AUTO`、start.sh の書き換え | `ABYSS_TEST_MEM_MB` と `ABYSS_TEST_WSET_MB` で 16／24／32／36／48／64 GB を真似る。選ばれた組（ファイル、モード、ub、ctx）が 4 節の表と一致し、理由の 1 行が出る |
 | 10 | ub_split の自動調整（タイムアウト対策） | M3 Max で `ABYSS_UBATCH=2048 ABYSS_UB_SPLIT=0`（以前タイムアウトした組、PREFILL_GEMM.ja.md:437）でも、自動調整で失敗せずに prefill が終わる。出力の md5 は分け方によらず同じ |
