@@ -1242,6 +1242,23 @@ n-grams.
   Japanese 253.8 / 266.4 / 261.2 (252.0 / 269.6 / 268.5), ~28 GB of VRAM; UD-IQ2_XXS code 286.9 / 347.0 / 338.9
   (296.8 / 378.2 / 371.4), Japanese 280.6 / 284.5 / 291.2 (283.9 / 312.5 / 298.7), ~16 GB. The same tokens with every
   drafter (`STRATA_DETERMINISTIC=1`, 4K prompt).
+- **AtomicChat's Qwen4-35B-A3B-Uncensored** ([AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF), Apache-2.0;
+  `--model qwen4-35b-unc`, v1.3.264): Qwen4-35B-A3B with the refusals edited out by its maker (a projected per-layer edit at
+  scale 1.8, v6 shared experts). A quant is 2 shards, shard 2 the table alone (Q4_0 at AD-IQ2_XXS / AD-IQ3_S, Q4_1 at
+  AD-IQ4_XS, Q5_0 at AD-Q4_K_M); Q4_1 tables are read from this release. Setup pins the commit and checks sizes and SHA-256.
+  The default is AD-IQ4_XS (22.6 GB + a 12.8 GB table); `--quant AD-IQ3_S` / `AD-IQ2_XXS` / `AD-Q4_K_M` (19.6 / 11.6 /
+  24.5 GB + the table).
+  - **The Repair LoRA**: the repo's output-layer adapter for the v6 GGUFs (rank 8, 4 MB). Abyss has no run-time LoRA, so
+    setup adds it into shard 1's `output.weight` with the new `tools/q4_lora_merge.py` (llama.cpp's `--lora` written once)
+    under `<quant>-repair/`; `--no-repair` keeps the GGUF as it is (the config named `-norepair`). KL against llama.cpp's
+    `--lora`: 0.00006 (the adapter itself moves it 0.0092).
+  - KL against llama.cpp (CPU, the same file; English / Japanese / code, 479 tokens each, mean): AD-IQ4_XS 0.024,
+    AD-Q4_K_M 0.023, AD-IQ3_S 0.037, AD-IQ2_XXS 0.061. llama.cpp's own CPU against CUDA: 0.026 at AD-IQ3_S, 0.035 at
+    AD-IQ2_XXS - that file moves with rounding (unsloth's UD-IQ2_XXS: 0.0074); every dense tensor at Q8_0 still gave 0.042.
+  - 32K, 512 greedy tokens, mean of 2, n-gram / MTP (tok/s): AD-IQ4_XS (with Repair) code 262.9 / 300.0, Japanese
+    260.1 / 267.2, ~26 GB of VRAM; AD-IQ3_S 268.2 / 295.6, 262.4 / 265.0, ~23 GB; AD-IQ2_XXS 291.4 / 335.6,
+    283.4 / 277.8, ~16 GB; AD-Q4_K_M 273.3 / 308.8, 258.4 / 271.1, ~28 GB. The same tokens with and without MTP (md5).
+    Setup writes MTP.
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -1397,6 +1414,7 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro (36.6 GB, the table inside)
 ./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS (15.5 GB) + the Q8_0 table (21.8 GB); --quant IQ2_S / IQ3_S
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL (unsloth's file + ja-clean's 13.0 GB written over it); --quant UD-IQ2_XXS
+./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS (22.6 GB) + its table (12.8 GB), the Repair LoRA merged; --quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M, --no-repair
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

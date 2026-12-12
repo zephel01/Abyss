@@ -1154,6 +1154,21 @@ v1.3.260 から画像も読めます（下記）。unsloth のファイルに入
   261.9 / 353.2 / 359.8）、日本語 253.8 / 266.4 / 261.2（252.0 / 269.6 / 268.5）、VRAM 約 28 GB。UD-IQ2_XXS コード
   286.9 / 347.0 / 338.9（296.8 / 378.2 / 371.4）、日本語 280.6 / 284.5 / 291.2（283.9 / 312.5 / 298.7）、約 16 GB。
   どの下書き器でも同じトークンでした（`STRATA_DETERMINISTIC=1`、4K のプロンプト）。
+- **AtomicChat の Qwen4-35B-A3B-Uncensored**（[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)、Apache-2.0。
+  `--model qwen4-35b-unc`、v1.3.264）：作者が拒否を取り除いた Qwen4-35B-A3B です（層ごとに射影した編集、スケール 1.8、v6 の共有エキスパート）。
+  1 つの量子化が 2 つのシャードで、shard 2 はテーブルだけです（AD-IQ2_XXS / AD-IQ3_S は Q4_0、AD-IQ4_XS は Q4_1、AD-Q4_K_M は Q5_0）。
+  Q4_1 のテーブルはこのリリースから読めます。setup はコミットに固定し、サイズと SHA-256 を確認します。既定は AD-IQ4_XS
+  （22.6 GB + テーブル 12.8 GB）で、`--quant AD-IQ3_S` / `AD-IQ2_XXS` / `AD-Q4_K_M`（19.6 / 11.6 / 24.5 GB + テーブル）も選べます。
+  - **Repair LoRA**：リポジトリには、v6 の GGUF と一緒に使う出力層だけの LoRA（rank 8、4 MB）があります。Abyss は実行時の LoRA を
+    持たないので、setup は新しい `tools/q4_lora_merge.py` で shard 1 の `output.weight` に足し込み（llama.cpp の `--lora` を 1 回で
+    書いたもの）、`<量子化>-repair/` に置きます。`--no-repair` で GGUF のまま使います（設定の名前は `-norepair` 付き）。
+    llama.cpp の `--lora` と比べた KL は 0.00006（LoRA の有無の差は 0.0092）でした。
+  - llama.cpp（CPU、同じファイル）との KL（英語 / 日本語 / コード、各 479 トークン、平均）：AD-IQ4_XS 0.024、AD-Q4_K_M 0.023、
+    AD-IQ3_S 0.037、AD-IQ2_XXS 0.061。llama.cpp 自身の CPU と CUDA の差は AD-IQ3_S で 0.026、AD-IQ2_XXS で 0.035 です。
+    AD-IQ2_XXS は丸めに敏感なファイルで（unsloth の UD-IQ2_XXS は 0.0074）、密なテンソルをすべて Q8_0 にしても 0.042 でした。
+  - 32K、greedy 512 トークン、2 回の平均、n-gram / MTP（tok/s）：AD-IQ4_XS（Repair 込み）コード 262.9 / 300.0、日本語 260.1 / 267.2、
+    VRAM 約 26 GB。AD-IQ3_S 268.2 / 295.6、262.4 / 265.0、約 23 GB。AD-IQ2_XXS 291.4 / 335.6、283.4 / 277.8、約 16 GB。
+    AD-Q4_K_M 273.3 / 308.8、258.4 / 271.1、約 28 GB。MTP のあり・なしで同じトークンでした（md5）。setup は MTP を書きます。
 - サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
   reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
 
@@ -1304,6 +1319,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model langcohesive-35b --download-model                # LangCohesive v3.7 Q4_K_M-Pro（36.6 GB、テーブル入り）
 ./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS（15.5 GB）+ Q8_0 のテーブル（21.8 GB）。--quant IQ2_S / IQ3_S
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL（unsloth のファイル + ja-clean の 13.0 GB を上書き）。--quant UD-IQ2_XXS
+./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS（22.6 GB）+ テーブル（12.8 GB）、Repair LoRA を足し込む。--quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M、--no-repair
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

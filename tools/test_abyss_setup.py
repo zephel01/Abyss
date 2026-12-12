@@ -467,6 +467,41 @@ class InkDSparkStep(unittest.TestCase):
         self.assertIn("qwen4-35b-gsq", A.QWEN4_KEYS)
         self.assertIn("qwen4-35b-gsq", A.QWEN4_MTP_IN_FILE)
 
+    def test_atomicchat_uncensored_pins_both_shards_and_merges_the_repair_lora(self):
+        # (AtomicChat's Qwen4-35B-A3B-Uncensored: shard 1 + shard 2 (the n-gram table alone) at the repo's top level, a
+        # pinned commit; the Repair LoRA merged into <quant>-repair/ unless --no-repair, which names the config apart)
+        m = A.MODELS["qwen4-35b-unc"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        self.assertEqual(m["quant"], "AD-IQ4_XS")
+        for q in m["quants"]:
+            (p1, s1, h1), (p2, s2, h2) = m["files_by_quant"][q]
+            self.assertEqual(p1, f"Qwen4-35B-A3B-Uncensored-{q}-00001-of-00002.gguf")
+            self.assertEqual(p2, f"Qwen4-35B-A3B-Uncensored-{q}-00002-of-00002.gguf")
+            self.assertEqual(m.get("gb_by_quant", {}).get(q, m["gb"]), -(-(s1 + s2) // 10 ** 9))
+            self.assertIn(q, A.QWEN4_VRAM_GB)
+            self.assertTrue(len(h1) == len(h2) == 64)
+        path, size, sha = m["repair_lora"]
+        self.assertEqual((path, size, len(sha)), ("Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf", 4006208, 64))
+        self.assertIn("qwen4-35b-unc", A.QWEN4_KEYS)
+        self.assertIn("qwen4-35b-unc", A.QWEN4_MTP_IN_FILE)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "fetch_files") as ff, \
+                mock.patch.object(A.S, "run") as run, mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "ok"):
+            mdir = Path(d) / "models" / m["repo"] / "AD-IQ3_S"
+            mdir.mkdir(parents=True)
+            files = list(m["files_by_quant"]["AD-IQ3_S"])
+            (mdir / files[1][0]).write_bytes(b"t")
+            run.side_effect = lambda cmd, **k: Path(cmd[4]).write_bytes(b"merged")
+            rdir, got = A.repair_step(Namespace(), Path(d), m, mdir, files)
+            self.assertEqual(rdir, mdir.with_name("AD-IQ3_S-repair"))
+            self.assertEqual(ff.call_args[0][2], [(m["repo"], mdir, [m["repair_lora"]])])
+            self.assertEqual(Path(run.call_args[0][0][1]).name, "q4_lora_merge.py")
+            self.assertEqual((rdir / files[0][0]).read_bytes(), b"merged")
+            self.assertTrue(os.path.samefile(rdir / files[1][0], mdir / files[1][0]))
+            self.assertEqual([f[0] for f in got], [files[0][0], files[1][0]])
+            A.repair_step(Namespace(), Path(d), m, mdir, files)
+            self.assertEqual(run.call_count, 1)   # (merged once)
+
     def test_an_earlier_upload_is_kept_with_a_note(self):
         # (a file the repo replaced in place, downloaded before: kept with a warning, read once, not read again on the
         # next run; other bytes of the right size still stop setup)

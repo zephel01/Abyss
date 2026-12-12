@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.264 - 2026-12-13
+
+AtomicChat's Qwen4-35B-A3B-Uncensored in setup (`--model qwen4-35b-unc`), and Q4_1 n-gram tables.
+- **[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)**
+  (Apache-2.0): Qwen4-35B-A3B with the refusals edited out by its maker. Setup takes AD-IQ4_XS by default (22.6 GB +
+  a 12.8 GB table), or `--quant AD-IQ3_S` / `AD-IQ2_XXS` / `AD-Q4_K_M` (19.6 / 11.6 / 24.5 GB + the table), pinned to
+  the commit checked (sizes and SHA-256), and writes MTP.
+- **The Repair LoRA merged:** the repo's output-layer adapter for its v6 GGUFs (rank 8, 4 MB). Abyss has no run-time
+  LoRA; the new `tools/q4_lora_merge.py` adds a llama.cpp LoRA GGUF into the weights once (W + alpha/rank * B A, the
+  tensor re-quantized as Q8_0 unless it is F32 / F16 / BF16 / Q8_0 already). Setup does it by default into
+  `<quant>-repair/`; `--no-repair` keeps the GGUF as it is. Against llama.cpp's `--lora`: KL 0.00006 (the adapter moves
+  the output 0.0092).
+- **Q4_1 n-gram tables** (AD-IQ4_XS's shard 2): `PleTable` reads them; `ple_rows_test` covers the decoder.
+- KL against llama.cpp (CPU, the same file; English / Japanese / code, 479 tokens each): AD-IQ4_XS 0.024, AD-Q4_K_M
+  0.023, AD-IQ3_S 0.037, AD-IQ2_XXS 0.061. llama.cpp's own CPU against CUDA: 0.026 (AD-IQ3_S), 0.035 (AD-IQ2_XXS; the
+  file moves with rounding - unsloth's UD-IQ2_XXS 0.0074 - and every dense tensor at Q8_0 still gave 0.042).
+- RTX 5090, 32K, 512 greedy tokens, mean of 2, n-gram / MTP tok/s: AD-IQ4_XS (Repair) code 262.9 / 300.0, Japanese
+  260.1 / 267.2, ~26 GB of VRAM; AD-IQ3_S 268.2 / 295.6, 262.4 / 265.0, ~23 GB; AD-IQ2_XXS 291.4 / 335.6,
+  283.4 / 277.8, ~16 GB; AD-Q4_K_M 273.3 / 308.8, 258.4 / 271.1, ~28 GB. The same tokens with and without MTP (md5).
+
 ## v1.3.263 - 2026-12-09
 
 AMD (HIP): `STRATA_Q4X_QSA_BATCH` on by default, as on NVIDIA (#72).

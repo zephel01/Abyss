@@ -111,6 +111,9 @@ void q5_1_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 void q5_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One Q4_0 row (blocks of [f16 d | 16 bytes of nibbles], value (q - 8) * d, byte j = elements j and j+16).
 void q4_0_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
+/// One Q4_1 row (blocks of [f16 d | f16 m | 16 bytes of nibbles], value q * d + m, byte j = elements j and j+16) -
+/// AtomicChat's Qwen4 AD-IQ4_XS.
+void q4_1_dequant_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 void bf16_row(const uint8_t* row, float* out160, int n = PLE_HEAD_DIM);
 /// One row of FP8 E4M3 codes times the table's scale (RadixArk's Qwen4 NVFP4: ModelOpt's FP8 n-gram table), in float32.
 void fp8_e4m3_row(const uint8_t* row, float* out160, int n, float scale);
