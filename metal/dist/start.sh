@@ -153,13 +153,19 @@ OS=$(sw_vers -productVersion 2>/dev/null || echo 0)
 [ "${OS%%.*}" -ge 15 ] 2>/dev/null ||
     { echo "start.sh: abyss-metal needs macOS 15 or later; this Mac has macOS $OS" >&2; exit 1; }
 GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
-if [ "$GB" -lt 48 ] && [ "$FORCE" != 1 ]; then
-    echo "start.sh: the model needs a Mac with 48 GB of memory or more (64 GB recommended); this one has $GB GB." >&2
+# ABYSS_TEST_MEM_MB: pretend this Mac has that much memory (to try these checks on a large Mac; with the engine's
+# ABYSS_TEST_WSET_MB for its own)
+[ -z "${ABYSS_TEST_MEM_MB:-}" ] || GB=$(( ABYSS_TEST_MEM_MB / 1024 ))
+# the engram (11.5 GB) on the host (a GGUF's default since v0.2.2): about 26 GB stays resident; on the GPU
+# (ABYSS_PLE=gpu, or an MLX folder) about 38 GB
+if [ ! -d "$M" ] && [ "${ABYSS_PLE:-host}" != gpu ]; then MIN=36 RES=26; else MIN=48 RES=38; fi
+if [ "$GB" -lt "$MIN" ] && [ "$FORCE" != 1 ]; then
+    echo "start.sh: the model needs a Mac with $MIN GB of memory or more (64 GB recommended); this one has $GB GB." >&2
     echo "  The engine would refuse at startup.  --force tries anyway." >&2
     exit 1
 fi
-if [ "$GB" -lt 64 ]; then   # 48-63 GB: it fits, with about 10 GB left for macOS and every other app
-    echo "start.sh: this Mac has $GB GB; the model keeps about 38 GB of it.  Close Chrome and other large apps" >&2
+if [ "$GB" -lt 64 ]; then   # below 64 GB: it fits, but other apps' memory decides whether macOS swaps
+    echo "start.sh: this Mac has $GB GB; the model keeps about $RES GB of it.  Close Chrome and other large apps" >&2
     echo "  while you use it: when macOS runs short it compresses and swaps, and generation stalls.  64 GB or more" >&2
     echo "  is recommended." >&2
 fi
@@ -191,7 +197,8 @@ free_mb() {   # free + inactive + speculative + purgeable pages: what macOS hand
         /^Pages (free|inactive|speculative|purgeable):/ {gsub(/\./, "", $NF); p += $NF}
         END {if (ps) print int(p * ps / 1048576); else print -1}'
 }
-NEED=$(need_mb "$M" ${E:+"$E"})
+# (the engram read on the host is not resident: the page cache keeps what it can, so it is not counted)
+if [ "$MIN" = 36 ]; then NEED=$(need_mb "$M"); else NEED=$(need_mb "$M" ${E:+"$E"}); fi
 FREE=$(free_mb)
 if [ "$FREE" -ge 0 ] && [ "$FREE" -lt "$NEED" ]; then
     echo "start.sh: about $((FREE / 1024)) GB is free now; the model needs about $((NEED / 1024)) GB.  It will start," >&2

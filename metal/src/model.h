@@ -65,7 +65,8 @@ public:
     float ple_wscale = 1.f;
     // ABYSS_PLE=host (docs/metal/SMALL_MAC.ja.md 3.3, 手順 2): the engram table is read on the CPU from its mapping
     // (ple_host_tab: the table's first row; ple_table keeps type, shape and row_bytes, buf nil when the table is a file
-    // of its own, which is then neither wrapped nor in the residency set).  gpu (the default): the GPU reads the table
+    // of its own, which is then neither wrapped nor in the residency set).  gpu (ABYSS_PLE=gpu, and an MLX folder): the
+    // GPU reads the table.  host is the default for a GGUF (v0.2.2)
     bool ple_host = false;
     const uint8_t *ple_host_tab = nullptr;
     Gguf &main_file() { return *main_; }   // GGUF only (mlx false)

@@ -74,14 +74,18 @@ WRef Model::ref(const Gguf &g, const std::vector<Range> &rs, const std::string &
 }
 
 bool Model::load(Mtl &m, const std::string &path, const std::string &table, std::string &err) {
+    ple_host = true;   // a GGUF's default (v0.2.2): the engram is read on the host, not resident on the GPU
     if (const char *v = getenv("ABYSS_PLE"); v && *v) {
-        if (!strcmp(v, "host")) ple_host = true;
-        else if (strcmp(v, "gpu")) { err = std::string("ABYSS_PLE=") + v + ": gpu or host"; return false; }
+        if (!strcmp(v, "gpu")) ple_host = false;
+        else if (strcmp(v, "host")) { err = std::string("ABYSS_PLE=") + v + ": gpu or host"; return false; }
     }
     {
         struct stat st;
         if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (ple_host) { err = "ABYSS_PLE=host: GGUF only (not an MLX folder)"; return false; }
+            // an MLX folder: its PLE table is read by the GPU (host is GGUF only; ABYSS_PLE=host is not an error here)
+            if (ple_host && getenv("ABYSS_PLE") && !strcmp(getenv("ABYSS_PLE"), "host"))
+                fprintf(stderr, "abyss-metal: ABYSS_PLE=host is for a GGUF; an MLX folder's PLE table stays on the GPU\n");
+            ple_host = false;
             return load_mlx(m, path, err);
         }
     }
