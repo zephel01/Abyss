@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/zephel01/Abyss/metal/metal/dist/ins
 - A given version: `... | bash -s -- --tag metal-v0.2.0-preview`.  Another place: `--dir <folder>`.
 - It checks the download's SHA-256 before unpacking.  An older version stays where it was.
 - Then follow `~/abyss-metal/current/README.txt` (`./abyss-metal-test`, the model download, `./start.sh`).
-- `start.sh` needs Python 3.10 or newer (macOS's own python3 is 3.9, too old).
+- Nothing else to install, Python included: the first `./start.sh` sets up the folder's own Python (uv, pinned versions, about 40 MB; Homebrew, pyenv and any Python you have are not touched).
 
 By hand: download `abyss-metal-macos-arm64.tar.gz` from [Releases](https://github.com/zephel01/Abyss/releases) and unpack it.  The binaries are signed ad hoc, not notarised by Apple, so after a browser download macOS may say a file "cannot be opened" or "is damaged".  Then run this (not needed after a download with `curl`):
 

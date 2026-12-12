@@ -5,7 +5,8 @@
 # (default name abyss-metal-macos-arm64) and <name>.tar.gz.sha256.  The archive is one folder:
 #   abyss-metal, abyss.metallib     the engine and its GPU kernels (the engine loads the metallib next to itself)
 #   abyss-metal-test                the kernel tests against CPU references (no model; when the build has it)
-#   start.sh                        venv + tokenizer + config on the first run, then serve/server.py
+#   start.sh, requirements.txt      this folder's own pinned Python (uv) + tokenizer + config on the first run, then
+#                                   serve/server.py
 #   serve/, tools/ (the modules serve/ imports), VERSION   the server (unchanged from the repository)
 #   README.txt, LICENSE
 set -euo pipefail
@@ -19,7 +20,7 @@ mkdir -p "$D/tools" "$O"
 cp "$B/abyss-metal" "$B/abyss.metallib" "$D/"
 # the kernel tests (no model needed): a Mac other than the tested one can check its GPU before the 36 GB download
 if [ -x "$B/abyss-metal-test" ]; then cp "$B/abyss-metal-test" "$D/"; fi
-cp "$R/metal/dist/start.sh" "$R/metal/dist/README.txt" "$R/LICENSE" "$R/VERSION" "$D/"
+cp "$R/metal/dist/start.sh" "$R/metal/dist/README.txt" "$R/metal/dist/requirements.txt" "$R/LICENSE" "$R/VERSION" "$D/"
 chmod +x "$D/start.sh" "$D/abyss-metal"
 # the server: serve/ without its tests and test fixtures
 (cd "$R" && find serve -type f ! -name 'test_*' ! -name '*.pyc' ! -path '*/__pycache__/*' ! -name 'mcp_fake_server.py' \

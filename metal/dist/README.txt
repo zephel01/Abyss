@@ -4,10 +4,10 @@ abyss-metal (prebuilt) - Qwen4-35B-A3B on the Mac's GPU, with an OpenAI-compatib
 日本語は下にあります。
 
 Needs: Apple silicon (M1 or later), macOS 15 or later, 48 GB of memory or more (64 GB recommended; the model and
-its engram take about 38 GB; checked on an M3 Max 64 GB only, other Macs: please report), and Python 3.10 or newer
-from python.org (https://www.python.org/downloads/macos/) or Homebrew (brew install python).  macOS's own python3
-(from the Xcode command line tools) is 3.9, too old; start.sh finds a newer one, or set PYTHON=/path/to/python3.
-No compiler, Xcode or CMake.  start.sh checks the Mac first and stops with the reason (--force skips the memory
+its engram take about 38 GB; checked on an M3 Max 64 GB only, other Macs: please report).  Nothing else to
+install: no Python, compiler, Xcode or CMake.  The first ./start.sh sets up this folder's own Python (a download of
+about 40 MB, with fixed versions); it does not touch Homebrew, pyenv or any Python you have, and their updates
+cannot break it.  start.sh checks the Mac first and stops with the reason (--force skips the memory
 check).
 
 Check this Mac's GPU before the download (no model needed):  ./abyss-metal-test
@@ -66,10 +66,10 @@ metal.json and the log's last lines (home folders shown as ~; no prompts or answ
 abyss-metal（ビルド済み）- Qwen4-35B-A3B を Mac の GPU で動かし、OpenAI 互換のサーバーで使う
 
 必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 48 GB 以上（64 GB を推奨。モデルと engram で約 38 GB
-使います。確かめたのは M3 Max 64 GB だけです。ほかの Mac は報告をお願いします）、Python 3.10 以降（python.org
-https://www.python.org/downloads/macos/ か Homebrew の brew install python）。macOS に最初から入っている python3
-（Xcode コマンドラインツールのもの）は 3.9 で古すぎます。start.sh が新しいものを探します。PYTHON=/path/to/python3 で
-指定もできます。コンパイラー、Xcode、CMake は要りません。start.sh は最初にこの Mac を確かめ、足りないものがあれば
+使います。確かめたのは M3 Max 64 GB だけです。ほかの Mac は報告をお願いします）。ほかに入れるものはありません。
+Python、コンパイラー、Xcode、CMake は要りません。最初の ./start.sh が、このフォルダー専用の Python を用意します
+（約 40 MB のダウンロード。版は固定）。Homebrew や pyenv、すでに入っている Python には触らないので、それらを
+更新しても動かなくなることはありません。start.sh は最初にこの Mac を確かめ、足りないものがあれば
 理由を出して止まります（--force でメモリの確認だけ飛ばせます）。
 
 ダウンロードの前に、この Mac の GPU で動くかを確かめられます（モデル不要）：  ./abyss-metal-test

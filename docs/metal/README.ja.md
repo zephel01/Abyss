@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/zephel01/Abyss/metal/metal/dist/ins
 - 版を指定する場合：`... | bash -s -- --tag metal-v0.2.0-preview`。入れる場所を変える場合：`--dir <フォルダー>`。
 - ダウンロードしたファイルの SHA-256 を確かめてから展開します。前の版は消さずに残ります。
 - このあとは `~/abyss-metal/current/README.txt` のとおりに進めます（`./abyss-metal-test` → モデルのダウンロード → `./start.sh`）。
-- `start.sh` には Python 3.10 以降が必要です（macOS に最初から入っている python3 は 3.9 で古すぎます）。
+- Python などを入れる必要はありません。最初の `./start.sh` が、フォルダー専用の Python を用意します（uv で版を固定、約 40 MB。Homebrew や pyenv、すでに入っている Python には触りません）。
 
 手動で入れる場合は、[Releases](https://github.com/zephel01/Abyss/releases) から `abyss-metal-macos-arm64.tar.gz` をダウンロードして展開します。バイナリは Apple の公証を受けていない（アドホック署名だけの）ため、ブラウザでダウンロードすると macOS に「開けません」「壊れています」と表示されることがあります。そのときは次のコマンドを実行します（`curl` でダウンロードした場合は不要です）。
 

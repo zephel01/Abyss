@@ -78,7 +78,14 @@ jobs:
         run: |
           mkdir -p t && tar -xzf dist/abyss-metal-macos-arm64.tar.gz -C t
           cd t/abyss-metal-macos-arm64
-          python3 -m venv .venv && .venv/bin/pip install -q jinja2 regex
+          # the folder's own pinned Python, as a user's first start makes it (uv + CPython + requirements.txt's hashes)
+          ./start.sh --setup
+          grep -q '^uv [0-9.]*, CPython 3\.' .venv/abyss-pin
+          .venv/bin/python -c "import jinja2, regex, psutil"
+          out=$(./start.sh --setup); echo "$out"
+          if echo "$out" | grep -q "setting up"; then echo "the second start set it up again" >&2; exit 1; fi
+          ./start.sh --report && tar -xzOf report-*.tar.gz '*/system.txt' | grep '^python: Python 3'
+          rm -f report-*.tar.gz
           for m in serve/*.py; do .venv/bin/python -c "import sys; sys.path.insert(0, 'tools'); import serve.$(basename $m .py)"; done
           .venv/bin/python tools/strata_tokenizer.py --help >/dev/null
           echo "imports ok"

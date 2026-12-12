@@ -5,10 +5,11 @@
 #   ./start.sh --model <MLX folder> [--tok-gguf GGUF]   # the MLX build (no --ple: its PLE table is in the folder; the
 #                                   # tokenizer and chat template come from the GGUF's header once; MTP off by default)
 #   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
-# Defaults: the paths README.txt's download puts the files at (~/models/qwen4/...).  The first run makes .venv
-# (jinja2, regex, psutil) and the tokenizer (tok/, from the GGUF) in this folder; every run writes the model's paths
-# into metal.json (keeping what the dashboard saved there).  --debug: the engine's ABYSS_LOG=1 records in
-# abyss-metal.log (docs/metal/LOG.ja.md).  Any other ABYSS_* variable you export reaches the engine.
+#   ./start.sh --setup      # only this folder's own Python (.venv), then stop
+# Defaults: the paths README.txt's download puts the files at (~/models/qwen4/...).  The first run sets up this
+# folder's own Python (pinned; nothing to install by hand) and the tokenizer (tok/, from the GGUF); every run writes
+# the model's paths into metal.json (keeping what the dashboard saved there).  --debug: the engine's ABYSS_LOG=1
+# records in abyss-metal.log (docs/metal/LOG.ja.md).  Any other ABYSS_* variable you export reaches the engine.
 # While it runs the Mac stays awake, display included (caffeinate -dims: what a Mac left serving needs, or it sleeps
 # and the server stops answering); --display-sleep lets the display go dark, --allow-sleep turns it all off.
 # Before it starts it warns when the free memory is short of the model's size (it names the apps holding the most).
@@ -22,6 +23,7 @@ MTP=
 TG=$M        # the GGUF the tokenizer (tok/) is written from, the first time
 FORCE=${ABYSS_FORCE:-0}
 REPORT=0
+SETUP=0
 AWAKE=1
 while [ $# -gt 0 ]; do
     case $1 in
@@ -34,12 +36,79 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1; shift ;;
         --debug) export ABYSS_LOG=${ABYSS_LOG:-1}; shift ;;
         --report) REPORT=1; shift ;;
+        --setup) SETUP=1; shift ;;
         --allow-sleep) AWAKE=0; shift ;;
         --display-sleep) AWAKE=2; shift ;;
         -h|--help) sed -n 2,15p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+# The server's Python: pinned, in this folder, not the Mac's.  uv (one pinned binary, checked by its SHA-256) puts
+# CPython $PYV under .uv/ and makes .venv with requirements.txt's pinned, hashed packages.  Homebrew, pyenv, the PATH
+# and the shell's files are not touched, and their upgrades cannot break it (a .venv made from Homebrew's python stops
+# working when Homebrew moves on to the next version).  A .venv that no longer runs is made again.  Offline the first
+# time: a Python 3.10+ already on this Mac, until a start with internet.
+UVV=0.13.13
+UVSHA=9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5   # uv-aarch64-apple-darwin.tar.gz
+UVT=aarch64-apple-darwin
+PYV=3.12.16
+PIN="uv $UVV, CPython $PYV"
+U=$D/.uv/bin/uv
+venv_ok() { "$D/.venv/bin/python" -c 'import jinja2, regex' >/dev/null 2>&1; }
+get_uv() {
+    if [ -x "$U" ] && [ "$("$U" --version 2>/dev/null | awk '{print $2}')" = "$UVV" ]; then return 0; fi
+    local t ok=1
+    t=$(mktemp -d) || return 1
+    if curl -fsSL --connect-timeout 15 --retry 2 -o "$t/uv.tgz" \
+            "https://github.com/astral-sh/uv/releases/download/$UVV/uv-$UVT.tar.gz" &&
+        [ "$(shasum -a 256 "$t/uv.tgz" | awk '{print $1}')" = "$UVSHA" ] && tar -xzf "$t/uv.tgz" -C "$t" &&
+        mkdir -p "$D/.uv/bin" && mv -f "$t/uv-$UVT/uv" "$U" && chmod +x "$U"; then ok=0; fi
+    rm -rf "$t"
+    return $ok
+}
+py_ok() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
+make_env() {
+    if venv_ok && [ "$(cat "$D/.venv/abyss-pin" 2>/dev/null)" = "$PIN" ]; then return 0; fi
+    echo "start.sh: setting up this folder's own Python ($PIN; about 40 MB, the first time only) ..."
+    local old= c PY=
+    if [ -e "$D/.venv" ]; then rm -rf "$D/.venv.old"; mv "$D/.venv" "$D/.venv.old"; old=1; fi
+    if get_uv && UV_PYTHON_INSTALL_DIR=$D/.uv/python UV_CACHE_DIR=$D/.uv/cache UV_NO_CONFIG=1 \
+            "$U" venv -q --managed-python --python "$PYV" "$D/.venv" &&
+        UV_CACHE_DIR=$D/.uv/cache UV_NO_CONFIG=1 "$U" pip install -q --python "$D/.venv/bin/python" \
+            --require-hashes -r "$D/requirements.txt" && venv_ok; then
+        echo "$PIN" > "$D/.venv/abyss-pin"
+        rm -rf "$D/.venv.old"
+        return 0
+    fi
+    rm -rf "$D/.venv"
+    if [ -n "$old" ]; then
+        mv "$D/.venv.old" "$D/.venv"
+        if venv_ok; then
+            echo "start.sh: could not set up the pinned Python (offline?); using the one from before" >&2
+            return 0
+        fi
+        rm -rf "$D/.venv"
+    fi
+    # no internet: a Python 3.10+ already here ($PYTHON, python.org's, Homebrew's, the PATH's; macOS's own python3 is
+    # 3.9, tried last, as its stub may offer to install the command line tools)
+    for c in ${PYTHON:+"$PYTHON"} python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 \
+             /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /opt/homebrew/bin/python3 \
+             /usr/local/bin/python3 python3; do
+        if command -v "$c" >/dev/null 2>&1 && py_ok "$c"; then PY=$c; break; fi
+    done
+    if [ -n "$PY" ] && "$PY" -m venv "$D/.venv" &&   # python -m pip: .venv/bin/pip's #! line breaks on paths with spaces
+        { "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check --require-hashes \
+              -r "$D/requirements.txt" ||
+          "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check jinja2 regex; } && venv_ok; then
+        echo "system $("$D/.venv/bin/python" --version 2>&1)" > "$D/.venv/abyss-pin"
+        echo "start.sh: using this Mac's $PY for now; a start with internet sets up the pinned one" >&2
+        return 0
+    fi
+    rm -rf "$D/.venv"
+    echo "start.sh: could not set up Python.  The first start downloads it (about 40 MB): connect to the internet" >&2
+    echo "  and run ./start.sh again.  (Nothing needs installing by hand.)" >&2
+    exit 1
+}
 # --report: what an issue needs, home folders as ~ (look inside before you attach it: it has the log's tail)
 if [ "$REPORT" = 1 ]; then
     T=$(date +%Y%m%d-%H%M%S)
@@ -53,7 +122,11 @@ if [ "$REPORT" = 1 ]; then
         echo "memory: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GB  cpus: $(sysctl -n hw.ncpu 2>/dev/null)"
         echo "arch: $(uname -m)  arm64: $(sysctl -n hw.optional.arm64 2>/dev/null)"
         echo "COMMIT: $(cat "$D/COMMIT" 2>/dev/null)  VERSION: $(cat "$D/VERSION" 2>/dev/null)"
-        echo "python: $("$D/.venv/bin/python" --version 2>&1 || echo none)"
+        if [ -x "$D/.venv/bin/python" ]; then
+            echo "python: $("$D/.venv/bin/python" --version 2>&1) ($(cat "$D/.venv/abyss-pin" 2>/dev/null || echo no pin))"
+        else
+            echo "python: not set up yet (start.sh stopped before it)"
+        fi
         echo "quarantined files: $(xattr -lr "$D" 2>/dev/null | grep -c com.apple.quarantine || true)"
     } | redact > "$R/system.txt"
     if [ -f "$D/metal.json" ]; then redact < "$D/metal.json" > "$R/metal.json"; fi
@@ -66,6 +139,11 @@ if [ "$REPORT" = 1 ]; then
     (cd "$D" && tar -czf "report-$T.tar.gz" "report-$T" && rm -rf "report-$T")
     echo "start.sh: wrote $D/report-$T.tar.gz - look inside, then attach it to the issue"
     echo "  (more detail next time: ./start.sh --debug, then --report after the problem)"
+    exit 0
+fi
+if [ "$SETUP" = 1 ]; then
+    make_env
+    echo "start.sh: Python ready: $("$D/.venv/bin/python" --version 2>&1) ($(cat "$D/.venv/abyss-pin" 2>/dev/null || echo no pin))"
     exit 0
 fi
 # this Mac first (before the model's paths): Apple silicon, macOS 15+, memory; --force skips the memory check only
@@ -129,30 +207,7 @@ fi
 # macOS marks files from a browser download; the engine and the kernels must not be
 xattr -dr com.apple.quarantine "$D" 2>/dev/null || true
 
-# Python 3.10+: $PYTHON, else the first new enough of python.org's, Homebrew's and the PATH's (macOS's own python3,
-# from the Xcode command line tools, is 3.9: too old; it is tried last, as its stub may offer to install the tools)
-py_ok() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
-PY=
-if [ ! -x "$D/.venv/bin/python" ]; then
-    for c in ${PYTHON:+"$PYTHON"} python3.13 python3.12 python3.11 python3.10 \
-             /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /opt/homebrew/bin/python3 \
-             /usr/local/bin/python3 python3; do
-        if command -v "$c" >/dev/null 2>&1 && py_ok "$c"; then PY=$c; break; fi
-    done
-    if [ -z "$PY" ]; then
-        echo "start.sh: Python 3.10 or newer is needed (macOS's own python3 is 3.9)." >&2
-        echo "  Install python.org's (https://www.python.org/downloads/macos/) or Homebrew's (brew install python)," >&2
-        echo "  or point PYTHON at one: PYTHON=/path/to/python3 ./start.sh" >&2
-        exit 1
-    fi
-    echo "start.sh: making .venv with $PY (jinja2, regex, psutil) ..."
-    "$PY" -m venv "$D/.venv"
-    "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check jinja2 regex   # not .venv/bin/pip: its #! line breaks on paths with spaces
-fi
-# psutil fills the dashboard's CPU / RAM / disk cards; a .venv from an older archive lacks it (not needed to run)
-"$D/.venv/bin/python" -c 'import psutil' 2>/dev/null ||
-    "$D/.venv/bin/python" -m pip install -q --disable-pip-version-check psutil 2>/dev/null ||
-    echo "start.sh: psutil did not install (the dashboard's CPU / RAM cards stay empty; everything else works)" >&2
+make_env
 if [ ! -f "$D/tok/tokenizer/vocab.json" ]; then   # (a first run stopped half way leaves the folder without it)
     echo "start.sh: writing the tokenizer from the GGUF ..."
     "$D/.venv/bin/python" "$D/tools/strata_tokenizer.py" --gguf "$TG" --out "$D/tok"
