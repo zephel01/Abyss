@@ -17,7 +17,7 @@ English: [README.md](README.md)
 | サーバー | `serve/server.py`（変更なし）。OpenAI 互換の `/v1/chat/completions`、ストリーミングあり・なし、2 ターンの会話、途中で接続を切る |
 | 再現性 | 同じ入力で 2 回流すと同じ出力（md5 一致） |
 
-ほかの Mac（M1・M2・M4、メモリ 48 GB 以下など）では、まだ確かめていません。
+ほかの Mac（M1・M2・M4、メモリ 36 GB・48 GB など）では、まだ確かめていません。36 GB 未満にはまだ対応していません（予定：16 GB を UD-IQ2_XXS で、そのあと 24 GB を UD-IQ2_M で）。
 
 ## 動く条件
 
@@ -31,19 +31,20 @@ English: [README.md](README.md)
 | 中身 | 量 |
 |---|---|
 | モデル（UD-Q4_K_XL） | 24.72 GB |
-| engram（IQ4_NL） | 11.52 GB |
 | KV・作業用（ub 2048） | 約 1.4 GB |
-| **合計（ub 2048、既定）** | **37.61 GB** |
-| 合計（`ABYSS_UBATCH=512`） | 36.88 GB |
+| **合計（ub 2048、既定）** | **約 26.1 GB** |
+| engram（IQ4_NL、11.52 GB） | SSD からページキャッシュ経由で読む。GPU には常駐しない |
+| `ABYSS_PLE=gpu`（engram を GPU に置く。v0.2.2 より前の動き）の合計 | 37.61 GB |
 
-- 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。
+- v0.2.2 から、engram は CPU が読みます（`ABYSS_PLE=host`、GGUF の既定）。読むのは 1 トークンに要る行だけで、16 行・約 1.2 KB です。メモリに余裕があれば macOS がファイルをページキャッシュに残し、足りなければ SSD から読みます。出力は `ABYSS_PLE=gpu` と同じです。
+- 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。36 GB の Mac では約 27 GB（75%）で、26.1 GB を上回ります。36 GB と 48 GB の Mac は、実機では試していません。
 - 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して止まります（再起動で元に戻ります）。
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<案内の値>
   ```
 
-  macOS とほかのアプリのために数 GB は残してください。メモリの小さい Mac では未確認です。
+  macOS とほかのアプリのために数 GB は残してください。
 
 ## ビルド済みを使う（おすすめ）
 
@@ -123,7 +124,7 @@ echo QUIT | ./build-metal/abyss-metal --model $M --ple $E --serve
 
 ```
 abyss-metal: system: chip Apple M3 Max, memory 64 GB, macOS 27.0 (26A428), recommendedMaxWorkingSetSize 53084 MB, iogpu.wired_limit_mb 0 (the macOS default)
-abyss-metal: loaded in 1.2 s, ctx 8192, 37.61 GB resident
+abyss-metal: loaded in 1.2 s, ctx 8192, 26.13 GB resident
 abyss-metal: prefill as GEMM, ubatch 2048
 ```
 
@@ -207,16 +208,15 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_CTX_UNCHECKED` | 0 | 1 で 8192 を超える文脈を警告つきで許します（未確認） |
 | `ABYSS_MEM_UNCHECKED` | 0 | 1 でメモリの確認を警告だけにします |
 | `ABYSS_MEM` | 0 | 1 で確保したメモリの内訳を出します |
+| `ABYSS_PLE` | host | engram を読む場所。`host`：CPU がファイルから 1 トークンに要る行を読む（v0.2.2 からの GGUF の既定。GPU のメモリが約 11.5 GB 減る）。`gpu`：表全体を GPU に常駐させる（v0.2.2 より前の動き。MLX のフォルダーは常にこちら）。出力は同じ |
+| `ABYSS_PLE_CACHE_MB` | 64 | `ABYSS_PLE=host` のとき、最近読んだ engram の行を CPU に持つキャッシュの大きさ |
 | `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
 
 `--max-context N`（8192 まで）で文脈を短くできます。
 
 ## 速さ（M3 Max 40 コア、64 GB、単位は tok/s）
 
-2026-12-12 に 2 つの条件で測りました。各欄は「クリーン / Chrome 使用中」で、3 巡の中央値です。熱の状態は両方とも 0 でした。
-
-- クリーン：Chrome は終了。空きメモリ 4.7〜8.6 GB、メモリ圧迫のレベル 1、swap 約 2.1 GB。
-- Chrome 使用中：タブ 101 個、Chrome のメモリ（ps の RSS 合計）6.3〜8.3 GB。空きメモリは最後に約 1.5 GB まで減り、swap は約 2.3 GB。
+2026-12-13 に v0.2.2 の既定（`ABYSS_PLE=host`）で、クリーン（Chrome は終了）、熱の状態 0、1 巡で測りました。p512 の行は測り直した値です（engram のページキャッシュが冷えていた最初の 1 本は 648 tok/s）。[ ] の中は前の版（`ABYSS_PLE=gpu`、2026-12-12、3 巡の中央値、クリーン）の値です。
 
 llama.cpp の行は以前に測った値です（Metal 版、llama-completion、`-fa on -b 4096 -ub 512`、同じモデル・同じ engram）。
 
@@ -225,31 +225,30 @@ llama.cpp の行は以前に測った値です（Metal 版、llama-completion、
 | | p512 | p4k | p8k（7900 トークン） |
 |---|---|---|---|
 | llama.cpp Metal（以前の測定） | 1083.6 | 1025.0 | – |
-| abyss-metal gemm、MTP なし（ub 2048、既定） | 779.4 / 781.5 | 876.4 / 870.0 | 844.4 / 842.6 |
-| abyss-metal gemm、MTP あり | 691.2 / 688.9 | 769.0 / 765.9 | 744.2 / 737.4 |
-| abyss-metal gemv（基準の経路） | 194.4 / 194.5 | 186.9 / 186.1 | – |
+| abyss-metal gemm、MTP なし（ub 2048、既定） | 779.0 [779.4] | 829.2 [876.4] | 843.5 [844.4] |
+| abyss-metal gemm、MTP あり | 686.8 [691.2] | 760.4 [769.0] | 740.2 [744.2] |
+| abyss-metal gemv（基準の経路） | 194.8 [194.4] | 187.6 [186.9] | – |
 
 ### 生成（MTP なし・あり）
 
 | | 短いプロンプト ja | 短いプロンプト code | p512 のあと | p4k のあと |
 |---|---|---|---|---|
 | llama.cpp Metal（MTP なし、以前の測定） | 60.9 | – | – | 60.0 |
-| abyss-metal、MTP なし | 68.4 / 65.8 | 68.9 / 68.7 | 80.2 / 80.0 | 72.5 / 73.1 |
-| abyss-metal、MTP あり | 87.2 / 87.7 | 96.7 / 96.9 | 94.3 / 94.2 | 84.2 / 84.6 |
-| 停止（50 ms 超）、1000 トークンあたり、MTP なし | 3.9 / 5.2 | 2.6 / 3.9 | 2.6 / 2.6 | 0 / 0 |
+| abyss-metal、MTP なし | 83.5 [68.4] | 83.6 [68.9] | 77.7 [80.2] | 75.2 [72.5] |
+| abyss-metal、MTP あり | 87.0 [87.2] | 94.9 [96.7] | 95.5 [94.3] | 84.1 [84.2] |
 
 - 生成は ja と code が 256 トークン、p512 と p4k のあとが 128 トークンです。
-- 停止は `ABYSS_TIME_TRACE` で数えました（1 回 0.3〜0.7 秒）。MTP ありのときは記録していないので、表にありません。ja と code の MTP なしが p512 のあとより遅いのは、この停止が 256 トークンの中に入るためです。
-- この日の測定では、2 つの条件の中央値の差は小さく、停止の回数が少し増えただけでした。既知の制限にある「最大で約 3 割遅い」は、別の測定（500 トークン × 3 回）の値です（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)）。
+- 1 巡なので、1 回ごとのぶれ（数 %）が入っています。p4k の prefill を交互に比べたときは、host 872.5、gpu 873.7 tok/s でした（[SMALL_MAC.ja.md](SMALL_MAC.ja.md) の手順 3）。
+- ja と code の MTP なしが前より速いのは、主に停止が減ったためです。engram をホストで読むと、クリーンの 1024 トークンで 50 ms を超える停止が 1000 トークンあたり 0 回でした（`ABYSS_PLE=gpu` では 1〜2 回。手順 3）。Chrome 使用中は今も停止が増えます。この版では測り直していません。
 - MTP の効き方は文章によって変わります（下書きの受理率が 0.57〜0.78）。
-- p8k のあとの生成は表に入れていません。p8k のプロンプトは同じ文書を 2 回つないだもので、生成した 256 トークンがすべてプロンプトの写しになり、MTP の受理率が 1.000 になったためです（ふつうの文章の速さを表しません）。
+- p8k のあとの生成は表に入れていません。p8k のプロンプトは同じ文書を 2 回つないだもので、生成がプロンプトの写しになり、MTP の受理率が 1.000 になるためです（ふつうの文章の速さを表しません）。
 
 ## 既知の制限
 
 - **文脈は 8192 トークンまでです。** それを超える長さは確かめていません（`ABYSS_CTX_UNCHECKED=1` で動かせますが、保証しません）。
 - **会話の続きを再利用しません。** 毎回プロンプト全体を読み直すので、長い会話ではターンごとに prefill の時間がかかります。
 - **ほかの Mac では確かめていません。** M3 Max 64 GB、macOS 27.0 だけです。
-- **生成中、1000 トークンに 1〜3 回、0.4〜0.6 秒ほど止まることがあります。** GPU の処理が終わってから macOS が完了を知らせるまでの遅れで、Abyss 側では回避できません（測定値と `ABYSS_TIME_TRACE` での見分け方は [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)）。
+- **生成中、0.4〜0.6 秒ほど止まることがあります。** 既定（`ABYSS_PLE=host`）ではクリーンの測定で 0 回、`ABYSS_PLE=gpu` では 1000 トークンに 1〜3 回でした。 GPU の処理が終わってから macOS が完了を知らせるまでの遅れで、Abyss 側では回避できません（測定値と `ABYSS_TIME_TRACE` での見分け方は [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)）。
 - **Chrome など GPU を使うアプリを開いていると、停止は増えます**（測定では 1000 トークンに 3〜14 回。生成は、ある測定では最大で約 3 割遅く、別の測定ではほとんど変わりませんでした。開いているページの中身で変わります）。速さが気になるときは、それらのアプリを閉じてください。
 - 出力の md5 は、CUDA 版や llama.cpp とは一致しません（足す順番が違うため。品質は llama.cpp と同じ基準で確かめています）。
 

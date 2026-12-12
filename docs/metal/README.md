@@ -17,7 +17,7 @@ Abyss's engine for Apple silicon (Metal). It runs Qwen4-35B-A3B (UD-Q4_K_XL) wit
 | Server | `serve/server.py` (unchanged): OpenAI-compatible `/v1/chat/completions`, streaming and non-streaming, a 2-turn chat, a client that disconnects mid-stream |
 | Repeatability | the same input twice gives the same output (same md5) |
 
-Other Macs (M1, M2, M4, 48 GB or less, ...) have not been tried yet.
+Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Below 36 GB is not supported yet (planned: 16 GB with UD-IQ2_XXS, then 24 GB with UD-IQ2_M).
 
 ## Requirements
 
@@ -31,19 +31,20 @@ Other Macs (M1, M2, M4, 48 GB or less, ...) have not been tried yet.
 | Part | Size |
 |---|---|
 | Model (UD-Q4_K_XL) | 24.72 GB |
-| engram (IQ4_NL) | 11.52 GB |
 | KV and work buffers (ub 2048) | about 1.4 GB |
-| **Total (ub 2048, the default)** | **37.61 GB** |
-| Total (`ABYSS_UBATCH=512`) | 36.88 GB |
+| **Total (ub 2048, the default)** | **about 26.1 GB** |
+| engram (IQ4_NL, 11.52 GB) | read from the SSD through the page cache; not resident on the GPU |
+| Total with `ABYSS_PLE=gpu` (the engram on the GPU, as before v0.2.2) | 37.61 GB |
 
-- On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.
+- From v0.2.2 the engram is read on the CPU (`ABYSS_PLE=host`, the default for a GGUF): only the rows each token needs (16 rows, about 1.2 KB).  macOS keeps the file in its page cache while memory allows; when it does not, the rows come from the SSD.  The output is the same as with `ABYSS_PLE=gpu`.
+- On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.  A 36 GB Mac's is about 27 GB (75%), above 26.1 GB.  36 GB and 48 GB Macs have not been tried on real hardware.
 - If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then stops (the setting lasts until the next restart):
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<the suggested value>
   ```
 
-  Leave several GB for macOS and your other apps. Macs with less memory have not been tested.
+  Leave several GB for macOS and your other apps.
 
 ## Prebuilt (recommended)
 
@@ -123,7 +124,7 @@ It prints lines like these on stderr, then `READY 8192 stop` when it is ready:
 
 ```
 abyss-metal: system: chip Apple M3 Max, memory 64 GB, macOS 27.0 (26A428), recommendedMaxWorkingSetSize 53084 MB, iogpu.wired_limit_mb 0 (the macOS default)
-abyss-metal: loaded in 1.2 s, ctx 8192, 37.61 GB resident
+abyss-metal: loaded in 1.2 s, ctx 8192, 26.13 GB resident
 abyss-metal: prefill as GEMM, ubatch 2048
 ```
 
@@ -207,16 +208,15 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_CTX_UNCHECKED` | 0 | 1: allow a context over 8192, with a warning (untested) |
 | `ABYSS_MEM_UNCHECKED` | 0 | 1: the memory check only warns |
 | `ABYSS_MEM` | 0 | 1: print the allocated memory by buffer |
+| `ABYSS_PLE` | host | Where the engram is read.  `host`: the CPU reads one row per token from the file (a GGUF's default from v0.2.2, about 11.5 GB less GPU memory).  `gpu`: the whole table resident on the GPU (before v0.2.2; an MLX folder always uses this).  The output is the same |
+| `ABYSS_PLE_CACHE_MB` | 64 | With `ABYSS_PLE=host`, the size of the CPU's cache of recently read engram rows |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 
 `--max-context N` (up to 8192) makes the context shorter.
 
 ## Speed (M3 Max 40-core GPU, 64 GB, tok/s)
 
-Measured on 2026-12-12 in two conditions. Each cell is "clean / Chrome in use", the median of 3 rounds. The thermal state was 0 in both.
-
-- Clean: Chrome quit. 4.7–8.6 GB free memory, memory pressure level 1, about 2.1 GB swap.
-- Chrome in use: 101 tabs, Chrome's memory (the sum of its RSS in ps) 6.3–8.3 GB. Free memory fell to about 1.5 GB by the end, and swap was about 2.3 GB.
+Measured on 2026-12-13 with v0.2.2's default (`ABYSS_PLE=host`), clean (Chrome quit), thermal state 0, one round. The p512 rows are a re-run: the first run, with the engram's page cache cold, read 648 tok/s. The previous version's numbers (`ABYSS_PLE=gpu`, 2026-12-12, median of 3 rounds, clean) are in brackets.
 
 The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `-fa on -b 4096 -ub 512`, the same model and engram).
 
@@ -225,31 +225,30 @@ The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `
 | | p512 | p4k | p8k (7900 tokens) |
 |---|---|---|---|
 | llama.cpp Metal (earlier) | 1083.6 | 1025.0 | – |
-| abyss-metal gemm, no MTP (ub 2048, the default) | 779.4 / 781.5 | 876.4 / 870.0 | 844.4 / 842.6 |
-| abyss-metal gemm, MTP | 691.2 / 688.9 | 769.0 / 765.9 | 744.2 / 737.4 |
-| abyss-metal gemv (the reference path) | 194.4 / 194.5 | 186.9 / 186.1 | – |
+| abyss-metal gemm, no MTP (ub 2048, the default) | 779.0 [779.4] | 829.2 [876.4] | 843.5 [844.4] |
+| abyss-metal gemm, MTP | 686.8 [691.2] | 760.4 [769.0] | 740.2 [744.2] |
+| abyss-metal gemv (the reference path) | 194.8 [194.4] | 187.6 [186.9] | – |
 
 ### Generation (without and with MTP)
 
 | | short prompt, ja | short prompt, code | after p512 | after p4k |
 |---|---|---|---|---|
 | llama.cpp Metal (no MTP, earlier) | 60.9 | – | – | 60.0 |
-| abyss-metal, no MTP | 68.4 / 65.8 | 68.9 / 68.7 | 80.2 / 80.0 | 72.5 / 73.1 |
-| abyss-metal, MTP | 87.2 / 87.7 | 96.7 / 96.9 | 94.3 / 94.2 | 84.2 / 84.6 |
-| Pauses over 50 ms per 1000 tokens, no MTP | 3.9 / 5.2 | 2.6 / 3.9 | 2.6 / 2.6 | 0 / 0 |
+| abyss-metal, no MTP | 83.5 [68.4] | 83.6 [68.9] | 77.7 [80.2] | 75.2 [72.5] |
+| abyss-metal, MTP | 87.0 [87.2] | 94.9 [96.7] | 95.5 [94.3] | 84.1 [84.2] |
 
 - ja and code generate 256 tokens; after p512 and p4k, 128 tokens.
-- Pauses were counted with `ABYSS_TIME_TRACE` (0.3–0.7 s each). It does not record runs with MTP, so those are not in the table. ja and code without MTP are slower than after p512 because these pauses fall inside their 256 tokens.
-- In these runs the medians of the two conditions differed little; with Chrome there were only slightly more pauses. The "up to about 30% slower" in the known limits comes from a separate measurement (500 tokens × 3 runs) ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)).
+- One round, so a single run's noise (a few %) is in these numbers; the p4k prefill compared in alternation was 872.5 (host) vs 873.7 (gpu) tok/s ([SMALL_MAC.ja.md](SMALL_MAC.ja.md), step 3).
+- Generation without MTP on ja and code is faster than before mainly because of fewer pauses: with the engram on the host, a clean 1024-token run had 0 pauses over 50 ms per 1000 tokens, against 1–2 with `ABYSS_PLE=gpu` (step 3). With Chrome in use pauses still come more often; not measured again for this version.
 - How much MTP helps depends on the text (draft acceptance 0.57–0.78).
-- Generation after p8k is left out. The p8k prompt is the same document twice, so all 256 generated tokens copied the prompt and MTP acceptance was 1.000; that does not show the speed on ordinary text.
+- Generation after p8k is left out. The p8k prompt is the same document twice, so the generated tokens copy the prompt and MTP acceptance is 1.000; that does not show the speed on ordinary text.
 
 ## Known limits
 
 - **Context up to 8192 tokens.** Longer contexts have not been checked (`ABYSS_CTX_UNCHECKED=1` runs them, without any promise).
 - **No reuse of the conversation so far.** Every request reads the whole prompt again, so each turn of a long chat pays its prefill again.
 - **Other Macs are untested.** Only M3 Max 64 GB on macOS 27.0.
-- **Generation can pause 1 to 3 times per 1000 tokens, for about 0.4 to 0.6 s each.** It is a delay between the GPU finishing its work and macOS reporting it done, and Abyss cannot avoid it (measurements and how to see it with `ABYSS_TIME_TRACE`: [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる), Japanese).
+- **Generation can pause for about 0.4 to 0.6 s.** With the default (`ABYSS_PLE=host`) a clean measurement saw none; with `ABYSS_PLE=gpu` 1 to 3 per 1000 tokens. It is a delay between the GPU finishing its work and macOS reporting it done, and Abyss cannot avoid it (measurements and how to see it with `ABYSS_TIME_TRACE`: [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる), Japanese).
 - **Apps that use the GPU, such as Chrome, make these pauses more frequent while they are open** (in our measurements, 3 to 14 times per 1000 tokens; generation was up to about 30% slower in one measurement and barely slower in another, depending on the pages open). If speed matters, close those apps.
 - The output's md5 does not match the CUDA build's or llama.cpp's (the sums are added in another order). Quality was checked against llama.cpp with the same criteria.
 

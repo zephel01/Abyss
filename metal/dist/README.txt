@@ -3,9 +3,9 @@ abyss-metal (prebuilt) - Qwen4-35B-A3B on the Mac's GPU, with an OpenAI-compatib
 
 日本語は下にあります。
 
-Needs: Apple silicon (M1 or later), macOS 15 or later, 48 GB of memory or more (64 GB recommended; the model and
-its engram take about 38 GB; checked on an M3 Max 64 GB only, other Macs: please report).  Nothing else to
-install: no Python, compiler, Xcode or CMake.  The first ./start.sh sets up this folder's own Python (a download of
+Needs: Apple silicon (M1 or later), macOS 15 or later, 36 GB of memory or more (64 GB recommended; the model keeps
+about 26 GB, and its engram is read from the SSD as it goes; checked on an M3 Max 64 GB only: 36 and 48 GB not
+tried yet, please report).  Nothing else to install: no Python, compiler, Xcode or CMake.  The first ./start.sh sets up this folder's own Python (a download of
 about 40 MB, with fixed versions); it does not touch Homebrew, pyenv or any Python you have, and their updates
 cannot break it.  start.sh checks the Mac first and stops with the reason (--force skips the memory
 check).
@@ -13,7 +13,7 @@ check).
 Check this Mac's GPU before the download (no model needed):  ./abyss-metal-test
 (The last line is "OK: N passed, 0 failed"; please report a FAIL line.)
 
-Model (about 36 GB):
+Model (about 36 GB to download):
 
     hf download unsloth/Qwen4-35B-A3B-GGUF \
       UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
@@ -37,19 +37,22 @@ start.sh clears that mark itself when run from Terminal; by hand:  xattr -dr com
 (The binaries are not notarised by Apple.  On macOS 15, right-click > Open no longer bypasses this: use the xattr
 line, or System Settings > Privacy & Security > Open Anyway.  Downloading with curl avoids the mark.)
 
-Using it comfortably (the model keeps about 38 GB of memory for itself; the rest is all macOS and your apps have):
-- 64 GB or more is recommended.  48 GB should fit (not tried yet), with about 10 GB left: close Chrome and large apps
-  while you use it.  start.sh says so on a 48-63 GB Mac.
-- Less than 48 GB: not yet.  Planned: 36 GB with today's model file; 32, 24 and 16 GB with smaller quantizations
-  (lower quality the smaller it gets; on 16 GB little memory is left for anything else).  The plan and its limits:
+Using it comfortably (the model keeps about 26 GB of memory for itself; the rest is all macOS and your apps have,
+and macOS keeps what it can of the engram (11.5 GB) in its file cache, which makes it faster):
+- 64 GB or more is recommended.  36 and 48 GB should fit (not tried yet), with about 10 and 22 GB left: close Chrome
+  and large apps while you use it.  start.sh says so on a Mac with less than 64 GB.
+- Less than 36 GB: not yet.  Planned: 16 GB (UD-IQ2_XXS), then 24 GB (UD-IQ2_M): smaller quantizations, lower
+  quality the smaller it gets; on 16 GB little memory is left for anything else.  The plan and its limits:
   docs/metal/SMALL_MAC.ja.md on the metal branch.
+- ABYSS_PLE=gpu ./start.sh keeps the engram on the GPU as before 0.2.2 (about 38 GB; 48 GB or more).
 - start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
   holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
   Settings > Performance > Memory Saver helps.
 - While the server runs, the Mac stays awake, display included (caffeinate -dims): otherwise it sleeps and the
   server stops answering.  ./start.sh --display-sleep lets the display go dark; --allow-sleep allows sleep.  On
   battery, or with a laptop's lid closed, macOS may still sleep it.
-- Known: about 1-3 times per 1000 tokens, generation pauses for 0.4-0.6 s.  The GPU has finished, but macOS reports
+- Known: generation can pause for 0.4-0.6 s (none in a clean measurement since 0.2.2; 1-3 per 1000 tokens with
+  ABYSS_PLE=gpu).  The GPU has finished, but macOS reports
   the completion late; Abyss cannot avoid it, and it is not seen on Linux.  With Chrome or other apps that use the
   GPU open, the pauses come more often (3-14 per 1000 tokens when measured; generation was up to about 30% slower in
   one measurement and barely slower in another, depending on the pages open); close them when speed matters.
@@ -65,8 +68,9 @@ metal.json and the log's last lines (home folders shown as ~; no prompts or answ
 
 abyss-metal（ビルド済み）- Qwen4-35B-A3B を Mac の GPU で動かし、OpenAI 互換のサーバーで使う
 
-必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 48 GB 以上（64 GB を推奨。モデルと engram で約 38 GB
-使います。確かめたのは M3 Max 64 GB だけです。ほかの Mac は報告をお願いします）。ほかに入れるものはありません。
+必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 36 GB 以上（64 GB を推奨。モデルが約 26 GB を使い、
+engram は使う分だけ SSD から読みます。確かめたのは M3 Max 64 GB だけで、36 GB と 48 GB は試していません。ほかの Mac は
+報告をお願いします）。ほかに入れるものはありません。
 Python、コンパイラー、Xcode、CMake は要りません。最初の ./start.sh が、このフォルダー専用の Python を用意します
 （約 40 MB のダウンロード。版は固定）。Homebrew や pyenv、すでに入っている Python には触らないので、それらを
 更新しても動かなくなることはありません。start.sh は最初にこの Mac を確かめ、足りないものがあれば
@@ -75,7 +79,7 @@ Python、コンパイラー、Xcode、CMake は要りません。最初の ./sta
 ダウンロードの前に、この Mac の GPU で動くかを確かめられます（モデル不要）：  ./abyss-metal-test
 （最後の行が「OK: N passed, 0 failed」なら大丈夫です。FAIL と出たら報告をお願いします。）
 
-モデル（約 36 GB）：上の hf download のコマンドのとおりです（00002 は要りません）。
+モデル（約 36 GB のダウンロード）：上の hf download のコマンドのとおりです（00002 は要りません）。
 
 起動：  ./start.sh   （モデルの場所が違うときは --model と --ple で指定）
 
@@ -91,19 +95,22 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 （Apple の公証は受けていません。macOS 15 では右クリック →「開く」では通らないので、上の xattr か、システム設定 →
 プライバシーとセキュリティ →「このまま開く」を使ってください。curl でダウンロードすれば、この印は付きません。）
 
-快適に使うために（モデルがメモリを約 38 GB 確保します。残りを macOS とほかのアプリで分け合います）：
-- メモリは 64 GB 以上を推奨します。48 GB でも収まる計算です（未確認）が、残りは約 10 GB です。使っている間は Chrome などの大きな
-  アプリを閉じてください。48〜63 GB の Mac では start.sh が起動時にそう知らせます。
-- 48 GB 未満の Mac：今はまだ動きません。36 GB は今のモデルのファイルで、32・24・16 GB は小さい量子化で動くようにする
+快適に使うために（モデルがメモリを約 26 GB 確保します。残りを macOS とほかのアプリで分け合います。engram（11.5 GB）は
+macOS がファイルのキャッシュに置ける分だけ置き、そのぶん速くなります）：
+- メモリは 64 GB 以上を推奨します。36 GB と 48 GB でも収まる計算です（試していません）が、残りは約 10 GB と約 22 GB です。
+  使っている間は Chrome などの大きなアプリを閉じてください。64 GB 未満の Mac では start.sh が起動時にそう知らせます。
+- 36 GB 未満の Mac：今はまだ動きません。16 GB（UD-IQ2_XXS）→ 24 GB（UD-IQ2_M）の順で、小さい量子化で動くようにする
   予定です（小さいほど答えの質は落ち、16 GB ではほかのアプリに使えるメモリがほとんど残りません）。計画と制限は
   metal ブランチの docs/metal/SMALL_MAC.ja.md にあります。
+- ABYSS_PLE=gpu ./start.sh で、0.2.2 より前と同じく engram を GPU に置きます（約 38 GB。48 GB 以上）。
 - start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
   メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の
   設定 → パフォーマンス → メモリセーバー も効きます。
 - サーバーが動いている間は、画面も含めて Mac がスリープしません（caffeinate -dims）。そうしないとスリープして、
   サーバーが応答しなくなります。./start.sh --display-sleep で画面だけ消せます。--allow-sleep でスリープを許します。
   バッテリー駆動のときや、ノートの蓋を閉じたときは、スリープすることがあります。
-- 既知の制限：1000 トークンに 1〜3 回ほど、生成が 0.4〜0.6 秒止まります。GPU の計算は終わっているのに、macOS が
+- 既知の制限：生成が 0.4〜0.6 秒止まることがあります（0.2.2 からはクリーンの測定で 0 回、ABYSS_PLE=gpu では
+  1000 トークンに 1〜3 回）。GPU の計算は終わっているのに、macOS が
   完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。Chrome など GPU を使うアプリを
   開いていると、停止は増えます（測定では 1000 トークンに 3〜14 回。生成は、ある測定では最大で約 3 割遅く、別の測定では
   ほとんど変わりませんでした。開いているページの中身で変わります）。速さが気になるときは、それらのアプリを閉じてください。
