@@ -1,6 +1,7 @@
 #!/bin/bash
 # start.sh - abyss-metal's OpenAI-compatible server, from the prebuilt folder.
 #   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp] [--force] [--debug]
+#              [--display-sleep] [--allow-sleep]
 #   ./start.sh --model <MLX folder> [--tok-gguf GGUF]   # the MLX build (no --ple: its PLE table is in the folder; the
 #                                   # tokenizer and chat template come from the GGUF's header once; MTP off by default)
 #   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
@@ -8,6 +9,9 @@
 # (jinja2, regex, psutil) and the tokenizer (tok/, from the GGUF) in this folder; every run writes the model's paths
 # into metal.json (keeping what the dashboard saved there).  --debug: the engine's ABYSS_LOG=1 records in
 # abyss-metal.log (docs/metal/LOG.ja.md).  Any other ABYSS_* variable you export reaches the engine.
+# While it runs the Mac stays awake, display included (caffeinate -dims: what a Mac left serving needs, or it sleeps
+# and the server stops answering); --display-sleep lets the display go dark, --allow-sleep turns it all off.
+# Before it starts it warns when the free memory is short of the model's size (it names the apps holding the most).
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
@@ -18,6 +22,7 @@ MTP=
 TG=$M        # the GGUF the tokenizer (tok/) is written from, the first time
 FORCE=${ABYSS_FORCE:-0}
 REPORT=0
+AWAKE=1
 while [ $# -gt 0 ]; do
     case $1 in
         --model) M=$2; shift 2 ;;
@@ -29,7 +34,9 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1; shift ;;
         --debug) export ABYSS_LOG=${ABYSS_LOG:-1}; shift ;;
         --report) REPORT=1; shift ;;
-        -h|--help) sed -n 2,10p "$0"; exit 0 ;;
+        --allow-sleep) AWAKE=0; shift ;;
+        --display-sleep) AWAKE=2; shift ;;
+        -h|--help) sed -n 2,15p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -73,6 +80,11 @@ if [ "$GB" -lt 48 ] && [ "$FORCE" != 1 ]; then
     echo "  The engine would refuse at startup.  --force tries anyway." >&2
     exit 1
 fi
+if [ "$GB" -lt 64 ]; then   # 48-63 GB: it fits, with about 10 GB left for macOS and every other app
+    echo "start.sh: this Mac has $GB GB; the model keeps about 38 GB of it.  Close Chrome and other large apps" >&2
+    echo "  while you use it: when macOS runs short it compresses and swaps, and generation stalls.  64 GB or more" >&2
+    echo "  is recommended." >&2
+fi
 # --model a folder: the MLX build (config.json and its safetensors; the engine reads them, no --ple)
 MLX=0
 if [ -d "$M" ]; then
@@ -89,6 +101,28 @@ else
     for f in "$M" "$E"; do
         [ -f "$f" ] || { echo "start.sh: $f not found (see README.txt, 'Model'; or pass --model / --ple)" >&2; exit 1; }
     done
+fi
+# free memory now against the model's size (+4 GB for the engine's buffers and the server): a warning only, as
+# macOS can make room by compressing; but a Mac that is already short stalls while generating
+need_mb() {   # the files' sizes (a folder: every file in it), not du's blocks (APFS clones and sparse files read small)
+    find -L "$@" -type f 2>/dev/null | while IFS= read -r f; do stat -c %s "$f" 2>/dev/null || stat -f %z "$f"; done |
+        awk '{b += $1} END {print int(b / 1048576) + 4096}'
+}
+free_mb() {   # free + inactive + speculative + purgeable pages: what macOS hands out without swapping
+    vm_stat 2>/dev/null | awk '/page size of/ {ps = $8}
+        /^Pages (free|inactive|speculative|purgeable):/ {gsub(/\./, "", $NF); p += $NF}
+        END {if (ps) print int(p * ps / 1048576); else print -1}'
+}
+NEED=$(need_mb "$M" ${E:+"$E"})
+FREE=$(free_mb)
+if [ "$FREE" -ge 0 ] && [ "$FREE" -lt "$NEED" ]; then
+    echo "start.sh: about $((FREE / 1024)) GB is free now; the model needs about $((NEED / 1024)) GB.  It will start," >&2
+    echo "  but generation may stall while macOS swaps.  The apps holding the most memory:" >&2
+    ps -axo rss=,comm= 2>/dev/null | awk '{r = $1; $1 = ""; c = substr($0, 2)
+            if (match(c, /[^\/]*\.app\//)) c = substr(c, RSTART, RLENGTH - 5); else sub(/.*\//, "", c)
+            m[c] += r} END {for (c in m) if (m[c] >= 1048576) printf "%d\t%s\n", m[c] / 1024, c}' |
+        sort -rn | head -5 | awk -F'\t' '{printf "    %5.1f GB  %s\n", $1 / 1024, $2}' >&2 || true
+    echo "  (Chrome: Settings > Performance > Memory Saver frees the tabs you are not looking at.)" >&2
 fi
 # MTP: on for a GGUF, off for MLX (its verify reads the weights twice: slower below ~79% acceptance; ABYSS_MTP=1 on)
 [ -n "$MTP" ] || { [ "$MLX" = 1 ] && MTP=0 || MTP=1; }
@@ -157,5 +191,11 @@ EOF
 export ABYSS_MTP=${ABYSS_MTP:-$MTP}
 export MAYA_UPDATE_CHECK=0   # the update check looks at the CUDA releases; this folder is updated by a new archive
 cd "$D"
+# awake while the server runs: -d display, -i idle sleep, -m disk, -s system sleep (on AC power); caffeinate watches
+# this process, which exec below hands to the server, and ends with it.  (A laptop's closed lid still sleeps it.)
+if [ "$AWAKE" != 0 ] && command -v caffeinate >/dev/null 2>&1; then
+    if [ "$AWAKE" = 2 ]; then caffeinate -ims -w $$ & else caffeinate -dims -w $$ & fi
+    echo "start.sh: this Mac stays awake while the server runs (--display-sleep / --allow-sleep to change)"
+fi
 echo "start.sh: if the engine stops before it is ready, the reason is in $D/abyss-metal.log"
 exec "$D/.venv/bin/python" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST"
