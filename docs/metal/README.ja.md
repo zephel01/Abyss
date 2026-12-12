@@ -38,7 +38,7 @@ English: [README.md](README.md)
 
 - v0.2.2 から、engram は CPU が読みます（`ABYSS_PLE=host`、GGUF の既定）。読むのは 1 トークンに要る行だけで、16 行・約 1.2 KB です。メモリに余裕があれば macOS がファイルをページキャッシュに残し、足りなければ SSD から読みます。出力は `ABYSS_PLE=gpu` と同じです。
 - 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。36 GB の Mac では約 27 GB（75%）で、26.1 GB を上回ります。36 GB と 48 GB の Mac は、実機では試していません。
-- 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して止まります（再起動で元に戻ります）。
+- 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して、そのまま続けます（v0.2.3 から。macOS が場所を空けられることもあれば、読み込みに失敗することもあります）。`start.sh` は先に確かめて同じ案内を出して止まり、`--force` で続けます。設定は再起動で元に戻ります（`sudo sysctl iogpu.wired_limit_mb=0` でも戻せます）。
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<案内の値>
@@ -195,7 +195,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成でも、同じ seed のサンプリングでも）。0 で切る |
+| `ABYSS_MTP` | 1 | MTP（下書き 1 トークン＋2 列の検証）。生成が速くなり、出力は MTP なしと同じ（貪欲生成でも、同じ seed のサンプリングでも）。0 で切り、MTP の層を GPU のメモリに載せません（UD-IQ2_XXS で約 0.5 GB） |
 | `ABYSS_PREFILL` | gemm | プロンプトの読み込み方。`gemv` は 1 位置ずつの基準の経路（遅い） |
 | `ABYSS_PREFILL_SMALL` | 32 | `ABYSS_PREFILL=gemm` のとき、読むトークン数がこれ未満の読み込み（短い続きのターン、短いプロンプト）は、そこで速い gemv の経路で読みます。0 ですべて GEMM の経路 |
 | `ABYSS_PREFIX` | 0 | 1 で serve の会話キャッシュを使います。前のリクエストのプロンプトと答えで始まるリクエストや、保存点（最後のターン、2048 トークン以上のシステムプロンプトの終わり）で始まるリクエストは、残りだけを読みます。保存点 1 つに約 66 MB |
@@ -206,10 +206,11 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_MM_X` | half | `float` で GEMM の入力を float にします（測定用） |
 | `ABYSS_METALLIB` | ビルドしたもの | `abyss.metallib` の場所 |
 | `ABYSS_CTX_UNCHECKED` | 0 | 1 で 8192 を超える文脈を警告つきで許します（未確認） |
-| `ABYSS_MEM_UNCHECKED` | 0 | 1 でメモリの確認を警告だけにします |
 | `ABYSS_MEM` | 0 | 1 で確保したメモリの内訳を出します |
 | `ABYSS_PLE` | host | engram を読む場所。`host`：CPU がファイルから 1 トークンに要る行を読む（v0.2.2 からの GGUF の既定。GPU のメモリが約 11.5 GB 減る）。`gpu`：表全体を GPU に常駐させる（v0.2.2 より前の動き。MLX のフォルダーは常にこちら）。出力は同じ |
 | `ABYSS_PLE_CACHE_MB` | 64 | `ABYSS_PLE=host` のとき、最近読んだ engram の行を CPU に持つキャッシュの大きさ |
+| `ABYSS_EMBED` | gpu | `host` で token_embd をファイルに置いたまま、CPU がトークンごとの行を写します（GPU のメモリが約 0.3 GB 減ります。`ABYSS_PLE=host` と `ABYSS_MTP=0` が要ります）。出力は同じです。36 GB 未満では `start.sh` が設定します |
+| `ABYSS_CTX` | 8192 | `--max-context` がないときの文脈の長さ（36 GB 未満では `start.sh` が 4096 にします） |
 | `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
 
 `--max-context N`（8192 まで）で文脈を短くできます。

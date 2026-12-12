@@ -242,6 +242,18 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const uint64_t mb = cm && *cm ? (uint64_t) std::max(0, atoi(cm)) : 64;
         if (mb) pcache_ = std::make_unique<abyss::host::PleRowCache>(mb << 20, md.ple_table.row_bytes);
         if (const char *pp = getenv("ABYSS_PLE_PAR"); pp && *pp) ple_par = (uint32_t) std::max(0, atoi(pp));
+        if (md.embd_host) {
+            // ABYSS_EMBED=host (手順 4 B): token_embd's rows staged like the engram's, a ring of ring_ rows; the embed
+            // kernels read it through eidx_ (eidx_[i] = i % ring_, so T rows from any slot need no wrap of their own)
+            estage_ = m.alloc((uint64_t) ring_ * md.token_embd.row_bytes, "embd_stage");
+            eidx_ = m.alloc((uint64_t) 2 * ring_ * 4, "embd_idx");
+            int32_t *ix = (int32_t *) eidx_.contents;
+            for (uint32_t i = 0; i < 2 * ring_; ++i) ix[i] = (int32_t) (i % ring_);
+        }
+    }
+    if (md.embd_host && !estage_) {
+        fprintf(stderr, "abyss-metal: ABYSS_EMBED=host needs the engram read on the host (a PLE layer)\n");
+        abort();
     }
     pk_ = S(hcE, "ple_key");
     pv_ = S(E, "ple_val");
@@ -292,6 +304,10 @@ id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, i
     [cb encodeWaitForEvent:m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];   // before any command: the host's token is in hist
     gwait_ = 0;
+    if (estage_ && pwait_) {   // ABYSS_EMBED=host: the embed reads the host's rows, so ple_gate's wait comes first
+        [cb encodeWaitForEvent:gev_ value:pwait_];
+        pwait_ = 0;
+    }
     cb_ = cb;
     prof_slot_ = profile && prof_slot >= 0 ? prof_slot : -1;
     if (prof_slot_ >= 0) {
@@ -1125,6 +1141,16 @@ void Engine::ple_write(int p, int n) {
     const double t = now_ms_();
     abyss::host::ple_stage(hist(), ple_hash(*md_), md_->ple_host_tab, md_->ple_table.row_bytes, p, n,
                            (uint8_t *) stage_.contents, ring_, pcache_.get(), ple_par);
+    if (estage_) {   // ABYSS_EMBED=host: token_embd's rows of the same positions
+        const uint64_t rb = md_->token_embd.row_bytes;
+        const int32_t *hs = hist();
+        for (int i = 0; i < n; ++i) {
+            const int32_t id = hs[p + i];
+            uint8_t *dst = (uint8_t *) estage_.contents + (uint64_t) ((uint32_t) (p + i) % ring_) * rb;
+            if (id < 0 || id >= md_->hp.n_vocab) memset(dst, 0, rb);   // not a token (the GPU's checks report it)
+            else memcpy(dst, md_->embd_host_tab + (uint64_t) id * rb, rb);
+        }
+    }
     ple_copy_ms += now_ms_() - t;
 }
 
@@ -1191,7 +1217,7 @@ void Engine::ple(int il, int p, int nc) {
     const int c0 = col_;
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
-    if (stage_) ple_stage(p, nc);
+    if (stage_ && !estage_) ple_stage(p, nc);   // ABYSS_EMBED=host: staged before the embed (encode)
     if (pwait_) ple_split();
     for (int c = 0; c < nc; ++c) {
         col_ = c0 + c;
@@ -1258,11 +1284,18 @@ void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool wr
     col_ = 0;
     const Hparams &h = md_->hp;
     const uint32_t hcE = (uint32_t) (h.hc * h.E);
+    if (estage_) ple_stage(p, nc);   // ABYSS_EMBED=host: the rows (engram and token_embd) before the embed
     for (int c = 0; c < nc; ++c) {
         col_ = c;
         EmbedArgs ea{(uint32_t) (p + c), (uint32_t) h.E, (uint32_t) h.hc, 0, md_->token_embd.row_bytes};
-        [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
-        set(1, B(hist_));
+        if (estage_) {
+            ea.p = (uint32_t) (p + c) % ring_;
+            [enc_ setBuffer:estage_ offset:0 atIndex:0];
+            set(1, B(eidx_));
+        } else {
+            [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
+            set(1, B(hist_));
+        }
         setw(2, B(R_));
         bytes(3, ea);
         dispatch(embed_kernel(md_->token_embd), MTLSizeMake(h.E / 256, 1, 1), MTLSizeMake(256, 1, 1));
@@ -1843,7 +1876,7 @@ void Engine::ple_ub(int il, int p, int T) {
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
     if (stage_) {
-        ple_stage(p, T);
+        if (!estage_) ple_stage(p, T);   // ABYSS_EMBED=host: staged before the embed (encode_ub)
         if (pwait_) ple_split();
         const PleStagedArgs sa{(uint32_t) p % ring_, ring_, nh, 0, md_->ple_table.row_bytes};
         set(1, B(stage_));
@@ -1888,11 +1921,17 @@ void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuf
     col_ = 0;
     const Hparams &h = md_->hp;
     EmbedArgs ea{(uint32_t) p, (uint32_t) h.E, (uint32_t) h.hc, 0, md_->token_embd.row_bytes};
-    [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
-    set(1, B(hist_));
+    if (estage_) {   // ABYSS_EMBED=host: the rows (engram and token_embd) staged first; eidx_ from slot p % ring_
+        ple_stage(p, T);
+        [enc_ setBuffer:estage_ offset:0 atIndex:0];
+        set(1, B(eidx_));
+    } else {
+        [enc_ setBuffer:md_->token_embd.buf offset:md_->token_embd.off atIndex:0];
+        set(1, B(hist_));
+    }
     setw(2, Bn(R_, T));
     bytes(3, ea);
-    tok(p, T, {R_.cs});
+    tok(estage_ ? (int) ((uint32_t) p % ring_) : p, T, {R_.cs});
     dispatch(md_->token_embd.type == T_A8G64 ? "embed_a8g64_t" : "embed_iq4nl_t", MTLSizeMake(h.E / 256, T, 1),
              MTLSizeMake(256, 1, 1));
     pend_ = 0;

@@ -3,6 +3,7 @@
 #include "gguf.h"
 #include "mtl.h"
 
+#include <functional>
 #include <memory>
 
 namespace abyss {
@@ -69,6 +70,11 @@ public:
     // GPU reads the table.  host is the default for a GGUF (v0.2.2)
     bool ple_host = false;
     const uint8_t *ple_host_tab = nullptr;
+    // small Mac (SMALL_MAC.ja.md 手順 4 B): mtp_off (ABYSS_MTP=0) - the MTP block is not wrapped, has_mtp false;
+    // embd_host (ABYSS_EMBED=host, needs ple_host and mtp_off) - token_embd is not wrapped either (buf nil), its rows
+    // read on the host from embd_host_tab and staged with the engram's (forward.mm)
+    bool mtp_off = false, embd_host = false;
+    const uint8_t *embd_host_tab = nullptr;
     Gguf &main_file() { return *main_; }   // GGUF only (mlx false)
     Gguf *table_file() { return table_.get(); }
 
@@ -83,8 +89,9 @@ private:
     // wraps a mapped GGUF in buffers of at most `limit` bytes: one buffer when the file fits, else ranges over the
     // tensors in file order, each from the page its first tensor starts in to the page its last tensor ends in (so
     // every tensor is whole in one range; neighbours share less than a page). Stops on a tensor larger than `limit`.
+    // skip: tensors left out (a range ends before each)
     bool wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t limit, std::vector<Range> &out,
-                   std::string &err);
+                   std::string &err, const std::function<bool(const Tensor &)> &skip = nullptr);
     WRef ref(const Gguf &g, const std::vector<Range> &rs, const std::string &name, bool required, std::string &err);
     std::unique_ptr<Gguf> main_, table_;
     std::vector<Range> main_rs_, table_rs_;

@@ -267,6 +267,7 @@ private:
     void ple(int il, int p, int nc = 1);
     void ple_stage(int p, int n);   // ABYSS_PLE=host: the slots of [p, p + n) waited for, claimed, written unless late
     id<MTLBuffer> stage_ = nil;     // the staging ring: ring_ positions of nh rows
+    id<MTLBuffer> estage_ = nil, eidx_ = nil;   // ABYSS_EMBED=host: token_embd's ring (ring_ rows) and its index
     uint32_t ring_ = 0;
     std::vector<uint64_t> stage_use_;   // a slot's last reader: the event value its command buffer signals
     void dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::string &tag = {});

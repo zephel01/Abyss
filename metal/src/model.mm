@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -11,7 +12,7 @@
 namespace abyss {
 
 bool Model::wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t limit, std::vector<Range> &out,
-                      std::string &err) {
+                      std::string &err, const std::function<bool(const Tensor &)> &skip) {
     const uint64_t page = (uint64_t) getpagesize(), size = g.map_size();
     auto mb = [](uint64_t b) { return std::to_string(b >> 20) + " MB"; };
     auto add = [&](uint64_t lo, uint64_t hi, uint64_t overlap) {
@@ -21,7 +22,10 @@ bool Model::wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t l
         out.push_back({lo, hi, b});
         return true;
     };
-    if (size <= limit) return add(0, size, 0);
+    bool any_skip = false;
+    if (skip)
+        for (const Tensor &t : g.tensors()) any_skip = any_skip || skip(t);
+    if (size <= limit && !any_skip) return add(0, size, 0);
     std::vector<const Tensor *> ts;
     for (const Tensor &t : g.tensors()) ts.push_back(&t);
     std::sort(ts.begin(), ts.end(), [](const Tensor *a, const Tensor *b) { return a->offset < b->offset; });
@@ -30,6 +34,14 @@ bool Model::wrap_file(Mtl &m, const Gguf &g, const std::string &what, uint64_t l
     uint64_t lo = 0, hi = 0, prev_hi = 0;
     bool open = false;
     for (const Tensor *t : ts) {
+        if (skip && skip(*t)) {   // not wrapped: the range open so far ends before it
+            if (open) {
+                if (!add(lo, hi, prev_hi > lo ? prev_hi - lo : 0)) return false;
+                prev_hi = hi;
+            }
+            open = false;
+            continue;
+        }
         const uint64_t tl = down(t->offset), th = up(t->offset + t->nbytes);
         if (th - tl > limit) {
             err = what + ": tensor " + t->name + " is " + std::to_string(t->nbytes) + " bytes (" + mb(t->nbytes) +
@@ -94,8 +106,25 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
     Gguf &g = *main_;
     const std::string arch = g.get_str("general.architecture", "");
     if (arch != "qwen4exp") { err = path + ": architecture '" + arch + "', not qwen4exp"; return false; }
+    // small Mac (docs/metal/SMALL_MAC.ja.md 手順 4 B): ABYSS_MTP=0 leaves the MTP block (blk.<L>) out of the GPU's
+    // buffers, ABYSS_EMBED=host token_embd (the host copies the rows it needs, as the engram's: forward.mm embd_stage)
+    {
+        const char *mv = getenv("ABYSS_MTP");
+        mtp_off = mv && *mv && atoi(mv) == 0;
+        const char *ev = getenv("ABYSS_EMBED");
+        if (ev && *ev && strcmp(ev, "host") && strcmp(ev, "gpu")) { err = std::string("ABYSS_EMBED=") + ev + ": gpu or host"; return false; }
+        embd_host = ev && !strcmp(ev, "host");
+        if (embd_host && !ple_host) { err = "ABYSS_EMBED=host needs ABYSS_PLE=host"; return false; }
+        if (embd_host && !mtp_off) { err = "ABYSS_EMBED=host needs ABYSS_MTP=0"; return false; }
+    }
+    const std::string mtp_pre = "blk." + std::to_string(g.get_int("qwen4exp.block_count", 0) -
+                                                        g.get_int("qwen4exp.nextn_predict_layers", 0)) + ".";
+    auto skip = [&](const Tensor &t) {
+        return (mtp_off && g.get_int("qwen4exp.nextn_predict_layers", 0) > 0 && t.name.compare(0, mtp_pre.size(), mtp_pre) == 0) ||
+               (embd_host && t.name == "token_embd.weight");
+    };
     // the weights may be larger than one Metal buffer (maxBufferLength; a 16 / 24 GB Mac's is below the file): ranges
-    if (!wrap_file(m, g, "weights", m.max_buf(), main_rs_, err)) return false;
+    if (!wrap_file(m, g, "weights", m.max_buf(), main_rs_, err, skip)) return false;
 
     auto I = [&](const char *k, int64_t d) { return (int) g.get_int(std::string("qwen4exp.") + k, d); };
     Hparams &h = hp;
@@ -155,7 +184,7 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
         { err = "a qwen4exp shape this engine does not handle"; return false; }
 
     std::vector<int64_t> rec = g.get_ints("qwen4exp.attention.recurrent_layers");
-    has_mtp = h.n_block > h.L && g.tensor("blk." + std::to_string(h.L) + ".nextn.eh_proj.weight") != nullptr;
+    has_mtp = !mtp_off && h.n_block > h.L && g.tensor("blk." + std::to_string(h.L) + ".nextn.eh_proj.weight") != nullptr;
     const int NL = has_mtp ? h.L + 1 : h.L;
     layers.resize(NL);
     for (int il = 0; il < NL; ++il) {
@@ -219,7 +248,17 @@ bool Model::load(Mtl &m, const std::string &path, const std::string &table, std:
         mtp_hc_up = ref(g, main_rs_, P + "hc_head_up.weight", true, err);
         if (!err.empty()) return false;
     }
-    token_embd = ref(g, main_rs_, "token_embd.weight", true, err);
+    if (embd_host) {   // its shape and type only (buf nil); the rows from the mapping
+        const Tensor *t = g.tensor("token_embd.weight");
+        if (!t) { err = "missing tensor token_embd.weight"; return false; }
+        token_embd.nbytes = t->nbytes;
+        token_embd.row_bytes = t->row_bytes();
+        token_embd.type = t->type;
+        for (int d = 0; d < 4; ++d) token_embd.ne[d] = t->ne[d];
+        embd_host_tab = g.data() + t->offset;
+    } else {
+        token_embd = ref(g, main_rs_, "token_embd.weight", true, err);
+    }
     output = ref(g, main_rs_, "output.weight", true, err);
     out_hc_norm = ref(g, main_rs_, "output_hc_norm.weight", true, err);
     out_hc_down = ref(g, main_rs_, "output_hc_down.weight", true, err);

@@ -1112,6 +1112,12 @@ int main(int argc, char **argv) {
             else return usage();
         }
         if (model.empty() || mode.empty()) return usage();
+        // ABYSS_CTX: the context when there is no --max-context (start.sh's small-Mac setting: 4096; the dashboard's
+        // --max-context, saved in metal.json, still wins)
+        if (ctx_src == "default" && getenv("ABYSS_CTX") && atoi(getenv("ABYSS_CTX")) > 0) {
+            ctx = atoi(getenv("ABYSS_CTX"));
+            ctx_src = "env";
+        }
         std::vector<int32_t> ids;
         if (mode == "--score" || mode == "--gen" || mode == "--rcmp") {
             ids = read_ids(ids_path);
@@ -1248,12 +1254,16 @@ int main(int argc, char **argv) {
                     .kv("total_mb", need / 1048576.0).kv("rec_ws_mb", lim / 1048576.0).kv("fits", need <= lim).emit();
             }
             if (need > lim) {
-                const uint64_t mb = need / 1048576 + 2048, mem_mb = (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
+                // the limit to suggest: the need + 1.5 GB, rounded up to 256 MB; 12800 on a 16 GB Mac (start.sh's number);
+                // at least 3 GB left for macOS
+                const uint64_t mem_mb = (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
+                uint64_t mb = (need / 1048576 + 1536 + 255) / 256 * 256;
+                if (mem_mb <= 16384 && mb <= 12800) mb = 12800;
                 fprintf(stderr,
                         "abyss-metal: need %.2f GB of GPU memory (weights + KV + work buffers, ctx %d), but "
                         "recommendedMaxWorkingSetSize is %.2f GB.\n",
                         need / 1e9, e.ctx(), lim / 1e9);
-                if (mb + 6144 <= mem_mb)
+                if (mb + 3072 <= mem_mb)
                     fprintf(stderr,
                             "  raise the limit (until the next restart):  sudo sysctl iogpu.wired_limit_mb=%llu\n"
                             "  (this Mac has %llu MB; leave several GB for macOS and other apps)\n",
@@ -1261,14 +1271,13 @@ int main(int argc, char **argv) {
                 else
                     fprintf(stderr, "  this Mac has %llu MB of memory, which is probably too small for this model.\n",
                             (unsigned long long) mem_mb);
-                fprintf(stderr, "  a smaller --max-context or ABYSS_UBATCH=512 needs a little less.\n");
-                if (!getenv("ABYSS_MEM_UNCHECKED")) {
-                    if (LOG) log_error(0, "", "memory", "need " + std::to_string(need >> 20) + " MB, recommendedMaxWorkingSetSize " +
-                                                            std::to_string(lim >> 20) + " MB");
-                    printf("ERR need %.2f GB, recommendedMaxWorkingSetSize %.2f GB (see iogpu.wired_limit_mb)\n", need / 1e9, lim / 1e9);
-                    return 1;
-                }
-                fprintf(stderr, "abyss-metal: going on anyway (ABYSS_MEM_UNCHECKED)\n");
+                fprintf(stderr, "  a smaller --max-context or ABYSS_UBATCH=256 needs a little less; with ABYSS_PLE=host, ABYSS_MTP=0 and\n"
+                                "  ABYSS_EMBED=host leave the MTP layer out and keep token_embd on the host.\n");
+                // v0.2.3: a warning, and it goes on (macOS may still find the room; start.sh stops first, with the
+                // same advice, unless --force)
+                if (LOG) log_error(0, "", "memory", "need " + std::to_string(need >> 20) + " MB, recommendedMaxWorkingSetSize " +
+                                                        std::to_string(lim >> 20) + " MB (going on)");
+                fprintf(stderr, "abyss-metal: going on anyway; if loading fails or generation stalls, see the advice above\n");
             }
         }
         if (!m.make_resident(err)) {

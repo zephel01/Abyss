@@ -38,7 +38,7 @@ Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Below 36
 
 - From v0.2.2 the engram is read on the CPU (`ABYSS_PLE=host`, the default for a GGUF): only the rows each token needs (16 rows, about 1.2 KB).  macOS keeps the file in its page cache while memory allows; when it does not, the rows come from the SSD.  The output is the same as with `ABYSS_PLE=gpu`.
 - On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.  A 36 GB Mac's is about 27 GB (75%), above 26.1 GB.  36 GB and 48 GB Macs have not been tried on real hardware.
-- If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then stops (the setting lasts until the next restart):
+- If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then goes on (from v0.2.3; macOS may still find the room, or loading may fail).  `start.sh` checks first, stops with the same advice, and goes on with `--force`.  The setting lasts until the next restart (or `sudo sysctl iogpu.wired_limit_mb=0`):
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<the suggested value>
@@ -195,7 +195,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off |
+| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off, and leaves the MTP layer out of GPU memory (about 0.5 GB with UD-IQ2_XXS) |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
 | `ABYSS_PREFILL_SMALL` | 32 | With `ABYSS_PREFILL=gemm`, a read of fewer tokens than this (a short follow-up turn, a short prompt) goes through the gemv path, which is faster there. 0: the GEMM path for every read |
 | `ABYSS_PREFIX` | 0 | 1: serve's conversation cache. A request that starts with the last one's prompt and answer, or with a saved point (the last turn, or the end of a system prompt of 2048 tokens or more), reads only the rest. About 66 MB per saved point |
@@ -206,10 +206,11 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_MM_X` | half | `float`: the GEMM's input in float (for measurements) |
 | `ABYSS_METALLIB` | the built one | Where `abyss.metallib` is |
 | `ABYSS_CTX_UNCHECKED` | 0 | 1: allow a context over 8192, with a warning (untested) |
-| `ABYSS_MEM_UNCHECKED` | 0 | 1: the memory check only warns |
 | `ABYSS_MEM` | 0 | 1: print the allocated memory by buffer |
 | `ABYSS_PLE` | host | Where the engram is read.  `host`: the CPU reads one row per token from the file (a GGUF's default from v0.2.2, about 11.5 GB less GPU memory).  `gpu`: the whole table resident on the GPU (before v0.2.2; an MLX folder always uses this).  The output is the same |
 | `ABYSS_PLE_CACHE_MB` | 64 | With `ABYSS_PLE=host`, the size of the CPU's cache of recently read engram rows |
+| `ABYSS_EMBED` | gpu | `host`: token_embd stays in the file and the CPU copies each token's row (about 0.3 GB less GPU memory; needs `ABYSS_PLE=host` and `ABYSS_MTP=0`).  The output is the same.  `start.sh` sets it below 36 GB |
+| `ABYSS_CTX` | 8192 | The context when there is no `--max-context` (`start.sh` sets 4096 below 36 GB) |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 
 `--max-context N` (up to 8192) makes the context shorter.

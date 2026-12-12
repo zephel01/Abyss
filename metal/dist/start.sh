@@ -13,6 +13,8 @@
 # While it runs the Mac stays awake, display included (caffeinate -dims: what a Mac left serving needs, or it sleeps
 # and the server stops answering); --display-sleep lets the display go dark, --allow-sleep turns it all off.
 # Before it starts it warns when the free memory is short of the model's size (it names the apps holding the most).
+# Below 36 GB of memory it takes the small-Mac setting (UD-IQ2_XXS, no MTP layer, context 4096); when macOS's GPU limit
+# is below the model it stops and names the sysctl that raises it.
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
@@ -20,6 +22,7 @@ E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
 PORT=8095
 HOST=127.0.0.1
 MTP=
+MSET=0
 TG=$M        # the GGUF the tokenizer (tok/) is written from, the first time
 FORCE=${ABYSS_FORCE:-0}
 REPORT=0
@@ -27,7 +30,7 @@ SETUP=0
 AWAKE=1
 while [ $# -gt 0 ]; do
     case $1 in
-        --model) M=$2; shift 2 ;;
+        --model) M=$2; MSET=1; shift 2 ;;
         --ple) E=$2; shift 2 ;;
         --tok-gguf) TG=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
@@ -39,7 +42,7 @@ while [ $# -gt 0 ]; do
         --setup) SETUP=1; shift ;;
         --allow-sleep) AWAKE=0; shift ;;
         --display-sleep) AWAKE=2; shift ;;
-        -h|--help) sed -n 2,15p "$0"; exit 0 ;;
+        -h|--help) sed -n 2,17p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -156,13 +159,49 @@ GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
 # ABYSS_TEST_MEM_MB: pretend this Mac has that much memory (to try these checks on a large Mac; with the engine's
 # ABYSS_TEST_WSET_MB for its own)
 [ -z "${ABYSS_TEST_MEM_MB:-}" ] || GB=$(( ABYSS_TEST_MEM_MB / 1024 ))
+# below 36 GB (v0.2.3): the small-Mac setting - UD-IQ2_XXS (11.9 GB) by default, no MTP layer, token_embd on the
+# host, context 4096, ubatch 256: about 11.5 GB on the GPU.  What you export yourself stays.
+SMALL=0
+if [ ! -d "$M" ] && [ "$GB" -lt 36 ]; then
+    SMALL=1
+    if [ "$MSET" = 0 ]; then
+        M=~/models/qwen4/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+        TG=$M
+    fi
+    [ -n "$MTP" ] || MTP=0
+    # (token_embd on the host needs the MTP layer left out and the engram on the host: ABYSS_MTP=1 or ABYSS_PLE=gpu
+    # keeps token_embd on the GPU)
+    if [ "${ABYSS_MTP:-$MTP}" = 0 ] && [ "${ABYSS_PLE:-host}" = host ]; then export ABYSS_EMBED=${ABYSS_EMBED:-host}; fi
+    export ABYSS_CTX=${ABYSS_CTX:-4096} ABYSS_UBATCH=${ABYSS_UBATCH:-256}
+fi
 # the engram (11.5 GB) on the host (a GGUF's default since v0.2.2): about 26 GB stays resident; on the GPU
 # (ABYSS_PLE=gpu, or an MLX folder) about 38 GB
-if [ ! -d "$M" ] && [ "${ABYSS_PLE:-host}" != gpu ]; then MIN=36 RES=26; else MIN=48 RES=38; fi
+if [ "$SMALL" = 1 ]; then MIN=16 RES=12; elif [ ! -d "$M" ] && [ "${ABYSS_PLE:-host}" != gpu ]; then MIN=36 RES=26; else MIN=48 RES=38; fi
 if [ "$GB" -lt "$MIN" ] && [ "$FORCE" != 1 ]; then
     echo "start.sh: the model needs a Mac with $MIN GB of memory or more (64 GB recommended); this one has $GB GB." >&2
-    echo "  The engine would refuse at startup.  --force tries anyway." >&2
+    echo "  It would not fit.  --force tries anyway." >&2
     exit 1
+fi
+# the small setting: the GPU's share of memory (recommendedMaxWorkingSetSize) against the model's file, which is about
+# what it needs on the GPU (the MTP layer and token_embd left out, KV and work buffers added).  macOS gives the GPU
+# 2/3 of 32 GB or less (16 GB: 10.7 GB), unless iogpu.wired_limit_mb is set.  ABYSS_TEST_WSET_MB: pretend the limit
+# (as the engine does).
+if [ "$SMALL" = 1 ] && [ -f "$M" ]; then
+    WL=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
+    if [ -n "${ABYSS_TEST_WSET_MB:-}" ]; then LIM=$ABYSS_TEST_WSET_MB
+    elif [ "${WL:-0}" -gt 0 ] 2>/dev/null; then LIM=$WL
+    elif [ "$GB" -le 32 ]; then LIM=$(( GB * 1024 * 2 / 3 ))
+    else LIM=$(( GB * 1024 * 3 / 4 )); fi
+    GPU=$(( $(stat -f %z "$M" 2>/dev/null || stat -c %s "$M") / 1048576 ))
+    if [ "$GPU" -gt "$LIM" ] && [ "$FORCE" != 1 ]; then
+        if [ "$GB" -le 16 ]; then SUG=12800; else SUG=$(( (GPU + 1536 + 255) / 256 * 256 )); fi
+        echo "start.sh: the model needs about $(awk -v m="$GPU" 'BEGIN {printf "%.1f", m / 1024}') GB of GPU memory; macOS lets the GPU use $LIM MB of" >&2
+        echo "  this Mac's $GB GB.  Raise the limit, then start again:" >&2
+        echo "    sudo sysctl iogpu.wired_limit_mb=$SUG" >&2
+        echo "  (a restart undoes it, or: sudo sysctl iogpu.wired_limit_mb=0).  Close other apps while it runs." >&2
+        echo "  --force starts anyway (the engine warns; loading may fail, or generation stall)." >&2
+        exit 1
+    fi
 fi
 if [ "$GB" -lt 64 ]; then   # below 64 GB: it fits, but other apps' memory decides whether macOS swaps
     echo "start.sh: this Mac has $GB GB; the model keeps about $RES GB of it.  Close Chrome and other large apps" >&2
