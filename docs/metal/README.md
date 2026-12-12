@@ -250,7 +250,7 @@ The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `
 - **No reuse of the conversation so far.** Every request reads the whole prompt again, so each turn of a long chat pays its prefill again.
 - **Other Macs are untested.** Only M3 Max 64 GB on macOS 27.0.
 - **Generation can pause 1 to 3 times per 1000 tokens, for about 0.4 to 0.6 s each.** It is a delay between the GPU finishing its work and macOS reporting it done, and Abyss cannot avoid it (measurements and how to see it with `ABYSS_TIME_TRACE`: [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる), Japanese).
-- **Apps that use the GPU, such as Chrome, make these pauses more frequent while they are open** (in our measurements, 3 to 14 times per 1000 tokens, and generation was up to about 30% slower). If speed matters, close those apps.
+- **Apps that use the GPU, such as Chrome, make these pauses more frequent while they are open** (in our measurements, 3 to 14 times per 1000 tokens; generation was up to about 30% slower in one measurement and barely slower in another, depending on the pages open). If speed matters, close those apps.
 - The output's md5 does not match the CUDA build's or llama.cpp's (the sums are added in another order). Quality was checked against llama.cpp with the same criteria.
 
 ## Reporting a problem
