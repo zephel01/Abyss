@@ -3,9 +3,9 @@ abyss-metal (prebuilt) - Qwen4-35B-A3B on the Mac's GPU, with an OpenAI-compatib
 
 日本語は下にあります。
 
-Needs: Apple silicon (M1 or later), macOS 15 or later, 36 GB of memory or more (64 GB recommended; the model keeps
-about 26 GB, and its engram is read from the SSD as it goes; checked on an M3 Max 64 GB only: 36 and 48 GB not
-tried yet, please report).  Nothing else to install: no Python, compiler, Xcode or CMake.  The first ./start.sh sets up this folder's own Python (a download of
+Needs: Apple silicon (M1 or later), macOS 15 or later, 16 GB of memory or more (64 GB recommended; the model keeps
+about 26 GB, and its engram is read from the SSD as it goes; below 36 GB a smaller model, see below; checked on an
+M3 Max 64 GB only: other sizes not tried yet, please report).  Nothing else to install: no Python, compiler, Xcode or CMake.  The first ./start.sh sets up this folder's own Python (a download of
 about 40 MB, with fixed versions); it does not touch Homebrew, pyenv or any Python you have, and their updates
 cannot break it.  start.sh checks the Mac first and stops with the reason (--force skips the memory
 check).
@@ -41,9 +41,15 @@ Using it comfortably (the model keeps about 26 GB of memory for itself; the rest
 and macOS keeps what it can of the engram (11.5 GB) in its file cache, which makes it faster):
 - 64 GB or more is recommended.  36 and 48 GB should fit (not tried yet), with about 10 and 22 GB left: close Chrome
   and large apps while you use it.  start.sh says so on a Mac with less than 64 GB.
-- Less than 36 GB: not yet.  Planned: 16 GB (UD-IQ2_XXS), then 24 GB (UD-IQ2_M): smaller quantizations, lower
-  quality the smaller it gets; on 16 GB little memory is left for anything else.  The plan and its limits:
-  docs/metal/SMALL_MAC.ja.md on the metal branch.
+- 16 to 35 GB (from 0.2.3, not tried on a real Mac): start.sh uses UD-IQ2_XXS (11.88 GB) with no MTP, context
+  4096; it keeps about 11.5 GB.  Download it with the engram:
+      hf download unsloth/Qwen4-35B-A3B-GGUF \
+        UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
+        engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+  On 16 GB this is just over the GPU's limit: start.sh stops and suggests  sudo sysctl iogpu.wired_limit_mb=12800
+  (undone by a restart, or by =0).  About 3.5 GB is then left for everything else: quit the browser and other
+  apps.  A 2-bit file answers less well than Q4.  Speed is not measured on these Macs (estimated about 21 tok/s
+  on an M1).  Details: docs/metal/README.md on the metal branch.
 - ABYSS_PLE=gpu ./start.sh keeps the engram on the GPU as before 0.2.2 (about 38 GB; 48 GB or more).
 - start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
   holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
@@ -68,9 +74,9 @@ metal.json and the log's last lines (home folders shown as ~; no prompts or answ
 
 abyss-metal（ビルド済み）- Qwen4-35B-A3B を Mac の GPU で動かし、OpenAI 互換のサーバーで使う
 
-必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 36 GB 以上（64 GB を推奨。モデルが約 26 GB を使い、
-engram は使う分だけ SSD から読みます。確かめたのは M3 Max 64 GB だけで、36 GB と 48 GB は試していません。ほかの Mac は
-報告をお願いします）。ほかに入れるものはありません。
+必要なもの：Apple シリコン（M1 以降）、macOS 15 以降、メモリ 16 GB 以上（64 GB を推奨。モデルが約 26 GB を使い、
+engram は使う分だけ SSD から読みます。36 GB 未満では小さいモデルを使います（下）。確かめたのは M3 Max 64 GB だけで、
+ほかの大きさは試していません。報告をお願いします）。ほかに入れるものはありません。
 Python、コンパイラー、Xcode、CMake は要りません。最初の ./start.sh が、このフォルダー専用の Python を用意します
 （約 40 MB のダウンロード。版は固定）。Homebrew や pyenv、すでに入っている Python には触らないので、それらを
 更新しても動かなくなることはありません。start.sh は最初にこの Mac を確かめ、足りないものがあれば
@@ -99,9 +105,15 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 macOS がファイルのキャッシュに置ける分だけ置き、そのぶん速くなります）：
 - メモリは 64 GB 以上を推奨します。36 GB と 48 GB でも収まる計算です（試していません）が、残りは約 10 GB と約 22 GB です。
   使っている間は Chrome などの大きなアプリを閉じてください。64 GB 未満の Mac では start.sh が起動時にそう知らせます。
-- 36 GB 未満の Mac：今はまだ動きません。16 GB（UD-IQ2_XXS）→ 24 GB（UD-IQ2_M）の順で、小さい量子化で動くようにする
-  予定です（小さいほど答えの質は落ち、16 GB ではほかのアプリに使えるメモリがほとんど残りません）。計画と制限は
-  metal ブランチの docs/metal/SMALL_MAC.ja.md にあります。
+- 16〜35 GB の Mac（0.2.3 から。実機では試していません）：start.sh は UD-IQ2_XXS（11.88 GB）を MTP なし、文脈 4096 で
+  使います。約 11.5 GB を確保します。engram といっしょにダウンロードしてください：
+      hf download unsloth/Qwen4-35B-A3B-GGUF \
+        UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
+        engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+  16 GB では GPU の上限をわずかに超えるので、start.sh は止まって  sudo sysctl iogpu.wired_limit_mb=12800  を案内します
+  （再起動か =0 で元に戻ります）。ほかに残るのは約 3.5 GB なので、ブラウザーなどのアプリは閉じてください。2 ビットの
+  ファイルは Q4 より答えの質が落ちます。これらの Mac での速さは測っていません（M1 で約 21 tok/s の見込み）。
+  詳しくは metal ブランチの docs/metal/README.ja.md にあります。
 - ABYSS_PLE=gpu ./start.sh で、0.2.2 より前と同じく engram を GPU に置きます（約 38 GB。48 GB 以上）。
 - start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
   メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の

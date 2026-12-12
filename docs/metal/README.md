@@ -17,7 +17,7 @@ Abyss's engine for Apple silicon (Metal). It runs Qwen4-35B-A3B (UD-Q4_K_XL) wit
 | Server | `serve/server.py` (unchanged): OpenAI-compatible `/v1/chat/completions`, streaming and non-streaming, a 2-turn chat, a client that disconnects mid-stream |
 | Repeatability | the same input twice gives the same output (same md5) |
 
-Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Below 36 GB is not supported yet (planned: 16 GB with UD-IQ2_XXS, then 24 GB with UD-IQ2_M).
+Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  From v0.2.3 Macs with 16 to 35 GB use UD-IQ2_XXS (below), not tried on real hardware; 24 GB with UD-IQ2_M is next.
 
 ## Requirements
 
@@ -38,6 +38,7 @@ Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Below 36
 
 - From v0.2.2 the engram is read on the CPU (`ABYSS_PLE=host`, the default for a GGUF): only the rows each token needs (16 rows, about 1.2 KB).  macOS keeps the file in its page cache while memory allows; when it does not, the rows come from the SSD.  The output is the same as with `ABYSS_PLE=gpu`.
 - On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.  A 36 GB Mac's is about 27 GB (75%), above 26.1 GB.  36 GB and 48 GB Macs have not been tried on real hardware.
+- On a 36 GB Mac, the 26.1 GB resident plus the 11.5 GB engram file is more than 36 GB, so the engram cannot all stay in the page cache and some rows come from the SSD.  With every row read from the SSD (`ABYSS_PLE_NOCACHE=1`) on a 64 GB M3 Max, generation was about the same (within 1%) and the p4k prefill about 5% slower.  That was the M3 Max's internal SSD.  Some Macs (256 GB models, for example) have slower SSDs; not checked (a token reads only 16 rows, so it will most likely keep up).
 - If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then goes on (from v0.2.3; macOS may still find the room, or loading may fail).  `start.sh` checks first, stops with the same advice, and goes on with `--force`.  The setting lasts until the next restart (or `sudo sysctl iogpu.wired_limit_mb=0`):
 
   ```
@@ -45,6 +46,27 @@ Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Below 36
   ```
 
   Leave several GB for macOS and your other apps.
+
+### Macs with less than 36 GB (from v0.2.3)
+
+16 to 35 GB Macs use a smaller file, UD-IQ2_XXS (11.88 GB), with the same engram.  Below 36 GB `./start.sh` picks it and the setting below by itself.  **Not tried on a real 16, 24 or 32 GB Mac**: only pretended on the M3 Max (`ABYSS_TEST_MEM_MB`, `ABYSS_TEST_WSET_MB`).
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF \
+  UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
+  engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+```
+
+| UD-IQ2_XXS | On the GPU |
+|---|---|
+| Defaults (MTP, context 8192) | 12.76 GB |
+| No MTP layer (`ABYSS_MTP=0`), context 4096 (`ABYSS_CTX`), ubatch 256 | 11.76 GB |
+| + token_embd on the CPU (`ABYSS_EMBED=host`): what `start.sh` uses below 36 GB | 11.48 GB |
+
+- A 16 GB Mac's GPU limit is about 2/3 of its memory (10922 MB, 11.45 GB), just under 11.48 GB.  `start.sh` stops and suggests `sudo sysctl iogpu.wired_limit_mb=12800` (above).  That leaves about 3.5 GB for macOS and everything else: quit the browser and other apps.  Do not set it higher.
+- The answers are the same as llama.cpp's on the same file (7 checks of STAGE1.ja.md, all within the line: top-1 within 1.0 point, KL within 10%), but a 2-bit file answers less well than Q4.
+- Speed: not measured on a small Mac.  The estimate (SMALL_MAC.ja.md, memory bandwidth × 0.64 ÷ bytes read per token) is about 21 tok/s on an M1 (68 GB/s), more in proportion on faster memory; a small GPU may be slower still, held back by the IQ decoding.  The M3 Max (400 GB/s) imitating the 16 GB setting gave 88 tok/s: that is not a 16 GB Mac's speed.
+- The engram does not stay in the page cache next to the model on these Macs, so most rows come from the SSD (see the 36 GB note above).
 
 ## Prebuilt (recommended)
 
@@ -209,6 +231,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_MEM` | 0 | 1: print the allocated memory by buffer |
 | `ABYSS_PLE` | host | Where the engram is read.  `host`: the CPU reads one row per token from the file (a GGUF's default from v0.2.2, about 11.5 GB less GPU memory).  `gpu`: the whole table resident on the GPU (before v0.2.2; an MLX folder always uses this).  The output is the same |
 | `ABYSS_PLE_CACHE_MB` | 64 | With `ABYSS_PLE=host`, the size of the CPU's cache of recently read engram rows |
+| `ABYSS_PLE_NOCACHE` | 0 | 1: open the engram file without the macOS page cache, so rows not in the CPU cache come from the SSD every time. For checking the speed when memory is short and the file does not stay in the cache (only with the engram as its own file, `--ple`). The output is the same |
 | `ABYSS_EMBED` | gpu | `host`: token_embd stays in the file and the CPU copies each token's row (about 0.3 GB less GPU memory; needs `ABYSS_PLE=host` and `ABYSS_MTP=0`).  The output is the same.  `start.sh` sets it below 36 GB |
 | `ABYSS_CTX` | 8192 | The context when there is no `--max-context` (`start.sh` sets 4096 below 36 GB) |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |

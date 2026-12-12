@@ -17,7 +17,7 @@ English: [README.md](README.md)
 | サーバー | `serve/server.py`（変更なし）。OpenAI 互換の `/v1/chat/completions`、ストリーミングあり・なし、2 ターンの会話、途中で接続を切る |
 | 再現性 | 同じ入力で 2 回流すと同じ出力（md5 一致） |
 
-ほかの Mac（M1・M2・M4、メモリ 36 GB・48 GB など）では、まだ確かめていません。36 GB 未満にはまだ対応していません（予定：16 GB を UD-IQ2_XXS で、そのあと 24 GB を UD-IQ2_M で）。
+ほかの Mac（M1・M2・M4、メモリ 36 GB・48 GB など）では、まだ確かめていません。v0.2.3 から 16〜35 GB の Mac は UD-IQ2_XXS を使います（下。実機では試していません）。次は 24 GB 向けの UD-IQ2_M です。
 
 ## 動く条件
 
@@ -38,6 +38,7 @@ English: [README.md](README.md)
 
 - v0.2.2 から、engram は CPU が読みます（`ABYSS_PLE=host`、GGUF の既定）。読むのは 1 トークンに要る行だけで、16 行・約 1.2 KB です。メモリに余裕があれば macOS がファイルをページキャッシュに残し、足りなければ SSD から読みます。出力は `ABYSS_PLE=gpu` と同じです。
 - 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。36 GB の Mac では約 27 GB（75%）で、26.1 GB を上回ります。36 GB と 48 GB の Mac は、実機では試していません。
+- 36 GB の Mac では、常駐する 26.1 GB と engram のファイル 11.5 GB を合わせると 36 GB を超えるので、engram はページキャッシュに残りきらず、一部は SSD から読むことになります。毎回 SSD から読む設定（`ABYSS_PLE_NOCACHE=1`）にして M3 Max 64 GB で測ると、生成はほとんど変わらず（差は 1% 以内）、p4k の prefill は約 5% 遅くなりました。測ったのは M3 Max の内蔵 SSD です。256 GB の機種などは SSD が遅いことがあり、確かめていません（1 トークンに読むのは 16 行なので、間に合う見込みは高いです）。
 - 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して、そのまま続けます（v0.2.3 から。macOS が場所を空けられることもあれば、読み込みに失敗することもあります）。`start.sh` は先に確かめて同じ案内を出して止まり、`--force` で続けます。設定は再起動で元に戻ります（`sudo sysctl iogpu.wired_limit_mb=0` でも戻せます）。
 
   ```
@@ -45,6 +46,27 @@ English: [README.md](README.md)
   ```
 
   macOS とほかのアプリのために数 GB は残してください。
+
+### 36 GB 未満の Mac（v0.2.3 から）
+
+16〜35 GB の Mac は、小さいファイル UD-IQ2_XXS（11.88 GB）を使います。engram は同じです。36 GB 未満では `./start.sh` がこのファイルと下の設定を自分で選びます。**16・24・32 GB の実機では試していません**。M3 Max で真似ただけです（`ABYSS_TEST_MEM_MB`、`ABYSS_TEST_WSET_MB`）。
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF \
+  UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
+  engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
+```
+
+| UD-IQ2_XXS | GPU に置く量 |
+|---|---|
+| 既定（MTP あり、文脈 8192） | 12.76 GB |
+| MTP 層なし（`ABYSS_MTP=0`）、文脈 4096（`ABYSS_CTX`）、ubatch 256 | 11.76 GB |
+| ＋ token_embd を CPU（`ABYSS_EMBED=host`）：36 GB 未満で `start.sh` が使う設定 | 11.48 GB |
+
+- 16 GB の Mac で GPU が使える上限はメモリの約 2/3（10922 MB、11.45 GB）で、11.48 GB をわずかに下回ります。`start.sh` は止まって `sudo sysctl iogpu.wired_limit_mb=12800` を案内します（上の説明）。macOS とほかのすべてに残るのは約 3.5 GB なので、ブラウザなどのアプリは閉じてください。これより上げないでください。
+- 答えは同じファイルの llama.cpp と同じ水準です（STAGE1.ja.md の 7 本がすべて線の内側：1 位の一致率の差 1.0 ポイント以内、KL の差 10% 以内）。ただ、2 ビットのファイルは Q4 より答えの質が落ちます。
+- 速さ：小さい Mac では測っていません。見込み（SMALL_MAC.ja.md、メモリの帯域 × 0.64 ÷ 1 トークンに読む量）は、M1（68 GB/s）で約 21 tok/s で、帯域の広い Mac ではそれに比例して速くなる見込みです。小さい GPU では IQ の戻しの計算で頭打ちになり、これより遅くなることがあります。M3 Max（400 GB/s）で 16 GB の設定を真似た値は 88 tok/s でしたが、これは 16 GB の Mac の速さではありません。
+- これらの Mac では engram がモデルと並んでページキャッシュに残らないので、行の多くは SSD から読みます（上の 36 GB の注記）。
 
 ## ビルド済みを使う（おすすめ）
 
@@ -209,6 +231,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_MEM` | 0 | 1 で確保したメモリの内訳を出します |
 | `ABYSS_PLE` | host | engram を読む場所。`host`：CPU がファイルから 1 トークンに要る行を読む（v0.2.2 からの GGUF の既定。GPU のメモリが約 11.5 GB 減る）。`gpu`：表全体を GPU に常駐させる（v0.2.2 より前の動き。MLX のフォルダーは常にこちら）。出力は同じ |
 | `ABYSS_PLE_CACHE_MB` | 64 | `ABYSS_PLE=host` のとき、最近読んだ engram の行を CPU に持つキャッシュの大きさ |
+| `ABYSS_PLE_NOCACHE` | 0 | 1 で engram のファイルを macOS のページキャッシュを通さずに開き、CPU のキャッシュにない行を毎回 SSD から読みます。メモリが足りずにファイルがキャッシュに残らないときの速さを確かめるためのものです（`--ple` で engram を別ファイルで渡したときだけ）。出力は同じ |
 | `ABYSS_EMBED` | gpu | `host` で token_embd をファイルに置いたまま、CPU がトークンごとの行を写します（GPU のメモリが約 0.3 GB 減ります。`ABYSS_PLE=host` と `ABYSS_MTP=0` が要ります）。出力は同じです。36 GB 未満では `start.sh` が設定します |
 | `ABYSS_CTX` | 8192 | `--max-context` がないときの文脈の長さ（36 GB 未満では `start.sh` が 4096 にします） |
 | `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
