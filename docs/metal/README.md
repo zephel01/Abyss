@@ -124,7 +124,7 @@ It prints lines like these on stderr, then `READY 8192 stop` when it is ready:
 
 ```
 abyss-metal: system: chip Apple M3 Max, memory 64 GB, macOS 27.0 (26A428), recommendedMaxWorkingSetSize 53084 MB, iogpu.wired_limit_mb 0 (the macOS default)
-abyss-metal: loaded in 1.2 s, ctx 8192, 26.13 GB resident
+abyss-metal: loaded in 1.2 s, ctx 8192, 26.09 GB resident
 abyss-metal: prefill as GEMM, ubatch 2048
 ```
 
