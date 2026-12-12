@@ -449,6 +449,84 @@ void test_ple_host() {
     CHECK(bad == 0, "ple_stage ring 3: %d bytes differ", bad);
 }
 
+// 手順 3: the row cache against a reference model (a map with the same CLOCK), and ple_stage with the cache and the
+// parallel copy giving the bytes of the plain one
+void test_ple_cache() {
+    const uint64_t rb = 8;
+    auto row_bytes = [](uint64_t r, uint8_t *o) {
+        for (uint64_t b = 0; b < 8; ++b) o[b] = (uint8_t) (r * 131 + b * 17 + (r >> 8));
+    };
+    for (uint64_t cap : {1ull, 3ull, 64ull, 1000ull}) {
+        PleRowCache c(cap * rb, rb);
+        CHECK(c.rows() == cap, "cache rows %llu", (unsigned long long) c.rows());
+        // the model: slot -> (row, bit), the hand; the same replacement
+        std::vector<uint64_t> mk(cap, ~0ull);
+        std::vector<uint8_t> mr(cap, 0);
+        uint64_t hand = 0;
+        uint64_t x = 12345;
+        int bad = 0, held = 0;
+        for (int it = 0; it < 200000; ++it) {
+            x = x * 6364136223846793005ull + 1442695040888963407ull;
+            const uint64_t r = (x >> 33) % (cap * 3 + 7);
+            int ms = -1;
+            for (uint64_t i = 0; i < cap; ++i)
+                if (mk[i] == r) ms = (int) i;
+            const uint8_t *f = c.find(r);
+            if ((f != nullptr) != (ms >= 0)) ++bad;
+            if (f) {
+                uint8_t w[8];
+                row_bytes(r, w);
+                bad += std::memcmp(f, w, rb) != 0;
+                mr[ms] = 1;
+                ++held;
+            } else {
+                uint8_t w[8];
+                row_bytes(r, w);
+                c.put(r, w);
+                while (mr[hand]) { mr[hand] = 0; hand = (hand + 1) % cap; }
+                mk[hand] = r;
+                hand = (hand + 1) % cap;
+                if (x & 1) c.put(r, w);   // a second put of a held row changes nothing
+            }
+        }
+        CHECK(bad == 0, "cache %llu rows: %d differ from the model", (unsigned long long) cap, bad);
+        CHECK(held > 0 && c.hits == (uint64_t) held, "cache %llu rows: hits %llu", (unsigned long long) cap,
+              (unsigned long long) c.hits);
+    }
+    PleRowCache off(0, rb);
+    CHECK(off.rows() == 0 && off.find(1) == nullptr, "cache 0 bytes is off");
+
+    PleHash a;
+    a.eos = 9;
+    a.hpn = 8;
+    a.ngram = 3;
+    a.mult[0] = 3;
+    a.mult[1] = 1000003;
+    a.mult[2] = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 16; ++i) { a.size[i] = 50 + 3 * i; a.off[i] = 100 * i; }   // small: rows repeat
+    std::vector<int32_t> h(3000);
+    uint64_t y = 7;
+    for (auto &t : h) { y = y * 6364136223846793005ull + 1; t = (int32_t) ((y >> 40) % 40); }
+    const uint64_t rows = 1600, rb2 = 72;
+    std::vector<uint8_t> tab(rows * rb2);
+    for (uint64_t i = 0; i < tab.size(); ++i) tab[i] = (uint8_t) (i * 2654435761u >> 13);
+    const uint32_t ring = 1100;
+    std::vector<uint8_t> want(ring * 16 * rb2), got(ring * 16 * rb2);
+    PleRowCache c(200 * rb2, rb2);
+    int bad = 0;
+    for (int p0 = 0, k = 0; p0 < 3000; ++k) {
+        const int n = k % 3 == 0 ? 1 : k % 3 == 1 ? 17 : 700;
+        const int m = std::min(n, 3000 - p0);
+        ple_stage(h.data(), a, tab.data(), rb2, p0, m, want.data(), ring);
+        ple_stage(h.data(), a, tab.data(), rb2, p0, m, got.data(), ring, k & 1 ? &c : nullptr, k % 4 < 2 ? 1 : 0);
+        bad += std::memcmp(want.data(), got.data(), want.size()) != 0;
+        p0 += m;
+    }
+    CHECK(bad == 0, "ple_stage with the cache / in parallel: %d calls differ", bad);
+    CHECK(c.hits > 0 && c.misses > 0, "ple_stage cache hits %llu misses %llu", (unsigned long long) c.hits,
+          (unsigned long long) c.misses);
+}
+
 }  // namespace
 
 int main() {
@@ -463,6 +541,7 @@ int main() {
     test_parse_keys();
     test_speed();
     test_ple_host();
+    test_ple_cache();
     run_prefix_cache_tests(g_pass, g_fail);
     std::printf("abyss_host_tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

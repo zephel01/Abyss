@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace abyss::host {
 
@@ -29,5 +30,34 @@ uint64_t ple_row(const int32_t *hist, const PleHash &a, int p, uint32_t hh);
 // stage + ((p % ring) * nh + hh) * row_bytes (the engine's staging ring of `ring` positions)
 void ple_stage(const int32_t *hist, const PleHash &a, const uint8_t *tab, uint64_t row_bytes, int p0, int n,
                uint8_t *stage, uint32_t ring);
+
+// 手順 3: a cache of table rows in ordinary memory (Strata の ngram.hpp の行キャッシュを参考), replaced by CLOCK: a row
+// found gets its bit set, the hand clears bits until it finds a row without one and puts the new row there.  A new
+// row starts without the bit, so rows read once go first.  With the engram's pages evicted (a small Mac), a row
+// found here is a memcpy instead of a read from the SSD.  Not thread-safe: one caller at a time.
+class PleRowCache {
+public:
+    PleRowCache(uint64_t max_bytes, uint64_t row_bytes);
+    uint64_t rows() const { return n_; }   // the capacity in rows (0: off)
+    const uint8_t *find(uint64_t row);       // nullptr if not held
+    void put(uint64_t row, const uint8_t *src);
+    uint64_t hits = 0, misses = 0;
+
+private:
+    uint64_t home(uint64_t row) const { return (row * 0x9E3779B97F4A7C15ull) >> shift_; }
+    void unindex(uint64_t row, uint64_t slot);
+    uint64_t n_ = 0, rb_ = 0, hand_ = 0, mask_ = 0;
+    uint32_t shift_ = 64;
+    std::vector<uint64_t> key_;    // slot -> row (~0: empty)
+    std::vector<uint8_t> ref_;     // slot -> CLOCK bit
+    std::vector<uint8_t> data_;    // slot -> the row's bytes
+    std::vector<uint32_t> idx_;    // open addressing, linear probing: row -> slot + 1 (0: empty)
+};
+
+// ple_stage with the cache (nullptr: none) and the rows not found copied in parallel when there are at least
+// par_min of them (0: never; macOS only, GCD's dispatch_apply - elsewhere one after another).  The same bytes as
+// ple_stage.  Each copy that misses can be a read from the SSD, so in parallel they overlap.
+void ple_stage(const int32_t *hist, const PleHash &a, const uint8_t *tab, uint64_t row_bytes, int p0, int n,
+               uint8_t *stage, uint32_t ring, PleRowCache *cache, uint32_t par_min);
 
 }  // namespace abyss::host

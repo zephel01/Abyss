@@ -233,6 +233,11 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         const uint64_t nh = (uint64_t) h.ple_hpn * (h.ngram - 1);
         stage_ = m.alloc((uint64_t) ring_ * nh * md.ple_table.row_bytes, "ple_stage");
         stage_use_.assign(ring_, 0);
+        plfence_ = [m.dev newFence];
+        const char *cm = getenv("ABYSS_PLE_CACHE_MB");
+        const uint64_t mb = cm && *cm ? (uint64_t) std::max(0, atoi(cm)) : 64;
+        if (mb) pcache_ = std::make_unique<abyss::host::PleRowCache>(mb << 20, md.ple_table.row_bytes);
+        if (const char *pp = getenv("ABYSS_PLE_PAR"); pp && *pp) ple_par = (uint32_t) std::max(0, atoi(pp));
     }
     pk_ = S(hcE, "ple_key");
     pv_ = S(E, "ple_val");
@@ -292,6 +297,7 @@ id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, i
         enc = [cb computeCommandEncoderWithDispatchType:fuse_conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
     }
     enc_ = enc;
+    resplit_ = false;
     hz_.reset();
     return cb;
 }
@@ -329,6 +335,7 @@ bool Engine::prof_take(int slot, ProfOut &o) {
 
 void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
     (void) enc;
+    pwait_ = 0;   // an encode that stopped before the PLE layer (the caller still opens the gate)
     [enc_ endEncoding];   // with ABYSS_PROFILE the last of the encoders (an empty one)
     [cb encodeSignalEvent:m_->event value:++ev_];
     [cb commit];
@@ -1109,7 +1116,7 @@ static abyss::host::PleHash ple_hash(const Model &md) {
 void Engine::ple_write(int p, int n) {
     const double t = now_ms_();
     abyss::host::ple_stage(hist(), ple_hash(*md_), md_->ple_host_tab, md_->ple_table.row_bytes, p, n,
-                           (uint8_t *) stage_.contents, ring_);
+                           (uint8_t *) stage_.contents, ring_, pcache_.get(), ple_par);
     ple_copy_ms += now_ms_() - t;
 }
 
@@ -1132,6 +1139,44 @@ void Engine::ple_stage(int p, int n) {
     if (!ple_late) ple_write(p, n);
 }
 
+// ple_gate's wait, just before the PLE layer: the encoder so far closed (its work fenced), the wait, a new encoder
+// that waits for the fence.  With ABYSS_PROFILE enc_ is an empty encoder a dispatch (the fence already set by the
+// dispatch before): it is closed and a new one made the same way.
+void Engine::ple_split() {
+    if (prof_slot_ >= 0) {
+        [enc_ endEncoding];
+        [cb_ encodeWaitForEvent:gev_ value:pwait_];
+        enc_ = prof_encoder();
+    } else {
+        [enc_ updateFence:plfence_];
+        [enc_ endEncoding];
+        [cb_ encodeWaitForEvent:gev_ value:pwait_];
+        enc_ = [cb_ computeCommandEncoderWithDispatchType:fuse_conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+        [enc_ waitForFence:plfence_];
+    }
+    hz_.reset();
+    pwait_ = 0;
+    resplit_ = true;
+}
+
+uint64_t Engine::ple_signal() {
+    if (!sev_) sev_ = [m_->dev newSharedEvent];
+    if (prof_slot_ >= 0) {
+        [enc_ endEncoding];
+        [cb_ encodeSignalEvent:sev_ value:++sv_];
+        enc_ = prof_encoder();
+    } else {
+        [enc_ updateFence:plfence_];
+        [enc_ endEncoding];
+        [cb_ encodeSignalEvent:sev_ value:++sv_];
+        enc_ = [cb_ computeCommandEncoderWithDispatchType:fuse_conc ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+        [enc_ waitForFence:plfence_];
+    }
+    hz_.reset();
+    resplit_ = true;
+    return sv_;
+}
+
 void Engine::ple(int il, int p, int nc) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
@@ -1139,6 +1184,7 @@ void Engine::ple(int il, int p, int nc) {
     PleGatherArgs ga = ple_gather_args(*md_);
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
     if (stage_) ple_stage(p, nc);
+    if (pwait_) ple_split();
     for (int c = 0; c < nc; ++c) {
         col_ = c0 + c;
         if (stage_) {
@@ -1196,7 +1242,9 @@ void Engine::ple_mix_cols(int il, int p, int nc) {
 
 void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool write_hist, int slot, int save_r_slot,
                     int nc) {
-    if (prof_slot_ < 0) enc_ = enc;   // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc
+    // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc; after ple_split / ple_signal too
+    // (enc, begin's, is closed then)
+    if (prof_slot_ < 0 && !resplit_) enc_ = enc;
     disp_count.clear();
     hz_.count_from_here();
     col_ = 0;
@@ -1395,7 +1443,9 @@ void Engine::head(int p, bool write_hist, int slot, int nc) {
 // RoPE at p), its MoE, the nextn hc_head mixer (no inject) and the trunk's output head.
 void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist,
                         int rcol) {
-    if (prof_slot_ < 0) enc_ = enc;   // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc
+    // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc; after ple_split / ple_signal too
+    // (enc, begin's, is closed then)
+    if (prof_slot_ < 0 && !resplit_) enc_ = enc;
     col_ = 0;
     const Hparams &h = md_->hp;
     const int L = h.L;
@@ -1781,6 +1831,7 @@ void Engine::ple_ub(int il, int p, int T) {
     const uint32_t nh = (uint32_t) (h.ple_hpn * (h.ngram - 1));
     if (stage_) {
         ple_stage(p, T);
+        if (pwait_) ple_split();
         const PleStagedArgs sa{(uint32_t) p % ring_, ring_, nh, 0, md_->ple_table.row_bytes};
         set(1, B(stage_));
         setw(2, Bn(emb_, T));

@@ -1,9 +1,11 @@
 // forward.h - one Qwen4 (qwen4exp) token as Metal dispatches (v0: one op a dispatch), its state and buffers.
 #pragma once
 #include <map>
+#include <memory>
 #include <string>
 #include "model.h"
 #include "hazard.h"
+#include "ple_host.hpp"
 
 namespace abyss {
 
@@ -129,6 +131,27 @@ public:
     bool ple_late = false;
     void ple_write(int p, int n);
     double ple_wait_ms = 0, ple_copy_ms = 0;
+    // 手順 3: ple_gate() makes the next encode's PLE layer wait for a value of the gate's event (opened with
+    // open_gate, after gate()'s value if both are taken): the encoder is closed just before the layer, the wait put
+    // between it and a new one (a fence orders them, the buffers being untracked).  The embed and the layers before
+    // run while the host writes the rows.  Every gate taken must be opened.
+    uint64_t ple_gate() {
+        if (!gev_) gev_ = [m_->dev newSharedEvent];
+        pwait_ = ++gv_;
+        return gv_;
+    }
+    // the host's view into a buffer (MTP's draft, 手順 3): ple_signal() closes the encoder (fenced), signals the next
+    // value of a shared event once the work so far is done, opens a new encoder; the host waits with signalled()
+    uint64_t ple_signal();
+    bool signalled(uint64_t v) const { return sev_ && sev_.signaledValue >= v; }
+    // the event value of the last command buffer ended (its end signals it), and whether the GPU got there
+    uint64_t ev() const { return ev_; }
+    bool done(uint64_t v) const { return m_->event.signaledValue >= v; }
+    id<MTLSharedEvent> event() const { return m_->event; }
+    // the row cache (ABYSS_PLE_CACHE_MB, default 64; 0 off) and the misses' parallel copy from ABYSS_PLE_PAR rows
+    // (default 8; 0 never)
+    std::unique_ptr<abyss::host::PleRowCache> pcache_;
+    uint32_t ple_par = 8;
 
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
     // prof_slot >= 0 (with profile): this buffer is timed into slot prof_slot (0 or 1, the pipeline's two buffers)
@@ -275,7 +298,12 @@ private:
     id<MTLComputeCommandEncoder> enc_ = nil;
     uint64_t ev_ = 0;
     id<MTLSharedEvent> gev_ = nil;   // the host's gate (gate / open_gate), gv_ its last value, gwait_ the next wait
-    uint64_t gv_ = 0, gwait_ = 0;
+    uint64_t gv_ = 0, gwait_ = 0, pwait_ = 0;
+    id<MTLFence> plfence_ = nil;
+    id<MTLSharedEvent> sev_ = nil;   // ple_signal's
+    uint64_t sv_ = 0;
+    bool resplit_ = false;   // enc_ replaced since begin() (ple_split / ple_signal): the callers' enc is closed
+    void ple_split();   // ple_gate's split: the encoder before the wait to the one after it
     Hazards hz_;
     int pend_ = 0;   // 3b: the residual write left for the next hc_pre (0 none, 1 attention / GDN y_, 2 the MoE's d_)
 

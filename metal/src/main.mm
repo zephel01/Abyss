@@ -158,15 +158,39 @@ struct Runner {
         for (int k = 0; k < nd; ++k) printf(" N%d %.3f", k + 1, nl ? len[k] / nl : 0.0);
         printf("\n");
     }
-    // pgate (ABYSS_PLE=host with MTP): the verify buffer's start after the draft's end, the GPU waiting for the host's
-    // rows (pg: each iteration's, for p50 / p99)
+    // pgate (ABYSS_PLE=host with MTP): the verify buffer's start after the draft's end (pg: each iteration's, for p50 /
+    // p99); since 手順 3 the host's rows are waited for at the verify's PLE layer, not here (ple_late)
+    // ple_late (ABYSS_PLE=host, 手順 3): the host opening a buffer's PLE gate after the GPU's end of the buffer whose
+    // token it needed (ms; the GPU waits only for what the embed and the layers before the PLE layer do not cover)
     struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0, pgate = 0;
-                std::vector<double> pg; };
+                std::vector<double> pg, pl; };
     Tm tm;
+    // ABYSS_PLE=host (手順 3): how the host learns that the buffer giving the next token is done, to write the next
+    // buffer's rows and open its PLE gate.  ABYSS_PLE_WAKE=spin (default): poll the event, after 64 polls sleeping
+    // ABYSS_PLE_SLEEP_US (default 20) between them; =listener: an MTLSharedEventListener block writes and opens
+    // (greedy without MTP; the sampled decode and MTP keep spin, their host work being on this thread anyway)
+    int ple_wake = 0, ple_sleep_us = 20;
+    MTLSharedEventListener *ple_lis = nil;
+    void ple_wake_init() {
+        if (const char *w = getenv("ABYSS_PLE_WAKE"); w && !strcmp(w, "listener")) ple_wake = 1;
+        if (const char *u = getenv("ABYSS_PLE_SLEEP_US"); u && *u) ple_sleep_us = std::max(0, atoi(u));
+        if (ple_wake == 1 && !ple_lis) {
+            dispatch_queue_t q = dispatch_queue_create(
+                "abyss.ple", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+            ple_lis = [[MTLSharedEventListener alloc] initWithDispatchQueue:q];
+        }
+    }
+    // spin: until the GPU signalled v (or cb ended, an error)
+    void ple_spin(uint64_t v, id<MTLCommandBuffer> cb) {
+        for (int k = 0; !e->done(v); ++k) {
+            if (cb.status >= MTLCommandBufferStatusCompleted) break;
+            if (k > 64) usleep(ple_sleep_us);
+        }
+    }
     // ABYSS_TIME_TRACE=<file>: generate() appends one line per decoded token n (n >= 1) at the end of each run - the host
     // time, gap, wake, GPU time and step (ms), the process's major and minor page faults and the system's page-ins since
     // the last token, then on mach_absolute_time in seconds: t1 CB n's GPUEndTime, t2 its completed handler called, t3 the
-    // host back from the wait, t4 the host opened CB n + 1's gate (sampled or ABYSS_PLE=host; else 0), CB n + 1 committed, t5 CB n + 1's
+    // host back from the wait, t4 the host opened CB n + 1's gate (sampled: the token's; ABYSS_PLE=host greedy: the PLE layer's; else 0), CB n + 1 committed, t5 CB n + 1's
     // GPUStartTime (0: none).  A stall is t5 - t1 > 50 ms; t2 - t1 long there is the completion's delay in macOS (the
     // GPU done, the handler late), t3 - t2 the host thread waking late, t5 - t4 the next buffer starting late.  Off: no
     // handler is added and nothing is timed; the buffers' work is the same either way
@@ -207,6 +231,18 @@ struct Runner {
         printf("TIME %s n %d wall %.3f enc %.3f wait %.3f gpu %.3f gap %.3f wake %.3f", what, tm.n, dec_ms * k, tm.enc * k,
                tm.wait * k, tm.gpu * k, tm.gap * k, tm.wake * k);
         if (tm.draft > 0) printf(" draft %.3f verify %.3f", tm.draft * k, tm.verify * k);
+        if (!tm.pl.empty()) {
+            std::vector<double> v = tm.pl;
+            std::sort(v.begin(), v.end());
+            double sum = 0;
+            for (double x : v) sum += x;
+            printf(" ple_late %.3f p50 %.3f p99 %.3f max %.3f", sum / v.size(), v[v.size() / 2],
+                   v[std::min(v.size() - 1, v.size() * 99 / 100)], v.back());
+            if (e->pcache_) {
+                const double hm = (double) (e->pcache_->hits + e->pcache_->misses);
+                printf(" ple_hit %.3f", hm > 0 ? e->pcache_->hits / hm : 0.0);
+            }
+        }
         if (!tm.pg.empty()) {
             std::vector<double> v = tm.pg;
             std::sort(v.begin(), v.end());
@@ -428,12 +464,12 @@ struct Runner {
         }
         prefill(a, n0 - 1, mtp);
     }
-    void print_state() {
+    void print_state(FILE *f = stdout) {   // --serve: stderr (stdout is server.py's protocol)
         id<MTLComputeCommandEncoder> enc;
         id<MTLCommandBuffer> cb = e->begin(enc);
         e->end(cb, enc);
         [cb waitUntilCompleted];
-        printf("STATE %s\n", e->state_md5().c_str());
+        fprintf(f, "STATE %s\n", e->state_md5().c_str());
     }
     void print_ustat() {   // ABYSS_UNION_STAT: the prefill's unions, sum un / sum nc k
         id<MTLComputeCommandEncoder> enc;
@@ -533,7 +569,8 @@ struct Runner {
         const bool sm = host_picks();
         samp_ms = 0;
         samp_n = 0;
-        uint64_t gate = 0;
+        uint64_t gate = 0, pgate = 0, lgate = 0;   // lgate: the PLE gate a listener opens (open() opens it too on errors)
+        ple_wake_init();
         int sub_max = -1;   // the last t submitted: its buffer steps through hist[n0 - 1 + t]
         auto submit = [&](int t) {
             sub_max = t;
@@ -555,7 +592,14 @@ struct Runner {
         auto open = [&]() {
             if (gate) e->open_gate(gate);
             gate = 0;
+            if (pgate) e->open_gate(pgate);
+            if (lgate) e->open_gate(lgate);
+            pgate = lgate = 0;
         };
+        // ABYSS_PLE=host: when CB t + 1's gate opened (host_s, the listener's thread may set it) and CB t's GPU end
+        auto popen = std::make_shared<std::vector<std::atomic<double>>>(e->ple_host() ? max_new : 0);
+        for (auto &a : *popen) a.store(0);
+        std::vector<double> pend(e->ple_host() ? max_new : 0, 0.0);
         if (const char *tp = getenv("ABYSS_TIME_TRACE"); tp && *tp && !trace_f) trace_f = fopen(tp, "a");
         if (trace_f) {
             trace_rows.clear();
@@ -564,6 +608,7 @@ struct Runner {
             trace_commit.assign(max_new + 1, 0);
         }
         id<MTLCommandBuffer> cur = submit(0), next = nil;
+        uint64_t cur_ev = e->ev();
         double t1 = 0, prev_end = 0, prev_tc = 0;
         gpu_dec_ms = 0;
         tm = Tm{};
@@ -577,9 +622,33 @@ struct Runner {
         }
         for (int t = 0; t < max_new; ++t) @autoreleasepool {
             const double ta = now_ms();
-            if ((sm || e->ple_host()) && t + 1 < max_new) gate = e->gate();
+            if (t + 1 < max_new) {
+                if (sm) gate = e->gate();                      // the token, before the embed
+                if (e->ple_host()) pgate = e->ple_gate();      // its rows, before the PLE layer
+            }
+            if (pgate && !sm && ple_wake == 1) {   // the listener writes CB t + 1's rows once CB t is done
+                Engine *en = e;
+                const uint64_t pg = pgate;
+                const int pp = n0 + t, tt = t;
+                auto po = popen;
+                lgate = pg;
+                pgate = 0;
+                [e->event() notifyListener:ple_lis atValue:cur_ev block:^(id<MTLSharedEvent>, uint64_t) {
+                    en->ple_write(pp, 1);
+                    (*po)[tt].store(host_s(), std::memory_order_relaxed);
+                    en->open_gate(pg);
+                }];
+            }
             next = t + 1 < max_new ? submit(t + 1) : nil;
+            const uint64_t next_ev = e->ev();
             const double tb = now_ms();
+            if (pgate && !sm) {   // spin: CB t's token in hist, CB t + 1's rows, its gate
+                ple_spin(cur_ev, cur);
+                e->ple_write(n0 + t, 1);
+                (*popen)[t].store(host_s(), std::memory_order_relaxed);
+                e->open_gate(pgate);
+                pgate = 0;
+            }
             // t == 0: the prefill's own error first (a failed buffer can make the later ones fail too)
             bool ok = wait_ok(cur, err);
             if (t == 0 && !prefill_ok(err)) ok = false;
@@ -590,12 +659,23 @@ struct Runner {
             }
             const double tc = now_ms(), hw = host_s();
             double t4 = 0;
-            if (sm || gate) {   // the token the next buffer reads (with ABYSS_PLE=host its engram rows), then its gate
-                if (sm) e->hist()[n0 + t] = pick(0, n0 - 1 + t);
-                if (gate && e->ple_host()) e->ple_write(n0 + t, 1);
-                open();
+            lgate = 0;   // the listener's: CB t is done, so it ran or runs now
+            if (sm && t + 1 < max_new) {   // the token the next buffer reads, its gate; then (ABYSS_PLE=host) its rows, their gate
+                e->hist()[n0 + t] = pick(0, n0 - 1 + t);
+                e->open_gate(gate);
+                gate = 0;
                 if (trace_f) t4 = host_s();
+                if (pgate) {
+                    e->ple_write(n0 + t, 1);
+                    (*popen)[t].store(host_s(), std::memory_order_relaxed);
+                    e->open_gate(pgate);
+                    pgate = 0;
+                }
+            } else if (sm) {
+                e->hist()[n0 + t] = pick(0, n0 - 1 + t);
             }
+            if (!pend.empty()) pend[t] = cur.GPUEndTime;
+            if (trace_f && !sm && t4 == 0 && !popen->empty()) t4 = (*popen)[t].load();
             if (t == 0) {
                 t1 = now_ms();
                 pp_ms = t1 - t0;
@@ -631,8 +711,12 @@ struct Runner {
                 break;
             }
             cur = next;
+            cur_ev = next_ev;
         }
         dec_ms = now_ms() - t1;
+        // ple_late: t >= 1 as the other timings (CB 0 is the prefill's last); the last listener ran before its buffer ended
+        for (int t = 1; t < (int) pend.size(); ++t)
+            if (const double o = (*popen)[t].load(); o > 0 && pend[t] > 0) tm.pl.push_back((o - pend[t]) * 1e3);
         fed = n0 + sub_max;   // every buffer submitted is done (the one in flight at a stop was waited for)
         if (trace_f) trace_write();
         return true;
@@ -670,9 +754,12 @@ struct Runner {
         // 段 4: the verify's 2 columns in one encode (nc = 2); ABYSS_MTP_SEQ=1 a column at a time (段 1-3);
         // ABYSS_MTP_SPLIT=1 the draft in a command buffer of its own (its GPU time apart from the verify's)
         const bool seq = getenv("ABYSS_MTP_SEQ") && atoi(getenv("ABYSS_MTP_SEQ")) != 0;
-        // ABYSS_PLE=host (SMALL_MAC.ja.md 手順 2): always split, the verify behind a gate at its start that the host
-        // opens once the draft is in hist and the window's engram rows are staged (手順 3 moves the wait to the PLE layer)
-        const bool split = (getenv("ABYSS_MTP_SPLIT") && atoi(getenv("ABYSS_MTP_SPLIT")) != 0) || e->ple_host();
+        // ABYSS_PLE=host (SMALL_MAC.ja.md 手順 2, 3): the verify's PLE layer behind a gate that the host opens once the
+        // draft is in hist and the window's engram rows are staged (the verify's embed and layer 0 run meanwhile).
+        // One buffer: the draft's end signalled inside it (ple_signal); split: the draft's buffer's end.
+        // host: split unless ABYSS_MTP_SPLIT=0 (手順 3 の計測で、1 つのバッファは gpu の −3.1〜−4.0%、split は −2.8%)
+        const char *msplit = getenv("ABYSS_MTP_SPLIT");
+        const bool split = msplit ? atoi(msplit) != 0 : e->ple_host();
         // measurement only (docs/metal/MTP.ja.md, 下書きを 2〜3 個に): ABYSS_MTP_CHAIN=N (2..3) chains N - 1 more draft
         // steps after the draft, each from the step before: the token it drafted (hist) and its own residual R_
         // (column 0, after the final mixer's pending write) as the next step's h - the trunk's R at p is the first
@@ -768,6 +855,7 @@ struct Runner {
             e->end(cb, enc);
             return wait_ok(cb, err);
         };
+        ple_wake_init();
         if (!emit(hist[q + 1])) return finish();
         for (int it = 0;; ++it) @autoreleasepool {
             // the window's Rsave slots (not the ones this buffer reads)
@@ -782,8 +870,9 @@ struct Runner {
                 for (int j = 1; j < chain; ++j) e->encode_mtp(enc, q + j, 0, 7 + j, false, true, 0);
                 e->end(cbd, enc);
             }
+            const uint64_t dev = e->ev();   // the draft's buffer's event value
             const bool prof_it = e->profile && !split && it >= prof_a && it < prof_b;
-            const uint64_t pg = e->ple_host() ? e->gate() : 0;
+            const uint64_t pg = e->ple_host() ? e->ple_gate() : 0;
             id<MTLCommandBuffer> cb = e->begin(enc, prof_it ? 0 : -1);
             e->ple_late = pg != 0;
             if (!split) {
@@ -791,6 +880,7 @@ struct Runner {
                 e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
                 for (int j = 1; j < chain; ++j) e->encode_mtp(enc, q + j, 0, 7 + j, false, true, 0);
             }
+            const uint64_t sv = pg && !split ? e->ple_signal() : 0;
             if (seq) {
                 e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
                 e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
@@ -799,9 +889,19 @@ struct Runner {
             }
             e->ple_late = false;
             e->end(cb, enc);
+            double popen = 0;
             if (pg) {   // the draft (and chained drafts) in hist: the window's rows, then the verify's gate
-                const bool ok = wait_ok(cbd, err);
+                if (split) {
+                    ple_spin(dev, cbd);
+                } else {
+                    for (int k = 0; !e->signalled(sv); ++k) {
+                        if (cb.status >= MTLCommandBufferStatusCompleted) break;
+                        if (k > 64) usleep(ple_sleep_us);
+                    }
+                }
+                const bool ok = split ? cbd.status != MTLCommandBufferStatusError : cb.status != MTLCommandBufferStatusError;
                 if (ok) e->ple_write(q + 1, seq ? 2 : vcols);
+                popen = host_s();
                 e->open_gate(pg);
                 if (!ok) {
                     [cb waitUntilCompleted];
@@ -824,9 +924,10 @@ struct Runner {
                 tm.wake += (hw - cb.GPUEndTime) * 1e3;
                 tm.draft += gd;
                 tm.verify += cbd ? g : 0;
-                if (pg) {
+                if (pg && cbd) {
                     tm.pgate += (cb.GPUStartTime - cbd.GPUEndTime) * 1e3;
                     tm.pg.push_back((cb.GPUStartTime - cbd.GPUEndTime) * 1e3);
+                    if (split) tm.pl.push_back((popen - cbd.GPUEndTime) * 1e3);
                 }
             }
             if (prof_it) prof_add(0, g);
@@ -1670,6 +1771,8 @@ int main(int argc, char **argv) {
                 take_dropped();
                 continue;
             }
+            // ABYSS_STATE_MD5 (a test switch): the state after each request, for gpu/host after every way it stops
+            if (getenv("ABYSS_STATE_MD5")) r.print_state(stderr);
             if (prefix_on)
                 printf("PP %zu %zu %.1f %.1f %d 0\n", prompt.size(), prompt.size(), pp,
                        (prompt.size() - reused) * 1000.0 / std::max(pp, 1e-9), reused);
