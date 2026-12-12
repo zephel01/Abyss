@@ -111,3 +111,65 @@ abyss-metal: log req n=1 rid=1 prompt=64 resume=fresh at=0 saves=1 row_rewritten
 abyss-metal: log error n=6 rid=6 stage=request reason="prefill= takes gemv or gemm"
 abyss-metal: log ub n=1 i=1 p=60 t=3 cbs=5 gpu_ms=90.47
 ```
+
+## ABYSS_TIME_TRACE（生成中の停止を調べる）
+
+`ABYSS_TIME_TRACE=<ファイル>` を付けると、生成（decode）の 1 トークンごとに 1 行をそのファイルに追記する。run ごとに `# run n0 <n> max_new <n>` の行が先に入る。既定（未設定・空）では何もしない（完了ハンドラも足さず、時刻も取らない）。付けてもコマンドバッファの中身は同じで、出力のビットは変わらない（GGUF の 9 構成と MLX で md5 一致を確認）。行は run の最後にまとめて書くので、生成中にファイルの書き込みは入らない。
+
+```
+ABYSS_MTP=0 ABYSS_TIME_TRACE=/tmp/t.trace abyss-metal --model ... --gen 500 --runs 3
+```
+
+1 行の列（空白区切り、トークン n = 1 から）：
+
+| 列 | 意味 |
+|---|---|
+| 1 t | トークンの番号 n |
+| 2 hw | ホストが CB n の待ちから戻った時刻（秒） |
+| 3 gap / 4 wake / 5 gpu / 6 step | CB n−1 の終わりから CB n の始まりまで、CB n の終わりからホストが戻るまで、CB n の GPU 時間、ホストの 1 トークンの間隔（ms） |
+| 7 majflt / 8 minflt | 前のトークンからの、このプロセスのページフォルト（メジャー / マイナー） |
+| 9 pageins | 前のトークンからの、システム全体の page-in（vm_stat の Pageins） |
+| 10 t1 | CB n の GPUEndTime |
+| 11 t2 | CB n の addCompletedHandler が呼ばれた時刻 |
+| 12 t3 | ホストが waitUntilCompleted から戻った時刻 |
+| 13 t4 | ホストが CB n+1 の gate を開けた時刻（サンプリングのとき。greedy は 0） |
+| 14 commit | CB n+1 を commit した時刻 |
+| 15 t5 | CB n+1 の GPUStartTime（無ければ 0） |
+
+10〜15 列はすべて mach_absolute_time の秒（GPUStartTime / GPUEndTime と同じ時計）。
+
+### 停止の見分け方
+
+- **停止**：t5 − t1 > 50 ms（GPU が CB n を終えてから次の CB を始めるまで）。ふだんは 1 ms 未満。
+- **A = t2 − t1** が停止のほぼ全部 → GPU は終わっているのに、macOS が完了を知らせるのが遅れている（ドライバー・ファームウェアの完了処理）。Abyss 側では回避できない。greedy では CB n+1 は t1 より前に commit 済みなので、その開始（t5）も同じだけ遅れる。
+- **B = t3 − t2** が長い → ホストのスレッドの起床の遅れ。
+- **C = t4 − t3** が長い → サンプリングなどホストの処理の遅れ。
+- **D = t5 − max(t4, commit)** が長い → 次の CB の GPU への投入の遅れ。
+- 停止のときの majflt が 0 で pageins も多くなければ、メモリ（ページアウト）は原因ではない。
+
+### 測定値（2026-12-12、M3 Max 64 GB、macOS 27.0、thermal 0、500 トークン × 3 回、MTP なし）
+
+クリーン（Chrome・Slack・Zed などを終了。memory_pressure 段階 1、空き 45〜79%）：
+
+| 設定 | tok/s 中央値 | 停止 /1000 トークン | 停止の合計 /1000 トークン | 最長 | 停止のうち A が長かったもの | 停止時の majflt |
+|---|---|---|---|---|---|---|
+| MLX greedy | 78.9 | 2.0 | 0.85 s | 432 ms | 3 / 3 | 0 |
+| MLX サンプリング | 76.8 | 2.0 | 0.79 s | 440 ms | 3 / 3 | 0 |
+| GGUF greedy | 73.2 | 2.7 | 1.56 s | 613 ms | 4 / 4 | 0 |
+| GGUF サンプリング | 73.6 | 1.3 | 0.80 s | 648 ms | 2 / 2 | 0 |
+| 1 層だけ（小さい CB） | 181.6 | 7.3 | 2.97 s | 442 ms | 11 / 11 | 0 |
+
+Chrome 使用中（Chrome の RSS 合計 5.5〜12.8 GB、memory_pressure 段階 1）：
+
+| 設定 | tok/s 中央値 | 停止 /1000 トークン | 停止の合計 /1000 トークン | 最長 | 停止のうち A が長かったもの | 停止時の majflt |
+|---|---|---|---|---|---|---|
+| MLX greedy | 77.2 | 2.7 | 1.36 s | 577 ms | 4 / 4 | 0 |
+| MLX サンプリング | 51.1 | 14.0 | 6.53 s | 577 ms | 21 / 21 | 0 |
+| GGUF greedy | 60.7 | 7.3 | 4.30 s | 717 ms | 11 / 11 | 0 |
+| GGUF サンプリング | 50.9 | 9.4 | 5.69 s | 734 ms | 14 / 14 | 0 |
+| 1 層だけ（小さい CB） | 99.5 | 18.0 | 8.21 s | 553 ms | 27 / 27 | 0 |
+
+- どの停止も A（t2 − t1）が 360〜730 ms で停止のほぼ全部、B は 0.01 ms 前後。ホストの起床・サンプリング・メモリではない。
+- 停止の 1 秒間のほかのプロセスの GPU 時間（ioreg の AGXDeviceUserClient の accumulatedGPUTime、sudo なし）は、WindowServer・Claude デスクトップ・Chrome ともふだんと同程度で、ほかのプロセスが GPU を占めていたわけではない。
+- 1 層だけの小さい CB でも同じ長さの停止が出るので、モデルの大きさや CB の重さによらない。Ubuntu（CUDA / HIP）では同じ現象は出ていない。
+- このため macOS 側（GPU の完了処理）の現象と判断し、README の既知の制限に書いた。
