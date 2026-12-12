@@ -221,5 +221,5 @@ MLX 名の頭は `language_model.model.`（L は `layers.N.`）、MTP は `mtp.`
   | code | 75.8 tok/s | 84.6 tok/s | 12.45 ms | 11.16 ms | f436bb3e（同じ） |
 
   - GPU 時間で 10% 短い。GGUF の gemv の経路（77〜81 tok/s）より速くなった。
-  - MTP を測り直した（`ABYSS_MTP=1`、温度状態 1）：反復 24.7 ms（ja、受理 0.723）、24.1 ms（code、受理 0.711）。1 反復で 1.72 トークンなので 1 トークン 14.3 ms で、MTP なしの 11.17 ms より遅い。損益分岐は 24.7 ÷ 11.17 = 2.2 トークン/反復で、受理率 100% でも届かない。MLX で MTP を OFF にした判断はそのまま。
+  - MTP を測り直した（`ABYSS_MTP=1`、温度状態 0、3 回の中央値）：1 反復 19.2 ms（verify も hc の GEMV で速くなった。前は 22.1 ms）。1 トークンにすると ja 11.14 ms、code 11.23 ms で MTP なし（11.28 ms）と同じくらい、英文（受理 95.4%）だけ 9.87 ms と速い。損益分岐は受理率 70%。ja で +3% に届かないので、MLX の MTP は OFF のまま（次は AUTORUN の TODO）。
 
