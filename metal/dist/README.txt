@@ -37,6 +37,17 @@ start.sh clears that mark itself when run from Terminal; by hand:  xattr -dr com
 (The binaries are not notarised by Apple.  On macOS 15, right-click > Open no longer bypasses this: use the xattr
 line, or System Settings > Privacy & Security > Open Anyway.  Downloading with curl avoids the mark.)
 
+Using it comfortably (the model keeps about 38 GB of memory for itself; the rest is all macOS and your apps have):
+- 64 GB or more is recommended.  48 GB should fit (not tried yet), with about 10 GB left: close Chrome and large apps
+  while you use it.  start.sh says so on a 48-63 GB Mac.
+- start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
+  holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
+  Settings > Performance > Memory Saver helps.
+- While the server runs, the Mac does not go to sleep when idle (caffeinate -i; ./start.sh --allow-sleep to allow it).
+  Closing a laptop's lid still sleeps it.
+- Known: about 1-3 times per 1000 tokens, generation pauses for 0.4-0.6 s.  The GPU has finished, but macOS reports
+  the completion late; Abyss cannot avoid it, and it is not seen on Linux.
+
 The engine alone:  ./abyss-metal --model <gguf> --ple <engram> --serve   (the wire serve/server.py speaks)
 
 Reports: https://github.com/zephel01/Abyss/issues    Building from source: docs/metal/README.md on the metal branch.
@@ -73,6 +84,17 @@ MLX 版（mlx-community/Qwen4-35B-A3B-oQ4e-mtp、フォルダー）：  ./start.
 start.sh を実行すれば自動で外します。手で外すときは：  xattr -dr com.apple.quarantine <このフォルダー>
 （Apple の公証は受けていません。macOS 15 では右クリック →「開く」では通らないので、上の xattr か、システム設定 →
 プライバシーとセキュリティ →「このまま開く」を使ってください。curl でダウンロードすれば、この印は付きません。）
+
+快適に使うために（モデルがメモリを約 38 GB 確保します。残りを macOS とほかのアプリで分け合います）：
+- メモリは 64 GB 以上を推奨します。48 GB でも収まる計算です（未確認）が、残りは約 10 GB です。使っている間は Chrome などの大きな
+  アプリを閉じてください。48〜63 GB の Mac では start.sh が起動時にそう知らせます。
+- start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
+  メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の
+  設定 → パフォーマンス → メモリセーバー も効きます。
+- サーバーが動いている間は、操作しなくても Mac がスリープしません（caffeinate -i。./start.sh --allow-sleep で
+  スリープを許します）。ノートの蓋を閉じたときはスリープします。
+- 既知の制限：1000 トークンに 1〜3 回ほど、生成が 0.4〜0.6 秒止まります。GPU の計算は終わっているのに、macOS が
+  完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。
 
 不具合の報告：https://github.com/zephel01/Abyss/issues 。ソースからのビルドは metal ブランチの docs/metal/README.ja.md にあります。
 報告のしかた：./start.sh --debug で起動し（abyss-metal.log に詳しい記録が残ります）、不具合を再現してサーバーを止め、

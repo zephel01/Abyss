@@ -25,6 +25,7 @@ import glob
 import os
 import platform
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -758,6 +759,14 @@ def _cpu_name():
         for line in open("/proc/cpuinfo", encoding="utf-8", errors="replace"):
             if line.startswith("model name"):
                 return line.split(":", 1)[1].strip()
+    elif sys.platform == "darwin":                      # platform.processor() is just "arm" there
+        try:
+            name = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                  timeout=2).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+        if name:                                        # "Apple M3 Max"
+            return name
     return platform.processor() or None
 
 

@@ -417,5 +417,35 @@ class GpuWait(MetalCase):
         self.assertEqual(e.max_context, 8192)
 
 
+class CpuName(unittest.TestCase):
+    """The About card's CPU: on macOS platform.processor() says only "arm"; sysctl's brand string names the chip."""
+
+    def run_name(self, platform, out, exists=False):
+        import serve.telemetry as T
+        done = mock.Mock(stdout=out)
+        with mock.patch.object(T.sys, "platform", platform), mock.patch.object(T.os, "name", "posix"), \
+                mock.patch.object(T.os.path, "exists", return_value=exists), \
+                mock.patch.object(T.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(T.platform, "processor", return_value="arm"):
+            return T._cpu_name(), run
+
+    def test_macos_names_the_chip(self):
+        name, run = self.run_name("darwin", "Apple M3 Max\n")
+        self.assertEqual(name, "Apple M3 Max")
+        self.assertEqual(run.call_args[0][0], ["sysctl", "-n", "machdep.cpu.brand_string"])
+
+    def test_macos_without_sysctl_falls_back(self):
+        import serve.telemetry as T
+        with mock.patch.object(T.sys, "platform", "darwin"), mock.patch.object(T.os, "name", "posix"), \
+                mock.patch.object(T.os.path, "exists", return_value=False), \
+                mock.patch.object(T.subprocess, "run", side_effect=OSError), \
+                mock.patch.object(T.platform, "processor", return_value="arm"):
+            self.assertEqual(T._cpu_name(), "arm")
+
+    def test_linux_does_not_call_sysctl(self):
+        name, run = self.run_name("linux", "x", exists=False)
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
