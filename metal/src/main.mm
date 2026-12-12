@@ -17,10 +17,14 @@
 #include <mach/mach_time.h>
 #include <poll.h>
 #include <sys/sysctl.h>
+#include <sys/resource.h>
+#include <mach/mach.h>
 #include <csignal>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -156,6 +160,44 @@ struct Runner {
     }
     struct Tm { int n = 0; double enc = 0, wait = 0, gpu = 0, gap = 0, wake = 0, draft = 0, verify = 0; };
     Tm tm;
+    // ABYSS_TIME_TRACE=<file>: generate() appends one line per decoded token n (n >= 1) at the end of each run - the host
+    // time, gap, wake, GPU time and step (ms), the process's major and minor page faults and the system's page-ins since
+    // the last token, then on mach_absolute_time in seconds: t1 CB n's GPUEndTime, t2 its completed handler called, t3 the
+    // host back from the wait, t4 the host opened CB n + 1's gate (sampled; 0 greedy), CB n + 1 committed, t5 CB n + 1's
+    // GPUStartTime (0: none).  A stall is t5 - t1 > 50 ms; t2 - t1 long there is the completion's delay in macOS (the
+    // GPU done, the handler late), t3 - t2 the host thread waking late, t5 - t4 the next buffer starting late.  Off: no
+    // handler is added and nothing is timed; the buffers' work is the same either way
+    FILE *trace_f = nullptr;
+    long trace_maj = 0, trace_min = 0;
+    uint64_t trace_pin = 0;
+    struct TraceRow {
+        int t;
+        double hw, gap, wake, gpu, step;
+        long maj, min;
+        uint64_t pin;
+        double t1, t3, t4, gstart;
+    };
+    std::vector<TraceRow> trace_rows;
+    std::shared_ptr<std::vector<std::atomic<double>>> trace_ch;   // t2 by token, set on Metal's completion thread
+    std::vector<double> trace_commit;                              // CB t committed
+    static uint64_t sys_pageins() {   // the whole system's page-ins so far (vm_stat's Pageins)
+        vm_statistics64_data_t vs{};
+        mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+        return host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &n) == KERN_SUCCESS ? vs.pageins : 0;
+    }
+    void trace_write() {   // the run's rows; t5 is the next row's GPUStartTime
+        for (size_t i = 0; i < trace_rows.size(); ++i) {
+            const TraceRow &r = trace_rows[i];
+            std::atomic<double> &a = (*trace_ch)[r.t];
+            for (int k = 0; k < 200 && a.load() == 0; ++k) usleep(1000);   // the last buffers' handlers may still be running
+            const double t5 = i + 1 < trace_rows.size() && trace_rows[i + 1].t == r.t + 1 ? trace_rows[i + 1].gstart : 0;
+            fprintf(trace_f, "%d %.6f %.3f %.3f %.3f %.3f %ld %ld %llu %.6f %.6f %.6f %.6f %.6f %.6f\n", r.t, r.hw, r.gap,
+                    r.wake, r.gpu, r.step, r.maj, r.min, (unsigned long long) r.pin, r.t1, a.load(), r.t3, r.t4,
+                    r.t + 1 < (int) trace_commit.size() ? trace_commit[r.t + 1] : 0, t5);
+        }
+        fflush(trace_f);
+        trace_rows.clear();
+    }
     void tm_print(const char *what, double dec_ms) const {
         if (tm.n == 0) return;
         const double k = 1.0 / tm.n;
@@ -490,17 +532,39 @@ struct Runner {
             id<MTLComputeCommandEncoder> enc;
             id<MTLCommandBuffer> cb = e->begin(enc, t & 1);
             e->encode(enc, n0 - 1 + t, true, !sm, t & 1);
+            if (trace_f) {   // ABYSS_TIME_TRACE's t2 (a handler only: the buffer's work is the same)
+                auto th = trace_ch;
+                [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+                    (*th)[t].store(host_s(), std::memory_order_relaxed);
+                }];
+            }
             e->end(cb, enc);
+            if (trace_f) trace_commit[t] = host_s();
             return cb;
         };
         auto open = [&]() {
             if (gate) e->open_gate(gate);
             gate = 0;
         };
+        if (const char *tp = getenv("ABYSS_TIME_TRACE"); tp && *tp && !trace_f) trace_f = fopen(tp, "a");
+        if (trace_f) {
+            trace_rows.clear();
+            trace_ch = std::make_shared<std::vector<std::atomic<double>>>(max_new + 1);
+            for (auto &a : *trace_ch) a.store(0);
+            trace_commit.assign(max_new + 1, 0);
+        }
         id<MTLCommandBuffer> cur = submit(0), next = nil;
-        double t1 = 0, prev_end = 0;
+        double t1 = 0, prev_end = 0, prev_tc = 0;
         gpu_dec_ms = 0;
         tm = Tm{};
+        if (trace_f) {
+            rusage ru{};
+            getrusage(RUSAGE_SELF, &ru);
+            trace_maj = ru.ru_majflt;
+            trace_min = ru.ru_minflt;
+            trace_pin = sys_pageins();
+            fprintf(trace_f, "# run n0 %d max_new %d\n", n0, max_new);
+        }
         for (int t = 0; t < max_new; ++t) @autoreleasepool {
             const double ta = now_ms();
             if (sm && t + 1 < max_new) gate = e->gate();
@@ -515,9 +579,11 @@ struct Runner {
                 return false;
             }
             const double tc = now_ms(), hw = host_s();
+            double t4 = 0;
             if (sm) {   // the token the next buffer reads, then its gate
                 e->hist()[n0 + t] = pick(0, n0 - 1 + t);
                 open();
+                if (trace_f) t4 = host_s();
             }
             if (t == 0) {
                 t1 = now_ms();
@@ -530,7 +596,19 @@ struct Runner {
                 tm.gpu += (cur.GPUEndTime - cur.GPUStartTime) * 1e3;
                 tm.gap += (cur.GPUStartTime - prev_end) * 1e3;
                 tm.wake += (hw - cur.GPUEndTime) * 1e3;
+                if (trace_f) {
+                    rusage ru{};
+                    getrusage(RUSAGE_SELF, &ru);
+                    const uint64_t pin = sys_pageins();
+                    trace_rows.push_back({t, hw, (cur.GPUStartTime - prev_end) * 1e3, (hw - cur.GPUEndTime) * 1e3,
+                                          (cur.GPUEndTime - cur.GPUStartTime) * 1e3, tc - prev_tc, ru.ru_majflt - trace_maj,
+                                          ru.ru_minflt - trace_min, pin - trace_pin, cur.GPUEndTime, hw, t4, cur.GPUStartTime});
+                    trace_pin = pin;
+                    trace_maj = ru.ru_majflt;
+                    trace_min = ru.ru_minflt;
+                }
             }
+            prev_tc = tc;
             prev_end = cur.GPUEndTime;
             if (e->profile && t >= prof_a && t < prof_b) prof_add(t & 1, (cur.GPUEndTime - cur.GPUStartTime) * 1e3);
             const int tok = sm ? e->hist()[n0 + t] : e->out(t & 1);
@@ -545,6 +623,7 @@ struct Runner {
         }
         dec_ms = now_ms() - t1;
         fed = n0 + sub_max;   // every buffer submitted is done (the one in flight at a stop was waited for)
+        if (trace_f) trace_write();
         return true;
     }
 

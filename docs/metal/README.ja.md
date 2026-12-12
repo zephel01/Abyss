@@ -207,6 +207,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_CTX_UNCHECKED` | 0 | 1 で 8192 を超える文脈を警告つきで許します（未確認） |
 | `ABYSS_MEM_UNCHECKED` | 0 | 1 でメモリの確認を警告だけにします |
 | `ABYSS_MEM` | 0 | 1 で確保したメモリの内訳を出します |
+| `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
 
 `--max-context N`（8192 まで）で文脈を短くできます。
 
@@ -241,6 +242,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 - **文脈は 8192 トークンまでです。** それを超える長さは確かめていません（`ABYSS_CTX_UNCHECKED=1` で動かせますが、保証しません）。
 - **会話の続きを再利用しません。** 毎回プロンプト全体を読み直すので、長い会話ではターンごとに prefill の時間がかかります。
 - **ほかの Mac では確かめていません。** M3 Max 64 GB、macOS 27.0 だけです。
+- **生成中、1000 トークンに 1〜3 回、0.4〜0.6 秒ほど止まることがあります。** GPU の処理が終わってから macOS が完了を知らせるまでの遅れで、Abyss 側では回避できません（測定値と `ABYSS_TIME_TRACE` での見分け方は [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)）。
 - 出力の md5 は、CUDA 版や llama.cpp とは一致しません（足す順番が違うため。品質は llama.cpp と同じ基準で確かめています）。
 
 ## 不具合の報告

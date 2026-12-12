@@ -207,6 +207,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_CTX_UNCHECKED` | 0 | 1: allow a context over 8192, with a warning (untested) |
 | `ABYSS_MEM_UNCHECKED` | 0 | 1: the memory check only warns |
 | `ABYSS_MEM` | 0 | 1: print the allocated memory by buffer |
+| `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 
 `--max-context N` (up to 8192) makes the context shorter.
 
@@ -241,6 +242,7 @@ These numbers were measured earlier; nothing new was measured for this preview. 
 - **Context up to 8192 tokens.** Longer contexts have not been checked (`ABYSS_CTX_UNCHECKED=1` runs them, without any promise).
 - **No reuse of the conversation so far.** Every request reads the whole prompt again, so each turn of a long chat pays its prefill again.
 - **Other Macs are untested.** Only M3 Max 64 GB on macOS 27.0.
+- **Generation can pause 1 to 3 times per 1000 tokens, for about 0.4 to 0.6 s each.** It is a delay between the GPU finishing its work and macOS reporting it done, and Abyss cannot avoid it (measurements and how to see it with `ABYSS_TIME_TRACE`: [LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる), Japanese).
 - The output's md5 does not match the CUDA build's or llama.cpp's (the sums are added in another order). Quality was checked against llama.cpp with the same criteria.
 
 ## Reporting a problem
