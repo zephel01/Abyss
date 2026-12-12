@@ -43,8 +43,9 @@ Using it comfortably (the model keeps about 38 GB of memory for itself; the rest
 - start.sh compares the free memory with the model's size before it starts and, when it is short, names the apps
   holding the most.  A Mac short of memory compresses and swaps, and generation slows or stalls.  Chrome's
   Settings > Performance > Memory Saver helps.
-- While the server runs, the Mac does not go to sleep when idle (caffeinate -i; ./start.sh --allow-sleep to allow it).
-  Closing a laptop's lid still sleeps it.
+- While the server runs, the Mac stays awake, display included (caffeinate -dims): otherwise it sleeps and the
+  server stops answering.  ./start.sh --display-sleep lets the display go dark; --allow-sleep allows sleep.  On
+  battery, or with a laptop's lid closed, macOS may still sleep it.
 - Known: about 1-3 times per 1000 tokens, generation pauses for 0.4-0.6 s.  The GPU has finished, but macOS reports
   the completion late; Abyss cannot avoid it, and it is not seen on Linux.  With Chrome or other apps that use the
   GPU open, the pauses come more often (3-14 per 1000 tokens when measured, and generation up to about 30% slower);
@@ -93,8 +94,9 @@ start.sh を実行すれば自動で外します。手で外すときは：  xat
 - start.sh は起動の前に空きメモリとモデルの大きさを比べ、足りなければメモリを多く使っているアプリを示します。
   メモリが足りないと macOS が圧縮やスワップを始め、生成が遅くなったり止まったりします。Chrome の
   設定 → パフォーマンス → メモリセーバー も効きます。
-- サーバーが動いている間は、操作しなくても Mac がスリープしません（caffeinate -i。./start.sh --allow-sleep で
-  スリープを許します）。ノートの蓋を閉じたときはスリープします。
+- サーバーが動いている間は、画面も含めて Mac がスリープしません（caffeinate -dims）。そうしないとスリープして、
+  サーバーが応答しなくなります。./start.sh --display-sleep で画面だけ消せます。--allow-sleep でスリープを許します。
+  バッテリー駆動のときや、ノートの蓋を閉じたときは、スリープすることがあります。
 - 既知の制限：1000 トークンに 1〜3 回ほど、生成が 0.4〜0.6 秒止まります。GPU の計算は終わっているのに、macOS が
   完了を知らせるのが遅れるためです。Abyss 側では避けられず、Linux では起きません。Chrome など GPU を使うアプリを
   開いていると、停止は増えます（測定では 1000 トークンに 3〜14 回、生成は最大で約 3 割遅くなりました）。速さが

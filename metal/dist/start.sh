@@ -1,7 +1,7 @@
 #!/bin/bash
 # start.sh - abyss-metal's OpenAI-compatible server, from the prebuilt folder.
 #   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp] [--force] [--debug]
-#              [--allow-sleep]
+#              [--display-sleep] [--allow-sleep]
 #   ./start.sh --model <MLX folder> [--tok-gguf GGUF]   # the MLX build (no --ple: its PLE table is in the folder; the
 #                                   # tokenizer and chat template come from the GGUF's header once; MTP off by default)
 #   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
@@ -9,8 +9,9 @@
 # (jinja2, regex, psutil) and the tokenizer (tok/, from the GGUF) in this folder; every run writes the model's paths
 # into metal.json (keeping what the dashboard saved there).  --debug: the engine's ABYSS_LOG=1 records in
 # abyss-metal.log (docs/metal/LOG.ja.md).  Any other ABYSS_* variable you export reaches the engine.
-# While it runs the Mac does not idle-sleep (caffeinate -i; --allow-sleep turns that off).  Before it starts it warns
-# when the free memory is short of the model's size (it names the apps holding the most).
+# While it runs the Mac stays awake, display included (caffeinate -dims: what a Mac left serving needs, or it sleeps
+# and the server stops answering); --display-sleep lets the display go dark, --allow-sleep turns it all off.
+# Before it starts it warns when the free memory is short of the model's size (it names the apps holding the most).
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
 M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
@@ -34,7 +35,8 @@ while [ $# -gt 0 ]; do
         --debug) export ABYSS_LOG=${ABYSS_LOG:-1}; shift ;;
         --report) REPORT=1; shift ;;
         --allow-sleep) AWAKE=0; shift ;;
-        -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+        --display-sleep) AWAKE=2; shift ;;
+        -h|--help) sed -n 2,15p "$0"; exit 0 ;;
         *) echo "start.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -189,9 +191,11 @@ EOF
 export ABYSS_MTP=${ABYSS_MTP:-$MTP}
 export MAYA_UPDATE_CHECK=0   # the update check looks at the CUDA releases; this folder is updated by a new archive
 cd "$D"
-# no idle sleep while the server runs: caffeinate watches this process, which exec below hands to the server
-if [ "$AWAKE" = 1 ] && command -v caffeinate >/dev/null 2>&1; then
-    caffeinate -i -w $$ &
+# awake while the server runs: -d display, -i idle sleep, -m disk, -s system sleep (on AC power); caffeinate watches
+# this process, which exec below hands to the server, and ends with it.  (A laptop's closed lid still sleeps it.)
+if [ "$AWAKE" != 0 ] && command -v caffeinate >/dev/null 2>&1; then
+    if [ "$AWAKE" = 2 ]; then caffeinate -ims -w $$ & else caffeinate -dims -w $$ & fi
+    echo "start.sh: this Mac stays awake while the server runs (--display-sleep / --allow-sleep to change)"
 fi
 echo "start.sh: if the engine stops before it is ready, the reason is in $D/abyss-metal.log"
 exec "$D/.venv/bin/python" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST"
