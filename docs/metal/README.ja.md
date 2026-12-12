@@ -24,7 +24,7 @@ English: [README.md](README.md)
 - Apple シリコン（M1 以降。Metal の Apple7 ファミリー）
 - macOS 15 以降（`MTLResidencySet` を使うため）
 - GPU が使えるメモリ（`recommendedMaxWorkingSetSize`）が、下の「必要なメモリ」より大きいこと
-- ビルド：Xcode のコマンドラインツール（`metal` コンパイラーを含む）、CMake 3.20 以降
+- ビルドする場合：Xcode（`metal` コンパイラー。Xcode 26 以降は Metal Toolchain を別に入れる）、CMake 3.20 以降。ビルド済みを使う場合は不要
 
 ### 必要なメモリ（文脈 8192、実測）
 
@@ -45,7 +45,34 @@ English: [README.md](README.md)
 
   macOS とほかのアプリのために数 GB は残してください。メモリの小さい Mac では未確認です。
 
+## ビルド済みを使う（おすすめ）
+
+コンパイラー、Xcode、CMake がなくても使えます。ターミナルで次の 1 行を実行すると、最新の試験版（タグが `metal-v` で始まる Release）を `~/abyss-metal/<タグ>` に入れ、`~/abyss-metal/current` をそこに向けます。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zephel01/Abyss/metal/metal/dist/install.sh | bash
+```
+
+- 版を指定する場合：`... | bash -s -- --tag metal-v0.2.0-preview`。入れる場所を変える場合：`--dir <フォルダー>`。
+- ダウンロードしたファイルの SHA-256 を確かめてから展開します。前の版は消さずに残ります。
+- このあとは `~/abyss-metal/current/README.txt` のとおりに進めます（`./abyss-metal-test` → モデルのダウンロード → `./start.sh`）。
+- `start.sh` には Python 3.10 以降が必要です（macOS に最初から入っている python3 は 3.9 で古すぎます）。
+
+手動で入れる場合は、[Releases](https://github.com/zephel01/Abyss/releases) から `abyss-metal-macos-arm64.tar.gz` をダウンロードして展開します。バイナリは Apple の公証を受けていない（アドホック署名だけの）ため、ブラウザでダウンロードすると macOS に「開けません」「壊れています」と表示されることがあります。そのときは次のコマンドを実行します（`curl` でダウンロードした場合は不要です）。
+
+```sh
+xattr -dr com.apple.quarantine <展開したフォルダー>
+```
+
 ## ビルド
+
+Xcode 26 以降では、`metal` コンパイラーが別のコンポーネントになっています。先に入っているかを確かめ、なければ入れます。
+
+```sh
+xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+```
+
+`cannot execute tool 'metal' due to missing Metal Toolchain` や `unable to find utility "metal"` でビルドが止まる場合も、この 1 行で直ります。`xcodebuild` が見つからない、またはコマンドラインツールだけを指している場合は、Xcode を入れて `sudo xcode-select -s /Applications/Xcode.app` を実行してから、もう一度試してください。それでも通らない場合は、上の「ビルド済みを使う」を使えます。
 
 ```sh
 git clone https://github.com/zephel01/Abyss.git

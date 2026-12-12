@@ -1,7 +1,7 @@
 # abyss-metal on a GitHub macOS runner (Apple silicon): build the engine and its metallib, run the tests that need no
 # GPU (metal/host), check the server's imports, and pack the prebuilt archive (metal/tools/package.sh).
 # Branches: the archive is a workflow artifact (a Mac with the model checks it before a release).  Tags metal-v*: it is
-# also attached to the tag's release, which must exist already (gh release create ... --prerelease).
+# also attached to the tag's release (made here as a draft pre-release when the tag has none; published by hand).
 name: metal-build
 
 on:
@@ -62,6 +62,18 @@ jobs:
         run: |
           bash metal/tools/package.sh build-metal dist
           tar -tzf dist/abyss-metal-macos-arm64.tar.gz | head -50
+      - name: install.sh installs the archive (a local stand-in for the releases API; macOS's bash 3.2 and BSD tools)
+        run: |
+          set -euo pipefail
+          bash -n metal/dist/install.sh
+          s=$PWD/srv/download/metal-v0.0.0-ci; mkdir -p "$s"
+          cp dist/abyss-metal-macos-arm64.tar.gz dist/abyss-metal-macos-arm64.tar.gz.sha256 "$s/"
+          printf '[{"tag_name": "metal-v0.0.0-ci", "assets": [{"browser_download_url": "file://%s/abyss-metal-macos-arm64.tar.gz"}]}]' "$s" > api.json
+          export ABYSS_METAL_API="file://$PWD/api.json" ABYSS_METAL_DIR="$RUNNER_TEMP/abyss-metal"
+          bash metal/dist/install.sh
+          bash metal/dist/install.sh | grep -q "installed already"
+          test "$(readlink "$ABYSS_METAL_DIR/current")" = metal-v0.0.0-ci
+          cd "$ABYSS_METAL_DIR/current" && test -x abyss-metal && test -f abyss.metallib && ./start.sh --help > /dev/null
       - name: The packed server imports
         run: |
           mkdir -p t && tar -xzf dist/abyss-metal-macos-arm64.tar.gz -C t
@@ -100,5 +112,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist && sha256sum -c abyss-metal-macos-arm64.tar.gz.sha256
+          # no release for the tag yet: a draft pre-release (published by hand after a Mac checks the archive; install.sh
+          # sees published releases only)
+          gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1 \
+            || gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft --prerelease \
+                 --title "abyss-metal ${GITHUB_REF_NAME#metal-v}" --notes "Prebuilt abyss-metal (macOS 15+, Apple silicon). Install: docs/metal/README.md (Prebuilt)."
           gh release upload "${GITHUB_REF_NAME}" abyss-metal-macos-arm64.tar.gz abyss-metal-macos-arm64.tar.gz.sha256 \
             --repo "${GITHUB_REPOSITORY}" --clobber

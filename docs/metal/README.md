@@ -24,7 +24,7 @@ Other Macs (M1, M2, M4, 48 GB or less, ...) have not been tried yet.
 - Apple silicon (M1 or later: the Metal Apple7 family)
 - macOS 15 or later (`MTLResidencySet`)
 - GPU memory (`recommendedMaxWorkingSetSize`) above the total under "Memory" below
-- To build: the Xcode command line tools (with the `metal` compiler) and CMake 3.20 or later
+- To build: Xcode (the `metal` compiler; from Xcode 26 the Metal Toolchain is installed separately) and CMake 3.20 or later.  Not needed for the prebuilt one
 
 ### Memory (context 8192, measured)
 
@@ -45,7 +45,34 @@ Other Macs (M1, M2, M4, 48 GB or less, ...) have not been tried yet.
 
   Leave several GB for macOS and your other apps. Macs with less memory have not been tested.
 
+## Prebuilt (recommended)
+
+No compiler, Xcode or CMake needed.  This one line in Terminal installs the newest preview (the newest release whose tag starts with `metal-v`) to `~/abyss-metal/<tag>` and points `~/abyss-metal/current` at it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zephel01/Abyss/metal/metal/dist/install.sh | bash
+```
+
+- A given version: `... | bash -s -- --tag metal-v0.2.0-preview`.  Another place: `--dir <folder>`.
+- It checks the download's SHA-256 before unpacking.  An older version stays where it was.
+- Then follow `~/abyss-metal/current/README.txt` (`./abyss-metal-test`, the model download, `./start.sh`).
+- `start.sh` needs Python 3.10 or newer (macOS's own python3 is 3.9, too old).
+
+By hand: download `abyss-metal-macos-arm64.tar.gz` from [Releases](https://github.com/zephel01/Abyss/releases) and unpack it.  The binaries are signed ad hoc, not notarised by Apple, so after a browser download macOS may say a file "cannot be opened" or "is damaged".  Then run this (not needed after a download with `curl`):
+
+```sh
+xattr -dr com.apple.quarantine <the unpacked folder>
+```
+
 ## Build
+
+From Xcode 26 the `metal` compiler is a separate component.  Check for it and install it when it is missing:
+
+```sh
+xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+```
+
+The same line fixes a build that stops with `cannot execute tool 'metal' due to missing Metal Toolchain` or `unable to find utility "metal"`.  When `xcodebuild` is missing or points at the command line tools only, install Xcode, run `sudo xcode-select -s /Applications/Xcode.app`, and try again.  If it still does not build, use the prebuilt one above.
 
 ```sh
 git clone https://github.com/zephel01/Abyss.git
