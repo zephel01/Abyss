@@ -23,6 +23,7 @@ else()
   set(ABYSS_METAL_MACOS_MIN 15.0)
 endif()
 file(GLOB ABYSS_METAL_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.metal)
+file(GLOB ABYSS_METAL_HEADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.h)
 set(ABYSS_AIR_FILES)
 foreach(src ${ABYSS_METAL_SHADERS})
   get_filename_component(stem ${src} NAME_WE)
@@ -31,7 +32,7 @@ foreach(src ${ABYSS_METAL_SHADERS})
     OUTPUT ${air}
     COMMAND xcrun -sdk macosx metal -std=metal3.1 -mmacosx-version-min=${ABYSS_METAL_MACOS_MIN} -O3 -fno-fast-math
             -I ${CMAKE_CURRENT_SOURCE_DIR}/shaders -c ${src} -o ${air}
-    DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.h
+    DEPENDS ${src} ${ABYSS_METAL_HEADERS}
     COMMENT "metal ${stem}.metal"
     VERBATIM)
   list(APPEND ABYSS_AIR_FILES ${air})

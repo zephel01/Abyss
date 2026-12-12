@@ -30,6 +30,10 @@ static const char *gemv_kernel(uint32_t type) {
     case T_A8G64: return "gemv_a8g64";
     case T_A8G128: return "gemv_a8g128";
     case T_A4G32: return "gemv_a4g32";
+    case T_IQ2_XXS: return "gemv_iq2_xxs";
+    case T_IQ2_XS: return "gemv_iq2_xs";
+    case T_IQ2_S: return "gemv_iq2_s";
+    case T_IQ3_XXS: return "gemv_iq3_xxs";
     default: return nullptr;
     }
 }
@@ -399,6 +403,10 @@ static const char *gu_kernel(uint32_t t) {
     case T_A8G64: return "gemv_gu_a8g64";
     case T_A8G128: return "gemv_gu_a8g128";
     case T_A4G32: return "gemv_gu_a4g32";
+    case T_IQ2_XXS: return "gemv_gu_iq2_xxs";
+    case T_IQ2_XS: return "gemv_gu_iq2_xs";
+    case T_IQ2_S: return "gemv_gu_iq2_s";
+    case T_IQ3_XXS: return "gemv_gu_iq3_xxs";
     default: return nullptr;
     }
 }
@@ -1528,6 +1536,10 @@ static const char *mm_kernel(uint32_t type, int tile) {
     case T_A8G64: n = "a8g64"; break;
     case T_A8G128: n = "a8g128"; break;
     case T_A4G32: n = "a4g32"; break;
+    case T_IQ2_XXS: n = "iq2_xxs"; break;
+    case T_IQ2_XS: n = "iq2_xs"; break;
+    case T_IQ2_S: n = "iq2_s"; break;
+    case T_IQ3_XXS: n = "iq3_xxs"; break;
     default: return nullptr;
     }
     static std::map<std::string, std::string> names;
@@ -1765,10 +1777,11 @@ void Engine::moe_ub(int il, int T) {
     }
     // G2: the routed experts as GEMMs: moe_map sorts the (token, slot) rows per expert, gate and up into g_ / up_
     // (slots 0..k-1), swiglu_t over every slot with the shared expert's, down into d_
-    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k and the MLX affine types; others: the per-column gemv below)
+    // (mm_id_<type> exists for q8_0 / q4_k / q5_k / q6_k, the MLX affine types and the four IQ types of step 4; others:
+    // the per-column gemv below)
     auto idk = [](uint32_t t) {
         return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K || t == T_A4G64 || t == T_A6G64 || t == T_A8G64 ||
-               t == T_A8G128 || t == T_A4G32;
+               t == T_A8G128 || t == T_A4G32 || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS;
     };
     const bool gid = mmid_ && idk(l.gate_exps.type) && l.gate_exps.type == l.up_exps.type && idk(l.down_exps.type) &&
                      l.gate_exps.ne[0] % 32 == 0 && l.down_exps.ne[0] % 32 == 0;

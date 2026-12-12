@@ -6,6 +6,7 @@
 // The tile's W (TA) and X (TB) types: half / half (mm_<t>), half / float (mm_<t>_xf: X kept float, the 2 decision),
 // float / float (mm_<t>_xf32: the ABYSS_MM_XF32 diagnostic).  The sums are float; no bfloat (M1 is in range).
 #include "common.h"
+#include "iq.h"
 
 #define MM_NR 64     // rows of W a threadgroup
 #define MM_NT 32     // tokens a threadgroup
@@ -126,6 +127,26 @@ typedef MqA<8, 64> MqA8G64;
 typedef MqA<8, 128> MqA8G128;
 typedef MqA<4, 32> MqA4G32;
 
+// ggml's IQ quants (iq.h): half h of a unit is its groups 2h and 2h + 1
+template <typename I>
+struct MqIQ {
+    static void deq16(device const uchar *row, uint u, uint h, thread float *o) {
+        device const uchar *b = row + (u >> 3) * I::BYTES;
+        for (uint g = 0; g < 2; ++g) {
+            float4 lo, hi;
+            const float sc = I::g8(b, u & 7, 2 * h + g, lo, hi);
+            for (int i = 0; i < 4; ++i) {
+                o[8 * g + i] = sc * lo[i];
+                o[8 * g + 4 + i] = sc * hi[i];
+            }
+        }
+    }
+};
+typedef MqIQ<IqXXS2> MqIQ2_XXS;
+typedef MqIQ<IqXS2> MqIQ2_XS;
+typedef MqIQ<IqS2> MqIQ2_S;
+typedef MqIQ<IqXXS3> MqIQ3_XXS;
+
 // the K loop of a 64-row x 32-token tile: W rows from wrow (this thread's row; wok false: zeros), X rows from xrow
 // (this thread's token; xok false: zeros); acc[i][j] = tokens st + 8 i, rows sm + 8 j of the tile
 template <typename Q, typename TA, typename TB>
@@ -221,6 +242,10 @@ MM_ALL("a6g64", MqA6G64)
 MM_ALL("a8g64", MqA8G64)
 MM_ALL("a8g128", MqA8G128)
 MM_ALL("a4g32", MqA4G32)
+MM_ALL("iq2_xxs", MqIQ2_XXS)
+MM_ALL("iq2_xs", MqIQ2_XS)
+MM_ALL("iq2_s", MqIQ2_S)
+MM_ALL("iq3_xxs", MqIQ3_XXS)
 
 // ---- G2: the routed experts as GEMMs (llama.cpp の kernel_mul_mm_id を参考: the (token, slot) rows sorted per expert,
 // a list of 32-row pieces of work, a GEMM per piece).  Our own code.
@@ -320,3 +345,27 @@ MMID_ALL("a6g64", MqA6G64)
 MMID_ALL("a8g64", MqA8G64)
 MMID_ALL("a8g128", MqA8G128)
 MMID_ALL("a4g32", MqA4G32)
+MMID_ALL("iq2_xxs", MqIQ2_XXS)
+MMID_ALL("iq2_xs", MqIQ2_XS)
+MMID_ALL("iq2_s", MqIQ2_S)
+MMID_ALL("iq3_xxs", MqIQ3_XXS)
+
+// ---- step 4 (tests): rows of W dequantized to float through deq16, the bytes the GEMMs read; a thread a (row, unit)
+template <typename Q>
+kernel void dq_t(device const uchar *W [[buffer(0)]], device float *y [[buffer(1)]], constant MmArgs &a [[buffer(2)]],
+                 uint2 gid [[thread_position_in_grid]]) {
+    const uint u = gid.x, m = gid.y;
+    if (u >= a.K / 32 || m >= a.M) return;
+    float o[16];
+    for (uint h = 0; h < 2; ++h) {
+        Q::deq16(W + (uint64_t) m * a.row_bytes, u, h, o);
+        for (int i = 0; i < 16; ++i) y[(uint64_t) m * a.K + u * 32 + h * 16 + i] = o[i];
+    }
+}
+#define DQ_INST(name, Q)                                                                                           \
+    template [[host_name(name)]] kernel void dq_t<Q>(device const uchar *W [[buffer(0)]], device float *y [[buffer(1)]], \
+                                                     constant MmArgs &a [[buffer(2)]], uint2 gid [[thread_position_in_grid]]);
+DQ_INST("dq_iq2_xxs", MqIQ2_XXS)
+DQ_INST("dq_iq2_xs", MqIQ2_XS)
+DQ_INST("dq_iq2_s", MqIQ2_S)
+DQ_INST("dq_iq3_xxs", MqIQ3_XXS)

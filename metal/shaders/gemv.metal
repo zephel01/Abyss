@@ -2,6 +2,7 @@
 // A simdgroup owns GEMV_NR rows; its lanes walk the row in units of 32 elements (a Q8_0 / IQ4_NL block, an eighth
 // of a K-quant super-block) and the row's sum is one simd_sum: a fixed order, so the result is deterministic.
 #include "common.h"
+#include "iq.h"
 
 static inline float sum4(float4 v) { return (v.x + v.y) + (v.z + v.w); }
 
@@ -112,6 +113,25 @@ struct DqQ5_K {
         return d * sc * s - dmin * m * sx;
     }
 };
+
+// ggml's IQ quants (iq.h): a unit's 4 groups of 8, each scale x (its 8 values . x)
+template <typename I>
+struct DqIQ {
+    static float dot32(device const uchar *row, uint u, thread const float4 *xv, float) {
+        device const uchar *b = row + (u >> 3) * I::BYTES;
+        float s = 0.f;
+        for (uint l = 0; l < 4; ++l) {
+            float4 lo, hi;
+            const float sc = I::g8(b, u & 7, l, lo, hi);
+            s += sc * (dot(lo, xv[2 * l]) + dot(hi, xv[2 * l + 1]));
+        }
+        return s;
+    }
+};
+typedef DqIQ<IqXXS2> DqIQ2_XXS;
+typedef DqIQ<IqXS2> DqIQ2_XS;
+typedef DqIQ<IqS2> DqIQ2_S;
+typedef DqIQ<IqXXS3> DqIQ3_XXS;
 
 // MLX affine (docs/metal/MLX.ja.md): w = scale q + bias over groups of G elements, q BITS bits, the low bits first.
 // model_mlx.mm repacks a row into blocks {ushort scale (bf16), ushort bias (bf16), uint q[G BITS / 32]}
@@ -255,6 +275,10 @@ GEMV_INST("gemv_a6g64", DqA6G64)
 GEMV_INST("gemv_a8g64", DqA8G64)
 GEMV_INST("gemv_a8g128", DqA8G128)
 GEMV_INST("gemv_a4g32", DqA4G32)
+GEMV_INST("gemv_iq2_xxs", DqIQ2_XXS)
+GEMV_INST("gemv_iq2_xs", DqIQ2_XS)
+GEMV_INST("gemv_iq2_s", DqIQ2_S)
+GEMV_INST("gemv_iq3_xxs", DqIQ3_XXS)
 
 // ---- step 3c: an expert's gate and up rows and SwiGLU in one dispatch: a simdgroup computes the same NR gate rows and
 //      NR up rows (each row as gemv_t does it, sharing the x loads) and writes act = silu(g) u.  The same bits as
@@ -308,6 +332,10 @@ GU_INST("gemv_gu_a6g64", DqA6G64)
 GU_INST("gemv_gu_a8g64", DqA8G64)
 GU_INST("gemv_gu_a8g128", DqA8G128)
 GU_INST("gemv_gu_a4g32", DqA4G32)
+GU_INST("gemv_gu_iq2_xxs", DqIQ2_XXS)
+GU_INST("gemv_gu_iq2_xs", DqIQ2_XS)
+GU_INST("gemv_gu_iq2_s", DqIQ2_S)
+GU_INST("gemv_gu_iq3_xxs", DqIQ3_XXS)
 
 // ---- step 3b: hc_lo + the up GEMV + hc_combine in one dispatch.  A threadgroup makes lo = silu(t / hc) in threadgroup
 //      memory (and inj = 2 sigmoid(t_inject / hc)); a simdgroup computes the hc rows c E + i of one i, each row as

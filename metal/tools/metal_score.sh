@@ -3,7 +3,7 @@
 # usage: metal_score.sh <out dir> [extra abyss-metal args]
 B=$(cd "$(dirname "$0")/../.." && pwd)/build-metal
 R=~/abyss-bench/ref
-M=~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+M=${ABYSS_MODEL:-~/models/qwen4/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}   # ABYSS_MODEL: another quant (e.g. UD-IQ2_XXS)
 E=~/models/qwen4/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
 o=$1; shift; mkdir -p $o
 # --from: the first scored row predicts ids[from]; kl: 528 ids, 511 rows -> 17; gen: the prompt length
