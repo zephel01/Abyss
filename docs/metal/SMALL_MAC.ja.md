@@ -277,6 +277,8 @@ CUDA 版はホストで番号を計算し、SSD から直接読み、行のキ�
 
 ## 6. 問 5：作業の順番と合否の条件
 
+**優先順位（2026-12-12 決定）**：Mac で開発しながら使うには、現実的に 32 GB か 48 GB 以上が要る。そこで、手順 0〜3（engram をホストで読む：36 GB で今のファイルが動き、48 GB に余裕ができる）→ 手順 4〜5（IQ4_XS・IQ3_S：32 GB 機）で一区切りにする。24 GB・16 GB 機向けの型（手順 6〜7）は保留。
+
 実機は M3 Max 64 GB の 1 台だけ（ほかの Mac は利用者の報告）。小さい機種は `ABYSS_TEST_WSET_MB`（main.mm:1021-1023、既存）と、新しく作る `ABYSS_TEST_MEM_MB`・`ABYSS_TEST_MAXBUF_MB` で真似る。
 M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は使わない。
 
@@ -287,9 +289,9 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 | 2 | engram をホストで読む（staging、`ple_gather_staged`、ホストの番号計算、gate は cb の先頭） | (i) 単体テスト：C++ の ple_row と GPU の ple_row が、eos を混ぜた乱数の hist 1 万件で一致。staged と今の gather で emb_ がビット単位で一致。(ii) `ABYSS_PLE=host` と `gpu` で、出力の md5 と `ABYSS_STATE_MD5` が一致（MTP あり／なし、sampled、prefill の ub 512/2048）。(iii) `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` が通る。(iv) host では `ABYSS_MEM` に engram が出ない |
 | 3 | 遅れを隠す（PLE 層の前で待つ、listener、行キャッシュ、prefill の先読み） | M3 Max で生成の tok/s が gpu モードの −2% 以内（MTP なし）、−3% 以内（MTP あり）。`sudo purge` の直後でも p99 の `ple_wait` が 0.5 ms 未満。prefill の tok/s が −2% 以内 |
 | 4 | IQ4_XS（Dq、Mq、GU、MM/MMID）、`embed_q5_k`、テスト用の `dq_` カーネル | 単体テスト：戻した値が C の参照とビット単位で一致（乱数のブロックと、実ファイルの 1000 行）。gemv は 1e-5、mm と mm_id は既存の基準。UD-IQ4_XS の 7 本で、llama.cpp（同じファイル）と比べて 2.5 節の基準を満たす |
-| 5 | IQ3_S、IQ3_XXS（iq_tables.h を作る） | 同じ単体テスト。UD-Q3_K_XL、UD-IQ3_XXS、UD-Q2_K_XL で 7 本が基準を満たす |
-| 6 | IQ2_S、IQ2_XS、IQ2_XXS | 同上。UD-IQ2_M、UD-IQ2_XXS |
-| 7 | IQ1_M（優先度は低い） | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
+| 5 | IQ3_S（iq_tables.h を作る） | 同じ単体テスト。UD-Q3_K_XL で 7 本が基準を満たす。**ここで一区切り（32 GB 機まで）** |
+| 6 | 【保留】IQ3_XXS、IQ2_S、IQ2_XS、IQ2_XXS（24 GB・16 GB 機向け） | 利用者から要望が来たら。合否は同上（UD-IQ3_XXS、UD-Q2_K_XL、UD-IQ2_M、UD-IQ2_XXS） |
+| 7 | 【保留】IQ1_M | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
 | 8 | 速さ（2.4 節の 1〜4） | 各変更で md5 が前の版と一致（足す順番を変えないもの）、または 7 本の基準を満たす。生成と prefill の tok/s を、同じファイルの llama.cpp と並べて記録する |
 | 9 | `--probe`、`--plan`、`ABYSS_AUTO`、start.sh の書き換え | `ABYSS_TEST_MEM_MB` と `ABYSS_TEST_WSET_MB` で 16／24／32／36／48／64 GB を真似る。選ばれた組（ファイル、モード、ub、ctx）が 4 節の表と一致し、理由の 1 行が出る |
 | 10 | ub_split の自動調整（タイムアウト対策） | M3 Max で `ABYSS_UBATCH=2048 ABYSS_UB_SPLIT=0`（以前タイムアウトした組、PREFILL_GEMM.ja.md:437）でも、自動調整で失敗せずに prefill が終わる。出力の md5 は分け方によらず同じ |
