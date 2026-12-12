@@ -479,3 +479,132 @@ MTP（gemm、trace なし）。m3 は gpu と host の両方で GPU の時間が
 - 受理率（344/679）と md5 は gpu と同じ。
 - 繰り返し 1 回は約 17.2 ms で、そのうち GPU が CPU を待つのは 0.33 ms（約 2%）。差の −2.2% はほぼこの待ち。
 - 手順 3 の −3% には、今の時点で届いている。PLE 層の直前で待つ形にすれば、この 0.33 ms は下書きの後ろの層と重ねて隠せる見込み。
+
+### 手順 3：遅れを隠す（2026-12-13）
+
+**変えたところ**（`ABYSS_PLE=host` のときだけ。gpu の動きは変わらない）
+
+- PLE 層の前で待つ：gate をコマンドバッファの先頭ではなく、PLE 層の直前に置いた（`Engine::ple_gate`、`ple_split`）。そこまでの encoder を fence 付きで閉じ、`encodeWaitForEvent` を挟んで、fence を待つ新しい encoder で続ける。embed と PLE 層より前の層は、ホストが行を書くあいだに進む。
+- 起こし方（`ABYSS_PLE_WAKE`）：
+  - `spin`（既定）：イベントを 64 回見たあとは、`ABYSS_PLE_SLEEP_US`（既定 20 µs）ずつ眠りながら見る。
+  - `listener`：`MTLSharedEventListener` のブロックで行を書き、gate を開ける。greedy の MTP なしだけ。sampled と MTP は、ホストの仕事が同じスレッドにあるので spin のまま。
+- 行キャッシュ（`ABYSS_PLE_CACHE_MB`、既定 64、0 で使わない）：CLOCK で入れ替える（Strata の ngram.hpp の行キャッシュを参考）。外れた行は、`ABYSS_PLE_PAR`（既定 8）行以上あるとき GCD の `dispatch_apply` で並べてコピーする。SSD から読むときに重なる。書く中身は手順 2 の `ple_stage` と同じバイト。
+- prefill の先読み：prefill のトークンは先に分かっているので、行はエンコードのうちに ring に書いておく（手順 2 と同じ）。外れた行の並列コピーとキャッシュで、別のスレッドは使わずに済んだ（下の p4k で −0.1%）。
+- MTP：
+  - host の既定は split。下書きのバッファの終わりで行を書き、検証の PLE 層の gate を開ける。
+  - `ABYSS_MTP_SPLIT=0` にすると 1 つのバッファになる。下書きの終わりを `ple_signal`（バッファの中のイベント）で知らせ、ホストが行を書く。
+  - 測ったところ、1 つのバッファのほうが遅かった（下の表）。
+- `TIME` に足したもの：
+  - `ple_late`（GPU 終了 → gate を開けるまで、p50 と p99）
+  - `ple_hit`（キャッシュに当たった行の割合）
+- `ABYSS_STATE_MD5`：試験用。`--serve` でも、リクエストごとに stderr に状態を出す。
+
+**止まったときの扱い（■B）**
+
+- gpu の greedy は、トークンが決まる前に CB t+1 を投入する。止まるとき（EOS、長さ、STOP）は CB t+1 の終わりを待ち、その 1 歩も数える。
+- host も同じ形にした。PLE の gate は、止まるかどうかを見る前に開ける。
+  - spin：CB t が終わったとき。
+  - listener：ブロックの中。
+  - エラー：`open()` が gate、pgate、lgate をすべて開ける。
+- このため、どの止まり方でも、次のリクエストの状態が gpu と同じになる。
+
+**結果**
+
+| 確認 | 結果 |
+|---|---|
+| md5 と `ABYSS_STATE_MD5` | gen_ja／gen_code／p4k × 7 構成 × 2 回、256 トークン。21 構成すべてで、host と gpu の出力 md5 と状態の md5 が一致。gpu 側の md5 は手順 2 と同じ |
+| 変形（host だけ、gpu の行と比べる） | listener、キャッシュなし、並列コピーなし、MTP の 1 つのバッファ（`ABYSS_MTP_SPLIT=0`）、MTP＋並列コピーなし、sampled＋listener。MTP なしの spin、listener、キャッシュなし、並列コピーなし、sampled の spin と listener も。すべて一致 |
+| 止まり方（engine の wire、`--serve`） | MTP なし／あり × greedy／sampled の 4 構成。止まり方は長さ、EOS、STOP（12 トークン後、1 トークン後）。どれも、止まったあとに次のリクエストを送った。出力 md5 と STATE が host と gpu ですべて一致。どれも止まったまま固まらず、終了は 0 |
+| HTTP の切断（serve/server.py 経由） | 下の表 |
+| `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` | 20 リクエストを gemv／gemm × MTP なし／あり の 4 構成で。host と gpu で、md5 と検査の値がすべて一致。gemv は差 0 |
+| abyss-metal-test | 582 件、OK |
+| host のテスト、test_docs_pairs | 70328 件（＋15、行キャッシュ）、OK |
+
+HTTP の切断。トークナイザーは GGUF から作った（`tools/strata_tokenizer.py`）。server.py は手を入れずに使った。
+
+- 切断：curl を 1 秒または 3 秒で切り（`-m`）、同じリクエストを送り直した。
+- 送り直しの答えの md5 が、host と gpu で一致した（MTP なし・あり）。
+- 固まらなかった。サーバーの終了は 0。
+
+| リクエスト | 内容 | 結果（host、gpu とも） |
+|---|---|---|
+| cut1、cut3 | 1 秒、3 秒で切断 | 送り直しの答え 85adb2c1 |
+| eos | EOS で終わる | b7c7f7fe（finish stop） |
+| len | max_tokens 40 | 考え中に終わる（content は空） |
+
+切断のあとの STATE は、切れるまでに進んだトークンの数で変わる（時刻しだい）。このため、比べたのは答えの md5 だけ。状態の一致は、上の engine の wire の試験で確かめている。
+
+**速さ（クリーン、2026-12-13）**：Chrome を閉じ、温度状態 0 を待って測った。gen_ja で 1024 トークン、gpu と host を交互に回した。
+
+trace なし、MTP なし：
+
+| 構成 | モード | tok/s | 中央値 | gpu との差 | gpu ms/tok | gap（ms） | `ple_late` p50 / p99（ms） |
+|---|---|---|---|---|---|---|---|
+| greedy | gpu | 75.8 / 78.6 / 74.0 | 75.8 | — | 11.87–11.95 | 0.78–1.61 | — |
+| greedy | host spin | 84.1 / 83.9 / 82.4 | 83.9 | +10.7% | 11.71–11.93 | 0.19–0.20 | 0.083–0.108 / 0.130–0.153 |
+| greedy | host listener | 80.5 / 78.8 / 78.8 | 78.8 | +4.0% | 12.21–12.47 | 0.22 | 0.164–0.170 / 0.254–0.257 |
+| sampled | gpu | 70.0 / 74.1 | — | — | 11.92–11.94 | 1.57–2.34 | — |
+| sampled | host spin | 77.7 / 76.8 | — | +5.4%（平均） | 12.37–12.52 | 0.50 | 0.414–0.438 / 0.538–0.565 |
+
+- greedy の host は、gpu より遅くならない。gpu の gap（完了の知らせを待つ時間）より、host の spin の待ちのほうが短い。
+- sampled の `ple_late` には、ホストでのトークンの選択（0.23 ms/pick）が入っている。この時間は gpu でも同じだけかかる。
+- spin と listener の比較：
+  - listener は `ple_late` が 2 倍（0.17 ms）で、gpu ms/tok も 0.5 ms 多い。
+  - 起きてから行を書くまでが、spin より遅い。
+  - **既定は spin のまま**にする。
+
+MTP（gemm、trace なし）：
+
+| 回 | gpu | host、1 つのバッファ | host、split | split の pgate p50 / p99（ms） |
+|---|---|---|---|---|
+| m1 | 83.6 | 81.0（−3.1%） | 82.1（−1.8%） | 0.153 / 0.365 |
+| m2 | 83.4 | 80.1（−4.0%） | 80.5（−3.5%） | 0.160 / 0.462 |
+| m3 | 76.0 | 78.7 | 81.1 | 0.181 / 0.457 |
+| 中央値 | 83.4 | 80.1（−4.0%） | 81.1（−2.8%） | — |
+
+- 1 つのバッファでは、ホストが下書きの終わりを待つ時間が `enc` に入る（2.3 ms、split は 1.8 ms）。このため遅い。host の既定を split にした。
+- split の pgate は、手順 2（p50 0.33、p99 0.69〜0.77 ms）から p50 0.15〜0.18、p99 0.37〜0.46 ms に縮んだ。PLE 層の前で待つようにしたため。
+- m3 の gpu は、gap が 2.1 ms に伸びた回（手順 2 の m3 と同じ種類）。
+- 受理率（344/679）と md5 は gpu と同じ。
+
+prefill（p4k、4028 トークン、MTP なし）：
+
+| モード | tok/s | 中央値 |
+|---|---|---|
+| gpu | 835.0 / 876.0 / 873.7 | 873.7 |
+| host | 852.7 / 874.7 / 872.5 | 872.5（−0.1%） |
+
+停止（`ABYSS_TIME_TRACE`、t5 − t1 > 50 ms、1000 トークンあたり）：
+
+| 構成 | gpu | host spin | host listener |
+|---|---|---|---|
+| greedy（2 回） | 2.0 / 2.0 | 0 / 0 | 0 / 0 |
+| sampled（2 回） | 1.0 / 1.0 | 0 / 0 | — |
+
+`sudo purge` のあと（greedy、MTP なし、1 回ずつ。パスワードは人が入れた）：
+
+| モード | tok/s | gpu ms/tok | gap（ms） | 停止 | `ple_late` p50 / p99 / max（ms） | major fault（CPU） |
+|---|---|---|---|---|---|---|
+| host | 83.2 | 11.81 | 0.21 | 0 | 0.40 / 0.59 / 2.06 | 14205（1 トークンあたり約 14） |
+| gpu | 78.5 | 11.92 | 0.82 | 1.0 | — | 1（engram の読みは GPU 側） |
+
+- 冷えた engram では、16 行のうち約 14 行が SSD から読まれ、gate を開けるのが 0.4 ms ほど遅れる。
+- `ple_late` は、前のバッファの GPU 終了から gate を開けるまでの時間。GPU は、そのあいだに embed と PLE 層より前の層を進めている。GPU が実際に待つのは、それで覆えない分だけ。
+- gpu ms/tok、gap、tok/s は温かいときと変わらず、停止も 0 だった。このため、SSD の読みは隠れていると見ている。
+- 16 GB の Mac では engram（11.5 GB）がページキャッシュに残らないので、この冷えた状態がふつうになる。手順 4 で、毎回 SSD から読む条件を作って測る。
+
+**合否**
+
+| 条件 | 結果 |
+|---|---|
+| tok/s、MTP なし：gpu の −2% 以内 | 合格（greedy +10.7%、sampled +5.4%） |
+| tok/s、MTP：gpu の −3% 以内 | 合格（split の中央値 −2.8%。1 回ごとでは m2 が −3.5%） |
+| prefill：−2% 以内 | 合格（−0.1%） |
+| 停止：gpu より増えない（クリーン） | 合格（host 0、gpu 1.0〜2.0） |
+| `sudo purge` のあとの `ple_late` p99 < 0.5 ms | 字面では超えた（0.59 ms）。GPU 側の指標は温かいときと差なし（下）。記録して先へ進む（2026-12-13 に決定） |
+| listener と spin の比較 | spin のほうが速い。既定は spin |
+
+**残り**（手順 3 では調べない）
+
+- gemm のチェックポイントからの再開で、prefix の検査に差が出る（手順 2 の (iii)）。今回、gemm の MTP なしでも出た（16 の位置で ssm の最大差 0.0467 など）。host と gpu で同じ値なので、手順 2・3 によるものではない。PREFIX.ja.md の「差 0」と合わないので、別に調べる。
+- `pfx.py` は、トークナイザーがないと動かない。GGUF から作れる：`python3 tools/strata_tokenizer.py --gguf <00001.gguf> --out <dir>/tok`。
