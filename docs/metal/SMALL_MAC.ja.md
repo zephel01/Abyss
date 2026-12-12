@@ -10,7 +10,7 @@ llama.cpp `~/llm/apps/llama.cpp`（6e782a1）。どれも読んだだけで、�
 1. **足りないのは 2 つ。** engram（PLE 表、11.52 GB）を GPU に常駐させない経路と、IQ 系のカーネル。どちらも今のコードの形にそのまま入る。
 2. **要る型は 7 つで、Q2_K と Q3_K は要らない。** 7 本の UD ファイルが使う新しい型は IQ4_XS・IQ3_S・IQ3_XXS・IQ2_S・IQ2_XS・IQ2_XXS・IQ1_M だけ【確認】。
    「UD-Q2_K_XL」「UD-Q3_K_XL」も中身は IQ3/IQ4_XS と Q4_K。新しい型が出てくるのは専門家（gate/up/down）だけで、密な行列は既存の型で足りる。
-3. **最初の目標**：IQ4_XS だけで UD-IQ4_XS（32 GB 機）が動く。IQ3_S を足すと UD-Q3_K_XL、IQ3_XXS まで足すと UD-IQ3_XXS・UD-Q2_K_XL（24 GB 機）が動く。
+3. **型を足す順番（小さい機種から。6 節）**：IQ2_XXS・IQ2_XS・IQ2_S・IQ3_XXS の 4 つで UD-IQ2_XXS（16 GB 機）が動く。IQ3_S を足すと UD-IQ2_M（24 GB 機）、IQ4_XS を足すと UD-Q3_K_XL・UD-IQ4_XS・UD-Q2_K_XL（32 GB 機）が動く。
    16 GB 機の UD-IQ2_XXS には IQ2_XXS・IQ2_XS・IQ2_S・IQ3_XXS の 4 つが要る。
 4. **engram はホストで読む。** ホストが 1 トークンあたり 16 行（1 行 72 B、計 1152 B）を mmap から小さい共有バッファに写し、GPU は今と同じ式で量子化を戻す。
    出力のビットは今と同じになる（md5 で確かめられる）。1 トークンの遅れは、行の位置を計算してページを読む時間だけ【推定：ページキャッシュに当たれば数十 µs、SSD から読むと 0.1〜0.3 ms】。
@@ -277,7 +277,7 @@ CUDA 版はホストで番号を計算し、SSD から直接読み、行のキ�
 
 ## 6. 問 5：作業の順番と合否の条件
 
-**優先順位（2026-12-12 決定）**：16 GB の Mac まで Abyss で動かす（「制限があるから llama.cpp を使って」とは案内しない）。順番は、手順 0〜3（engram をホストで読む：36 GB で今のファイルが動き、48 GB に余裕ができる）→ 手順 4〜5（IQ4_XS・IQ3_S：32 GB 機）→ 手順 6a（IQ3_XXS・IQ2_S：24 GB 機、推奨は UD-IQ2_M）→ 手順 6b（IQ2_XS・IQ2_XXS：16 GB 機）→ 手順 7（IQ1_M：16 GB で上限を上げたくない人向け）。
+**優先順位（2026-12-12 決定）**：16 GB の Mac まで Abyss で動かす（「制限があるから llama.cpp を使って」とは案内しない）。持っている人の多い小さい機種から先に動かす。順番は、手順 0〜3（土台：engram をホストで読む、重みのバッファの分割。36 GB と 48 GB はここで使える）→ 手順 4（16 GB：UD-IQ2_XXS が使う 4 つの型を一度に）→ 手順 5（24 GB：＋IQ3_S で UD-IQ2_M）→ 手順 6（32 GB：＋IQ4_XS）→ 手順 7（IQ1_M：16 GB で上限を上げたくない人向け）。8 GB 機はどの型でも収まらないので対象外。
 
 **合格の線（2026-12-12 決定）**：小さい Mac は「動くこと」と「それなりに使えること」が目標。Mac の利用者も無理のある構成だと分かっている。正しさ（2.5 節の top-1・KL）は譲らないが、速さは汎用の部品（Dq と GEMV_INST、既存の fallback）だけで、同じファイルの llama.cpp の 8 割ほど出ていればよい。型ごとの速い経路（手順 8）は、遅いという報告が来てから。
 
@@ -290,10 +290,9 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 | 1 | 重みの wrap を分割する（maxBufferLength）。常駐量は区間の合計で数える | `ABYSS_TEST_MAXBUF_MB=4096` で UD-Q4_K_XL の gen_ja／gen_code／p4k の md5 が今と一致。`ABYSS_MEM=1` の合計がファイルの大きさと 1% 以内で合う |
 | 2 | engram をホストで読む（staging、`ple_gather_staged`、ホストの番号計算、gate は cb の先頭） | (i) 単体テスト：C++ の ple_row と GPU の ple_row が、eos を混ぜた乱数の hist 1 万件で一致。staged と今の gather で emb_ がビット単位で一致。(ii) `ABYSS_PLE=host` と `gpu` で、出力の md5 と `ABYSS_STATE_MD5` が一致（MTP あり／なし、sampled、prefill の ub 512/2048）。(iii) `ABYSS_PREFIX=1 ABYSS_PREFIX_CHECK=1` が通る。(iv) host では `ABYSS_MEM` に engram が出ない |
 | 3 | 遅れを隠す（PLE 層の前で待つ、listener、行キャッシュ、prefill の先読み） | M3 Max で生成の tok/s が gpu モードの −2% 以内（MTP なし）、−3% 以内（MTP あり）。`sudo purge` の直後でも p99 の `ple_wait` が 0.5 ms 未満。prefill の tok/s が −2% 以内 |
-| 4 | IQ4_XS（Dq、Mq、GU、MM/MMID）、`embed_q5_k`、テスト用の `dq_` カーネル | 単体テスト：戻した値が C の参照とビット単位で一致（乱数のブロックと、実ファイルの 1000 行）。gemv は 1e-5、mm と mm_id は既存の基準。UD-IQ4_XS の 7 本で、llama.cpp（同じファイル）と比べて 2.5 節の基準を満たす |
-| 5 | IQ3_S（iq_tables.h を作る） | 同じ単体テスト。UD-Q3_K_XL で 7 本が基準を満たす |
-| 6a | IQ3_XXS、IQ2_S（24 GB 機向け） | 同じ単体テスト。UD-Q2_K_XL、UD-IQ3_XXS、UD-IQ2_M で 7 本が基準を満たす |
-| 6b | IQ2_XS、IQ2_XXS（16 GB 機向け） | 同じ単体テスト。UD-IQ2_XXS で 7 本が基準を満たす。4 節の C（MTP 層なし・token_embd をホスト・ctx 4096・ub 256）を `ABYSS_TEST_MEM_MB=16384` で真似て通る |
+| 4 | 16 GB 機：IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS（Dq、GEMV_INST、`gemv_kernel` の case、テスト用の `dq_` カーネル、iq_tables.h）と、4 節の C（MTP 層を読み込まない、token_embd をホスト、ctx 4096・ub 256） | 単体テスト：戻した値が C の参照とビット単位で一致（乱数のブロックと、実ファイルの 1000 行）。gemv は 1e-5、mm と mm_id は既存の基準。UD-IQ2_XXS の 7 本で、llama.cpp（同じファイル）と比べて 2.5 節の基準を満たす。C を `ABYSS_TEST_MEM_MB=16384` で真似て起動できる |
+| 5 | 24 GB 機：＋IQ3_S | 同じ単体テスト。UD-IQ2_M で 7 本が基準を満たす |
+| 6 | 32 GB 機：＋IQ4_XS と `embed_q5_k`（UD-IQ4_XS の token_embd が Q5_K） | 同じ単体テスト。UD-Q3_K_XL、UD-IQ4_XS、UD-Q2_K_XL、UD-IQ3_XXS で 7 本が基準を満たす |
 | 7 | IQ1_M（16 GB で上限を上げない場合） | 同上。UD-IQ1_M（llama.cpp でも質が低いので、llama.cpp との差だけを見る） |
 | 8 | 速さ（2.4 節の 1〜4） | 各変更で md5 が前の版と一致（足す順番を変えないもの）、または 7 本の基準を満たす。生成と prefill の tok/s を、同じファイルの llama.cpp と並べて記録する |
 | 9 | `--probe`、`--plan`、`ABYSS_AUTO`、start.sh の書き換え | `ABYSS_TEST_MEM_MB` と `ABYSS_TEST_WSET_MB` で 16／24／32／36／48／64 GB を真似る。選ばれた組（ファイル、モード、ub、ctx）が 4 節の表と一致し、理由の 1 行が出る |
@@ -317,7 +316,7 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 
 ## 7. 16〜24 GB の Mac（やり方・使い方・制限）
 
-24 GB は手順 6a、16 GB は手順 6b・7 で対応する。README とリリースノートに書く内容を先にまとめておく。数字は 4 節の見積もりで、実機では確かめていない。
+16 GB は手順 4（と 7）、24 GB は手順 5 で対応する。README とリリースノートに書く内容を先にまとめておく。数字は 4 節の見積もりで、実機では確かめていない。
 
 ### 7.1 今の状態
 
@@ -327,7 +326,7 @@ M1〜M3（Apple7〜9）で動くことが条件なので、M5 だけの機能は
 
 ### 7.2 Abyss で対応するときのやり方
 
-- 型：24 GB は手順 6a（IQ3_XXS、IQ2_S）、16 GB は手順 6b（IQ2_XS、IQ2_XXS）。IQ1_M（手順 7）は質が低いので、16 GB で上限を上げたくない人向け。
+- 型：16 GB は手順 4（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS）、24 GB は手順 5（＋IQ3_S）。IQ1_M（手順 7）は質が低いので、16 GB で上限を上げたくない人向け。
 - engram は手順 2〜3 のホスト読み（必須）。16 GB はさらに 4 節の C（MTP 層を読み込まない、token_embd もホスト、ctx 4096、ubatch 256）。
 - 重みのバッファの分割（手順 1）が必須。16 GB では、1 本のバッファの上限（maxBufferLength）がファイル 1 本より小さい見込み。
 - 既定値は `ABYSS_AUTO`（5 節）が、実際の上限と空きメモリから選ぶ。機種名では決めない。
