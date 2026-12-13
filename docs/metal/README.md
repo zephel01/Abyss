@@ -234,7 +234,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off, and leaves the MTP layer out of GPU memory (about 0.5 GB with UD-IQ2_XXS and UD-IQ2_M; `start.sh` sets 0 below 36 GB) |
+| `ABYSS_MTP` | 1 | MTP (one draft token, two columns verified together). Faster generation, the same output as without MTP (greedy, or sampling with the same seed). 0 turns it off, and leaves the MTP layer out of GPU memory (about 0.5 GB with UD-IQ2_XXS and UD-IQ2_M; `start.sh` sets 0 below 36 GB). On for MLX folders too from v0.2.6 (their MTP layer is loaded either way, so on costs no memory: 37.66 GB at context 8192, about 0.9 GB under a 48 GB Mac's GPU limit of 36864 MB; that margin is from the M3 Max imitating the limit, not tried on a 48 GB Mac) |
 | `ABYSS_PREFILL` | gemm | How the prompt is read. `gemv`: the one-position-at-a-time reference path (slow) |
 | `ABYSS_PREFILL_SMALL` | 32 | With `ABYSS_PREFILL=gemm`, a read of fewer tokens than this (a short follow-up turn, a short prompt) goes through the gemv path, which is faster there. 0: the GEMM path for every read |
 | `ABYSS_PREFIX` | 0 | 1: serve's conversation cache. A request that starts with the last one's prompt and answer, or with a saved point (the last turn, or the end of a system prompt of 2048 tokens or more), reads only the rest. About 66 MB per saved point |

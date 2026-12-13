@@ -3,7 +3,7 @@
 #   ./start.sh [--model GGUF] [--ple ENGRAM] [--port 8095] [--host 127.0.0.1] [--no-mtp] [--force] [--debug]
 #              [--display-sleep] [--allow-sleep]
 #   ./start.sh --model <MLX folder> [--tok-gguf GGUF]   # the MLX build (no --ple: its PLE table is in the folder; the
-#                                   # tokenizer and chat template come from the GGUF's header once; MTP off by default)
+#                                   # tokenizer and chat template come from the GGUF's header once; MTP on since 0.2.6)
 #   ./start.sh --report     # a report-<time>.tar.gz for an issue: this Mac, the build, the config, the log's tail
 #   ./start.sh --setup      # only this folder's own Python (.venv), then stop
 # Defaults: the paths README.txt's download puts the files at (~/models/qwen4/...).  The first run sets up this
@@ -264,8 +264,8 @@ if [ "$FREE" -ge 0 ] && [ "$FREE" -lt "$NEED" ]; then
         sort -rn | head -5 | awk -F'\t' '{printf "    %5.1f GB  %s\n", $1 / 1024, $2}' >&2 || true
     echo "  (Chrome: Settings > Performance > Memory Saver frees the tabs you are not looking at.)" >&2
 fi
-# MTP: on for a GGUF, off for MLX (its verify reads the weights twice: slower below ~79% acceptance; ABYSS_MTP=1 on)
-[ -n "$MTP" ] || { [ "$MLX" = 1 ] && MTP=0 || MTP=1; }
+# MTP: on (a GGUF, and an MLX folder since 0.2.6); --no-mtp or ABYSS_MTP=0 off
+[ -n "$MTP" ] || MTP=1
 # macOS marks files from a browser download; the engine and the kernels must not be
 xattr -dr com.apple.quarantine "$D" 2>/dev/null || true
 
