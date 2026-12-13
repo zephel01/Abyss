@@ -943,7 +943,9 @@ kernel void gemv_nc(device const uchar *W [[buffer(0)]], device const float *x [
     float acc[NC][GEMV_NR];
     for (int c = 0; c < NC; ++c)
         for (int r = 0; r < GEMV_NR; ++r) acc[c][r] = 0.f;
-    if (NC <= DQ_SHARE_NC) {
+    // 段 4: a6g64 (the MLX head, 2048x248320) takes the old order at every NC: c2 1285 us vs 1658 us with the shared
+    // unpack (M3 Max microbench); a 6-bit unit unpacked once and held for the columns costs more registers than it saves
+    if (NC <= DQ_SHARE_NC && !metal::is_same_v<Q, DqA6G64>) {
         for (uint u = lane; u < nu; u += 32)
             for (int r = 0; r < GEMV_NR; ++r) {
                 if (r0 + r >= a.M) continue;
