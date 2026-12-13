@@ -252,6 +252,9 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_EMBED` | gpu | `host`: token_embd stays in the file and the CPU copies each token's row (about 0.3 GB less GPU memory; needs `ABYSS_PLE=host` and `ABYSS_MTP=0`).  The output is the same.  `start.sh` sets it on 16 to 23 GB |
 | `ABYSS_CTX` | 8192 | The context when there is no `--max-context` (`start.sh` sets 4096 on 16 to 23 GB) |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
+| `ABYSS_MTP_AUTO` | MLX: 1, GGUF: 0 | 1: when the last 32 drafts' acceptance is below the break-even (from the measured iteration and token times), generate 64 tokens without drafts, then try 16 drafts. The output is the same. Not with the host engram or sampling |
+| `ABYSS_MTP_PRE` | 1 | 0: do not encode MTP's next iteration ahead (MLX folders only) |
+| `ABYSS_WAIT` | spin | `block`: generation waits by sleeping, as up to v0.2.4 (together with `ABYSS_CBEV=shared`) |
 
 `--max-context N` (up to 8192) makes the context shorter.
 
@@ -283,6 +286,21 @@ The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `
 - Generation without MTP on ja and code is faster than before mainly because of fewer pauses: with the engram on the host, a clean 1024-token run had 0 pauses over 50 ms per 1000 tokens, against 1–2 with `ABYSS_PLE=gpu` (step 3). With Chrome in use pauses still come more often; not measured again for this version.
 - How much MTP helps depends on the text (draft acceptance 0.57–0.78).
 - Generation after p8k is left out. The p8k prompt is the same document twice, so the generated tokens copy the prompt and MTP acceptance is 1.000; that does not show the speed on ordinary text.
+
+### v0.2.5 generation (2026-12-13, clean, gen 256, new and 0.2.4 alternating, median of 3 rounds)
+
+| | ja new / 0.2.4 | code new / 0.2.4 | after p4k new / 0.2.4 |
+|---|---|---|---|
+| GGUF, no MTP | 83.3 / 83.8 | 84.0 / 83.5 | 75.4 / 75.5 |
+| GGUF, MTP | 91.4 / 87.7 | 100.1 / 95.5 | 94.0 / 89.5 |
+| MLX folder, no MTP | 90.4 / 85.3 | 89.8 / 75.4 | 81.1 / 69.1 |
+| MLX folder, MTP | 96.3 / 91.8 | 95.6 / 90.9 | 91.1 / 86.4 |
+
+- After p4k is 256 tokens here (128 in the table above).
+- GGUF with MTP: a separate single run (88.3 / 96.4 / 81.9) was the same as the table above, so how much of the +4–5% is real is not settled.
+- MLX without MTP, ja: the 0.2.4 value is from runs without late wake-ups (60.1 with them).
+- MLX's automatic MTP switch (`ABYSS_MTP_AUTO`): gen 1024 ja 86.1–86.4 → 90.0–90.1, code 97.2 → 96.0 tok/s. Gen 256 unchanged.
+- With Chrome in use: MLX without MTP, ja gen 1024, 81.4 → 90.5. GGUF without MTP 81.9 → 81.6, with MTP 83.9 → 87.9 (one run each). MLX ja gen 1024 over 4 rounds (median): no MTP 89.5, MTP 86.6, MTP with the automatic switch 89.6.
 
 ## Known limits
 
