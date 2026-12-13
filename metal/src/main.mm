@@ -173,6 +173,8 @@ struct Runner {
     // ABYSS_WAIT (5a): how the decode waits for a buffer it needs.  spin (default): poll its event like ple_spin, then
     // waitUntilCompleted (which then returns at once); block: waitUntilCompleted alone, the thread sleeping (it woke late,
     // 1-5 ms, in most MLX runs without host PLE, the GGUF path spinning already).  The GPU's work is the same either way
+    // (GGUF without MTP too: block was 3.7% slower there at gen 256 with Chrome open, the PLE gate's wait taking its late
+    // wake, OMLX_COMPARE 15.3)
     bool wait_spin = true;
     MTLSharedEventListener *ple_lis = nil;
     void ple_wake_init() {
@@ -738,6 +740,28 @@ struct Runner {
     // every emitted token, so the tokens are greedy's.  State: the trunk has done positions <= q, hist[q + 1] is
     // emitted and the trunk's R at q is in Rsave slot rs; MTP's K / V rows < q are written.
     int mtp_drafts = 0, mtp_accepted = 0, mtp_iters = 0;
+    // MTP auto (ABYSS_MTP_AUTO, OMLX_COMPARE 16): the drafts stop while the recent acceptance a is below the break-even
+    // a* = (an iteration's wall) / (a token's wall without drafts) - 1 - both walls measured while running (the median
+    // of the last 15 host wake-to-wake times: one stall, 100 ms in a run, does not move it), the fixed 0.62 (MLX) / 0.44 (GGUF) only until each was measured once; after `wait`
+    // tokens without drafts (64, doubled on a failed trial up to 512) a trial of 16 drafts.  The tokens are the same
+    // either way (the trunk's argmax decides every token).  The walls carry over between serve requests
+    int auto_off = 0, auto_sw = 0;   // the last generate_spec(): tokens without drafts, times the drafts stopped
+    double gpu_off_ms = 0;           // their GPU time (in gpu_dec_ms too)
+    double auto_it_ms = 0, auto_tok_ms = 0, auto_thr = 0;   // the walls' medians (0: not measured yet), the last a*
+    struct Med {   // the median of the last N samples
+        static constexpr int N = 15;
+        double v[N] = {};
+        int n = 0, i = 0;
+        double add(double x) {
+            v[i] = x;
+            i = (i + 1) % N;
+            n = std::min(n + 1, N);
+            double s[N];
+            std::copy(v, v + n, s);
+            std::nth_element(s, s + n / 2, s + n);
+            return s[n / 2];
+        }
+    } auto_it_med, auto_tok_med;
     int mtp_conf_n = 0, mtp_conf_acc = 0;   // ABYSS_MTP_CONF: the drafts with softmax p >= 0.75 (CUDA's MIN), accepted
     // ABYSS_MTP_CONF: drafts and accepted by the draft's softmax p: < 0.3, 0.3-0.5, 0.5-0.75, >= 0.75
     int conf_n[4] = {0, 0, 0, 0}, conf_acc[4] = {0, 0, 0, 0};
@@ -758,6 +782,8 @@ struct Runner {
         n_gen = 0;
         stopped = false;
         mtp_drafts = mtp_accepted = mtp_iters = mtp_conf_n = mtp_conf_acc = 0;
+        auto_off = auto_sw = 0;
+        gpu_off_ms = 0;
         for (int b = 0; b < 4; ++b) conf_n[b] = conf_acc[b] = 0;
         eid_c0 = eid_c1 = eid_un = 0;
         eid_layers = 0;
@@ -895,6 +921,75 @@ struct Runner {
             }
             e->end(b, en, false);
             return b;
+        };
+        // MTP auto: the paths whose tokens-without-drafts step is the plain decode's (one column, hist written on the
+        // GPU): not sampled, not split (host PLE), the 2-column verify.  ABYSS_MTP_AUTO=0 off, =1 on GGUF too (default:
+        // MLX only - GGUF's drafts already pay at 0.55); ABYSS_MTP_AUTO_A=x the initial a*
+        const char *au_env = getenv("ABYSS_MTP_AUTO");
+        const bool au_ok = !sm && !split && !seq && chain == 1 && vcols == 2;
+        const bool au_on = au_ok && (au_env ? atoi(au_env) != 0 : e->is_mlx());
+        const double au_a0 = getenv("ABYSS_MTP_AUTO_A") ? atof(getenv("ABYSS_MTP_AUTO_A")) : e->is_mlx() ? 0.62 : 0.44;
+        constexpr int AU_WIN = 32, AU_TRIAL = 16, AU_WAIT0 = 64, AU_WAIT_MAX = 512;
+        constexpr double AU_MARGIN = 0.03;
+        bool au_hist[AU_WIN] = {};
+        int au_n = 0, au_acc = 0, au_wait = AU_WAIT0;   // the window's drafts (up to AU_WIN) and accepted
+        bool au_trial = false;
+        double au_prev_tc = 0;   // the last iteration's wake (0: the one before was not an iteration)
+        auto au_threshold = [&]() {
+            auto_thr = auto_it_ms > 0 && auto_tok_ms > 0 ? auto_it_ms / auto_tok_ms - 1 : au_a0;
+            return auto_thr;
+        };
+        // n steps without drafts, one column each in a buffer of its own (the next one committed before the wait, as
+        // generate()), each also writing MTP's K / V row for the position before (so the drafts can start again);
+        // the R alternates between Rsave slots 4 and 5 (the verify's are 0-3, the snapshot's 0, RLAST's 7).
+        // 0: done (q, rs at the last step), 1: stop (finish()), -1: error
+        auto off_run = [&](int n) -> int {
+            int qs = q, rss = rs, rps = rows_p, rrs = rows_rs;
+            auto spare = [](int r) { return r == 4 ? 5 : 4; };
+            auto sub = [&](int k) {
+                id<MTLComputeCommandEncoder> en;
+                id<MTLCommandBuffer> b = e->begin(en);
+                if (rps >= 0) e->encode_mtp(en, rps, rrs, 0, true, false);
+                e->encode_mtp(en, qs, rss, 0, true, false);
+                e->encode(en, qs + 1, true, true, k & 1, spare(rss));   // hist[qs + 2] on the GPU
+                e->end(b, en);
+                rps = -1;
+                rss = spare(rss);
+                ++qs;
+                return b;
+            };
+            id<MTLCommandBuffer> cur = sub(0), nxt = nil;
+            uint64_t cur_ev = e->ev();
+            double prev_tc = 0;
+            for (int k = 0; k < n; ++k) @autoreleasepool {
+                // the next only when this step's token is not the last one asked for
+                nxt = k + 1 < n && n_gen + 1 < max_new ? sub(k + 1) : nil;
+                const uint64_t nxt_ev = e->ev();
+                if (wait_spin) ple_spin(cur_ev, cur);
+                if (!wait_ok(cur, err)) {
+                    if (nxt) [nxt waitUntilCompleted];
+                    return -1;
+                }
+                const double tc = now_ms();
+                if (prev_tc > 0) auto_tok_ms = auto_tok_med.add(tc - prev_tc);   // a step's wall with the next one queued
+                prev_tc = nxt ? tc : 0;
+                const double g = (cur.GPUEndTime - cur.GPUStartTime) * 1e3;
+                gpu_dec_ms += g;
+                gpu_off_ms += g;
+                ++auto_off;
+                rows_p = -1;
+                rs = spare(rs);
+                ++q;
+                // a stop with the next step in flight: it stepped q + 1 (the GDN state's other parity, as a rejected
+                // column) and wrote R to the slot that is not rs, so q, rs stay as they are
+                if (!emit(hist[q + 1])) {
+                    if (nxt) [nxt waitUntilCompleted];
+                    return 1;
+                }
+                cur = nxt;
+                cur_ev = nxt_ev;
+            }
+            return 0;
         };
         if (!emit(hist[q + 1])) return finish();
         for (int it = 0;; ++it) @autoreleasepool {
@@ -1059,6 +1154,35 @@ struct Runner {
                 pre_next = pre_cb[n_win == 2];
                 if (!pre_next) e->set_ev(pre_ev);
             }
+            if (!au_on) continue;
+            // the iteration's wall: wake to wake (the first after a start or after steps without drafts not counted)
+            if (au_prev_tc > 0) auto_it_ms = auto_it_med.add(tc - au_prev_tc);
+            au_prev_tc = tc;
+            if (au_n == AU_WIN) au_acc -= au_hist[mtp_drafts % AU_WIN];
+            else ++au_n;
+            au_hist[mtp_drafts % AU_WIN] = n_win == 2;
+            au_acc += n_win == 2;
+            const double thr = au_threshold() - AU_MARGIN;
+            bool off = false;
+            if (au_trial && au_n >= AU_TRIAL) {
+                off = au_acc < thr * au_n;
+                au_wait = off ? std::min(au_wait * 2, AU_WAIT_MAX) : AU_WAIT0;
+                au_trial = false;
+            } else if (!au_trial && au_n == AU_WIN) {
+                off = au_acc < thr * AU_WIN;
+            }
+            if (!off) continue;
+            if (pre_next) {   // 5b's buffer for the next iteration: dropped
+                pre_next = nil;
+                e->set_ev(pre_ev);
+            }
+            ++auto_sw;
+            const int rc = off_run(au_wait);
+            if (rc < 0) return false;
+            if (rc > 0) break;
+            au_n = au_acc = 0;
+            au_trial = true;
+            au_prev_tc = 0;
         }
         if (pre_on) e->set_ev(pre_ev);   // the dropped buffers' value: finish()'s buffer waits for the last committed one
         return finish();
@@ -1536,9 +1660,11 @@ int main(int argc, char **argv) {
                 }
                 char extra[512] = "";
                 if (mtp)
-                    snprintf(extra, sizeof extra, " mtp accepted %d/%d (%.3f) iters %d gpu %.3f ms/iter", r.mtp_accepted,
-                             r.mtp_drafts, r.mtp_drafts ? (double) r.mtp_accepted / r.mtp_drafts : 0.0, r.mtp_iters,
-                             r.mtp_iters ? r.gpu_dec_ms / r.mtp_iters : 0.0);
+                    snprintf(extra, sizeof extra,
+                             " mtp accepted %d/%d (%.3f) iters %d gpu %.3f ms/iter auto off %d sw %d a* %.3f (%.2f / %.2f ms)",
+                             r.mtp_accepted, r.mtp_drafts, r.mtp_drafts ? (double) r.mtp_accepted / r.mtp_drafts : 0.0,
+                             r.mtp_iters, r.mtp_iters ? (r.gpu_dec_ms - r.gpu_off_ms) / r.mtp_iters : 0.0, r.auto_off,
+                             r.auto_sw, r.auto_thr, r.auto_it_ms, r.auto_tok_ms);
                 if (r.host_picks())
                     snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " sample %.4f ms/pick (%d)",
                              r.samp_n ? r.samp_ms / r.samp_n : 0.0, r.samp_n);
@@ -1862,17 +1988,21 @@ int main(int argc, char **argv) {
                     .kv("pf_gpu_ms", r.pre_gpu_ms).kv("pf_wall_ms", pp).kv("gen", ng).kv("gen_wall_ms", dec);
                 if (ng > 1) l.kv("gen_ms_tok", r.gpu_dec_ms / (ng - 1), 3);
                 else l.kv("gen_ms_tok", "-");
-                if (spec) l.kv("mtp_acc", r.mtp_accepted).kv("mtp_off", r.mtp_drafts);
-                else l.kv("mtp_acc", "-").kv("mtp_off", "-");
+                if (spec)
+                    l.kv("mtp_acc", r.mtp_accepted).kv("mtp_off", r.mtp_drafts).kv("auto_off", r.auto_off)
+                        .kv("auto_sw", r.auto_sw).kv("auto_a", r.auto_thr, 3);
+                else l.kv("mtp_acc", "-").kv("mtp_off", "-").kv("auto_off", "-").kv("auto_sw", "-").kv("auto_a", "-");
                 l.kv("finish", fin).kv("alloc_mb", (unsigned long long) ([m.dev currentAllocatedSize] >> 20))
                     .kv("thermal", (int) [NSProcessInfo processInfo].thermalState).emit();
             }
             // DONE generated prompt prefill_ms decode_ms finish, then server.py's optional fields: drafts accepted,
             // drafts offered, reused (no cache: 0), hits, lookups (no lookup decoding: 0 0, server.py's hit rate None),
-            // verify steps - its timings' draft_n / draft_n_accepted and the tokens a step (generated / steps)
+            // verify steps (MTP auto's steps without drafts counted as steps) - its timings' draft_n / draft_n_accepted and
+            // the tokens a step (generated / steps)
             if (spec)
                 printf("DONE %d %zu %.1f %.1f %s %d %d %d 0 0 %d\n", ng, prompt.size(), pp, dec,
-                       stopped ? "stop" : stop_req ? "stopped" : "length", r.mtp_accepted, r.mtp_drafts, reused, r.mtp_iters);
+                       stopped ? "stop" : stop_req ? "stopped" : "length", r.mtp_accepted, r.mtp_drafts, reused,
+                       r.mtp_iters + r.auto_off);
             else
                 printf("DONE %d %zu %.1f %.1f %s 0 0 %d\n", ng, prompt.size(), pp, dec,
                        stopped ? "stop" : stop_req ? "stopped" : "length", reused);
