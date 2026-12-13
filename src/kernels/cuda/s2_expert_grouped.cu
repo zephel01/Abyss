@@ -20,6 +20,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include "strata/kernels/packed_bytes.hpp"
+#include "strata/kernels/f16_bits.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -284,7 +285,9 @@ __global__ void cpu_order_quantize_kernel(const float* x, uint8_t* blocks, float
     const float s = amax > 0.0f ? __fdiv_rn(amax, 127.0f) : 0.0f;
     const float inv = s > 0.0f ? __fdiv_rn(1.0f, s) : 0.0f;
     scales[c] = s;
-    const uint16_t bits = __half_as_ushort(__float2half_rn(s));
+    // (not __half_as_ushort(__float2half_rn(s)): CUDA 12.9 / 13.0's ptxas compiles that, stored as two bytes, to
+    // F2I.U8.F16 and the scale's low byte comes out 0 - Strata d6712de45; the integer conversion is the same bits)
+    const uint16_t bits = strata::kernels::f16_from_f32(s);
     out[0] = (uint8_t) bits;
     out[1] = (uint8_t) (bits >> 8);
     int sum = 0;
