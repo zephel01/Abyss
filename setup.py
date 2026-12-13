@@ -109,7 +109,7 @@ def run(cmd, cwd=None, env=None, check=True, quiet=False, echo=True):
     if r is None:
         r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env,
                            stdout=subprocess.PIPE if quiet else None, stderr=subprocess.STDOUT if quiet else None,
-                           text=True)
+                           text=True, errors="replace")
     if check and r.returncode != 0:
         if quiet and r.stdout:
             say(r.stdout[-4000:])
@@ -117,9 +117,23 @@ def run(cmd, cwd=None, env=None, check=True, quiet=False, echo=True):
     return r
 
 
+def _decode_out(raw) -> str:
+    # a tool's output as text: UTF-8, else (Windows tools may write in the console's code page) the OEM code page,
+    # never an exception (a non-English Windows' vswhere crashed the setup: Project Maya #1695)
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("oem" if os.name == "nt" else "latin-1", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def out(cmd):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout
+        return _decode_out(subprocess.run(cmd, capture_output=True, timeout=60).stdout)
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -359,7 +373,8 @@ def find_vcvars(cuda=True):
     # ROCm's clang (the HIP build: cuda=False) takes a newer one too, 2019/2022 first
     for versions in ([["-version", "[16.0,18.0)"]] if cuda else [["-version", "[16.0,18.0)"], []]):
         p = out([str(vswhere), "-latest", "-products", "*", *versions, "-requires",
-                 "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"]).strip()
+                 "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-utf8", "-property",
+                 "installationPath"]).strip()
         v = Path(p) / "VC/Auxiliary/Build/vcvars64.bat" if p else None
         if v and v.exists():
             return v
@@ -691,7 +706,7 @@ def amd_gpus(hipinfo=None):
             vram = 0.0
         try:
             name = (dev / "product_name").read_text().strip() or f"AMD Radeon ({arch})"
-        except OSError:
+        except (OSError, UnicodeDecodeError):   # (a product_name that is not UTF-8: Project Maya #1672)
             name = f"AMD Radeon ({arch})"
         if name == f"AMD Radeon ({arch})" and arch in AMD_NAMES:
             name = AMD_NAMES[arch]

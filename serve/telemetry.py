@@ -221,7 +221,7 @@ class _AmdSysfs:
         try:
             with open(path) as f:
                 return f.read().strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):   # (a sysfs file that is not UTF-8, a product_name: Project Maya #1672)
             return None
 
     def _int(self, folder, name):
