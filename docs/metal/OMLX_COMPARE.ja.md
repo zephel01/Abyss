@@ -250,7 +250,7 @@ abyss-metal で mlx-community/Qwen4-35B-A3B-oQ4e-mtp を MLX の経路（MLX.ja.
    - GGUF の経路は複数列の kernel を持っているが、専門家は列ごとに 8 個ずつ読む（+2.6 ms）。hc_pre・topk も列ごとに回る（+1.1 ms）。
 2. **MTP なしの差**（0.55〜1.2 ms）
    - 読む量はほぼ同じで、帯域もほぼ同じ（7 節）。差は次のものから来ていると見ている。
-     - 合間：MLX の経路は 0.6 ms で、GGUF の経路の 0.2 ms より長い。TIME 行で enc（0.6 ms）とほぼ同じなので、エンコードが GPU と重なっていない（推測）。
+     - 合間：MLX の経路は 0.6 ms で、GGUF の経路の 0.2 ms より長い。最初は「TIME 行の enc（0.6 ms）とほぼ同じなので、エンコードが GPU と重なっていない」と見ていたが、**これは誤り**。MTP なしの経路は、CB t＋1 を GPU に送ってから CB t を待っているので、エンコードはすでに GPU と重なっている（main.mm を読んで確かめた）。違いは待ち方で、GGUF の経路（host の PLE）はイベントを spin で見て待ち、MLX の経路は waitUntilCompleted で CPU が眠る。合間と wake の遅れはここから来ていると見ている（12 節、候補 5a）。
      - （最初は「hc down の 1 列 kernel の遅さ 0.36 ms」を挙げていたが、使っていない kernel の値だった。9 節の注）
      - dispatch の数：oMLX は MoE を 3 本・hc を 2 本で回し、abyss は 6 本・3 本で回す（ソースを読んだ範囲）。
 3. **oMLX のほうが受理率が低くても速いこと**：検証 1 回のコストが小さいためで、MTP の層の出来の差ではない（受理率は 4 節でほぼ同じ）。
@@ -258,7 +258,7 @@ abyss-metal で mlx-community/Qwen4-35B-A3B-oQ4e-mtp を MLX の経路（MLX.ja.
 **次に手を入れる候補**（効きそうな順）
 
 1. **affine の型に複数列の GEMV を足す**（gemv・gu・hc の r1・hc_up8）。重みを 1 回読み、列ごとの bits は 1 列と同じにする。MLX の経路の MTP で 1 iter 1.9〜5 ms 縮む見込み。
-2. **MLX の経路の合間（0.6 ms/トークン、MTP ありで 1.2 ms/iter）を GGUF の経路並み（0.2〜0.5 ms）にする**。エンコードを GPU と重ねる。
+2. **MLX の経路の合間（0.6 ms/トークン、MTP ありで 1.2 ms/iter）を GGUF の経路並み（0.2〜0.5 ms）にする**。MTP なしは待ち方（spin）、MTP ありは次の iter のエンコードを GPU と重ねる（上の訂正を参照）。
 3. **head の 2 列を見直す**（Q6_K の _c2 が 1 列の +36%、mx の 6 bit は +6%）。あわせて、MoE の dispatch をまとめる（6 本 → 3 本）。
 
 ここに挙げた oMLX のやり方は、ソースを読んで考え方として参考にしたもの。コードは写していない。
