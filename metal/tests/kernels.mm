@@ -1816,6 +1816,46 @@ static void test_nc_hc_up8(uint32_t has_inject, uint32_t nlo, int nc) {
     report(name, bad == 0, (double) bad, "bits");
 }
 
+// an MLX model's hc GEMVs, NC columns: gemv_r1_<a>_cN and hc_up8_<a>_cN against the one-column kernel on each column
+static void test_nc_r1_aff(const QType &q, int K, int M, int nc) {
+    const uint32_t xs = K + 32, ys = M + 4;
+    std::vector<uint8_t> w = qrows(q, M, K);
+    auto x = fvec((size_t) nc * xs, -2, 2);
+    id<MTLBuffer> bw = vbuf(w), bx = vbuf(x), y0 = zbuf(nc * ys * 4), y1 = zbuf(nc * ys * 4);
+    GemvArgs a{};
+    a.K = K; a.M = M; a.row_bytes = arow(q, K);
+    const std::string k1 = std::string("gemv_r1_") + q.name;
+    for (int c = 0; c < nc; ++c)
+        run(k1.c_str(), {{0, bw}, {1, bx, (uint64_t) c * xs * 4}, {2, y0, (uint64_t) c * ys * 4}}, &a, sizeof a, 3, S1(M), S1(32));
+    GemvArgs an = a;
+    an.x_bstride = xs; an.y_bstride = ys;
+    const std::string kn = k1 + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bx}, {2, y1}}, &an, sizeof an, 3, S1(M), S1(32));
+    const size_t bad = bitdiff(rd<float>(y0, nc * ys), rd<float>(y1, nc * ys));
+    report(kn + " " + std::to_string(K) + "x" + std::to_string(M), bad == 0, (double) bad, "bits");
+}
+static void test_nc_hc_up8_aff(const QType &q, uint32_t has_inject, uint32_t nlo, int nc) {
+    const uint32_t E = 2048, hc = 4;
+    const uint32_t ts = 1024, xns = hc * E + 64, xs = E + 64, is = 16;
+    auto xn = fvec((size_t) nc * xns, -3, 3), inj = fvec(nc * is, 0, 2), t = fvec(nc * ts, -4, 4);
+    std::vector<uint8_t> w = qrows(q, hc * E, nlo);
+    const uint64_t rb = arow(q, nlo);
+    id<MTLBuffer> bw = vbuf(w), bxn = vbuf(xn), bt = vbuf(t), x0 = zbuf(nc * xs * 4), inj0 = vbuf(inj), x1 = zbuf(nc * xs * 4),
+                  inj1 = vbuf(inj);
+    HcUpArgs ua{E, hc, nlo, has_inject, rb};
+    const std::string k1 = std::string("hc_up8_") + q.name;
+    for (int c = 0; c < nc; ++c)
+        run(k1.c_str(), {{0, bw}, {1, bt, (uint64_t) c * ts * 4}, {2, bxn, (uint64_t) c * xns * 4}, {3, x0, (uint64_t) c * xs * 4},
+                         {4, inj0, (uint64_t) c * is * 4}}, &ua, sizeof ua, 5, S1(E / 16), S1(128));
+    HcUpNArgs un{E, hc, nlo, has_inject, rb, ts, xns, xs, is};
+    const std::string kn = k1 + "_c" + std::to_string(nc);
+    run(kn.c_str(), {{0, bw}, {1, bt}, {2, bxn}, {3, x1}, {4, inj1}}, &un, sizeof un, 5, S1(E / 16), S1(128));
+    const size_t bad = bitdiff(rd<float>(x0, nc * xs), rd<float>(x1, nc * xs)) + bitdiff(rd<float>(inj0, nc * is), rd<float>(inj1, nc * is));
+    char name[80];
+    snprintf(name, sizeof name, "%s nlo %u inject %u", kn.c_str(), nlo, has_inject);
+    report(name, bad == 0, (double) bad, "bits");
+}
+
 // ---------------------------------------------------------------- G1: the T-column kernels against the one-token
 // kernels a token at a time (bits: the same expressions, a token's column at its stride)
 static id<MTLBuffer> tokbuf(uint32_t p0, uint32_t T, std::vector<uint32_t> st, uint32_t n = 0) {
@@ -2273,6 +2313,18 @@ int main(int argc, char **argv) {
             test_nc_q8w1(256, 37, nc);
             for (uint32_t inj : {0u, 1u}) test_nc_hc_up8(inj, 256, nc);
             test_nc_hc_up8(1, 128, nc);
+            for (int qi = 8; qi <= 12; ++qi) {      // the MLX affine types (Ld<DqA>)
+                const QType &q = QT[qi];
+                test_nc_gemv(q, 2048, 1003, nc);
+                test_nc_gemv(q, 512, 37, nc);
+                test_nc_rg(q, 2048, 255, nc);
+                test_nc_gu(q, 2048, 512, nc);
+                test_nc_gu(q, 512, 37, nc);
+                test_nc_r1_aff(q, 8192, 260, nc);
+                test_nc_r1_aff(q, 256, 37, nc);
+                for (uint32_t inj : {0u, 1u}) test_nc_hc_up8_aff(q, inj, 256, nc);
+                test_nc_hc_up8_aff(q, 1, 128, nc);
+            }
         }
     }
     if (want("mm")) {

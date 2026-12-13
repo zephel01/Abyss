@@ -565,10 +565,12 @@ void Engine::gemv_rg(const WRef &w, const WRef &w2, Buf x, Buf y, Buf y2) {
 
 // MTP 段 4: the NC-column kernels' counts (gemv.metal); scratch holds NCOL columns
 static bool nc_kernel(int nc) { return nc == 2 || nc == 3 || nc == 4 || nc == 8; }
+// the MLX affine types: Ld<DqA> (gemv.metal) unpacks a unit once for the columns
+static bool aff_type(uint32_t t) { return t == T_A4G64 || t == T_A6G64 || t == T_A8G64 || t == T_A8G128 || t == T_A4G32; }
 static bool gemv_nc_type(uint32_t t) {
-    return t == T_F32 || t == T_F16 || t == T_BF16 || t == T_Q8_0 || t == T_Q6_K;
+    return t == T_F32 || t == T_F16 || t == T_BF16 || t == T_Q8_0 || t == T_Q6_K || aff_type(t);
 }
-static bool gu_nc_type(uint32_t t) { return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K; }
+static bool gu_nc_type(uint32_t t) { return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || aff_type(t); }
 
 void Engine::gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t xo, uint64_t yo, const WRef *up) {
     const bool one = !nc_kernel(nc) || w.ne[2] != 1 || (up ? !gu_nc_type(w.type) : !gemv_nc_type(w.type));
@@ -670,11 +672,10 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
                      down.off % 2 == 0 && down.row_bytes % 2 == 0;
     const bool up8 = fuse_hc && up.type == T_Q8_0 && h.hc <= HC_MAX && h.hc_lr <= HC_NLO_MAX && h.hc_lr % 32 == 0;
     // an MLX model (affine down / up): the same spread of the work (gemv_r1_<a>, hc_up8_<a>), gemv_t's row sums (bits);
-    // a column at a time (no NC kernels).  ABYSS_OLD=hc_gemv: gemv + hc_lo + gemv + hc_combine
-    auto aff = [](uint32_t t) { return t == T_A4G64 || t == T_A6G64 || t == T_A8G64 || t == T_A8G128 || t == T_A4G32; };
-    const bool hca = wide_hcgemv && fuse_hc && aff(down.type) && aff(up.type) && down.ne[2] == 1 && h.hc <= HC_MAX &&
-                     h.hc_lr <= 256 && h.hc_lr % 32 == 0;
-    if (nc > 1 && !(nc_kernel(nc) && q8w && up8 && wide_hcgemv && h.hc_lr <= 256)) {
+    // NC columns: gemv_r1_<a>_cN, hc_up8_<a>_cN.  ABYSS_OLD=hc_gemv: gemv + hc_lo + gemv + hc_combine
+    const bool hca = wide_hcgemv && fuse_hc && aff_type(down.type) && aff_type(up.type) && down.ne[2] == 1 &&
+                     h.hc <= HC_MAX && h.hc_lr <= 256 && h.hc_lr % 32 == 0;
+    if (nc > 1 && !(nc_kernel(nc) && ((q8w && up8) || hca) && wide_hcgemv && h.hc_lr <= 256)) {
         // no NC kernels for this path: a column at a time
         const int pend = pend_;
         for (int c = 0; c < nc; ++c) {
@@ -727,12 +728,15 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         a.K = (uint32_t) down.ne[0];
         a.M = (uint32_t) down.ne[1];
         a.row_bytes = down.row_bytes;
+        a.x_bstride = (uint32_t) xn_.cs;
+        a.y_bstride = (uint32_t) t_.cs;
         [enc_ setBuffer:down.buf offset:down.off atIndex:0];
-        set(1, B(xn_));
-        setw(2, B(t_));
+        set(1, Bn(xn_, nc));
+        setw(2, Bn(t_, nc));
         bytes(3, a);
-        if (profile) nbytes_ = (double) a.M * down.row_bytes + 4.0 * (a.K + a.M);
-        const std::string kn = std::string("gemv_r1_") + (gemv_kernel(down.type) + 5);
+        if (profile) nbytes_ = (double) a.M * down.row_bytes + 4.0 * nc * (a.K + a.M);
+        const std::string kn = std::string("gemv_r1_") + (gemv_kernel(down.type) + 5) +
+                               (nc == 1 ? std::string() : "_c" + std::to_string(nc));
         std::string tag;
         if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
         dispatch(kn.c_str(), MTLSizeMake(a.M, 1, 1), MTLSizeMake(32, 1, 1), tag);
@@ -750,7 +754,8 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
             HcUpNArgs ua{(uint32_t) h.E, (uint32_t) h.hc, (uint32_t) h.hc_lr, inject ? 1u : 0u, up.row_bytes,
                          (uint32_t) t_.cs, (uint32_t) xn_.cs, (uint32_t) x_.cs, (uint32_t) inj_.cs};
             bytes(5, ua);
-            const std::string kn = "hc_up8_a4_c" + std::to_string(nc);
+            const std::string kn = (hca ? std::string("hc_up8_") + (gemv_kernel(up.type) + 5) : std::string("hc_up8_a4")) +
+                                   "_c" + std::to_string(nc);
             dispatch(kn.c_str(), MTLSizeMake((h.E + 15) / 16, 1, 1), MTLSizeMake(128, 1, 1));
             return;
         }

@@ -592,6 +592,43 @@ template <> struct Ld<DqQ5W> {
     }
     static float dotw(thread const U32 &w, thread const float4 *xv, float sx) { return dotw_k(w, xv, sx); }
 };
+// MLX affine: the unit's 32 integers as float in DqA::dot32's order (4 bit: a word's low then high 4 values; 8 bit: a
+// word's 4; 6 bit: 16 values in 3 words, twice), sc and bias in d and m; dotw: the same 8 dots in order, sc s + bi sx
+template <int BITS, int G> struct Ld<DqA<BITS, G>> {
+    static U32 load(device const uchar *row, uint u) {
+        U32 r;
+        device const uchar *b = row + (u * 32 / G) * (4 + G * BITS / 8);
+        r.d = bf16f(*(device const ushort *) b);
+        r.m = bf16f(*(device const ushort *) (b + 2));
+        device const uint *q = (device const uint *) (b + 4) + (u * 32 % G) * BITS / 32;
+        if (BITS == 4) {
+            for (int i = 0; i < 4; ++i) {
+                const uint w = q[i];
+                r.w[2 * i] = float4(w & 15, (w >> 4) & 15, (w >> 8) & 15, (w >> 12) & 15);
+                r.w[2 * i + 1] = float4((w >> 16) & 15, (w >> 20) & 15, (w >> 24) & 15, w >> 28);
+            }
+        } else if (BITS == 8) {
+            for (int i = 0; i < 8; ++i) {
+                const uint w = q[i];
+                r.w[i] = float4(w & 255, (w >> 8) & 255, (w >> 16) & 255, w >> 24);
+            }
+        } else {
+            for (int h = 0; h < 2; ++h) {
+                const uint w0 = q[3 * h], w1 = q[3 * h + 1], w2 = q[3 * h + 2];
+                r.w[4 * h] = float4(w0 & 63, (w0 >> 6) & 63, (w0 >> 12) & 63, (w0 >> 18) & 63);
+                r.w[4 * h + 1] = float4((w0 >> 24) & 63, (w0 >> 30) | ((w1 & 15) << 2), (w1 >> 4) & 63, (w1 >> 10) & 63);
+                r.w[4 * h + 2] = float4((w1 >> 16) & 63, (w1 >> 22) & 63, (w1 >> 28) | ((w2 & 3) << 4), (w2 >> 2) & 63);
+                r.w[4 * h + 3] = float4((w2 >> 8) & 63, (w2 >> 14) & 63, (w2 >> 20) & 63, w2 >> 26);
+            }
+        }
+        return r;
+    }
+    static float dotw(thread const U32 &w, thread const float4 *xv, float sx) {
+        float s = 0.f;
+        for (int i = 0; i < 8; ++i) s += dot(w.w[i], xv[i]);
+        return w.d * s + w.m * sx;
+    }
+};
 // dot32_q8w's unit (the hc GEMVs)
 static inline U32 load_q8w(device const uchar *row, uint u) {
     U32 r;
@@ -950,6 +987,11 @@ GEMV_NC_ALL("f32", DqF32)
 GEMV_NC_ALL("f16", DqF16)
 GEMV_NC_ALL("bf16", DqBF16)
 GEMV_NC_ALL("q8_0", DqQ8_0)
+GEMV_NC_ALL("a4g64", DqA4G64)
+GEMV_NC_ALL("a6g64", DqA6G64)
+GEMV_NC_ALL("a8g64", DqA8G64)
+GEMV_NC_ALL("a8g128", DqA8G128)
+GEMV_NC_ALL("a4g32", DqA4G32)
 
 // the router and the shared expert's gate (gemv_rg_t's rows), NC columns; y2 + c a.pad
 template <typename Q, int NC>
@@ -1014,6 +1056,11 @@ GEMV_RG_NC_ALL("f32", DqF32)
 GEMV_RG_NC_ALL("f16", DqF16)
 GEMV_RG_NC_ALL("bf16", DqBF16)
 GEMV_RG_NC_ALL("q8_0", DqQ8_0)
+GEMV_RG_NC_ALL("a4g64", DqA4G64)
+GEMV_RG_NC_ALL("a6g64", DqA6G64)
+GEMV_RG_NC_ALL("a8g64", DqA8G64)
+GEMV_RG_NC_ALL("a8g128", DqA8G128)
+GEMV_RG_NC_ALL("a4g32", DqA4G32)
 
 // gate + up + SwiGLU (gemv_gu_t's rows, one matrix: the shared expert), NC columns
 template <typename Q, int NC>
@@ -1079,6 +1126,11 @@ kernel void gemv_gu_nc(device const uchar *Wg [[buffer(0)]], device const float 
 GU_NC_ALL("q8_0", DqQ8_0)
 GU_NC_ALL("q4_k", DqQ4_K)
 GU_NC_ALL("q5_k", DqQ5_K)
+GU_NC_ALL("a4g64", DqA4G64)
+GU_NC_ALL("a6g64", DqA6G64)
+GU_NC_ALL("a8g64", DqA8G64)
+GU_NC_ALL("a8g128", DqA8G128)
+GU_NC_ALL("a4g32", DqA4G32)
 
 // the hc down GEMV (gemv_q8w's rows: a row a 32-thread threadgroup), NC columns
 template <int NC>
@@ -1171,6 +1223,117 @@ HC_UP8_NC_INST("hc_up8_a4_c2", 4, 2)
 HC_UP8_NC_INST("hc_up8_a4_c3", 4, 3)
 HC_UP8_NC_INST("hc_up8_a4_c4", 4, 4)
 HC_UP8_NC_INST("hc_up8_a4_c8", 4, 8)
+
+// the hc GEMVs of an MLX model (affine Q), NC columns: gemv_r1_t's and hc_up8_t's rows and sums (the same lanes, units,
+// unit dots with the column's sx, simd_sum / shuffles), so each column's bits are the one-column kernel's.  Up to
+// DQ_SHARE_NC columns a unit is unpacked once (Ld<Q>) and used for every column; above, the old order (Q::dot32).
+template <typename Q, int NC>
+kernel void gemv_r1_nc(device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]],
+                       device float *y [[buffer(2)]], constant GemvArgs &a [[buffer(3)]],
+                       uint3 tg [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r = tg.x;
+    const uint nu = a.K / 32;
+    device const uchar *row = W + (uint64_t) r * a.row_bytes;
+    float acc[NC];
+    for (int c = 0; c < NC; ++c) acc[c] = 0.f;
+    for (uint u = lane; u < nu; u += 32) {
+        if (NC <= DQ_SHARE_NC) {
+            const U32 w = Ld<Q>::load(row, u);
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                acc[c] += Ld<Q>::dotw(w, xv, sx);
+            }
+        } else {
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                const float sx = load_x(x + c * a.x_bstride + u * 32, xv);
+                acc[c] += Q::dot32(row, u, xv, sx);
+            }
+        }
+    }
+    for (int c = 0; c < NC; ++c) {
+        const float s = simd_sum(acc[c]);
+        if (lane == 0 && r < a.M) y[c * a.y_bstride + r] = s;
+    }
+}
+template <typename Q, int NSG, int NC>
+kernel void hc_up8_aff_nc(device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]],
+                          device const float *xn [[buffer(2)]], device float *x [[buffer(3)]],
+                          device float *inj [[buffer(4)]], constant HcUpNArgs &a [[buffer(5)]],
+                          uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                          ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float lo[NC][256];
+    const float hc = (float) a.hc;
+    for (int c = 0; c < NC; ++c) {
+        for (uint j = tid; j < a.nlo; j += 32 * NSG) lo[c][j] = silu_f(t[c * a.ts + j] / hc);
+        if (tg == 0 && a.has_inject && tid < a.hc) inj[c * a.is + tid] = 2.0f * sigm(t[c * a.ts + a.nlo + tid] / hc);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint q = lane / 8, u = lane % 8;
+    const uint i = (tg * NSG + sg) * 4 + q;
+    const uint nu = a.nlo / 32;
+    float acc[NC][HC_MAX];
+    for (int c = 0; c < NC; ++c)
+        for (int s = 0; s < HC_MAX; ++s) acc[c][s] = 0.f;
+    if (u < nu && i < a.E) {
+        if (NC <= DQ_SHARE_NC) {
+            for (uint s = 0; s < a.hc; ++s) {
+                const U32 w = Ld<Q>::load(W + (uint64_t) (s * a.E + i) * a.row_bytes, u);
+                for (int c = 0; c < NC; ++c) {
+                    float4 xv[8];
+                    threadgroup const float4 *xp = (threadgroup const float4 *) (lo[c] + u * 32);
+                    float sx = 0.f;
+                    for (int k = 0; k < 8; ++k) {
+                        xv[k] = xp[k];
+                        sx += sum4(xv[k]);
+                    }
+                    acc[c][s] = 0.f + Ld<Q>::dotw(w, xv, sx);
+                }
+            }
+        } else {
+            for (int c = 0; c < NC; ++c) {
+                float4 xv[8];
+                threadgroup const float4 *xp = (threadgroup const float4 *) (lo[c] + u * 32);
+                float sx = 0.f;
+                for (int k = 0; k < 8; ++k) {
+                    xv[k] = xp[k];
+                    sx += sum4(xv[k]);
+                }
+                for (uint s = 0; s < a.hc; ++s)
+                    acc[c][s] = 0.f + Q::dot32(W + (uint64_t) (s * a.E + i) * a.row_bytes, u, xv, sx);
+            }
+        }
+    }
+    for (int c = 0; c < NC; ++c) {
+        float o = 0.f;
+        for (uint s = 0; s < a.hc; ++s) {
+            float v = acc[c][s];
+            v += simd_shuffle_xor(v, 1);
+            v += simd_shuffle_xor(v, 2);
+            v += simd_shuffle_xor(v, 4);
+            if (i < a.E) o += sigm(v) * xn[c * a.xns + s * a.E + i];
+        }
+        if (u == 0 && i < a.E) x[c * a.xs + i] = o / hc;
+    }
+}
+#define HC_AFF_NC_INST(nm, Q, NC)                                                                                   \
+    template [[host_name("gemv_r1_" nm "_c" #NC)]] kernel void gemv_r1_nc<Q, NC>(                                   \
+        device const uchar *W [[buffer(0)]], device const float *x [[buffer(1)]], device float *y [[buffer(2)]],   \
+        constant GemvArgs &a [[buffer(3)]], uint3 tg [[threadgroup_position_in_grid]],                              \
+        ushort lane [[thread_index_in_simdgroup]]);                                                                 \
+    template [[host_name("hc_up8_" nm "_c" #NC)]] kernel void hc_up8_aff_nc<Q, 4, NC>(                              \
+        device const uchar *W [[buffer(0)]], device const float *t [[buffer(1)]], device const float *xn [[buffer(2)]], \
+        device float *x [[buffer(3)]], device float *inj [[buffer(4)]], constant HcUpNArgs &a [[buffer(5)]],       \
+        uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],                       \
+        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]);
+#define HC_AFF_NC_ALL(nm, Q)                                                                                        \
+    HC_AFF_NC_INST(nm, Q, 2) HC_AFF_NC_INST(nm, Q, 3) HC_AFF_NC_INST(nm, Q, 4) HC_AFF_NC_INST(nm, Q, 8)
+HC_AFF_NC_ALL("a4g64", DqA4G64)
+HC_AFF_NC_ALL("a6g64", DqA6G64)
+HC_AFF_NC_ALL("a8g64", DqA8G64)
+HC_AFF_NC_ALL("a8g128", DqA8G128)
+HC_AFF_NC_ALL("a4g32", DqA4G32)
 
 // Q6_K (gemv_q6k_t's work layout and sums), NC columns
 template <int NR, int NSG, int NC>
