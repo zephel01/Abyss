@@ -84,6 +84,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         pfence_ = [m.dev newFence];
     }
     attn_v0 = getenv("ABYSS_ATTN_V0") && atoi(getenv("ABYSS_ATTN_V0")) != 0;
+    if (const char *v = getenv("ABYSS_QSA_SG")) qsa_sg_max = (uint32_t) atoi(v);
     std::vector<std::string> unfuse;
     split("ABYSS_UNFUSE", unfuse);
     for (auto &u : unfuse) {
@@ -1143,6 +1144,8 @@ void Engine::attn_read(int il, int p, int nc, bool dense) {
                 bytes(2, qa);
                 if (attn_v0)
                     dispatch("qsa_rank", MTLSizeMake((complete + 255) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+                else if (complete <= qsa_sg_max)
+                    dispatch("qsa_rank_sg", MTLSizeMake((complete + 7) / 8, 1, 1), MTLSizeMake(256, 1, 1));
                 else
                     dispatch("qsa_select", MTLSizeMake(1, 1, 1), MTLSizeMake(1024, 1, 1));
             } else {

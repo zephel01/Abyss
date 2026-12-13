@@ -171,6 +171,11 @@ public:
     // it and set_ev()s back)
     void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc, bool commit = true);
 
+    // step 2's selection: qsa_rank_sg (every pair, one simdgroup a block) up to this many complete blocks, qsa_select
+    // (O(nblk), one threadgroup) above; the same blocks either way.  M3 Max --bench-attn: rank_sg 0.010 / 0.012 / 0.075
+    // ms per query and layer at 513 / 2048 / 6144 blocks against select's 0.113 / 0.091 / 0.105, even near 7680.
+    // ABYSS_QSA_SG=<n> sets it, 0 always qsa_select
+    uint32_t qsa_sg_max = 6144;
     bool attn_v0 = false;    // ABYSS_ATTN_V0=1: v0's attention (qsa_rank, attn_decode) instead of step 2.5's split-K
     std::map<std::string, int> disp_count;  // dispatches of the last encode() by kernel (ABYSS_COUNT=1)
     bool count = false;

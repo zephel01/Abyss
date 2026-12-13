@@ -1085,6 +1085,8 @@ static void bench_attn(int n) {
         t_rsg = med_ms([&] { return run("qsa_rank_sg", {{0, bsc}, {1, bsel}}, &qa, sizeof qa, 2,
                                         S1((complete + 7) / 8), S1(256)); });
         t_list = med_ms([&] { return run("qsa_list", {{0, bsel}, {1, blist}}, &qa, sizeof qa, 2, S1(1), S1(1024)); });
+        const double t_selk = med_ms([&] { return run("qsa_select", {{0, bsc}, {1, bsel}}, &qa, sizeof qa, 2, S1(1), S1(1024)); });
+        printf("BENCH qsa n=%-6d nblk %-5u rank_sg %.4f  select %.4f ms\n", n, complete, t_rsg, t_selk);
     }
     for (uint32_t nseg : {4u, 8u, 16u, 32u}) {
         id<MTLBuffer> bpo = zbuf((size_t) H * nseg * D * 4), bpm = zbuf((size_t) H * nseg * 2 * 4);
