@@ -1824,7 +1824,10 @@ __global__ void __launch_bounds__(HC_THREADS) hc_kernel(const __grid_constant__ 
     if (tid == 0) a.part[(size_t) b * 25 + 24] = ss;
     __threadfence();
     __syncthreads();
-    if (tid == 0) s_last = atomicAdd(a.counter, 1u) == gridDim.x - 1;
+    // the counter counts up for ever, as grid_barrier's does (hc2 / hc3 share it): the last block is the one whose
+    // arrival makes it a multiple of the grid (hc_kernel's grid is hc2 / hc3's, 4 * n_embd / HC_CHUNK = n_embd / HC2_EB),
+    // so falling back from them to this kernel mid-run (a refused cooperative launch) keeps phase 2 (Maya be78325f)
+    if (tid == 0) s_last = (atomicAdd((unsigned long long*) a.counter, 1ull) + 1ull) % (unsigned long long) gridDim.x == 0ull;
     __syncthreads();
     if (!s_last) return;
 
@@ -1832,7 +1835,6 @@ __global__ void __launch_bounds__(HC_THREADS) hc_kernel(const __grid_constant__ 
     __shared__ float smix[HC_MIX + 1];
     __shared__ float s_pre[4];
     __shared__ float s_mixed[kMaxEmbd];
-    if (tid == 0) *a.counter = 0;
     if (tid < 25) {
         float acc = 0.0f;
         for (int bb = 0; bb < (int) gridDim.x; ++bb) acc += __ldcg(&a.part[(size_t) bb * 25 + tid]);
@@ -5661,8 +5663,8 @@ void quantize_q8_1(const float* x, void* xq, int n, cudaStream_t s) {
     launch_check("quantize");
 }
 
-// the grid-barrier kernel needs every block resident at once; checked once per process (and per device count
-// of SMs), the single-tail kernel otherwise.  STRATA_GLM_HC1=1 forces the old one (A/B).
+// the grid-barrier kernel needs every block resident at once: a cooperative launch (below), on a device that has
+// them, checked once per device; the single-tail kernel otherwise.  STRATA_GLM_HC1=1 forces the old one (A/B).
 // hc3's widths: 4096 (32 blocks); with HIP DeepSeek V4.1's 5120 too (40 blocks, its lagged collapse; HC3V41-NUMBERS,
 // STRATA_GLM_HC3_V41=0: hc2 as before).  NVIDIA keeps hc2 for V4.1 unless STRATA_GLM_HC3_V41=1: an RTX 5090 ran
 // V4.1 JA256 4% faster with it, but the 8 held-out sequences' KL went up on 7 of 8 (0.3815 -> 0.3839), so it is opt-in
@@ -5677,19 +5679,71 @@ static bool hc3_width(int n_embd) {
     return n_embd == 4096;
 }
 
+constexpr int kHcDevs = 64;
+static std::atomic<int> g_hc_modes[kHcDevs];   // per device: 0 = not asked yet, else its hc mode (a split's GPUs differ)
+
+static int hc_cur_dev() {
+    int dev = 0;
+    cudaGetDevice(&dev);
+    return dev;
+}
+
 static int hc_mode(int n_embd) {
-    static int mode = -1;
-    if (mode < 0) {
-        int dev = 0, sms = 0, per = 0, per3 = 0;
-        cudaGetDevice(&dev);
+    const int dev = hc_cur_dev();
+    if (dev < 0 || dev >= kHcDevs) return 1;
+    int mode = g_hc_modes[dev].load(std::memory_order_relaxed);
+    if (mode == 0) {
+        int sms = 0, coop = 0, per = 0, per3 = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+        cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, dev);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, hc2_kernel, HC_THREADS, 0);
         cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per3, hc3_kernel, HC_THREADS, 0);
-        mode = (!strata::core::env_on("STRATA_GLM_HC1") && per * sms >= n_embd / HC2_EB) ? 2 : 1;
+        mode = (coop != 0 && !strata::core::env_on("STRATA_GLM_HC1") && per * sms >= n_embd / HC2_EB) ? 2 : 1;
         if (mode == 2 && !strata::core::env_on("STRATA_GLM_HC2") && hc3_width(n_embd) && per3 * sms >= n_embd / HC2_EB)
             mode = 3;
+        g_hc_modes[dev].store(mode, std::memory_order_relaxed);
     }
     return mode;
+}
+
+// hc2 / hc3's grid barrier spins until every block has arrived, which is sound only when the whole grid is resident
+// at once.  A normal launch promises nothing about that, and the occupancy check above runs once and cannot see the
+// kernels that share the GPU when a launch is made (Maya #1447: a live freeze, 29 of 32 hc3 blocks resident, the
+// barrier spinning for ever).  A cooperative launch starts the grid only when all of it can be resident; refused,
+// this device drops to the barrier-free hc_kernel for the rest of the run.  On HIP a stream capture skips it (a
+// refused hipLaunchCooperativeKernel would end the capture): hc_kernel there.  The idea from Project Maya
+// (e9e838ae, be78325f; MIT), written for this file.
+static bool hc_coop_launch(const void* fn, int blocks, HcArgs* a, cudaStream_t s, const char* who) {
+#if defined(STRATA_USE_HIP)
+    cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(s, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone) return false;
+#endif
+    void* args[] = {a};
+    const cudaError_t e = cudaLaunchCooperativeKernel(fn, dim3(blocks), dim3(HC_THREADS), args, 0, s);
+    if (e == cudaSuccess) return true;
+    (void) cudaGetLastError();
+    const int dev = hc_cur_dev();
+    if (dev >= 0 && dev < kHcDevs) g_hc_modes[dev].store(1, std::memory_order_relaxed);
+    static std::atomic<int> said{0};
+    if (!said.exchange(1))
+        std::fprintf(stderr, "glm hc: %s's cooperative launch was refused (%s) - the grid barrier needs the whole grid "
+                             "resident: the barrier-free kernel from here on (said once)\n", who, cudaGetErrorString(e));
+    return false;
+}
+
+// the barrier-free kernel (and the CPU lane's answer first, when hc3 would have fused it)
+static void hc_plain(const HcArgs& a, cudaStream_t s) {
+    if (a.cpu_seq != nullptr && a.block_out != nullptr) {
+        MoeDev d;
+        d.cpu_seq = (unsigned int*) a.cpu_seq;
+        d.cpu_ans = a.cpu_ans;
+        moe_cpu_wait(d, a.n_embd, (float*) a.block_out, s);
+    }
+    HcArgs b = a;
+    b.cpu_seq = nullptr;
+    const int blocks = 4 * a.n_embd / HC_CHUNK;
+    hc_kernel<<<blocks, HC_THREADS, 0, s>>>(b);
+    launch_check("hc");
 }
 
 bool hc_fuses_cpu(int n_embd) { return hc_mode(n_embd) == 3 && hc3_width(n_embd); }
@@ -5712,13 +5766,14 @@ void hc(const HcArgs& a, cudaStream_t s) {
         // (nsys on an RTX 5090: 8.5 -> 8.1 us a launch; the sums round differently, so off unless asked)
         static const bool gram = [] { const char* v = getenv("STRATA_GLM_HC_GRAM"); return v != nullptr && std::atoi(v) != 0; }();
         g3.gram = gram ? 1 : 0;
-        hc3_kernel<<<a.n_embd / HC2_EB, HC_THREADS, 0, s>>>(g3);
-        launch_check("hc3");
+        if (hc_coop_launch((const void*) hc3_kernel, a.n_embd / HC2_EB, &g3, s, "hc3")) return;
+        hc_plain(a, s);
         return;
     }
     if (mode == 2 && a.n_embd % HC2_EB == 0) {
-        hc2_kernel<<<a.n_embd / HC2_EB, HC_THREADS, 0, s>>>(a);
-        launch_check("hc2");
+        HcArgs a2 = a;
+        if (hc_coop_launch((const void*) hc2_kernel, a.n_embd / HC2_EB, &a2, s, "hc2")) return;
+        hc_plain(a, s);
         return;
     }
     const int blocks = 4 * a.n_embd / HC_CHUNK;
