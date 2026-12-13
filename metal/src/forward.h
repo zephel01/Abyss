@@ -146,6 +146,11 @@ public:
     bool signalled(uint64_t v) const { return sev_ && sev_.signaledValue >= v; }
     // the event value of the last command buffer ended (its end signals it), and whether the GPU got there
     uint64_t ev() const { return ev_; }
+    // 5a: the next buffers wait for the previous one on the plain MTLEvent (the GPU waits; both events are signalled
+    // either way). Only the decode loops set it: a buffer queued behind seconds of others (the GEMV prefill commits
+    // all its buffers, then waits) times out waiting on the GPU (kIOGPUCommandBufferCallbackErrorTimeout), where the
+    // shared event's wait holds it back before the GPU
+    bool iev_wait = false;
     bool done(uint64_t v) const { return m_->event.signaledValue >= v; }
     id<MTLSharedEvent> event() const { return m_->event; }
     // the row cache (ABYSS_PLE_CACHE_MB, default 64; 0 off) and the misses' parallel copy from ABYSS_PLE_PAR rows

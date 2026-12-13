@@ -576,6 +576,11 @@ struct Runner {
         samp_n = 0;
         uint64_t gate = 0, pgate = 0, lgate = 0;   // lgate: the PLE gate a listener opens (open() opens it too on errors)
         ple_wake_init();
+        e->iev_wait = true;   // 5a: the decode only (back off when this returns: a later prefill waits on the shared event)
+        struct IevOff {
+            Engine *e;
+            ~IevOff() { e->iev_wait = false; }
+        } iev_off{e};
         int sub_max = -1;   // the last t submitted: its buffer steps through hist[n0 - 1 + t]
         auto submit = [&](int t) {
             sub_max = t;
@@ -862,6 +867,11 @@ struct Runner {
             return wait_ok(cb, err);
         };
         ple_wake_init();
+        e->iev_wait = true;   // 5a: the decode only (back off when this returns: a later prefill waits on the shared event)
+        struct IevOff {
+            Engine *e;
+            ~IevOff() { e->iev_wait = false; }
+        } iev_off{e};
         if (!emit(hist[q + 1])) return finish();
         for (int it = 0;; ++it) @autoreleasepool {
             // the window's Rsave slots (not the ones this buffer reads)

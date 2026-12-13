@@ -320,7 +320,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
 
 id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
-    [cb encodeWaitForEvent:m_->ievent ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
+    [cb encodeWaitForEvent:m_->ievent && iev_wait ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];   // before any command: the host's token is in hist
     gwait_ = 0;
     if (estage_ && pwait_) {   // ABYSS_EMBED=host: the embed reads the host's rows, so ple_gate's wait comes first
@@ -1390,7 +1390,7 @@ id<MTLBuffer> Engine::snap_alloc() { return m_->alloc(snap_bytes(), "prefix_snap
 
 id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save, int rslot, int rcol) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
-    [cb encodeWaitForEvent:m_->ievent ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
+    [cb encodeWaitForEvent:m_->ievent && iev_wait ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];
     gwait_ = 0;
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
