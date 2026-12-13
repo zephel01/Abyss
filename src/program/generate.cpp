@@ -777,11 +777,17 @@ struct ServeInput {
     std::condition_variable cv;
     std::deque<std::string> lines;
     bool eof = false;
+    // one request at a time (not --parallel): the reader clears stop as it queues a GEN / GENI line, in order with the
+    // lines it reads - a STOP read before the line is stale, one read after it is that request's (Strata #8275: the
+    // serve loop cleared it only after popping the line, so a STOP sent right after a GEN was lost)
+    bool gen_clears_stop = false;
 };
 
 // keep(line, in): true = queue the line for the serve loop, false = a control line it handled itself
-std::shared_ptr<ServeInput> start_serve_input(std::function<bool(const std::string&, ServeInput&)> keep) {
+std::shared_ptr<ServeInput> start_serve_input(std::function<bool(const std::string&, ServeInput&)> keep,
+                                              bool gen_clears_stop = false) {
     auto in = std::make_shared<ServeInput>();
+    in->gen_clears_stop = gen_clears_stop;
     std::thread([in, keep] {
         // read(2) on the descriptor, not std::cin: glibc's exit() flushes every stdio stream and waits for
         // stdin's lock, which getline holds while it waits for input - an engine ending on an error (every
@@ -815,6 +821,7 @@ std::shared_ptr<ServeInput> start_serve_input(std::function<bool(const std::stri
             if (!l.empty() && l.back() == '\r') l.pop_back();
             if (!keep(l, *in)) continue;
             std::lock_guard<std::mutex> lk(in->mu);   // a GEN written before QUIT must still run (pipes)
+            if (in->gen_clears_stop && (l.rfind("GEN ", 0) == 0 || l.rfind("GENI ", 0) == 0)) in->stop.store(false);
             in->lines.push_back(l);
             in->cv.notify_one();
         }
@@ -2879,7 +2886,7 @@ static int glm_pack_generate(const Options& o) {
         o.serve ? start_serve_input([](const std::string& l, ServeInput& in) {
             if (l == "WRAP") { in.wrap.store(true); return false; }
             return strata::program::queue_input(l, in.stop, in.quit);
-        })
+        }, model.ink_par_ <= 1)
                 : std::make_shared<ServeInput>();
     std::atomic<bool>& stop_req = serve_in->stop;
     std::atomic<bool>& quit_req = serve_in->quit;
@@ -2895,6 +2902,15 @@ static int glm_pack_generate(const Options& o) {
         out = std::move(in_lines.front());
         in_lines.pop_front();
         return true;
+    };
+    // a command other than GEN / GENI (LOGPOS) starts with a STOP that arrived before it cleared - unless a GEN / GENI
+    // already waits behind it: the reader cleared the flag as it queued that line, so what is set now is that
+    // request's STOP (Strata #8275's second case).  Checked and cleared under the reader's lock
+    const auto clear_stale_stop = [&] {
+        std::lock_guard<std::mutex> lk(in_mu);
+        for (const std::string& q : in_lines)
+            if (q.rfind("GEN ", 0) == 0 || q.rfind("GENI ", 0) == 0) return;
+        stop_req.store(false);
     };
 
     std::vector<int32_t> snap_tokens;   // the prompt prefix the model's saved state belongs to (conversation reuse)
@@ -3101,7 +3117,7 @@ static int glm_pack_generate(const Options& o) {
     const auto run_request = [&](const std::vector<int64_t>& ids, int64_t max_new,
                                  const strata::kernels::SamplerParams& rq_in) -> int {
         strata::kernels::SamplerParams sp = rq_in;   // per request (the server sends sampling keys per GEN)
-        stop_req.store(false);
+        if (!o.serve) stop_req.store(false);   // (serve: the reader cleared it as it queued this GEN line, #8275)
         model.raon_prompt(ids, req_effort);   // (raon: this prompt's reasoning-effort alpha)
         model.force_next(-1);
         bool in_think = req_think_end >= 0;
@@ -4350,6 +4366,7 @@ static int glm_pack_generate(const Options& o) {
                     ++n_acc;
                     n_nga += rep ? 1 : 0;
                     if (stop_req.load() || !on_token(s2)) {
+                        if (stop_req.load()) finish = "cancel";   // (a STOP: not "length")
                         stopped = true;
                         break;
                     }
@@ -4561,6 +4578,7 @@ static int glm_pack_generate(const Options& o) {
                     ++model.spec_hits_;
                     ++n_acc;
                     if (stop_req.load() || !on_token(s2)) {   // accepted and emitted, but the answer ends here
+                        if (stop_req.load()) finish = "cancel";   // (a STOP: not "length")
                         stopped = true;
                         break;
                     }
@@ -4920,7 +4938,7 @@ static int glm_pack_generate(const Options& o) {
         // Opt-in teacher forcing without sampling, prompt reuse or speculative windows.
         // LOGPOS <ids> writes positions 0..N-2 to STRATA_GLM_LOGPOS, then LPDONE N-1 seconds.
         if (cmd == "LOGPOS" && getenv("STRATA_GLM_LOGPOS") != nullptr) {
-            strata::program::begin_logpos(stop_req);
+            clear_stale_stop();
             std::string ids_s, extra, why;
             std::vector<int64_t> ids;
             ss >> ids_s;
@@ -8002,7 +8020,7 @@ int main(int argc, char** argv) {
         const std::shared_ptr<ServeInput> serve_in = start_serve_input([](const std::string& l, ServeInput& in) {
             if (l == "STOP") { in.stop.store(true); return false; }
             return true;
-        });
+        }, true);
         std::atomic<bool>& stop_req = serve_in->stop;
         std::mutex& in_mu = serve_in->mu;
         std::condition_variable& in_cv = serve_in->cv;
@@ -8080,7 +8098,7 @@ int main(int argc, char** argv) {
                 BusyScope() { strata::core::progress().busy.store(true); strata::core::progress_at("request"); }
                 ~BusyScope() { strata::core::progress().busy.store(false); strata::core::progress_at("idle"); }
             } busy_scope;
-            stop_req.store(false);   // a STOP that arrived between requests is stale
+            // (a STOP that arrived between requests is stale: the reader cleared it as it queued this GEN line, #8275)
             const bool geni = line.rfind("GENI ", 0) == 0;
             if (!geni && line.rfind("GEN ", 0) != 0) {
                 std::printf("ERR expected: GEN <max_new> <id,id,...> or GENI <max_new> <file> <id,id,...>\n");
