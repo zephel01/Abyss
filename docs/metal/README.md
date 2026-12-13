@@ -254,6 +254,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 | `ABYSS_MTP_AUTO` | MLX: 1, GGUF: 0 | 1: when the last 32 drafts' acceptance is below the break-even (from the measured iteration and token times), generate 64 tokens without drafts, then try 16 drafts. The output is the same. Not with the host engram or sampling |
 | `ABYSS_NC_CHECK` | 1 | 1: the first time each multi-column kernel meets a shape, it is run once on random input next to the path it would fall back to (one column at a time); if any bit differs, that shape uses the fallback from then on (a `[nc-check]` line on stderr with the GPU name). The run ends with `nc-check <GPU>: N ok / M off / T ms`. `0` off, `log` a line for every shape, `fail:<part of the kernel name>` (`all`: every shape) forces the fallback for testing |
+| `ABYSS_QSA_SG` | 6144 | The indexer picks its blocks with `qsa_rank_sg` up to this many complete blocks (context 24576), above with `qsa_select` (v0.2.6; the same blocks either way, only the time differs). `0` always `qsa_select` (v0.2.5's way) |
 | `ABYSS_MTP_PRE` | 1 | 0: do not encode MTP's next iteration ahead (MLX folders only) |
 | `ABYSS_WAIT` | spin | `block`: generation waits by sleeping, as up to v0.2.4 (together with `ABYSS_CBEV=shared`) |
 
@@ -302,6 +303,32 @@ The llama.cpp rows were measured earlier (its Metal backend, llama-completion, `
 - MLX without MTP, ja: the 0.2.4 value is from runs without late wake-ups (60.1 with them).
 - MLX's automatic MTP switch (`ABYSS_MTP_AUTO`): gen 1024 ja 86.1–86.4 → 90.0–90.1, code 97.2 → 96.0 tok/s. Gen 256 unchanged.
 - With Chrome in use: MLX without MTP, ja gen 1024, 81.4 → 90.5. GGUF without MTP 81.9 → 81.6, with MTP 83.9 → 87.9 (one run each). MLX ja gen 1024 over 4 rounds (median): no MTP 89.5, MTP 86.6, MTP with the automatic switch 89.6.
+
+### v0.2.6 (2026-12-13, clean, gen 256, new and old alternating for 3 rounds, mean of rounds 2 and 3)
+
+GGUF and the MLX folder were measured apart (all of GGUF first, then MLX). The first round after switching paths comes out slow for both builds (MLX ja without MTP: 65–76 tok/s), so it is left out and the table shows the mean of rounds 2 and 3. Both builds were given `ABYSS_MTP` explicitly (0.2.5's MLX default is off). The output md5 matched the reference in every run.
+
+Generation (tok/s, new / 0.2.5):
+
+| | ja | code | after p512 | after p4k |
+|---|---|---|---|---|
+| GGUF, no MTP | 83.5 / 83.5 | 84.6 / 84.9 | 84.7 / 84.6 | 80.7 / 76.2 |
+| GGUF, MTP | 90.8 / 90.5 | 100.8 / 100.5 | 100.4 / 99.0 | 92.4 / 88.8 |
+| MLX folder, no MTP | 89.8 / 89.8 | 90.0 / 90.5 | 89.3 / 88.8 | 87.1 / 81.6 |
+| MLX folder, MTP | 95.7 / 96.0 | 94.3 / 95.3 | 100.1 / 100.3 | 95.2 / 90.7 |
+
+Prefill (tok/s, new / 0.2.5):
+
+| | p512 | p4k |
+|---|---|---|
+| GGUF, no MTP | 754.0 / 756.3 | 785.7 / 781.7 |
+| GGUF, MTP | 684.5 / 666.2 | 713.8 / 694.3 |
+| MLX folder, no MTP | 810.2 / 810.2 | 920.0 / 915.6 |
+| MLX folder, MTP | 752.2 / 732.7 | 848.0 / 811.7 |
+
+- Generation after p4k is faster because the indexer now picks its blocks with `qsa_rank_sg` (`ABYSS_QSA_SG`). Prefill with MTP is faster because the MTP layer's cache rows skip `wq` and `iq_proj`. The other differences are around 1%, within noise.
+- MLX code with MTP alone came out 1% slower on 0.2.6. Measured again, two of each alternating: 94.3 / 94.3 and 94.0 / 94.4 tok/s, with the same GPU time per iteration (17.22–17.24 / 17.24–17.31 ms) and the same wake delay (0.13 ms). We take it as noise.
+- These are M3 Max numbers. Everyday use (Chrome open) was not measured for this version.
 
 ## Known limits
 
