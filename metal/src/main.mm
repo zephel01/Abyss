@@ -170,10 +170,15 @@ struct Runner {
     // ABYSS_PLE_SLEEP_US (default 20) between them; =listener: an MTLSharedEventListener block writes and opens
     // (greedy without MTP; the sampled decode and MTP keep spin, their host work being on this thread anyway)
     int ple_wake = 0, ple_sleep_us = 20;
+    // ABYSS_WAIT (5a): how the decode waits for a buffer it needs.  spin (default): poll its event like ple_spin, then
+    // waitUntilCompleted (which then returns at once); block: waitUntilCompleted alone, the thread sleeping (it woke late,
+    // 1-5 ms, in most MLX runs without host PLE, the GGUF path spinning already).  The GPU's work is the same either way
+    bool wait_spin = true;
     MTLSharedEventListener *ple_lis = nil;
     void ple_wake_init() {
         if (const char *w = getenv("ABYSS_PLE_WAKE"); w && !strcmp(w, "listener")) ple_wake = 1;
         if (const char *u = getenv("ABYSS_PLE_SLEEP_US"); u && *u) ple_sleep_us = std::max(0, atoi(u));
+        if (const char *w = getenv("ABYSS_WAIT"); w && !strcmp(w, "block")) wait_spin = false;
         if (ple_wake == 1 && !ple_lis) {
             dispatch_queue_t q = dispatch_queue_create(
                 "abyss.ple", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
@@ -649,6 +654,7 @@ struct Runner {
                 e->open_gate(pgate);
                 pgate = 0;
             }
+            if (wait_spin) ple_spin(cur_ev, cur);   // 5a: no-op after the PLE spin above
             // t == 0: the prefill's own error first (a failed buffer can make the later ones fail too)
             bool ok = wait_ok(cur, err);
             if (t == 0 && !prefill_ok(err)) ok = false;
@@ -889,6 +895,7 @@ struct Runner {
             }
             e->ple_late = false;
             e->end(cb, enc);
+            const uint64_t cb_ev = e->ev();
             double popen = 0;
             if (pg) {   // the draft (and chained drafts) in hist: the window's rows, then the verify's gate
                 if (split) {
@@ -909,6 +916,7 @@ struct Runner {
                 }
             }
             const double tb = now_ms();
+            if (wait_spin) ple_spin(cb_ev, cb);   // 5a
             if (!wait_ok(cb, err)) return false;
             const double tc = now_ms(), hw = host_s();
             if (cbd && !wait_ok(cbd, err)) return false;

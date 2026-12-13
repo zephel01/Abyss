@@ -15,6 +15,9 @@ public:
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> lib = nil;
     id<MTLSharedEvent> event = nil;
+    // 5a: the buffers' order on the GPU (a buffer waits for the one before it): a plain MTLEvent, the GPU's own; event
+    // (shared) is still signalled with the same values for the host.  ABYSS_CBEV=shared: event for both (before 5a)
+    id<MTLEvent> ievent = nil;
     std::string lib_path;   // the metallib init() loaded
 
     id<MTLComputePipelineState> pso(const std::string &name);   // created on first use, then cached

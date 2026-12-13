@@ -320,7 +320,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
 
 id<MTLCommandBuffer> Engine::begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
-    [cb encodeWaitForEvent:m_->event value:ev_];
+    [cb encodeWaitForEvent:m_->ievent ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];   // before any command: the host's token is in hist
     gwait_ = 0;
     if (estage_ && pwait_) {   // ABYSS_EMBED=host: the embed reads the host's rows, so ple_gate's wait comes first
@@ -376,6 +376,7 @@ void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
     (void) enc;
     pwait_ = 0;   // an encode that stopped before the PLE layer (the caller still opens the gate)
     [enc_ endEncoding];   // with ABYSS_PROFILE the last of the encoders (an empty one)
+    if (m_->ievent) [cb encodeSignalEvent:m_->ievent value:ev_ + 1];
     [cb encodeSignalEvent:m_->event value:++ev_];
     [cb commit];
 }
@@ -1389,7 +1390,7 @@ id<MTLBuffer> Engine::snap_alloc() { return m_->alloc(snap_bytes(), "prefix_snap
 
 id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save, int rslot, int rcol) {
     id<MTLCommandBuffer> cb = [m_->queue commandBufferWithUnretainedReferences];
-    [cb encodeWaitForEvent:m_->event value:ev_];
+    [cb encodeWaitForEvent:m_->ievent ? (id<MTLEvent>) m_->ievent : m_->event value:ev_];
     if (gwait_) [cb encodeWaitForEvent:gev_ value:gwait_];
     gwait_ = 0;
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
@@ -1413,6 +1414,7 @@ id<MTLCommandBuffer> Engine::snap_copy(id<MTLBuffer> snap, int L, bool save, int
         else if (rslot >= 0) [bl copyFromBuffer:Rsave_ sourceOffset:(uint64_t) rslot * rb toBuffer:snap destinationOffset:off size:rb];
     }
     [bl endEncoding];
+    if (m_->ievent) [cb encodeSignalEvent:m_->ievent value:ev_ + 1];
     [cb encodeSignalEvent:m_->event value:++ev_];
     [cb commit];
     return cb;

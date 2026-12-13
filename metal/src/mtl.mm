@@ -86,6 +86,7 @@ bool Mtl::init(std::string &err) {
     }
     queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
     event = [dev newSharedEvent];
+    if (const char *c = getenv("ABYSS_CBEV"); !c || strcmp(c, "shared")) ievent = [dev newEvent];
     // the kernels: ABYSS_METALLIB, else abyss.metallib next to the executable (the prebuilt archive), else the build
     // directory's (ABYSS_METALLIB_PATH, compiled in)
     std::string lib_path = ABYSS_METALLIB_PATH;
