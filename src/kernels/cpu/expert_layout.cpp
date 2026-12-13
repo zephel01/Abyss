@@ -284,10 +284,18 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
             L.gguf_off[(size_t) (3 * l)] = go;
             L.gguf_off[(size_t) (3 * l + 1)] = uo;
             L.gguf_off[(size_t) (3 * l + 2)] = dox;
-            std::string file;             // v3: the shard that holds this layer (a file name beside --native)
+            // v3: one shard for the layer; v4 (iq_pack.py, a layer that straddles shards): a shard for each of gate,
+            // up and down - file names beside --native, kept per role (3 * layer + role)
+            std::string file, file_u, file_d;
             if (ss >> file) {
-                if (L.gguf_file.empty()) L.gguf_file.assign((size_t) n_layers, std::string());
-                L.gguf_file[(size_t) l] = file;
+                if (L.gguf_file.empty()) L.gguf_file.assign((size_t) (3 * n_layers), std::string());
+                L.gguf_file[(size_t) (3 * l)] = file;
+                L.gguf_file[(size_t) (3 * l + 1)] = (ss >> file_u) ? file_u : file;
+                L.gguf_file[(size_t) (3 * l + 2)] = (ss >> file_d) ? file_d : file;
+                if (!file_u.empty() && file_d.empty()) {
+                    err = "native_experts.txt: layer " + std::to_string(l) + " names two shards (one, or three: gate, up, down)";
+                    return false;
+                }
             }
         }
         L.fmt[(size_t) l] = f;

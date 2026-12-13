@@ -286,6 +286,59 @@ void test_begin_layer_prefetch() {
     require(source.prefetched() == 0, "close() did not reset the prefetch counter");
 }
 
+#if defined(STRATA_NATIVE_EXPERTS)
+// native_experts.txt v4 (iq_pack.py, a layer that straddles shards): gate, up and down each from their own shard.
+// The arena filled from the GGUF read every role from the first name before (the idea of the test from Project
+// Maya, 11608f92; MIT).
+void test_native_role_shards() {
+    using namespace strata::core;
+    using namespace strata::kernels::cpu;
+    constexpr int64_t experts = 2;
+    constexpr int64_t embedding = 2560;
+    constexpr int64_t feed_forward = 640;
+    TempDirectory dir;
+
+    NativeFmt fmt;
+    std::string err;
+    require(native_fmt(strata::qt::IQ4_NL, strata::qt::IQ4_NL, embedding, feed_forward, fmt, err),
+            "IQ4_NL synthetic format is unavailable: " + err);
+    const uint64_t per[3] = {fmt.up_off, fmt.down_off - fmt.up_off, fmt.bytes - fmt.down_off};
+    const uint64_t offsets[3] = {11, 13, 17};
+    const char* names[3] = {"m-00001-of-00003.gguf", "m-00002-of-00003.gguf", "m-00003-of-00003.gguf"};
+    for (int r = 0; r < 3; ++r) {
+        std::vector<uint8_t> bytes((size_t) (offsets[r] + per[r] * experts), 0);
+        for (int64_t e = 0; e < experts; ++e)
+            for (uint64_t i = 0; i < per[r]; ++i) bytes[(size_t) (offsets[r] + e * per[r] + i)] = (uint8_t) (0x10 * (r + 1) + e);
+        std::ofstream out(dir.path / names[r], std::ios::binary | std::ios::trunc);
+        out.write((const char*) bytes.data(), (std::streamsize) bytes.size());
+        require((bool) out, "could not write a synthetic role shard");
+    }
+    {
+        std::ofstream metadata(dir.path / "native_experts.txt");
+        metadata << "# strata native experts v4: (n_expert " << experts << ")\n";
+        metadata << "0 " << strata::qt::IQ4_NL << ' ' << strata::qt::IQ4_NL << " 0 " << fmt.bytes << ' ' << offsets[0]
+                 << ' ' << offsets[1] << ' ' << offsets[2] << ' ' << names[0] << ' ' << names[1] << ' ' << names[2] << '\n';
+        require((bool) metadata, "could not write split-shard metadata");
+    }
+    require(expert_layout_load(dir.path.string(), 1, experts, err), "could not load split-shard metadata: " + err);
+    require(expert_layout().gguf_file.size() == 3 && expert_layout().gguf_file[1] == names[1] &&
+                expert_layout().gguf_file[2] == names[2], "the role-specific shard names were not kept");
+
+    ArenaExpertSource source;
+    source.set_gguf((dir.path / names[0]).string());
+    require(source.open(dir.path.string(), 1, experts, 2, err), "could not fill the arena from the role shards: " + err);
+    const uint64_t at[3] = {0, fmt.up_off, fmt.down_off};
+    for (int64_t e = 0; e < experts; ++e) {
+        const uint8_t* b = source.blob(0, e);
+        require(b != nullptr, "no blob for a split-shard expert");
+        for (int r = 0; r < 3; ++r)
+            for (uint64_t i = 0; i < per[r]; ++i)
+                require(b[at[r] + i] == (uint8_t) (0x10 * (r + 1) + e), "an expert role came from the wrong shard or offset");
+    }
+    source.close();
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -296,6 +349,7 @@ int main() {
         test_begin_layer_prefetch();
 #if defined(STRATA_NATIVE_EXPERTS)
         test_native_variable_layout();
+        test_native_role_shards();
 #endif
         std::cout << "file_expert_source_test: PASS\n";
         return 0;
