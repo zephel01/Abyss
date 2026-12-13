@@ -2135,6 +2135,30 @@ static void test_gdn_seq(int HK, int HV, int T, bool first) {
     report(name + " conv", bad == 0, (double) bad, "bits");
 }
 
+// the engine's NC self-check (Engine::nc_pass through gemv_n's): synthetic weights pass; ABYSS_NC_CHECK=fail: (nc_fail)
+// turns the shape to its fallback; the answer is kept (a second ask does not check again)
+static void test_nccheck(const QType &q, int K, int Mr, int nc) {
+    std::vector<uint8_t> wv = qrows(q, Mr, K);
+    WRef w;
+    w.buf = vbuf(wv);
+    w.row_bytes = (uint64_t) K / q.blk * q.bytes;
+    w.nbytes = w.row_bytes * Mr;
+    w.type = q.t;
+    w.ne[0] = K;
+    w.ne[1] = Mr;
+    const std::string nm = std::string("nccheck ") + q.name + " " + std::to_string(K) + "x" + std::to_string(Mr) + " c" + std::to_string(nc);
+    Engine a;
+    const bool p1 = a.nc_check_gemv(M, w, nc), p2 = a.nc_check_gemv(M, w, nc);
+    report(nm + " pass", p1 && p2 && a.ncc_pass_n == 1 && a.ncc_fail_n == 0, a.ncc_fail_n, "off");
+    Engine b;
+    b.nc_fail = "all";
+    const bool f1 = b.nc_check_gemv(M, w, nc), f2 = b.nc_check_gemv(M, w, nc);
+    report(nm + " fail:all", !f1 && !f2 && b.ncc_pass_n == 0 && b.ncc_fail_n == 1, b.ncc_pass_n, "ok");
+    Engine c;
+    c.nc_fail = std::string(q.name == std::string("q8_0") ? "q8_0_c" : "_c") + std::to_string(nc);   // a part of the name
+    report(nm + " fail:part", !c.nc_check_gemv(M, w, nc) && c.ncc_fail_n == 1, c.ncc_pass_n, "ok");
+}
+
 int main(int argc, char **argv) {
     std::string err;
     if (!M.init(err)) { printf("FAIL %s\n", err.c_str()); return 1; }
@@ -2161,6 +2185,12 @@ int main(int argc, char **argv) {
     const char *only = argc > 1 ? argv[1] : nullptr;
     auto want = [&](const char *g) { return !only || strstr(g, only); };
 
+    if (want("nccheck")) {
+        for (int nc : {2, 8}) {
+            test_nccheck(QT[3], 2048, 1003, nc);   // Q8_0, a ragged M
+            test_nccheck(QT[7], 768, 3, nc);       // Q6_K, M < rows a threadgroup
+        }
+    }
     if (want("gemv")) {
         for (const QType &q : QT) {
             test_gemv(q, 2048, 37, 1, {}, 0, 0);

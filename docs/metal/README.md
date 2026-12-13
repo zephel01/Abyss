@@ -253,6 +253,7 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_CTX` | 8192 | The context when there is no `--max-context` (`start.sh` sets 4096 on 16 to 23 GB) |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 | `ABYSS_MTP_AUTO` | MLX: 1, GGUF: 0 | 1: when the last 32 drafts' acceptance is below the break-even (from the measured iteration and token times), generate 64 tokens without drafts, then try 16 drafts. The output is the same. Not with the host engram or sampling |
+| `ABYSS_NC_CHECK` | 1 | 1: the first time each multi-column kernel meets a shape, it is run once on random input next to the path it would fall back to (one column at a time); if any bit differs, that shape uses the fallback from then on (a `[nc-check]` line on stderr with the GPU name). The run ends with `nc-check <GPU>: N ok / M off / T ms`. `0` off, `log` a line for every shape, `fail:<part of the kernel name>` (`all`: every shape) forces the fallback for testing |
 | `ABYSS_MTP_PRE` | 1 | 0: do not encode MTP's next iteration ahead (MLX folders only) |
 | `ABYSS_WAIT` | spin | `block`: generation waits by sleeping, as up to v0.2.4 (together with `ABYSS_CBEV=shared`) |
 

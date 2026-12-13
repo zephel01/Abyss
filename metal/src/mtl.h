@@ -36,6 +36,9 @@ public:
     uint64_t max_buf() const;
     // an engine-owned buffer (shared storage: the CPU reads tokens / logits / debug values directly)
     id<MTLBuffer> alloc(uint64_t len, const char *label);
+    // a second queue (the residency set's too), for work that must not wait behind the decode's chain: the NC-column
+    // kernels' check (Engine::nc_pass), whose buffers are its own
+    id<MTLCommandQueue> side_queue();
 
     // every buffer above goes into one residency set; commit() makes it resident (the weights' page-in)
     void track(id<MTLBuffer> b) { tracked_.push_back(b); }
@@ -57,6 +60,7 @@ private:
     std::vector<std::pair<id<MTLBuffer>, std::string>> wraps_;   // the wraps with their ABYSS_MEM lines
     uint64_t overlap_ = 0;
     id<MTLResidencySet> rset_ = nil;
+    id<MTLCommandQueue> side_ = nil;
 };
 
 }  // namespace abyss

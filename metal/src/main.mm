@@ -1680,6 +1680,7 @@ int main(int argc, char **argv) {
                        k, ng, md5_of(toks).c_str(), pp, (from - 1) * 1000.0 / std::max(pp, 1e-9),
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "", extra);
+                fprintf(stderr, "%s\n", e.nc_check_line().c_str());   // 0.2.6: the NC kernels' check on this GPU
                 if (head > 0) {
                     printf("HEAD run %d seed %llu:", k, (unsigned long long) r.samp.seed);
                     for (int i = 0; i < std::min(head, (int) toks.size()); ++i) printf(" %d", toks[i]);
@@ -1744,6 +1745,7 @@ int main(int argc, char **argv) {
         signal(SIGPIPE, SIG_IGN);
         int req_n = 0, last_n = 0;          // log req's n: the GEN lines so far
         std::string last_finish = "-", last_rid = "-";
+        int ncc_seen = 0;   // the NC kernels' checks reported so far (stderr)
         bool eof_mid = false;               // stdin ended while a request was generating
         const char *exit_reason = "eof";
         // ABYSS_MTP (on by default): the MTP drafts (generate_spec) here as in --gen; a request too near the context's end goes token
@@ -1978,6 +1980,10 @@ int main(int argc, char **argv) {
             last_n = req_n;
             last_rid = rid;
             last_finish = fin;
+            if (e.ncc_pass_n + e.ncc_fail_n != ncc_seen) {   // 0.2.6: new shapes checked in this request
+                ncc_seen = e.ncc_pass_n + e.ncc_fail_n;
+                fprintf(stderr, "%s\n", e.nc_check_line().c_str());
+            }
             if (LOG) {   // log req (no text: lengths, times, counts)
                 LogLine l("req");
                 l.kv("n", req_n).kv("rid", rid).kv("prompt", prompt.size())

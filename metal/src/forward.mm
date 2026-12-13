@@ -106,6 +106,14 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
         else if (err.empty()) err = "ABYSS_OLD: unknown " + u;
     }
     if (const char *g = getenv("ABYSS_UNION_MIN")) union_min = std::max(2, atoi(g));
+    if (const char *g = getenv("ABYSS_NC_CHECK")) {
+        const std::string v = g;
+        if (v == "0") nc_check = 0;
+        else if (v == "1") nc_check = 1;
+        else if (v == "log") nc_check = 2;
+        else if (v.compare(0, 5, "fail:") == 0 && v.size() > 5) nc_fail = v.substr(5);
+        else if (err.empty()) err = "ABYSS_NC_CHECK: 0, 1, log or fail:<kernel name part>";
+    }
     if (const char *g = getenv("ABYSS_GDN")) {
         const std::string v = g;
         if (v == "old") gdn_nc = 0;
@@ -429,6 +437,154 @@ void Engine::dispatch(const char *k, MTLSize grid_tg, MTLSize tg, const std::str
     if (barriers || !fuse_conc) hz_.barrier();
 }
 
+static double now_ms_();
+namespace {
+struct NccRelease {
+    Engine *e;
+    ~NccRelease() { e->ncc_release(); }
+};
+}  // namespace
+
+// ---- 0.2.6: the NC-column kernels' check (forward.h nc_pass; oMLX の row_exact_qmv を参考) ----
+Scr Engine::ncc_scr(uint64_t n) {
+    const uint64_t cs = (n + 63) & ~(uint64_t) 63;
+    const uint64_t len = cs * NCOL * 4;
+    if (ncc_used_ == ncc_buf_.size() || ncc_buf_[ncc_used_].length < len) {
+        // not tracked (Mtl::alloc): freed by ncc_release once the encode that made it ends
+        id<MTLBuffer> b = [m_->dev newBufferWithLength:len
+                                               options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+        if (!b) {
+            fprintf(stderr, "abyss-metal: nc-check: cannot allocate %llu bytes\n", (unsigned long long) len);
+            exit(2);
+        }
+        b.label = @"nc_check";
+        if (ncc_used_ == ncc_buf_.size()) ncc_buf_.push_back(b);
+        else ncc_buf_[ncc_used_] = b;
+    }
+    id<MTLBuffer> b = ncc_buf_[ncc_used_++];
+    memset(b.contents, 0, len);
+    return Scr{b, cs};
+}
+
+void Engine::ncc_fill(const Scr &s, int nc, uint64_t n, uint32_t seed) {
+    uint32_t r = 0x2545f491u * seed + 12345u;
+    for (int c = 0; c < nc; ++c) {
+        float *x = (float *) s.b.contents + (uint64_t) c * s.cs;
+        for (uint64_t i = 0; i < n; ++i) {
+            r = r * 1664525u + 1013904223u;
+            const float u = (float) (r >> 8) * (2.0f / 16777216.0f) - 1.0f;   // [-1, 1)
+            x[i] = (r & 0xff) == 0x5a ? (u < 0 ? -64.0f : 64.0f) : u;        // about 1 in 256 large
+        }
+    }
+}
+
+void Engine::ncc_release() {
+    if (ncc_buf_.empty()) return;
+    ncc_buf_.clear();
+    ncc_used_ = 0;
+}
+
+std::string Engine::nc_check_line() const {
+    char t[256];
+    snprintf(t, sizeof t, "nc-check %s: %d ok / %d off / %.1f ms%s", m_->dev.name.UTF8String, ncc_pass_n, ncc_fail_n,
+             ncc_ms, nc_check ? "" : " (ABYSS_NC_CHECK=0)");
+    return t;
+}
+
+static bool ncc_forced(const std::string &fail, const std::string &key) {
+    if (fail.empty()) return false;
+    size_t a = 0;
+    while (a <= fail.size()) {
+        const size_t b = std::min(fail.find(',', a), fail.size());
+        const std::string part = fail.substr(a, b - a);
+        if (!part.empty() && (part == "all" || key.find(part) != std::string::npos)) return true;
+        a = b + 1;
+    }
+    return false;
+}
+
+bool Engine::nc_pass(const std::string &key, int nc, const std::function<void(NcChk &)> &make) {
+    if (ncc_force_) return ncc_force_ == 1;
+    if (!nc_check) return true;
+    if (auto it = ncc_.find(key); it != ncc_.end()) return it->second;
+    const double t0 = now_ms_();
+    const size_t used0 = ncc_used_;
+    NcChk c;
+    make(c);
+    // the encode in progress, put back after: its encoder, hazard record, column, and the switches dispatch() reads
+    const Hazards hz = hz_;
+    const id<MTLComputeCommandEncoder> enc = enc_;
+    const int col = col_, pend = pend_, ps = prof_slot_;
+    const bool cnt = count, prof = profile, as = act_stat, bar = barriers, conc = fuse_conc;
+    const double nb = nbytes_;
+    std::vector<std::string> sk, du;
+    sk.swap(skip);
+    du.swap(dup);
+    count = profile = act_stat = barriers = false;
+    fuse_conc = false;   // a serial encoder: no barriers to place
+    prof_slot_ = -1;
+    nbytes_ = 0;
+    id<MTLCommandBuffer> cb = [m_->side_queue() commandBufferWithUnretainedReferences];
+    enc_ = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+    hz_.reset();
+    col_ = 0;
+    ncc_force_ = 1;
+    c.run(true);
+    ncc_force_ = 2;
+    c.run(false);
+    ncc_force_ = 0;
+    [enc_ endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    hz_ = hz;
+    enc_ = enc;
+    col_ = col;
+    pend_ = pend;
+    prof_slot_ = ps;
+    count = cnt;
+    profile = prof;
+    act_stat = as;
+    barriers = bar;
+    fuse_conc = conc;
+    nbytes_ = nb;
+    skip.swap(sk);
+    dup.swap(du);
+    // the bits: every compared float of the nc columns
+    uint64_t ndiff = 0, first = 0, tot = 0;
+    float maxd = 0;
+    for (const NcCmp &p : c.cmp)
+        for (int k = 0; k < nc; ++k) {
+            const uint32_t *a = (const uint32_t *) p.a.b.contents + (uint64_t) k * p.a.cs;
+            const uint32_t *b = (const uint32_t *) p.b.b.contents + (uint64_t) k * p.b.cs;
+            for (uint64_t i = 0; i < p.n; ++i, ++tot)
+                if (a[i] != b[i]) {
+                    if (!ndiff) first = tot;
+                    ++ndiff;
+                    float fa, fb;
+                    memcpy(&fa, a + i, 4);
+                    memcpy(&fb, b + i, 4);
+                    const float d = std::fabs(fa - fb);
+                    if (!(d <= maxd)) maxd = d;   // NaN too
+                }
+        }
+    const bool err = cb.status != MTLCommandBufferStatusCompleted;
+    const bool forced = ncc_forced(nc_fail, key);
+    const bool ok = !ndiff && !err && !forced;
+    ncc_[key] = ok;
+    ncc_used_ = used0;   // the buffers reused by the next check of this encode
+    const double ms = now_ms_() - t0;
+    ncc_ms += ms;
+    (ok ? ncc_pass_n : ncc_fail_n)++;
+    if (!ok)
+        fprintf(stderr, "[nc-check] %s: %s %s: %llu/%llu floats differ (first %llu, max |d| %.3g)%s -> per-column\n",
+                m_->dev.name.UTF8String, key.c_str(), err ? "command buffer failed" : "bits", (unsigned long long) ndiff,
+                (unsigned long long) tot, (unsigned long long) first, maxd, forced ? " (forced: ABYSS_NC_CHECK=fail)" : "");
+    else if (nc_check == 2)
+        fprintf(stderr, "[nc-check] %s: %s ok (%llu floats, %.2f ms)\n", m_->dev.name.UTF8String, key.c_str(),
+                (unsigned long long) tot, ms);
+    return ok;
+}
+
 static const char *gu_kernel(uint32_t t) {
     switch (t) {
     case T_Q8_0: return "gemv_gu_q8_0";
@@ -573,8 +729,29 @@ static bool gemv_nc_type(uint32_t t) {
 }
 static bool gu_nc_type(uint32_t t) { return t == T_Q8_0 || t == T_Q4_K || t == T_Q5_K || aff_type(t); }
 
+bool Engine::gemv_n_pass(const WRef &w, int nc, const WRef *up, const std::string &kn) {
+    const uint64_t K = (uint64_t) w.ne[0], M = (uint64_t) w.ne[1];
+    return nc_pass(kn + " " + std::to_string(K) + "x" + std::to_string(M), nc, [&](NcChk &c) {
+        const Scr cx = ncc_scr(K), ya = ncc_scr(M), yb = ncc_scr(M);
+        ncc_fill(cx, nc, K, 1);
+        c.cmp = {{ya, yb, M}};
+        c.run = [this, &w, up, nc, cx, ya, yb](bool nck) { gemv_n(w, cx, nck ? ya : yb, nc, 0, 0, up); };
+    });
+}
+
+bool Engine::nc_check_gemv(Mtl &m, const WRef &w, int nc, const WRef *up) {
+    m_ = &m;
+    if (!dummy_) dummy_ = m.alloc(256, "dummy");
+    const std::string kn = std::string(up ? gu_kernel(w.type) : gemv_kernel(w.type)) + "_c" + std::to_string(nc);
+    const bool ok = gemv_n_pass(w, nc, up, kn);
+    ncc_release();
+    return ok;
+}
+
 void Engine::gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t xo, uint64_t yo, const WRef *up) {
-    const bool one = !nc_kernel(nc) || w.ne[2] != 1 || (up ? !gu_nc_type(w.type) : !gemv_nc_type(w.type));
+    bool one = !nc_kernel(nc) || w.ne[2] != 1 || (up ? !gu_nc_type(w.type) : !gemv_nc_type(w.type));
+    const std::string kn = one ? std::string() : std::string(up ? gu_kernel(w.type) : gemv_kernel(w.type)) + "_c" + std::to_string(nc);
+    if (!one) one = !gemv_n_pass(w, nc, up, kn);
     if (nc == 1 || one) {
         const int c0 = col_;
         for (int c = 0; c < nc; ++c) {
@@ -602,7 +779,6 @@ void Engine::gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t 
     }
     bytes(3, a);
     if (up) [enc_ setBuffer:up->buf offset:up->off atIndex:5];
-    const std::string kn = std::string(up ? gu_kernel(w.type) : gemv_kernel(w.type)) + "_c" + std::to_string(nc);
     if (profile) nbytes_ = (double) a.M * w.row_bytes * (up ? 2 : 1) + 4.0 * nc * (a.K + a.M);
     std::string tag;
     if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
@@ -611,7 +787,17 @@ void Engine::gemv_n(const WRef &w, const Scr &x, const Scr &y, int nc, uint64_t 
 }
 
 void Engine::gemv_rg_n(const WRef &w, const WRef &w2, const Scr &x, const Scr &y, const Scr &y2, int nc) {
-    if (nc == 1 || !nc_kernel(nc)) {
+    const std::string kn = std::string(rg_kernel(w.type)) + "_c" + std::to_string(nc);
+    if (nc == 1 || !nc_kernel(nc) ||
+        !nc_pass(kn + " " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]), nc, [&](NcChk &c) {
+            const uint64_t K = (uint64_t) w.ne[0], M = (uint64_t) w.ne[1];
+            const Scr cx = ncc_scr(K), ya = ncc_scr(M), yb = ncc_scr(M), ga = ncc_scr(1), gb = ncc_scr(1);
+            ncc_fill(cx, nc, K, 2);
+            c.cmp = {{ya, yb, M}, {ga, gb, 1}};
+            c.run = [this, &w, &w2, nc, cx, ya, yb, ga, gb](bool nck) {
+                gemv_rg_n(w, w2, cx, nck ? ya : yb, nck ? ga : gb, nc);
+            };
+        })) {
         const int c0 = col_;
         for (int c = 0; c < nc; ++c) {
             col_ = c0 + c;
@@ -640,7 +826,6 @@ void Engine::gemv_rg_n(const WRef &w, const WRef &w2, const Scr &x, const Scr &y
         hz_.write((__bridge const void *) y2.b, by2.off + c * y2.cs * 4, by2.off + c * y2.cs * 4 + 4);
     }
     bytes(3, a);
-    const std::string kn = std::string(rg_kernel(w.type)) + "_c" + std::to_string(nc);
     const uint32_t rows_tg = GEMV_NSG * GEMV_NR;
     if (profile) nbytes_ = (double) (a.M + 1) * w.row_bytes + 4.0 * nc * (a.K + a.M + 1);
     std::string tag;
@@ -676,7 +861,7 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
     // NC columns: gemv_r1_<a>_cN, hc_up8_<a>_cN.  ABYSS_OLD=hc_gemv: gemv + hc_lo + gemv + hc_combine
     const bool hca = wide_hcgemv && fuse_hc && aff_type(down.type) && aff_type(up.type) && down.ne[2] == 1 &&
                      h.hc <= HC_MAX && h.hc_lr <= 256 && h.hc_lr % 32 == 0;
-    if (nc > 1 && !(nc_kernel(nc) && ((q8w && up8) || hca) && wide_hcgemv && h.hc_lr <= 256)) {
+    if (nc > 1 && !(nc_kernel(nc) && ((q8w && up8) || hca) && wide_hcgemv && h.hc_lr <= 256 && mix_pass(down, up, inject, nc, q8w, up8, hca))) {
         // no NC kernels for this path: a column at a time
         const int pend = pend_;
         for (int c = 0; c < nc; ++c) {
@@ -706,6 +891,48 @@ void Engine::mix(const WRef &norm, const WRef &down, const WRef &up, bool inject
         astat("hc down xn 8192", Bn(xn_, nc), (uint32_t) down.ne[0], (uint32_t) xn_.cs, nc);
         astat("hc t (lo = silu(t / hc))", Bn(t_, nc), (uint32_t) down.ne[1], (uint32_t) t_.cs, nc);
     }
+    mix_tail(down, up, inject, nc, q8w, up8, hca);
+}
+
+// the NC-column check of mix()'s GEMVs: mix_tail with nc columns against it a column at a time (the kernels a
+// column's mix() runs: gemv_q8w_r1s1 / gemv_r1_<a>, hc_up8_a4 / hc_up8_<a>); t_, x_ and inj_ compared
+bool Engine::mix_pass(const WRef &down, const WRef &up, bool inject, int nc, bool q8w, bool up8, bool hca) {
+    const Hparams &h = md_->hp;
+    const std::string dk = q8w ? std::string("gemv_q8w_r1s1") : std::string("gemv_r1_") + (gemv_kernel(down.type) + 5);
+    const std::string uk = hca ? std::string("hc_up8_") + (gemv_kernel(up.type) + 5) : std::string("hc_up8_a4");
+    const std::string key = "mix " + dk + "_c" + std::to_string(nc) + " " + std::to_string(down.ne[0]) + "x" +
+                            std::to_string(down.ne[1]) + " " + uk + "_c" + std::to_string(nc) + " " + std::to_string(up.ne[0]) +
+                            "x" + std::to_string(up.ne[1]) + (inject ? " inj" : "");
+    return nc_pass(key, nc, [&](NcChk &c) {
+        const uint64_t nxn = (uint64_t) h.hc * h.E, nt = (uint64_t) down.ne[1], nx = (uint64_t) h.E, ni = inj_.cs;
+        const Scr cxn = ncc_scr(nxn), ta = ncc_scr(nt), tb = ncc_scr(nt), xa = ncc_scr(nx), xb = ncc_scr(nx),
+                  ia = ncc_scr(ni), ib = ncc_scr(ni);
+        ncc_fill(cxn, nc, nxn, 3);
+        c.cmp = {{ta, tb, nt}, {xa, xb, nx}, {ia, ib, ni}};
+        c.run = [this, &down, &up, inject, nc, q8w, up8, hca, cxn, ta, tb, xa, xb, ia, ib](bool nck) {
+            const Scr sxn = xn_, st = t_, sx = x_, si = inj_;
+            xn_ = cxn;
+            t_ = nck ? ta : tb;
+            x_ = nck ? xa : xb;
+            inj_ = nck ? ia : ib;
+            if (nck) mix_tail(down, up, inject, nc, q8w, up8, hca);
+            else
+                for (int k = 0; k < nc; ++k) {
+                    col_ = k;
+                    mix_tail(down, up, inject, 1, q8w, up8, hca);
+                }
+            col_ = 0;
+            xn_ = sxn;
+            t_ = st;
+            x_ = sx;
+            inj_ = si;
+        };
+    });
+}
+
+// mix() after the norms: t = [down | inject] . xn, then x (and inj) from t and xn; nc columns from col_
+void Engine::mix_tail(const WRef &down, const WRef &up, bool inject, int nc, bool q8w, bool up8, bool hca) {
+    const Hparams &h = md_->hp;
     if (q8w) {
         // the same row sums as gemv_q8_0 (bits equal), one row a 32-thread threadgroup: the 8192 x 260 GEMV
         // spread over 260 threadgroups instead of 33
@@ -997,6 +1224,53 @@ bool Engine::gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, ui
     const char *stem = un_stem(w, up, wide_down, wide_gu);
     if (!stem) return false;
     const Hparams &h = md_->hp;
+    const std::string kn = std::string(stem) + "_c" + std::to_string(nc);
+    // the check: moe_union and this union GEMV against what moe() runs without it, each column's k experts by
+    // gemv() with ids (the routed experts have no other NC kernel); the ids random, k distinct a column from 2k
+    // experts (columns sharing some)
+    if (!nc_pass(kn + " " + std::to_string(w.ne[0]) + "x" + std::to_string(w.ne[1]), nc, [&](NcChk &c) {
+            const uint32_t k = (uint32_t) h.n_used;
+            const uint64_t K = (uint64_t) w.ne[0], M = (uint64_t) w.ne[1];
+            const uint64_t xn = (xss ? (uint64_t) xss * (k - 1) : 0) + K, yn = (uint64_t) yss * (k - 1) + M;
+            const Scr cx = ncc_scr(xn), ya = ncc_scr(yn), yb = ncc_scr(yn), ce = ncc_scr(k);
+            const id<MTLBuffer> cu = ncc_scr((1 + 2 * MOE_UMAX) / NCOL + 1).b;   // its own union table
+            ncc_fill(cx, nc, xn, 4);
+            uint32_t r = 0x9e3779b9u;
+            const uint32_t pool = std::min<uint32_t>(2 * k, (uint32_t) h.n_exp);
+            for (int col = 0; col < nc; ++col) {
+                uint32_t *e = (uint32_t *) ce.b.contents + (uint64_t) col * ce.cs;
+                for (uint32_t j = 0; j < k; ++j) {
+                    uint32_t v;
+                    bool dupl;
+                    do {
+                        r = r * 1664525u + 1013904223u;
+                        v = (r >> 8) % pool;
+                        dupl = false;
+                        for (uint32_t i = 0; i < j; ++i) dupl |= e[i] == v;
+                    } while (dupl);
+                    e[j] = v;
+                }
+            }
+            c.cmp = {{ya, yb, yn}};
+            c.run = [this, &w, up, xss, yss, nc, k, cx, ya, yb, ce, cu](bool nck) {
+                const Scr se = eid_;
+                const id<MTLBuffer> su = un_;
+                eid_ = ce;
+                un_ = cu;
+                if (nck) {
+                    union_build(nc);
+                    gemv_un(w, cx, xss, ya, yss, nc, up);
+                } else
+                    for (int col = 0; col < nc; ++col) {
+                        col_ = col;
+                        gemv(w, B(cx), B(yb), (int) k, B(eid_), xss, yss, up);
+                    }
+                col_ = 0;
+                eid_ = se;
+                un_ = su;
+            };
+        }))
+        return false;
     UnArgs a{};
     a.K = (uint32_t) w.ne[0];
     a.M = (uint32_t) w.ne[1];
@@ -1020,7 +1294,6 @@ bool Engine::gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, ui
     bytes(3, a);
     set(4, B(un_));
     if (up) [enc_ setBuffer:up->buf offset:up->off atIndex:5];
-    const std::string kn = std::string(stem) + "_c" + std::to_string(nc);
     if (profile) nbytes_ = (double) a.M * w.row_bytes * (up ? 2 : 1) * k * nc + 4.0 * nc * k * (a.K + a.M);
     std::string tag;
     if (count || profile || !skip.empty() || !dup.empty()) tag = kn + " " + std::to_string(a.K) + "x" + std::to_string(a.M);
@@ -1028,6 +1301,15 @@ bool Engine::gemv_un(const WRef &w, const Scr &x, uint32_t xss, const Scr &y, ui
     dispatch(kn.c_str(), MTLSizeMake((a.M + rows_tg - 1) / rows_tg, (uint32_t) nc * k, 1),
              MTLSizeMake(32 * GEMV_NSG, 1, 1), tag);
     return true;
+}
+
+void Engine::union_build(int nc) {
+    const Hparams &h = md_->hp;
+    UnionArgs ua{(uint32_t) nc, (uint32_t) h.n_used, (uint32_t) eid_.cs, (uint32_t) h.n_exp};
+    set(0, Bn(eid_, nc));
+    setw(1, B(un_));
+    bytes(2, ua);
+    dispatch("moe_union", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
 }
 
 void Engine::moe(int il, int nc) {
@@ -1061,11 +1343,7 @@ void Engine::moe(int il, int nc) {
                     h.n_exp <= 256 && un_stem(l.gate_exps, &l.up_exps, wide_down, wide_gu) &&
                     un_stem(l.down_exps, nullptr, wide_down, wide_gu);
     if (un) {
-        UnionArgs ua{(uint32_t) nc, k, (uint32_t) eid_.cs, (uint32_t) h.n_exp};
-        set(0, Bn(eid_, nc));
-        setw(1, B(un_));
-        bytes(2, ua);
-        dispatch("moe_union", MTLSizeMake(1, 1, 1), MTLSizeMake(256, 1, 1));
+        union_build(nc);
         if (union_stat && ustat_n < USTAT_MAX) {
             set(0, B(un_));
             setw(1, B(ustat_, ustat_n));
@@ -1302,6 +1580,7 @@ void Engine::ple_mix_cols(int il, int p, int nc) {
 
 void Engine::encode(id<MTLComputeCommandEncoder> enc, int p, bool head_, bool write_hist, int slot, int save_r_slot,
                     int nc) {
+    const NccRelease ncc_rel{this};   // the NC check's buffers, if this encode made any
     // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc; after ple_split / ple_signal too
     // (enc, begin's, is closed then)
     if (prof_slot_ < 0 && !resplit_) enc_ = enc;
@@ -1511,6 +1790,7 @@ void Engine::head(int p, bool write_hist, int slot, int nc) {
 // RoPE at p), its MoE, the nextn hc_head mixer (no inject) and the trunk's output head.
 void Engine::encode_mtp(id<MTLComputeCommandEncoder> enc, int p, int rslot, int slot, bool rows_only, bool write_hist,
                         int rcol) {
+    const NccRelease ncc_rel{this};
     // ABYSS_PROFILE: enc_ is the encoder of the moment (one a dispatch), not enc; after ple_split / ple_signal too
     // (enc, begin's, is closed then)
     if (prof_slot_ < 0 && !resplit_) enc_ = enc;
@@ -1937,6 +2217,7 @@ void Engine::ple_ub(int il, int p, int T) {
 }
 
 void Engine::encode_ub(int p, int T, bool mtp_rows, std::vector<id<MTLCommandBuffer>> &cbs, bool head) {
+    const NccRelease ncc_rel{this};   // the NC check's buffers, if this encode made any
     id<MTLComputeCommandEncoder> enc;
     cbs.push_back(begin(enc));   // enc_ = enc (no ABYSS_PROFILE with ub)
     // a cut between layers: R_ and the pending residual write (pend_; y_ or d_, inj_, ewt_, sgr_) cross it, in their

@@ -182,6 +182,14 @@ id<MTLBuffer> Mtl::alloc(uint64_t len, const char *label) {
     return b;
 }
 
+id<MTLCommandQueue> Mtl::side_queue() {
+    if (!side_) {
+        side_ = [dev newCommandQueue];
+        if (rset_) [side_ addResidencySet:rset_];
+    }
+    return side_;
+}
+
 void Mtl::print_buffers() const {
     std::map<std::string, std::pair<uint64_t, int>> by;
     for (id<MTLBuffer> b : tracked_) {

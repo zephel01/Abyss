@@ -253,6 +253,7 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_CTX` | 8192 | `--max-context` がないときの文脈の長さ（16〜23 GB では `start.sh` が 4096 にします） |
 | `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
 | `ABYSS_MTP_AUTO` | MLX：1、GGUF：0 | 1 で、直近 32 個の下書きの受理率が損益分岐（測った 1 反復と 1 トークンの時間から決める）を下回ると、64 トークンを下書きなしで生成し、16 個試してから戻ります。出力は同じ。ホストの engram、サンプリングでは入りません |
+| `ABYSS_NC_CHECK` | 1 | 1 で、複数列の kernel が初めて出会う形ごとに、乱数の入力で 1 回だけ、戻り先の経路（1 列ずつ）と並べて動かします。1 ビットでも違えば、その形はそれ以降戻り先を使います（stderr に GPU 名つきの `[nc-check]` 行）。終わりに `nc-check <GPU>: N ok / M off / T ms` を出します。`0` で切る、`log` で全形の行を出す、`fail:<kernel 名の一部>`（`all` で全形）で試験用に戻り先を強制します |
 | `ABYSS_MTP_PRE` | 1 | 0 で、MTP の次の反復を前もって用意するのを止めます（MLX のフォルダーだけ） |
 | `ABYSS_WAIT` | spin | `block` で、生成の待ちを v0.2.4 までの眠って待つやり方に戻します（`ABYSS_CBEV=shared` と一緒に） |
 

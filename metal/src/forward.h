@@ -1,6 +1,8 @@
 // forward.h - one Qwen4 (qwen4exp) token as Metal dispatches (v0: one op a dispatch), its state and buffers.
 #pragma once
+#include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include "model.h"
@@ -218,8 +220,42 @@ public:
     // the 1b5fed7 kernels (gdn_conv_step, or gdn_conv + gdn_step with UNFUSE=conv) and their state layout
     int gdn_nc = 4;
     int groups() const { return fuse_conc ? hz_.groups() : hz_.groups() - 1; }   // barrier groups of the last encode()
+    // 0.2.6, the NC-column kernels' check on this GPU (docs/metal/NC_CHECK.ja.md; oMLX の row_exact_qmv を参考: a
+    // shape's first use compares its multi-row tile with the one-row kernel on the device, and falls back when the
+    // bits differ).  The first time an NC-column dispatch (gemv_n, gemv_rg_n, mix's r1 / hc_up8, gemv_un) meets a
+    // shape - its kernel name with the count, K x M - it is run here, synchronously on a side queue, on random x
+    // in buffers of its own, once with the NC kernel and once by the path it falls back to (the same weights);
+    // bits differing (or ABYSS_NC_CHECK=fail:<part of the name>): that shape takes its fallback from then on.  A
+    // shape's answer is known before its first dispatch is encoded and never changes after.
+    // ABYSS_NC_CHECK: 1 (default) on, 0 off (the NC kernels unchecked), log (a line for each shape that passes too)
+    int nc_check = 1;
+    std::string nc_fail;   // ABYSS_NC_CHECK=fail:<name part>[,<name part>] ("all": every shape)
+    int ncc_pass_n = 0, ncc_fail_n = 0;
+    double ncc_ms = 0;
+    std::string nc_check_line() const;   // "nc-check <gpu>: N ok / M off / T ms"
+    void ncc_release();                  // the check's buffers freed (after an encode that made them)
+    // tests (kernels.mm "nccheck"): gemv_n's check of one shape on its own, before init (only m and a dummy buffer
+    // needed); true: gemv_n takes the NC kernel for it
+    bool nc_check_gemv(Mtl &m, const WRef &w, int nc, const WRef *up = nullptr);
 
 private:
+    // one check: make() allocates and fills (ncc_scr, ncc_fill), names the outputs to compare (cmp: the NC run's
+    // scratch, the fallback's, floats a column) and run(nck): the dispatches, NC kernels (nck) or the fallback
+    struct NcCmp { Scr a, b; uint64_t n; };
+    struct NcChk { std::vector<NcCmp> cmp; std::function<void(bool)> run; };
+    // whether key's NC kernels may run (checked now on first use)
+    bool nc_pass(const std::string &key, int nc, const std::function<void(NcChk &)> &make);
+    Scr ncc_scr(uint64_t n);   // a check buffer of NCOL columns of n floats (zeroed)
+    void ncc_fill(const Scr &s, int nc, uint64_t n, uint32_t seed);   // random x: [-1, 1) and some +-64
+    bool gemv_n_pass(const WRef &w, int nc, const WRef *up, const std::string &kn);
+    int ncc_force_ = 0;        // inside a check: 1 the NC kernels, 2 the fallbacks
+    std::unordered_map<std::string, bool> ncc_;
+    std::vector<id<MTLBuffer>> ncc_buf_;
+    size_t ncc_used_ = 0;
+    // mix()'s GEMVs after the norms (xn_ -> t_ -> x_, inj_): nc columns from col_
+    void mix_tail(const WRef &down, const WRef &up, bool inject, int nc, bool q8w, bool up8, bool hca);
+    void union_build(int nc);
+    bool mix_pass(const WRef &down, const WRef &up, bool inject, int nc, bool q8w, bool up8, bool hca);   // moe_union: eid_'s nc columns -> un_
     Buf B(id<MTLBuffer> b, uint64_t off_floats = 0) { return Buf{b, off_floats * 4, 0}; }
     // column col_ of a scratch buffer (its hazard range: that column only)
     Buf B(const Scr &s, uint64_t off_floats = 0) {
