@@ -372,13 +372,13 @@ bool Engine::prof_take(int slot, ProfOut &o) {
     return true;
 }
 
-void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc) {
+void Engine::end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc, bool commit) {
     (void) enc;
     pwait_ = 0;   // an encode that stopped before the PLE layer (the caller still opens the gate)
     [enc_ endEncoding];   // with ABYSS_PROFILE the last of the encoders (an empty one)
     if (m_->ievent) [cb encodeSignalEvent:m_->ievent value:ev_ + 1];
     [cb encodeSignalEvent:m_->event value:++ev_];
-    [cb commit];
+    if (commit) [cb commit];
 }
 
 static bool skip_match(const std::string &key, const std::string &s) {

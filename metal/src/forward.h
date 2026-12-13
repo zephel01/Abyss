@@ -151,6 +151,7 @@ public:
     // all its buffers, then waits) times out waiting on the GPU (kIOGPUCommandBufferCallbackErrorTimeout), where the
     // shared event's wait holds it back before the GPU
     bool iev_wait = false;
+    void set_ev(uint64_t v) { ev_ = v; }   // 5b: back to before a buffer that was encoded and dropped
     bool done(uint64_t v) const { return m_->event.signaledValue >= v; }
     id<MTLSharedEvent> event() const { return m_->event; }
     // the row cache (ABYSS_PLE_CACHE_MB, default 64; 0 off) and the misses' parallel copy from ABYSS_PLE_PAR rows
@@ -164,7 +165,9 @@ public:
     // a command buffer chained after the previous one (event wait / signal: the GPU runs them in order)
     // prof_slot >= 0 (with profile): this buffer is timed into slot prof_slot (0 or 1, the pipeline's two buffers)
     id<MTLCommandBuffer> begin(id<MTLComputeCommandEncoder> __strong &enc, int prof_slot = -1);
-    void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc);
+    // commit false (5b): the buffer is encoded and signals ev() + 1 but is not committed (the caller commits it, or drops
+    // it and set_ev()s back)
+    void end(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> enc, bool commit = true);
 
     bool attn_v0 = false;    // ABYSS_ATTN_V0=1: v0's attention (qsa_rank, attn_decode) instead of step 2.5's split-K
     std::map<std::string, int> disp_count;  // dispatches of the last encode() by kernel (ABYSS_COUNT=1)

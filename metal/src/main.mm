@@ -872,6 +872,30 @@ struct Runner {
             Engine *e;
             ~IevOff() { e->iev_wait = false; }
         } iev_off{e};
+        // 5b (docs/metal/SYNC.ja.md): right after this iteration's buffer is committed, the next iteration's buffer is
+        // encoded twice - for the draft accepted and for it rejected - and neither is committed; after the wait the host
+        // decides as before and commits the matching one (the other is dropped: nothing runs on a guess). Both wait for
+        // the event value this buffer signals and signal the next, so ev_ is put back between them and on a break.
+        const char *pre_env = getenv("ABYSS_MTP_PRE");
+        const bool pre_on = !split && !sm && !e->ple_host() && !e->profile && !(pre_env && !strcmp(pre_env, "0"));
+        id<MTLCommandBuffer> pre_cb[2] = {nil, nil}, pre_next = nil;   // [0] rejected, [1] accepted
+        uint64_t pre_ev = 0;
+        auto enc_pre = [&](int itn, int qn, int rsn, int rpn, int rrsn) {
+            const int c0n = (itn & 1) * (vcols > 2 ? 4 : 2);
+            id<MTLComputeCommandEncoder> en;
+            id<MTLCommandBuffer> b = e->begin(en);
+            if (rpn >= 0) e->encode_mtp(en, rpn, rrsn, 0, true, false);
+            e->encode_mtp(en, qn, rsn, 2, false, true);
+            for (int j = 1; j < chain; ++j) e->encode_mtp(en, qn + j, 0, 7 + j, false, true, 0);
+            if (seq) {
+                e->encode(en, qn + 1, true, false, 0, c0n);
+                e->encode(en, qn + 2, true, false, 1, c0n + 1);
+            } else {
+                e->encode(en, qn + 1, true, false, 0, c0n, vcols);
+            }
+            e->end(b, en, false);
+            return b;
+        };
         if (!emit(hist[q + 1])) return finish();
         for (int it = 0;; ++it) @autoreleasepool {
             // the window's Rsave slots (not the ones this buffer reads)
@@ -889,14 +913,20 @@ struct Runner {
             const uint64_t dev = e->ev();   // the draft's buffer's event value
             const bool prof_it = e->profile && !split && it >= prof_a && it < prof_b;
             const uint64_t pg = e->ple_host() ? e->ple_gate() : 0;
-            id<MTLCommandBuffer> cb = e->begin(enc, prof_it ? 0 : -1);
+            uint64_t sv = 0;
+            id<MTLCommandBuffer> cb = pre_next;
+            if (cb) {   // 5b: encoded during the last wait
+                [cb commit];
+                pre_next = nil;
+            } else {
+            cb = e->begin(enc, prof_it ? 0 : -1);
             e->ple_late = pg != 0;
             if (!split) {
                 if (rows_p >= 0) e->encode_mtp(enc, rows_p, rows_rs, 0, true, false);
                 e->encode_mtp(enc, q, rs, 2, false, true);   // the draft d -> hist[q + 2], out[2]
                 for (int j = 1; j < chain; ++j) e->encode_mtp(enc, q + j, 0, 7 + j, false, true, 0);
             }
-            const uint64_t sv = pg && !split ? e->ple_signal() : 0;
+            sv = pg && !split ? e->ple_signal() : 0;
             if (seq) {
                 e->encode(enc, q + 1, true, false, 0, c0);   // a0: the trunk's token after hist[q + 1]
                 e->encode(enc, q + 2, true, false, 1, c1);   // a1: after d
@@ -905,7 +935,15 @@ struct Runner {
             }
             e->ple_late = false;
             e->end(cb, enc);
+            }
             const uint64_t cb_ev = e->ev();
+            pre_cb[0] = pre_cb[1] = nil;
+            if (pre_on) {   // only a branch whose next iteration runs (n_gen + its tokens < max_new): none past the context
+                pre_ev = cb_ev;
+                if (n_gen + 2 < max_new) pre_cb[1] = enc_pre(it + 1, q + 2, c1, q + 1, c0);
+                e->set_ev(cb_ev);
+                if (n_gen + 1 < max_new) pre_cb[0] = enc_pre(it + 1, q + 1, c0, -1, 0);
+            }
             double popen = 0;
             if (pg) {   // the draft (and chained drafts) in hist: the window's rows, then the verify's gate
                 if (split) {
@@ -1017,7 +1055,12 @@ struct Runner {
                 q += 1;
                 if (!emit(a0)) break;
             }
+            if (pre_on) {   // the matching buffer (hist written above, before its commit); none: encoded at the top
+                pre_next = pre_cb[n_win == 2];
+                if (!pre_next) e->set_ev(pre_ev);
+            }
         }
+        if (pre_on) e->set_ev(pre_ev);   // the dropped buffers' value: finish()'s buffer waits for the last committed one
         return finish();
     }
 };
