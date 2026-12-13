@@ -180,7 +180,7 @@ As `./setup-deepseek.sh` writes it (an AMD GPU, the DSpark drafter on):
 | `api_key` | the key `/v1/*` requires (`Authorization: Bearer ...` or `x-api-key`), several separated by commas. Always set it when `host` is open | `"my-secret"` |
 | `allow_shutdown` | `false`: `POST /api/shutdown` (stopping the server and engine from another program, e.g. when the engine runs away) is refused. Default on: allowed with the `api_key`, or from this PC when there is no key. Over Tailscale, set an `api_key` ([MANUAL](MANUAL.md#using-it)) | `false` |
 | `fit_max_tokens` | `true`: a `max_tokens` beyond the context left is shortened instead of refused with a 400. Left out: the Anthropic API (`/v1/messages`) shortens it (its `max_tokens` is a required ceiling: Claude Code sends its model's maximum, 128K, whatever the context) and the OpenAI API refuses; `false`: both refuse | `true` |
-| `mcp_servers` | MCP servers the Chat page can use (Claude Desktop's format) | `{"name": {...}}` |
+| `mcp_servers` | MCP servers the Chat page can use (Claude Desktop's format). A server does not inherit the server's secrets (variables named like `*TOKEN*`, `*KEY*`, `*SECRET*`, `*PASSWORD*`, `*AUTH*`, and proxy URLs with a password): give what it needs in its `"env"`, or `"inherit_secrets": true` | `{"name": {...}}` |
 | `installer` | what setup chose (the model and quant, for the Monitor's label); setup writes it, nothing reads it to decide | `{"quant": "UD-IQ2_XXS"}` |
 
 **Images (GLM-5.3-Flash by setup; DeepSeek V4.1 by hand, see below)**: `vision` holds the image encoder's settings (`exe`, `mmproj`, `model`, `gpu`,

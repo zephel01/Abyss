@@ -430,5 +430,29 @@ class NoServers(unittest.TestCase):
             httpd.server_close()
 
 
+class ChildEnv(unittest.TestCase):
+    """The server's secrets stay out of an MCP server's environment unless its "env" names them (Strata #6358)."""
+
+    BASE = {"PATH": "/bin", "HOME": "/h", "HF_TOKEN": "hf", "OPENAI_API_KEY": "k", "DB_PASSWORD": "p",
+            "SSH_AUTH_SOCK": "/s", "XAUTHORITY": "/x", "HTTPS_PROXY": "http://u:pw@proxy:3128",
+            "HTTP_PROXY": "http://proxy:3128"}
+
+    def test_secrets_are_left_out(self):
+        from serve.mcp import child_env
+        env = child_env(self.BASE, {})
+        self.assertEqual(sorted(env), ["HOME", "HTTP_PROXY", "PATH", "SSH_AUTH_SOCK", "XAUTHORITY"])
+
+    def test_the_servers_env_is_passed_secrets_too(self):
+        from serve.mcp import child_env
+        env = child_env(self.BASE, {"env": {"GITHUB_TOKEN": "g", "PATH": "/opt/bin"}})
+        self.assertEqual(env["GITHUB_TOKEN"], "g")
+        self.assertEqual(env["PATH"], "/opt/bin")
+        self.assertNotIn("HF_TOKEN", env)
+
+    def test_inherit_secrets_passes_everything(self):
+        from serve.mcp import child_env
+        self.assertEqual(child_env(self.BASE, {"inherit_secrets": True}), self.BASE)
+
+
 if __name__ == "__main__":
     unittest.main()

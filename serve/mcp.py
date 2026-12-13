@@ -74,6 +74,25 @@ def _wait(slot: _Slot, timeout: float, cancel: threading.Event | None, what: str
 
 
 # ------------------------------------------------------------------------------------------------ transports
+# the server's own secrets (HF_TOKEN, an API key, a password ...) are not passed to an MCP server it starts: a name
+# like these, and a URL with a user:password in it (a proxy's), are left out of the environment it inherits.  The
+# server's "env" (mcp_servers) sets anything it needs, secrets too; "inherit_secrets": true passes the whole
+# environment as before.  (The idea from Strata #6358; MIT.)
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH", re.I)
+SECRET_KEEP = {"SSH_AUTH_SOCK", "XAUTHORITY"}           # (paths, not secrets: git over ssh, a browser on X11)
+SECRET_URL = re.compile(r"^[a-z][a-z0-9+.-]*://[^/@\s]*:[^/@\s]*@", re.I)
+
+
+def child_env(base, cfg: dict) -> dict:
+    if cfg.get("inherit_secrets") is True:
+        env = dict(base)
+    else:
+        env = {k: v for k, v in base.items()
+               if k.upper() in SECRET_KEEP or not (SECRET_NAME.search(k) or SECRET_URL.match(str(v)))}
+    env.update({str(k): str(v) for k, v in (cfg.get("env") or {}).items()})
+    return env
+
+
 class StdioTransport:
     """A server Strata starts: JSON-RPC messages one per line on its stdin and stdout; its stderr is its log."""
     kind = "stdio"
@@ -89,8 +108,7 @@ class StdioTransport:
         self.protocol = PROTOCOL
 
     def start(self):
-        env = dict(os.environ)
-        env.update({str(k): str(v) for k, v in (self.cfg.get("env") or {}).items()})
+        env = child_env(os.environ, self.cfg)
         command = str(self.cfg["command"])
         # On Windows `npx`, `uvx` and friends are .cmd files that CreateProcess finds only with their extension
         exe = shutil.which(command, path=env.get("PATH")) or command
