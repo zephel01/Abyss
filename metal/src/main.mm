@@ -1178,6 +1178,9 @@ struct Runner {
             }
             ++auto_sw;
             const int rc = off_run(au_wait);
+            // off_run's buffers moved the event on: the value put back at the end (a stop inside off_run) is this one,
+            // not the one before the dropped 5b buffer (that would wind the event back for the next generate_spec)
+            pre_ev = e->ev();
             if (rc < 0) return false;
             if (rc > 0) break;
             au_n = au_acc = 0;
