@@ -318,8 +318,10 @@ kernel void attn_prep(device const float *qg [[buffer(0)]], device const float *
                       uint t [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                       ushort ntg [[threads_per_threadgroup]]) {
     threadgroup float buf[256], sh[32];
+    // a.rows: a grid of KV + 1 groups, the kv heads and the ik group (the cache rows; no q, no iq)
+    const uint g = a.rows ? (t < a.KV ? a.H + t : a.H + a.KV + a.IH) : t;
     attn_prep_body(qg, kraw, vraw, q_norm, k_norm, rope, qr, Kc, Vc, iqraw, ikraw, iq_norm, ik_norm, iqr, ikc, pooled,
-                   a, a.p, true, t, tid, ntg, buf, sh);
+                   a, a.p, true, g, tid, ntg, buf, sh);
 }
 
 // ---- QSA: a block's score = sum_heads relu(iq_h . pooled_b) / sqrt(ID)   (a simdgroup a block; ID = 128)

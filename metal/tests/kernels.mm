@@ -579,6 +579,24 @@ static void test_attn_prep(int p) {
         ref_rope(v, n_rot, rope.data() + (size_t) b * G * n_rot);
         cmpf("attn_prep pooled" + sfx, rd<float>(bpool, ID, (size_t) b * ID * 4).data(), v);
     }
+    // rows (an MTP row in a prefill): a grid of KV + 1 groups writes the same cache rows bit for bit, no q / iq
+    {
+        id<MTLBuffer> rqr = zbuf(H * D * 4), rK = zbuf((size_t) ctx * KV * D * 2), rV = zbuf((size_t) ctx * KV * D * 2);
+        id<MTLBuffer> riqr = zbuf(IH * ID * 4), rikc = vbuf(ikc), rpool = zbuf((size_t) ctx / G * ID * 4);
+        AttnPrepArgs ar = a;
+        ar.rows = 1;
+        run("attn_prep", {{0, vbuf(qg)}, {1, vbuf(kraw)}, {2, vbuf(vraw)}, {3, vbuf(qn)}, {4, vbuf(kn)}, {5, vbuf(rope)},
+                          {6, rqr}, {7, rK}, {8, rV}, {9, vbuf(iqraw)}, {10, vbuf(ikraw)}, {11, vbuf(iqn)},
+                          {12, vbuf(ikn)}, {13, riqr}, {14, rikc}, {15, rpool}}, &ar, sizeof ar, 16, S1(KV + 1), S1(D));
+        auto u16 = [](id<MTLBuffer> b, size_t n) { return rd<uint16_t>(b, n); };
+        auto u32 = [](id<MTLBuffer> b, size_t n) { return rd<uint32_t>(b, n); };
+        cmpx("attn_prep rows K" + sfx, u16(rK, (size_t) ctx * KV * D).data(), u16(bK, (size_t) ctx * KV * D));
+        cmpx("attn_prep rows V" + sfx, u16(rV, (size_t) ctx * KV * D).data(), u16(bV, (size_t) ctx * KV * D));
+        cmpx("attn_prep rows ik cache" + sfx, u32(rikc, (size_t) ctx * ID).data(), u32(bikc, (size_t) ctx * ID));
+        cmpx("attn_prep rows pooled" + sfx, u32(rpool, (size_t) ctx / G * ID).data(), u32(bpool, (size_t) ctx / G * ID));
+        cmpx("attn_prep rows no q" + sfx, u32(rqr, H * D).data(), std::vector<uint32_t>(H * D, 0));
+        cmpx("attn_prep rows no iq" + sfx, u32(riqr, IH * ID).data(), std::vector<uint32_t>(IH * ID, 0));
+    }
 }
 
 static void test_qsa() {

@@ -44,7 +44,7 @@ struct GdnArgs { uint32_t C, HK, HV, S; uint32_t first; float eps; uint32_t pad0
 struct AttnPrepArgs {
     uint32_t p, H, KV, D;        // position, q heads, kv heads, head dim
     uint32_t IH, ID, n_rot, G;   // indexer heads, indexer dim, rope dims, compress ratio
-    float eps; uint32_t pad0, pad1, pad2;
+    float eps; uint32_t rows, pad1, pad2;   // rows: attn_prep only the kv and ik groups (an MTP row in a prefill)
 };
 struct QsaArgs { uint32_t nblk, budget, ID, IH; };
 struct AttnArgs { uint32_t n, complete, use_sel, H; uint32_t KV, D, G; float scale; };

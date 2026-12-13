@@ -1077,15 +1077,17 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
     const Hparams &h = md_->hp;
     const Layer &l = md_->layers[il];
     const int c0 = col_;
-    gemv_n(l.wq, x_, qg_, nc);
+    // rows_only (the MTP layer's rows in a prefill): only the cache rows, k / v and the indexer's ik; no wq, no
+    // iq_proj, and attn_prep over the kv and ik groups alone
+    if (!rows_only) gemv_n(l.wq, x_, qg_, nc);
     gemv_n(l.wk, x_, kraw_, nc);
     gemv_n(l.wv, x_, vraw_, nc);
-    gemv_n(l.iq_proj, x_, iqraw_, nc);
+    if (!rows_only) gemv_n(l.iq_proj, x_, iqraw_, nc);
     gemv_n(l.ik_proj, x_, ikraw_, nc);
     for (int c = 0; c < nc; ++c) {
         col_ = c0 + c;
         AttnPrepArgs pa{(uint32_t) (p + c), (uint32_t) h.H, (uint32_t) h.KV, (uint32_t) h.D, (uint32_t) h.IH,
-                        (uint32_t) h.ID, (uint32_t) h.n_rot, (uint32_t) h.G, (float) h.eps, 0, 0, 0};
+                        (uint32_t) h.ID, (uint32_t) h.n_rot, (uint32_t) h.G, (float) h.eps, rows_only ? 1u : 0u, 0, 0};
         set(0, B(qg_));
         set(1, B(kraw_));
         set(2, B(vraw_));
@@ -1103,7 +1105,7 @@ void Engine::attn(int il, int p, int nc, bool dense, bool rows_only) {
         setrw(14, B(ikc_[il]));
         setrw(15, B(pooled_[il]));
         bytes(16, pa);
-        dispatch("attn_prep", MTLSizeMake(h.H + h.KV + h.IH + 1, 1, 1), MTLSizeMake(h.D, 1, 1));
+        dispatch("attn_prep", MTLSizeMake(rows_only ? h.KV + 1 : h.H + h.KV + h.IH + 1, 1, 1), MTLSizeMake(h.D, 1, 1));
     }
     col_ = c0;
     if (rows_only) return;
