@@ -7,6 +7,32 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.265 - 2026-12-14
+
+Fixes, most of them found in Project Maya's and Strata's latest changes (both MIT) and written for Abyss.
+- **A STOP right after a request is not lost** (Strata #8275): the engine's reader cleared the stop when the main
+  loop took the GEN line, so a STOP that came in between was dropped and the cancelled answer ran to max_tokens,
+  holding up the next request. The reader now clears it when it queues a GEN. A STOP while a drafter (MTP / DFlash)
+  is drafting reports `cancel` (it said `length`).
+- **GLM / DeepSeek V4.1: a possible freeze in the hc kernels** (Maya #1447): hc2 / hc3 wait at a grid barrier for all
+  their blocks, which needs the whole grid on the GPU at once; a normal launch does not promise that. They now start
+  by cooperative launch; when it is refused, the barrier-free kernel takes over (said once in the log). On an RTX
+  5090: the same tokens (md5) and the same speed for GLM-5.3-Flash and DeepSeek V4.1.
+- **native_experts.txt v4 rows:** a layer whose gate, up and down sit in different GGUF shards (GLM-5.3-Flash
+  32G96G's layer 23, ggml-org's Qwen4 Q4_K_M's layer 36) was read from its first shard only by the arena filled from
+  the GGUF (a native pack without experts.bin on the `--pack` path; `--glm-pack` was not affected). Each role is read
+  from its own shard now (Maya 11608f92); `file_expert_source_test` covers it.
+- **Setup on a non-English Windows / AMD:** a tool's output is read as UTF-8 with a safe fallback (vswhere asked for
+  `-utf8`), and a GPU `product_name` that is not UTF-8 no longer stops the setup or the dashboard (Maya #1695, #1672).
+- **MCP servers do not inherit the server's secrets** (the idea of Strata #6358): variables named like `*TOKEN*`,
+  `*KEY*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `*AUTH*`, and proxy URLs with a password, are left out of the
+  environment an MCP server starts with. Give what it needs in its `"env"` (mcp_servers), or `"inherit_secrets": true`
+  for the old behaviour. [SETTINGS](docs/SETTINGS.md)
+- `/health` has `engine_alive` (false after the engine died; the next request starts it again) (Strata #7586).
+- A 1-token answer shows no decode rate (it read thousands of tok/s) (Strata #8545).
+- `s2_expert_grouped`: the q8 scale's fp16 bits through `f16_from_f32` - CUDA 12.9 / 13.0's ptxas can compile the old
+  form so that the low byte comes out 0 (Strata d6712de45; an experimental path only).
+
 ## v1.3.264 - 2026-12-13
 
 AtomicChat's Qwen4-35B-A3B-Uncensored in setup (`--model qwen4-35b-unc`), and Q4_1 n-gram tables.
