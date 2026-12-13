@@ -1515,6 +1515,38 @@ class DyingEngine(MockEngine):
             yield t
 
 
+class OneTokenDecodeRate(unittest.TestCase):
+    """Strata #8545: a 1-token answer's decode time is bookkeeping (its token comes with the prefill): no rate."""
+
+    def run_one(self, answer, generated, decode_ms):
+        class Counted(MockEngine):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                self.last = {"generated": generated, "prompt_tokens": len(ids), "prompt_ms": 50.0,
+                             "decode_ms": decode_ms, "finish": "length"}
+                yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+        tok = ByteTokenizer()
+        svc = Service(Counted(tok, answer, max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        httpd = serve(svc, port=0)
+        try:
+            body = json.dumps({"model": "m", "max_tokens": len(answer),
+                               "messages": [{"role": "user", "content": "hi"}]}).encode()
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"http://127.0.0.1:{httpd.server_address[1]}/v1/chat/completions", data=body,
+                    headers={"Content-Type": "application/json"}), timeout=30) as r:
+                r.read()
+            return svc.metrics()["requests"][0]["decode_tok_s"]
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_one_token_has_no_rate(self):
+        self.assertIsNone(self.run_one("</think>\n\nx", 1, 0.15))
+
+    def test_more_tokens_have_their_rate(self):
+        self.assertEqual(self.run_one("</think>\n\n" + "x" * 40, 40, 400.0), 100.0)
+
+
 class CudaContextLost(unittest.TestCase):
     """An ERR naming a sticky CUDA error ends the engine (2026-10-19: V4.1 past 16K tokens, then 125 empty answers)."""
 
@@ -1552,9 +1584,12 @@ class EngineDeath(unittest.TestCase):
             self.assertIn("stopped unexpectedly", text)
             self.assertTrue(text.rstrip().endswith("data: [DONE]"))
             self.assertEqual(svc.metrics()["requests"][0]["finish"], "error")
+            h = svc.health()                              # (the next request restarts it: "ok", engine_alive false)
+            self.assertEqual((h["status"], h["engine_alive"]), ("ok", False))
             code, text = post({"model": "m", "messages": msgs, "max_tokens": 50})
             self.assertEqual(code, 200, text)
             self.assertEqual(eng.restarts, 1)
+            self.assertIs(svc.health()["engine_alive"], True)
             self.assertEqual(json.loads(text)["usage"]["completion_tokens"], 50)
         finally:
             httpd.shutdown()

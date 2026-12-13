@@ -2565,7 +2565,14 @@ class Service:
         if self.default_effort:
             rec["reasoning_effort"] = effort_level(self.default_effort) or self.default_effort
         reloading = self.reloading()
+        # whether the engine process runs: a dead one is started again by the next request (issue #27), so
+        # "status" stays "ok"; a watchdog that wants to know reads this (the idea from Strata #7586, MIT)
+        try:
+            engine_alive = bool(self.engine.alive()) if hasattr(self.engine, "alive") else True
+        except Exception:  # noqa: BLE001 - a check, never a failure of /health
+            engine_alive = False
         return {"status": "updating" if self.updater.busy() else "reloading" if reloading else "ok",
+                "engine_alive": engine_alive,
                 "max_context": self.engine.max_context, "model": self.model,
                 "images": self.vision is not None, "api_key": bool(self.api_key), "defaults": rec,
                 "version": MAYA_VERSION, "mcp_tools": bool(self.mcp),
@@ -3536,8 +3543,10 @@ class Service:
                         "prompt_tokens": len(ids), "reused": last.get("reused"), "output_tokens": n,
                         "engine_generated": last.get("generated"),
                         "prompt_ms": last.get("prompt_ms"), "decode_ms": last.get("decode_ms"),
+                        # (one token is the prefill's: its decode time is a few ms of bookkeeping and the rate would
+                        # read thousands a second - no rate then; Strata #8545)
                         "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
-                        if n and last.get("generated") and last.get("decode_ms") else None,
+                        if n > 1 and (last.get("generated") or 0) > 1 and last.get("decode_ms") else None,
                         "hit_rate": hit_rate,
                         # the drafter's proposals this request (MTP / NextN / DSpark): None without a DONE that says
                         "drafts_accepted": last.get("drafts_accepted"), "drafts_offered": last.get("drafts_offered"),

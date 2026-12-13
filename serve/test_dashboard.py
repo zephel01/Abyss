@@ -68,6 +68,7 @@ class Dashboard(unittest.TestCase):
     def test_health_has_the_version(self):
         s, _, b = self.req("GET", "/health")
         self.assertEqual(json.loads(b)["version"], MAYA_VERSION)
+        self.assertIs(json.loads(b)["engine_alive"], True)
 
     def test_context_range(self):
         s, _, b = self.req("GET", "/api/context")
