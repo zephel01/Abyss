@@ -7,6 +7,18 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.268 - 2026-12-15
+
+**zephel01's own DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA).**
+- **`./setup-deepseek.sh --model v41-1214`**: [zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF)
+  (revision `5f996e57`), pinned and SHA-256 checked. Every byte made from DeepSeek's safetensors: the experts by LDLQ
+  from the original FP4 weights with the 1017 files' types, our own imatrix, the Engram table re-quantized to Q5_K.
+  `132G` (the default, speed: 276 GB = 141 GB + the 135.2 GB table) or `--quant 139G` (quality: layers 35-39 IQ3_XXS,
+  283 GB); the two share shards 7 and 8, so a second quant links them. `--dspark` as for the other 1214 entries.
+- KL (8 held-out sequences, against DeepSeek's MXFP4 experts): 139G 0.182, 132G 0.196 - unsloth UD-IQ1_M 0.197,
+  GSQ-RCO IQ1_M 0.340. Checked on an RTX 5090 + 121 GB RAM with the drafter: Japanese, code, two parallel tool calls,
+  the 8K needle; decode 41-60 tok/s (132G) / 35-58 tok/s (139G).
+
 ## v1.3.267 - 2026-12-15
 
 **More DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA), and a fix for #76.**

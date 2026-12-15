@@ -42,6 +42,23 @@ flowchart LR
 `8108c1f4`) has the same `config.json` as 1017: same layers, experts and Engram tables, so it runs on the 1017 path
 unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shorter multi-step tasks).
 
+**zephel01's own 1214 GGUFs (v1.3.268, BETA)** - [zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF)
+(revision `5f996e57`), every byte made from DeepSeek's safetensors (no other GGUF): the experts by LDLQ from the
+original FP4 weights with the 1017 files' types, our own imatrix, the Engram table re-quantized to Q5_K.
+
+```bash
+./setup-deepseek.sh --model v41-1214 --download-model --dspark                # 132G: speed (276 GB, 141 GB + the table)
+./setup-deepseek.sh --model v41-1214 --quant 139G --download-model --dspark   # 139G: quality (283 GB, 148 GB + the table)
+```
+
+- KL (below): 139G **0.182**, 132G **0.196** - the best of the 1214 GGUFs measured, as for 1017. Shards 7 (the 135.2 GB
+  Engram table) and 8 are the same in both: the second quant links them.
+- Checked (RTX 5090 + 121 GB RAM, the drafter on): Japanese, code, two parallel tool calls, the 8K needle on both;
+  decode 41-60 tok/s (132G) / 35-58 tok/s (139G), a 9K prompt at 1,076 / 826 tok/s.
+- Next: an IQ4_NL Engram table (110.6 GB) and JA256 for 16-32 GB GPUs + 64 GB RAM.
+
+Other people's 1214 GGUFs:
+
 ```bash
 ./setup-deepseek.sh --model v41-1214-gsq --download-model            # AtomicChat GSQ-RCO IQ1_M (231 GB)
 ./setup-deepseek.sh --model v41-1214-gsq --download-model --dspark   # + Lucebox's 1214 DSpark drafter (4.9 GB)
@@ -97,8 +114,7 @@ unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shor
 | [orcarouter abliterated](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF) | Mix-128G (in the setup; Mix-256G not checked) | - |
 
 Pack one of these by hand as for 1017 (`tools/iq_pack.py --gguf <shard 1> --out <folder>/pack --compat-bf16`, below)
-and copy a V4.1 config. zephel01's own 1214 GGUFs (all bytes made from DeepSeek's weights: LDLQ 132G / 139G, JA256) are
-being made and uploaded; 132G measured KL 0.196 on the yardstick above (unsloth UD-IQ1_M 0.197).
+and copy a V4.1 config.
 
 ## GGUFs that load
 

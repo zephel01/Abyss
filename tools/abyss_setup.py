@@ -6,6 +6,8 @@
     ./setup-deepseek.sh --quant 32G96G       zephel01's V4 0731 GGUFs: 16G64G, 32G64G or 32G96G (the PC size)
     ./setup-deepseek.sh --model v41          DeepSeek V4.1 Flash 1017: zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM
                                              (--quant 132G, the default: speed; --quant 139G: quality)
+    ./setup-deepseek.sh --model v41-1214     DeepSeek V4.1 Flash 1214: zephel01's LDLQ GGUF made from DeepSeek's weights
+                                             (--quant 132G, the default: speed; --quant 139G: quality; --dspark; BETA)
     ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
@@ -326,6 +328,54 @@ MODELS = {
             "model_name": "deepseek-v4.1-flash-1017", "prefix": "dsv41", "title": "DeepSeek V4.1 Flash 1017",
             "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                     "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"}, "gb": 140},
+    # zephel01's own LDLQ GGUF of the 1214 checkpoint (2026-12-15, BETA): made from DeepSeek's safetensors (no other
+    # GGUF's bytes), the 1017 files' types - 132G (speed) / 139G (layers 35-39 IQ3_XXS, quality).  8 shards a quant:
+    # shard 7 the Engram table alone (Q5_K, 135.2 GB) and shard 8 the same bytes in both quants (setup links them)
+    "v41-1214": {"repo": "zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF", "quant": "132G", "quants": ("132G", "139G"),
+                 "revision": "5f996e572064f34e798dcc3823d6114028e9dc4d",
+                 "files_by_quant": {
+        "132G": (
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00001-of-00008.gguf", 18266731648,
+             "f26fe5c7651392932fdbefe1e958e9a431abb94174df3704a8876efbf75e1a7c"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00002-of-00008.gguf", 19393414720,
+             "9dc2f3084c366f4905922acc9b86f56100ece84276f26a7fec1c1ab61becad7e"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00003-of-00008.gguf", 19676530240,
+             "b3023226dfc7d7a70bb97c81c0b2847661a9eed1ee0623d26ecd2ab270e9e2e7"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00004-of-00008.gguf", 25338840640,
+             "25cd70d6cd50bacab4aeb03f5534c96a59b59f7ca01a4472cce342f7cd4e7982"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00005-of-00008.gguf", 24631051840,
+             "1b609a90a990ab41ef18fadce2c5d7d491e55d81840267287ac7e81a29cbef09"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00006-of-00008.gguf", 24914167360,
+             "2a201318c31d54e7f60e7761cf9cfadff04992f5328313531a0381700f598d5d"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00007-of-00008.gguf", 135172021792,
+             "1cab4390b8f3514329f78c687edac2ee4cf86dbba4156d74a115b3d7dd9c91a7"),
+            ("132G/DeepSeek-V4.1-Flash-1214-LDLQ-132G-00008-of-00008.gguf", 8416265280,
+             "89425168837ef58edee2cf327ce30138488fb5344b8c387c4894d32850c8d956"),
+        ),
+        "139G": (
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00001-of-00008.gguf", 18266731648,
+             "f26fe5c7651392932fdbefe1e958e9a431abb94174df3704a8876efbf75e1a7c"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00002-of-00008.gguf", 19393414720,
+             "9dc2f3084c366f4905922acc9b86f56100ece84276f26a7fec1c1ab61becad7e"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00003-of-00008.gguf", 19676530240,
+             "b3023226dfc7d7a70bb97c81c0b2847661a9eed1ee0623d26ecd2ab270e9e2e7"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00004-of-00008.gguf", 25338840640,
+             "25cd70d6cd50bacab4aeb03f5534c96a59b59f7ca01a4472cce342f7cd4e7982"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00005-of-00008.gguf", 24631051840,
+             "1b609a90a990ab41ef18fadce2c5d7d491e55d81840267287ac7e81a29cbef09"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00006-of-00008.gguf", 32133613120,
+             "99587c2e6aa56156e974ae82add8ce8a8faf3d99dfde2ca337e9cc4d58d43c2c"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00007-of-00008.gguf", 135172021792,
+             "1cab4390b8f3514329f78c687edac2ee4cf86dbba4156d74a115b3d7dd9c91a7"),
+            ("139G/DeepSeek-V4.1-Flash-1214-LDLQ-139G-00008-of-00008.gguf", 8416265280,
+             "89425168837ef58edee2cf327ce30138488fb5344b8c387c4894d32850c8d956"),
+        ),
+                 },
+                 "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-LDLQ-{q}-", "model_name": "deepseek-v4.1-flash-1214",
+                 "prefix": "dsv41-1214-ldlq", "title": "DeepSeek V4.1 Flash 1214 (zephel01 LDLQ)",
+                 "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                         "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                 "gb": 141, "gb_by_quant": {"139G": 148}},
     # AtomicChat's DeepSeek V4.1 Flash 1214 GSQ-RCO GGUFs (MIT; 2026-12-14): ISTA-DASLab's 1017 RCO per-tensor layouts
     # moved to the 1214 checkpoint, GSQ for the output layer.  7 shards a quant: shard 3 the Engram table alone (IQ4_NL,
     # 110.6 GB, the same bytes in every quant - setup links it from a quant set up before), the rest ~121 GB (IQ1_M) /
@@ -1205,8 +1255,8 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")
-DSPARK_1214_KEYS = ("v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")   # (--dspark: Lucebox's 1214 drafter)
+V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")
+DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")   # (--dspark: Lucebox's 1214 drafter)
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
