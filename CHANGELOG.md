@@ -7,6 +7,24 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.266 - 2026-12-15
+
+**DeepSeek V4.1 Flash 1214 (BETA).** DeepSeek's 1214 checkpoint (2026-12-14) has 1017's `config.json`, so it runs on
+the 1017 path unchanged; this release sets it up.
+- **`./setup-deepseek.sh --model v41-1214-gsq`**: AtomicChat's [GSQ-RCO](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  IQ1_M (231 GB: 121 GB + the 110.6 GB Engram table, read from the SSD), pinned and SHA-256 checked; `--quant IQ2_XXS`
+  / `IQ2_XS` / `Q2_K-Fast`. The Engram shard is the same file in every quant: a second quant hard-links it from the
+  first instead of downloading 110 GB again.
+- **`--dspark`**: Lucebox's 1214 DSpark drafter (4.9 GB, made from 1214's own `mtp.*`), the layout the engine reads for
+  V4.1. (unsloth's / AtomicChat's / ggml-org's dspark GGUFs are llama.cpp's dflash layout: not read.)
+- Checked on an RTX 5090 + 121 GB RAM (RAM tier 87 GB, drafter on): clean Japanese, correct code, two parallel tool
+  calls in one turn and the answer from their results, the 8K needle; decode 52-60 tok/s on short answers (drafts
+  accepted 73-83%), a 9K prompt at 1,574 tok/s. Quality (KL, the hard tasks) is not measured yet - reports welcome.
+- [docs/deepseek41](docs/deepseek41/README.md): which 1214 GGUFs the engine reads, checked from their headers -
+  unsloth's UD-IQ1_S to Q8_0, AtomicChat's AD / Atomic / GSQ-RCO / Uncensored sets and ggml-org's Q2_K(_S) do; unsloth's
+  BF16 / UD-Q8_K_XL (BF16 / MXFP8 Engram tables) and Lucebox's ROCMFP experts do not yet. unsloth's UD-IQ1_S / UD-IQ1_M
+  come to the setup next; zephel01's own 1214 GGUFs (every byte from DeepSeek's weights) are being made.
+
 ## v1.3.265 - 2026-12-14
 
 Fixes, most of them found in Project Maya's and Strata's latest changes (both MIT) and written for Abyss.
