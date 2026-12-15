@@ -6,6 +6,9 @@
     ./setup-deepseek.sh --quant 32G96G       zephel01's V4 0731 GGUFs: 16G64G, 32G64G or 32G96G (the PC size)
     ./setup-deepseek.sh --model v41          DeepSeek V4.1 Flash 1017: zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM
                                              (--quant 132G, the default: speed; --quant 139G: quality)
+    ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
+                                             Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
+                                             --dspark: Lucebox's 1214 DSpark drafter, BETA)
     ./setup-deepseek.sh --model ornith       Ornith-1.5-122B, zephel01's IQ3_XXS-B for a 16 GB GPU + 64 GB RAM
                                              (--quant 24G64G: the IQ4_XS file for a 24-32 GB GPU + 64 GB RAM)
     ./setup-deepseek.sh --model ornith35     Ornith-1.5-35B-A3B, the official Q4_K_M for an 8-16 GB GPU + 32 GB RAM
@@ -319,6 +322,78 @@ MODELS = {
             "model_name": "deepseek-v4.1-flash-1017", "prefix": "dsv41", "title": "DeepSeek V4.1 Flash 1017",
             "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                     "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"}, "gb": 140},
+    # AtomicChat's DeepSeek V4.1 Flash 1214 GSQ-RCO GGUFs (MIT; 2026-12-14): ISTA-DASLab's 1017 RCO per-tensor layouts
+    # moved to the 1214 checkpoint, GSQ for the output layer.  7 shards a quant: shard 3 the Engram table alone (IQ4_NL,
+    # 110.6 GB, the same bytes in every quant - setup links it from a quant set up before), the rest ~121 GB (IQ1_M) /
+    # ~138 GB (IQ2_XXS) / ~182 GB (IQ2_XS) / ~193 GB (Q2_K-Fast).  Same engine path as v41; the Engram rows are read from
+    # the SSD.  The repo's DeepSeek-V4.1-Flash-1214-DSpark.gguf is llama.cpp's dflash layout, not the drafter the engine
+    # reads (Lucebox's deepseek41-dflash-draft): not downloaded; --dspark installs Lucebox's 1214 drafter (DSPARK_1214).  Pinned to the commit checked
+    "v41-1214-gsq": {"repo": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "quant": "IQ1_M",
+                     "quants": ("IQ1_M", "IQ2_XXS", "IQ2_XS", "Q2_K-Fast"),
+                     "revision": "1b39521753a0e10f9af9f232a2b3c9ce842c4a37",
+                     "files_by_quant": {
+        "IQ1_M": (("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00007.gguf", 5779232,
+                 "30c77997638e5dcff515f7653ea112e469901ee284594a60ca10a05bc6335e5c"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00007.gguf", 455086304,
+                 "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00007.gguf", 110595290592,
+                 "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00007.gguf", 32985007296,
+                 "f1f75f1902bc38b4b529a8bf5aa201cbfeff0b65f863252fdc9a69de7b6a25d8"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00005-of-00007.gguf", 32221841856,
+                 "c2c9d58b1f379e9d792c69a4e39e55b3c43341e6d6faf258f168e46f7a8a0cd8"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00006-of-00007.gguf", 32085238592,
+                 "6a424176f0221f9249a250d351b3fe886e5429bbfddcd35da64b883959ea3085"),
+                ("IQ1_M/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00007-of-00007.gguf", 23125526112,
+                 "d2dd519f7adf69251ef02a8a5c789f2e71000a09fb4259940b6b075cb22a84d6")),
+        "IQ2_XXS": (("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf", 5779232,
+                 "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf", 455086304,
+                 "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf", 110595290592,
+                 "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf", 37857465952,
+                 "fe767d9528510fe33c1b41b0580cfbb66cfdbb8c1cae5c203542ca7bcc02fc09"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf", 37282531776,
+                 "fedaafc99b59a9366ea97a25bc9bc00e5c8e117fa1f6ce939f4921e0781f9417"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf", 36755743168,
+                 "94fe94bf30a2060355cec24645aa635e69752cea93a301b1b2160b635233a0e3"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf", 26039645760,
+                 "5b00bbff550918c9e641b0260678b601293c1c344ab7e3bb3cc1fe261d45f50e")),
+        "IQ2_XS": (("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00001-of-00007.gguf", 5779232,
+                 "5ef51ba8a14107cb4d9f331f2cc2aa6135c35804747b59e8c71d39bf2e4182fa"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00002-of-00007.gguf", 455086304,
+                 "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00003-of-00007.gguf", 110595290592,
+                 "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00004-of-00007.gguf", 48206071360,
+                 "0748bdc91ad7b6f1682f310576c588240c64092481d30266bfb9477ae97bc336"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00005-of-00007.gguf", 48308041888,
+                 "adf70c61c3e41cbb74faab159f796ba5b3d4d86adca45f4c75db8427cd59b7a4"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00006-of-00007.gguf", 47699866560,
+                 "827e3f0aeb9d9bfeaad5920a711c233ca7e1cf5771900fc5bfd91b2df8277e9d"),
+                ("IQ2_XS/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00007-of-00007.gguf", 36896523616,
+                 "2e6b88991ec7d2a73e2b91520ecf08cc64d1d62ed2b3d599b43a80c132bb5b7d")),
+        "Q2_K-Fast": (("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00001-of-00007.gguf", 5779232,
+                 "ae90552d2c00f310c0488c5fb4dc6819c1773b27c51b0fe40c9bf9ccec58b41c"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00002-of-00007.gguf", 455086304,
+                 "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00003-of-00007.gguf", 110595290592,
+                 "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00004-of-00007.gguf", 48968643904,
+                 "6516c79565c8fe215890e872975281201458207124fb4ea69d700867d1e0ea53"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00005-of-00007.gguf", 48874817440,
+                 "5221c75c3660224dc50ed5f585fba58c7407b885c9ab4faa050b14b0ddc1adb2"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00006-of-00007.gguf", 48209663168,
+                 "6a6647d06d6c829b08c46d67513c93fa64372d4c729a2249dffd3508f19d990b"),
+                ("Q2_K-Fast/DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00007-of-00007.gguf", 46594336416,
+                 "d7cfdb1dafd22b659466d27a4d3b67873d76bab1590d5dbb13fda52a254df845")),
+                     },
+                     "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-{q}-", "model_name": "deepseek-v4.1-flash-1214-gsq-rco",
+                     "prefix": "dsv41-1214-gsq", "title": "DeepSeek V4.1 Flash 1214 GSQ-RCO",
+                     "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                             "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                     "gb": 121, "gb_by_quant": {"IQ2_XXS": 138, "IQ2_XS": 182, "Q2_K-Fast": 193}},
     # zephel01's 16 GB GPU + 64 GB RAM quants of the two Qwen3.5-MoE 122B models (the files at the repo's top level;
     # the quant names the local folder).  Ornith's NextN drafter is in its second shard: the engine reads it there
     "ornith": {"repo": "zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF", "quant": "IQ3_XXS-B", "quants": ("IQ3_XXS-B", "24G64G", "32G128G", "16G64G"),
@@ -1046,6 +1121,8 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 # what step 2 says about Inkling 2 Small (2026-11-29, RTX 5090 Gen4 x4 + 123 GB RAM, tier 89 GB, 64K, median of 3)
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
+# DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
+V41_KEYS = ("v41", "v41-1214-gsq")
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -1075,6 +1152,13 @@ DSPARK_REV = "57fae967d0c5dac1f32a444ea8884ec46459247b"
 DSPARK_FILE = ("DSpark-drafter-Q2K-Q8-MarkovQ8-0731.gguf", 6940214304,
                "d2025be3a4351f20d9f3d4c58eda9d8577cfda878bee7377bbb71af2087d9181")
 DSPARK_URL = "https://huggingface.co/{repo}/resolve/{rev}/{file}"
+# DeepSeek V4.1 Flash 1214's DSpark drafter (BETA): Lucebox's deepseek41-dflash-draft GGUF for the 1214 checkpoint
+# (the layout src/core/dspark.cu reads for V4.1; the dflash GGUFs of unsloth / AtomicChat / ggml-org are llama.cpp's
+# and are not read), with the chain threshold of the 1017 drafter's measurements
+DSPARK_1214 = {"repo": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF", "rev": "8b218357ba980f6f20a235683ab4084b402a58a3",
+               "file": ("DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf", 4923041440,
+                        "8c7f297ec5675c5c722c898ee9ce8370922012cc3c12aef7f829914a16ed034c"),
+               "env": {"STRATA_DS4_DSPARK_CHAIN": "0.6"}}
 # Qwen3.8-Flash-Next's DFlash 2 block drafter (v1.3.125, opt-in): nazeshinjite's Q8_0 GGUF of incoai's drafter (5 dense
 # layers over the target's layers 6/16/26/36/46; Apache-2.0), pinned to the commit it was measured with.  The engine
 # loads it from the config's STRATA_Q4X_DFLASH (src/core/dflash2.cu, ~0.76 GB of VRAM) in place of the MTP layer
@@ -1190,6 +1274,30 @@ def link_file(src: Path, dst: Path) -> str:
     return "copy"
 
 
+def same_file_linked(repo_dir: Path, mdir: Path, f) -> bool:
+    """A file another quant folder of the same repo already holds - checked against this SHA-256 before (its .sha256
+    mark) - is hard-linked here (with its mark) instead of downloaded again: AtomicChat's V4.1 1214 quants share one
+    110.6 GB Engram shard under each quant's own name.  False when there is none (or no hard link on this disk)."""
+    path, size, sha = f
+    if not sha or not repo_dir.is_dir():
+        return False
+    for mark in repo_dir.glob("*/*.sha256"):
+        src = mark.with_name(mark.name[:-len(".sha256")])
+        try:
+            if src.parent == mdir or not mark.read_text().startswith(sha + " ") or src.stat().st_size != size \
+                    or not marked(src, sha):
+                continue
+            dst = mdir / Path(path).name
+            mdir.mkdir(parents=True, exist_ok=True)
+            os.link(src, dst)
+            shutil.copyfile(mark, dst.with_name(dst.name + ".sha256"))
+        except OSError:
+            continue
+        S.ok(f"{dst.name}: the same file as {src.parent.name}/{src.name} (SHA-256), hard-linked - not downloaded again")
+        return True
+    return False
+
+
 def fetch_files(a, data: Path, groups) -> None:
     """Step 4's downloads: each (repo, local folder, files from quant_files) - a file already there (or in a plain
     mirror of the repo, link_mirror) is not fetched again, the rest is asked once for all (or --download-model); every
@@ -1199,6 +1307,8 @@ def fetch_files(a, data: Path, groups) -> None:
         total = sum(f[1] for f in files)
         S.say(f"  {repo}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB -> {mdir}")
         missing = [f for f in files if not (mdir / Path(f[0]).name).exists()]
+        if missing:
+            missing = [f for f in missing if not same_file_linked(data / "models" / repo, mdir, f)]
         if missing and link_mirror(data / "models" / repo, mdir, [f[0] for f in missing]):
             S.ok(f"the files are in {data / 'models' / repo} (a mirror of the repo): linked into {mdir}")
             missing = []
@@ -1614,7 +1724,7 @@ def vram_tier_env(model: str, backend: str, vram_gb: float, ram_gb: float) -> di
         return env
     if model == "glm" and ram_gb >= 80 and vram_gb >= 11.5:
         env["STRATA_GLM_WINDOW"] = "2"
-    if vram_gb < 20 and (model == "v41" or (model == "v4" and ram_gb >= 80)):
+    if vram_gb < 20 and (model in V41_KEYS or (model == "v4" and ram_gb >= 80)):
         env["STRATA_GLM_PREFILL_DENSE_TIER"] = "1"
     return env
 
@@ -1650,7 +1760,7 @@ def gemma4_context(vram_gb: float) -> int:
     return 131072 if vram_gb >= 19.5 else 65536
 
 
-def dspark_step(a, data: Path, cfg: Path, fresh: bool, had: str | None, gpus, backend: str) -> None:
+def dspark_step(a, data: Path, cfg: Path, fresh: bool, had: str | None, gpus, backend: str, spec: dict | None = None) -> None:
     """The DSpark drafter: --dspark downloads it (SHA-256 checked) and names it in the config's env; --no-dspark takes
     it out.  A new config asks (default no); a config that has it keeps it - also through --rewrite-config."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
@@ -1681,8 +1791,12 @@ def dspark_step(a, data: Path, cfg: Path, fresh: bool, had: str | None, gpus, ba
         env["STRATA_DS4_DSPARK"] = had
         save(f"DSpark drafter: on, as before ({had})")
         return
-    name, size, sha = DSPARK_FILE
-    dst = data / "models" / DSPARK_REPO / name
+    repo, rev, (name, size, sha) = (spec["repo"], spec["rev"], spec["file"]) if spec else (DSPARK_REPO, DSPARK_REV, DSPARK_FILE)
+    dst = data / "models" / repo / name
+    if spec and not a.dspark:   # (V4.1 1214, BETA: opt-in, no question)
+        S.ok(f"DSpark drafter: off (./setup-deepseek.sh --model {a.model} --dspark downloads Lucebox's 1214 drafter, "
+             f"{size / 1e9:.1f} GB, and turns it on - BETA)")
+        return
     if not a.dspark:
         if not fresh:
             S.ok("DSpark drafter: off (./setup-deepseek.sh --dspark downloads it, 6.9 GB, and turns it on)")
@@ -1697,10 +1811,11 @@ def dspark_step(a, data: Path, cfg: Path, fresh: bool, had: str | None, gpus, ba
             S.ok("DSpark drafter: off (./setup-deepseek.sh --dspark turns it on later)")
             return
     S.say(f"  {name}, {size / 1e9:.2f} GB -> {dst.parent}")
-    S.download(DSPARK_URL.format(repo=DSPARK_REPO, rev=DSPARK_REV, file=name), dst, name)
+    S.download(DSPARK_URL.format(repo=repo, rev=rev, file=name), dst, name)
     if not verified(dst, sha):
         S.fail(f"{dst.name} does not match Hugging Face's SHA-256", "delete it and run again")
     env["STRATA_DS4_DSPARK"] = str(dst)
+    env.update((spec or {}).get("env", {}))
     save(f"DSpark drafter on in {cfg.name} (STRATA_DS4_DSPARK)")
 
 
@@ -2431,7 +2546,7 @@ def main() -> int:
     ap.add_argument("--download-model", action="store_true", help="download the model without asking")
     ap.add_argument("--yes", action="store_true", help="the defaults for every question (the download still needs --download-model)")
     ap.add_argument("--rewrite-config", action="store_true", help="write abyss-<name>.json again")
-    ap.add_argument("--dspark", action="store_true", help="(V4) download DeepSeek's DSpark drafter (6.9 GB) and turn it on in "
+    ap.add_argument("--dspark", action="store_true", help="(V4; V4.1 1214: Lucebox's 1214 drafter, 4.9 GB, BETA) download DeepSeek's DSpark drafter (6.9 GB) and turn it on in "
                     "the config: drafts checked a step at a time, ~+28%% on swe-bench tasks on an AI PRO R9700 (~6.5 GB "
                     "of VRAM; one GPU, DeepSeek V4 Flash 0731). Asked when the config is new")
     ap.add_argument("--no-dspark", action="store_true", help="turn the DSpark drafter off in the config (the file stays; "
@@ -2463,8 +2578,8 @@ def main() -> int:
     model = MODELS[a.model]
     if a.quant and model["quants"] and a.quant not in model["quants"]:
         ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
-    if a.dspark and a.model != "v4":
-        ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 only (V4.1: docs/deepseek41/README.md)")
+    if a.dspark and a.model not in ("v4", "v41-1214-gsq"):
+        ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
     if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
         ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's and "
                  "Qwen4-35B-A3B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b and its derivatives)")
@@ -2729,7 +2844,7 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(max(16, round(S.ram_gb()) - 20))
     if a.model == "ernie55":
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(ernie_ram_tier(S.ram_gb()))
-    if a.model in ("v41", "hy4", "xing41", "inkling2small") and S.ram_gb() < 160:
+    if a.model in (*V41_KEYS, "hy4", "xing41", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
         drafter = (extra.get("env") or {}).get("STRATA_DS4_DSPARK")
@@ -2764,10 +2879,12 @@ def main() -> int:
         S.ok("DSpark drafter: off - zephel01's V4 GGUFs run faster without it on a discrete GPU (--dspark turns it on)")
     elif a.model == "v4":
         dspark_step(a, data, cfg, fresh, had, gpus, backend)
+    elif a.model == "v41-1214-gsq":
+        dspark_step(a, data, cfg, fresh, had, gpus, backend, DSPARK_1214)
     elif a.model in INK2M_KEYS:
         ink_dspark_step(a, mdir, cfg, gpus, backend)
     else:
-        S.ok("DSpark drafter: set up for DeepSeek V4 only" + (" (V4.1: by hand, docs/deepseek41/README.md)" if a.model == "v41"
+        S.ok("DSpark drafter: set up for DeepSeek V4 only" + (" (V4.1: by hand, docs/deepseek41/README.md)" if a.model in V41_KEYS
              else " (Ornith drafts with its own NextN block from the shards)" if a.model in ("ornith", "ornith35")
              else " (Qwen3.8 drafts with its own MTP block from the shards)" if a.model == "qwen38"
              else (" (Qwen3.8-27B drafts with unsloth's separate NextN block, MTP/)" if mtp else

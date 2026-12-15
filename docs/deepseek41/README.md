@@ -36,6 +36,46 @@ flowchart LR
 
 (The counts are the RTX 5090 + 94 GB box with nazeshinjite's Q2 and a 60 GB RAM tier.)
 
+## DeepSeek V4.1 Flash 1214 (BETA, v1.3.266)
+
+[DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (2026-12-14, revision
+`8108c1f4`) has the same `config.json` as 1017: same layers, experts and Engram tables, so it runs on the 1017 path
+unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shorter multi-step tasks).
+
+```bash
+./setup-deepseek.sh --model v41-1214-gsq --download-model            # AtomicChat GSQ-RCO IQ1_M (231 GB)
+./setup-deepseek.sh --model v41-1214-gsq --download-model --dspark   # + Lucebox's 1214 DSpark drafter (4.9 GB)
+```
+
+- **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
+  `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in
+  every quant: a second quant links it instead of downloading it again.
+- **The DSpark drafter** (`--dspark`): [Lucebox's 1214 drafter](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF)
+  `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` (revision `8b218357`; made from the 1214 checkpoint's own
+  `mtp.*`), the layout the engine reads for V4.1. The `dspark` / `DSpark` GGUFs of unsloth, AtomicChat and ggml-org are
+  llama.cpp's dflash layout, which this engine does not read; do not point `STRATA_DS4_DSPARK` at them.
+- **Checked (2026-12-15, RTX 5090 + 121 GB RAM, RAM tier 87 GB, iGPU lane on, the drafter on, IQ1_M):** clean Japanese,
+  correct code, the two parallel tool calls in one turn and the answer from their results, the 8K needle found. Decode
+  52-60 tok/s on short answers (drafts accepted 73-83%), 45 tok/s after a 9K prompt; the 9K prompt at 1,574 tok/s.
+  Quality (KL, the hard tasks) is not measured yet: 1017's GSQ-RCO measured a higher KL than unsloth's quants of the
+  same size (below), so treat it as "runs", not as a pick. Reports welcome in the issues.
+
+**Other 1214 GGUFs, from their headers only** (types, Engram table, shards; not run): what the engine reads.
+
+| repository | reads (no change needed) | does not read yet |
+| --- | --- | --- |
+| [unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q3_K_XL, UD-Q4_K_XL, Q8_0 | BF16 and UD-Q8_K_XL (their Engram tables, BF16 / MXFP8: swap in the `engram/` folder's Q8_0 table) |
+| [AtomicChat GSQ-RCO](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) / [Uncensored](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF) | IQ1_M, IQ2_XXS, IQ2_XS, Q2_K-Fast, the Engram-Q2_K / Q3_K sets | - |
+| [AtomicChat](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF) | AD-IQ1_M, AD-IQ2_XS, AD-Q2_K, AD-Q3_K, AD-MXFP4, Atomic-IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_M | - |
+| [ggml-org](https://huggingface.co/ggml-org/DeepSeek-V4.1-Flash-1214-GGUF) | Q2_K_S, Q2_K | - |
+| [Lucebox ROCMFP](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF) | the DSpark drafters | ROCMFP23S / ROCMFP2S (their own expert types 104 / 107, as for 1017) |
+| [peasantsmith Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) | (still uploading on 12-15) | - |
+
+Pack one of these by hand as for 1017 (`tools/iq_pack.py --gguf <shard 1> --out <folder>/pack --compat-bf16`, below)
+and copy a V4.1 config. unsloth's UD-IQ1_S / UD-IQ1_M come to the setup next. zephel01's own 1214 GGUFs (all bytes made
+from DeepSeek's weights: LDLQ 132G / 139G, JA256) are being made.
+
 ## GGUFs that load
 
 The packer (`tools/iq_pack.py`) reads the three V4.1 layouts:
