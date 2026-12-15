@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.267 - 2026-12-15
+
+**More DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA), and a fix for #76.**
+- **`./setup-deepseek.sh --model v41-1214-ud`**: unsloth's [UD-IQ1_M](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF)
+  (250 GB: 140 GB + the 110.6 GB Engram table, read from the SSD), pinned and SHA-256 checked; `--quant UD-IQ1_S`
+  (233 GB) / `UD-IQ2_XXS` (300 GB). The IQ1 quants share their Engram shard: a second one links it. `--dspark` as for
+  `v41-1214-gsq`. Checked on an RTX 5090 + 121 GB RAM, drafter on: Japanese, code, two parallel tool calls, the 8K
+  needle; 51.6 tok/s decode (drafts accepted 77%), a 9K prompt at 1,092 tok/s.
+- **`./setup-deepseek.sh --model v41-1214-abl`**: orcarouter's [abliterated Mix-128G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF)
+  (225 GB: 114 GB + its Engram table). Refusals removed - read the card's disclaimer. The repo is gated: accept its
+  terms on Hugging Face first. Checked the same way: 48-70 tok/s decode;
+  its card measures KL 0.437 against the unquantized model (1.6-bit experts) - one long Japanese answer had a garbled
+  word. A model to try, not to rely on.
+- **KL on 1214** (8 held-out sequences, against DeepSeek's MXFP4 experts): unsloth UD-IQ1_M 0.197, GSQ-RCO IQ1_M
+  0.340; zephel01's own 132G / 139G (made from DeepSeek's weights, uploading) 0.196 / 0.182. Details in
+  [docs/deepseek41](docs/deepseek41/README.md).
+- **#76** (the setup's tuning hung on an AMD GPU): `abyss.py`'s tuning now also skips a config without `"backend"`
+  whose engine is the HIP build (the tuning measures the CUDA engine's CPU lane), and `tools/calibrate_glm.py` gives
+  each answer a time limit (600 s, `STRATA_CALIBRATE_ANSWER_S`): past it the request is stopped and the tuning ends
+  with the engine's own choices instead of waiting for hours.
+
 ## v1.3.266 - 2026-12-15
 
 **DeepSeek V4.1 Flash 1214 (BETA).** DeepSeek's 1214 checkpoint (2026-12-14) has 1017's `config.json`, so it runs on

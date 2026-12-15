@@ -24,6 +24,7 @@ expert tiers follow the text and the OS adds noise, so single measurements diffe
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import statistics
 import sys
@@ -43,6 +44,11 @@ PCIE_SHARES = (0.0, 0.1, 0.25, 0.5, 0.75)
 # its last three shares took ~8 of the tuning's 19 minutes)
 STOP_BELOW = 0.7
 MAX_NEW = 128
+# the longest one answer may take (MAX_NEW tokens even at ~1 tok/s, after its prompt); STRATA_CALIBRATE_ANSWER_S sets it
+try:
+    ANSWER_LIMIT_S = max(30.0, float(os.environ.get("STRATA_CALIBRATE_ANSWER_S") or 600))
+except ValueError:
+    ANSWER_LIMIT_S = 600.0
 # A fresh group of three - code, an explanation, a list - for every measurement.  The expert tiers follow the text they
 # serve: three prompts answered over and over left them holding just those answers' experts (Maya-L on 9 GPUs: 99.2%
 # VRAM hits and 2.6 experts a token on the CPU, 31.8 tok/s, where a chat on that engine had 95-96%, 13-16 on the CPU
@@ -180,7 +186,18 @@ class Session:
             sampling = {"temperature": 0}
             if tune:
                 sampling["strata_tune"] = tune
-            n = sum(1 for t in self.engine.generate(ids, MAX_NEW, sampling, threading.Event()) if t is not None)
+            # a time limit on each answer (issue #76: an engine that never answered held the tuning for hours): past
+            # it the request is cancelled (the engine gets a STOP) and the tuning ends with the engine's own choices
+            cancel = threading.Event()
+            timer = threading.Timer(ANSWER_LIMIT_S, cancel.set)
+            timer.daemon = True
+            timer.start()
+            try:
+                n = sum(1 for t in self.engine.generate(ids, MAX_NEW, sampling, cancel) if t is not None)
+            finally:
+                timer.cancel()
+            if cancel.is_set():
+                raise TimeoutError(f"the engine did not finish an answer of {MAX_NEW} tokens in {ANSWER_LIMIT_S:.0f} s")
             ms = (self.engine.last or {}).get("decode_ms") or 0.0
             if n > 8 and ms > 0:
                 rates.append(n / (ms / 1000.0))

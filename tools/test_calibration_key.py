@@ -117,6 +117,15 @@ class CalibrationKey(unittest.TestCase):
                          {"STRATA_GLM_PCIE_SHARE": "0.20"})
 
 
+    def test_a_hip_engine_is_not_tuned_without_a_backend_key(self):
+        # issue #76: a config with no "backend" whose engine is build-hip/abyss ran the CUDA tuning and hung
+        cfg_path = Path(self.tmp.name) / "abyss-q.json"
+        cfg_path.write_text(json.dumps(dict(CFG, exe=str(Path("Abyss") / "build-hip" / "abyss"))))
+        with patch.object(maya, "busy_gpus", return_value=[]), patch.object(maya, "warn") as warn, \
+                patch.object(maya.CAL, "run", side_effect=AssertionError("ran")):
+            self.assertFalse(maya.calibrate_config(cfg_path))
+        self.assertIn("HIP", warn.call_args[0][0])
+
 class AmdLink(unittest.TestCase):
     def test_hip_config_takes_the_narrowest_maximum_on_the_way(self):
         cfg = {"backend": "hip", "gpu": [0], "gpu_pci": ["0000:c7:00.0"]}

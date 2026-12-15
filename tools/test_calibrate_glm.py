@@ -194,5 +194,30 @@ class EngineError(unittest.TestCase):
             self.assertEqual(CAL.engine_error(str(log)), "only noise")
 
 
+class AnswerLimit(unittest.TestCase):
+    """issue #76: an engine that never answers ends the tuning (TimeoutError) instead of holding it for hours."""
+
+    def test_a_silent_engine_times_out(self):
+        import time
+
+        class Silent(FakeEngine):
+            def generate(self, ids, max_new, sampling, cancel):
+                while not cancel.is_set():   # (the real generate yields a heartbeat every 10 s and checks cancel)
+                    time.sleep(0.01)
+                    yield None
+                self.stopped = True
+
+        eng = Silent(lambda s, t: 50.0)
+        old = CAL.ANSWER_LIMIT_S
+        CAL.ANSWER_LIMIT_S = 0.2
+        try:
+            t0 = time.time()
+            with self.assertRaises(TimeoutError):
+                CAL.Session(eng, [[1, 2, 3]]).rate()
+            self.assertLess(time.time() - t0, 5)
+        finally:
+            CAL.ANSWER_LIMIT_S = old
+
+
 if __name__ == "__main__":
     unittest.main()

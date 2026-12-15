@@ -58,8 +58,31 @@ unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shor
 - **Checked (2026-12-15, RTX 5090 + 121 GB RAM, RAM tier 87 GB, iGPU lane on, the drafter on, IQ1_M):** clean Japanese,
   correct code, the two parallel tool calls in one turn and the answer from their results, the 8K needle found. Decode
   52-60 tok/s on short answers (drafts accepted 73-83%), 45 tok/s after a 9K prompt; the 9K prompt at 1,574 tok/s.
-  Quality (KL, the hard tasks) is not measured yet: 1017's GSQ-RCO measured a higher KL than unsloth's quants of the
-  same size (below), so treat it as "runs", not as a pick. Reports welcome in the issues.
+  KL (v1.3.267, below): 0.340, against unsloth UD-IQ1_M's 0.197 - as for 1017, a higher KL than unsloth's quant of
+  about the same size. It runs; for quality pick `v41-1214-ud`. Reports welcome in the issues.
+
+**More 1214 GGUFs in the setup (v1.3.267):**
+
+```bash
+./setup-deepseek.sh --model v41-1214-ud --download-model --dspark    # unsloth UD-IQ1_M (250 GB)
+./setup-deepseek.sh --model v41-1214-abl --download-model --dspark   # orcarouter abliterated Mix-128G (225 GB)
+```
+
+- **unsloth** ([unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF),
+  revision `d84dcdef`): `UD-IQ1_M` by default (140 GB + the 110.6 GB IQ4_NL Engram table); `--quant UD-IQ1_S` (122 GB +
+  the table) / `UD-IQ2_XXS` (165 GB + its Q5_K table). The IQ1 quants' Engram shard is the same file: linked, not
+  downloaded twice. Checked (UD-IQ1_M, same PC, drafter on): Japanese, code, two parallel tool calls, the 8K needle;
+  51.6 tok/s decode (drafts accepted 77%), a 9K prompt at 1,092 tok/s.
+- **orcarouter abliterated** ([orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF),
+  revision `5eb4c986`): refusals removed (read the card's disclaimer). Gated "auto": accept the terms on the repo page
+  with the account whose token the setup uses. `Mix-128G` (114 GB + its 110.6 GB IQ4_NL table; experts IQ1_S / IQ1_M /
+  IQ2_XXS); its card measures KL 0.437 against the unquantized model - a model to try, not to rely on. Mix-256G
+  (235.8 GB in memory) is past a 32 GB GPU + 128 GB RAM and not in the setup. Checked (same PC, drafter on):
+  Japanese, code, two parallel tool calls, the 8K needle; 48-70 tok/s decode, a 9K prompt at 1,720 tok/s. One long
+  Japanese answer had a garbled word (第三セジタ for 第三セクター) - as its card says, the 1.6-bit experts show.
+- **KL on 1214** (2026-12-15, Abyss engine, 8 held-out sequences x 1,023 tokens, against the base of zephel01's 1214
+  build: DeepSeek's MXFP4 experts unchanged, Q8_0 / Q6_K dense, Q5_K Engram table): unsloth UD-IQ1_M **0.197** (same top
+  token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%). The reference is not unsloth's (BF16 dense), so compare the ranking.
 
 **Other 1214 GGUFs, from their headers only** (types, Engram table, shards; not run): what the engine reads.
 
@@ -70,11 +93,12 @@ unchanged. What 1214 adds is in the weights (DeepSeek: parallel tool calls, shor
 | [AtomicChat](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF) | AD-IQ1_M, AD-IQ2_XS, AD-Q2_K, AD-Q3_K, AD-MXFP4, Atomic-IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_M | - |
 | [ggml-org](https://huggingface.co/ggml-org/DeepSeek-V4.1-Flash-1214-GGUF) | Q2_K_S, Q2_K | - |
 | [Lucebox ROCMFP](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF) | the DSpark drafters | ROCMFP23S / ROCMFP2S (their own expert types 104 / 107, as for 1017) |
-| [peasantsmith Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) | (still uploading on 12-15) | - |
+| [peasantsmith Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) | Maya-XS: shards 1, 2, 4, 5 checked (IQ1_S / IQ2_XXS experts, per-layer Q6_K Engram tables); shard 3 still uploading on 12-15 | - |
+| [orcarouter abliterated](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF) | Mix-128G (in the setup; Mix-256G not checked) | - |
 
 Pack one of these by hand as for 1017 (`tools/iq_pack.py --gguf <shard 1> --out <folder>/pack --compat-bf16`, below)
-and copy a V4.1 config. unsloth's UD-IQ1_S / UD-IQ1_M come to the setup next. zephel01's own 1214 GGUFs (all bytes made
-from DeepSeek's weights: LDLQ 132G / 139G, JA256) are being made.
+and copy a V4.1 config. zephel01's own 1214 GGUFs (all bytes made from DeepSeek's weights: LDLQ 132G / 139G, JA256) are
+being made and uploaded; 132G measured KL 0.196 on the yardstick above (unsloth UD-IQ1_M 0.197).
 
 ## GGUFs that load
 

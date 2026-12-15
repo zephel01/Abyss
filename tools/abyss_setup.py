@@ -9,6 +9,10 @@
     ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
+    ./setup-deepseek.sh --model v41-1214-ud  DeepSeek V4.1 Flash 1214: unsloth's UD-IQ1_M (250 GB, 140 GB without the Engram
+                                             table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA)
+    ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
+                                             without the Engram table; gated - accept the terms first; --dspark, BETA)
     ./setup-deepseek.sh --model ornith       Ornith-1.5-122B, zephel01's IQ3_XXS-B for a 16 GB GPU + 64 GB RAM
                                              (--quant 24G64G: the IQ4_XS file for a 24-32 GB GPU + 64 GB RAM)
     ./setup-deepseek.sh --model ornith35     Ornith-1.5-35B-A3B, the official Q4_K_M for an 8-16 GB GPU + 32 GB RAM
@@ -394,6 +398,85 @@ MODELS = {
                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                              "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                      "gb": 121, "gb_by_quant": {"IQ2_XXS": 138, "IQ2_XS": 182, "Q2_K-Fast": 193}},
+    # unsloth's DeepSeek V4.1 Flash 1214 Dynamic GGUFs (2026-12-14): the llama.cpp layout of 1017's UD quants, which run on
+    # the v41 path.  The last shard is the Engram table alone - IQ4_NL (110.6 GB) for UD-IQ1_S / UD-IQ1_M (the same file:
+    # setup links it from a quant set up before), Q5_K (135.2 GB) for UD-IQ2_XXS; the rest 122.4 / 139.8 / 165.3 GB.
+    # UD-IQ1_M is the default: 1017's pick for a 32 GB GPU + 96 GB RAM.  Pinned to the commit checked (2026-12-15)
+    "v41-1214-ud": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "quant": "UD-IQ1_M",
+                    "quants": ("UD-IQ1_M", "UD-IQ1_S", "UD-IQ2_XXS"),
+                    "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+                    "files_by_quant": {
+        "UD-IQ1_S": (
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782365,
+             "db57d7c49eae10aeb69c8b15ebfe103716b22e8bebe247de19456f3396f8c6e8"),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf", 49120285760,
+             "ca57e3c3ff9bb4181b349c55e8da6ccba8ee25fa8ae5366801a3c35d227a95c5"),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf", 48899707968,
+             "dc2afbeda2a6ffc1fa8a214efd8517c7f0a709885e1ae9cd8357dc29183231ce"),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf", 24358546240,
+             "389ee98fcaa99d103585c9bd869b8fbf9469b968697466a9b74333a79948481c"),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf", 110595290592,
+             "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"),
+        ),
+        "UD-IQ1_M": (
+            ("UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00001-of-00005.gguf", 5782365,
+             "0043c09c0d63783321477d5fafd0193f005630fb1c57e949b491e33548cbb183"),
+            ("UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00002-of-00005.gguf", 49707334240,
+             "36bc7270971093bad1e2300ef99302121973e85c5b124c96bbc5608fa4f406eb"),
+            ("UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00003-of-00005.gguf", 49292779104,
+             "630f1151db692d98b0f40d3c24c780233f741e5de2be0379454b51c57e3e3dc4"),
+            ("UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00004-of-00005.gguf", 40803169120,
+             "0d67a5048cb6c18923149553d6690c5baf0b7fa4870aaf356b88d43ffd06e751"),
+            ("UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00005-of-00005.gguf", 110595290592,
+             "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"),
+        ),
+        "UD-IQ2_XXS": (
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf", 5782365,
+             "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0"),
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf", 49955898528,
+             "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0"),
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf", 49950677152,
+             "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993"),
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf", 48971472032,
+             "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0"),
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf", 16419623840,
+             "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773"),
+            ("UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf", 135172021792,
+             "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e"),
+        ),
+                    },
+                    "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-{q}-", "model_name": "deepseek-v4.1-flash-1214",
+                    "prefix": "dsv41-1214", "title": "DeepSeek V4.1 Flash 1214 (unsloth)",
+                    "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                            "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                    "gb": 140, "gb_by_quant": {"UD-IQ1_S": 122, "UD-IQ2_XXS": 165}},
+    # orcarouter's DeepSeek V4.1 Flash 1214 abliterated (MIT, gated "auto": accept the terms on the repo's page with the
+    # account setup's token is from; refusals removed - the card's disclaimer applies).  llama.cpp's layout as unsloth's:
+    # shard 2 the Engram table alone (IQ4_NL, its own bytes), experts IQ1_S / IQ1_M / IQ2_XXS per layer.  Mix-128G only:
+    # Mix-256G (235.8 GB in memory) is past a 32 GB GPU + 128 GB RAM
+    "v41-1214-abl": {"repo": "orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF", "quant": "Mix-128G",
+                     "quants": ("Mix-128G",),
+                     "revision": "5eb4c98642af002456366f559d3b27419d2cc53b",
+                     "files_by_quant": {
+        "Mix-128G": (
+            ("Mix-128G/DeepSeek-V4.1-Flash-1214-abliterated-Mix-128G-00001-of-00005.gguf", 548776640,
+             "9b3c015056f9e75055671f2856e6b34024721d9eb49697c4545b15ad7fff0898"),
+            ("Mix-128G/DeepSeek-V4.1-Flash-1214-abliterated-Mix-128G-00002-of-00005.gguf", 110595290592,
+             "d90a83136e818002f95a8d57025748b87dcb2566a1572cd519f3f1a9db108277"),
+            ("Mix-128G/DeepSeek-V4.1-Flash-1214-abliterated-Mix-128G-00003-of-00005.gguf", 47934927328,
+             "6d9b7eee64e56d480bc817652966587364d746e5feb94ab9f9d469da02c701cb"),
+            ("Mix-128G/DeepSeek-V4.1-Flash-1214-abliterated-Mix-128G-00004-of-00005.gguf", 47884362016,
+             "d7fcfcf25c0139a19ca4ac3eed4a207ac30ed45d05e9e625bb6a8a8bf39b8709"),
+            ("Mix-128G/DeepSeek-V4.1-Flash-1214-abliterated-Mix-128G-00005-of-00005.gguf", 17607926944,
+             "d2632cae8fa114f92ad6e2e19960c889e959883743d5cdadc62ac69c7bc8ab99"),
+        ),
+                     },
+                     "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-abliterated-{q}-",
+                     "model_name": "deepseek-v4.1-flash-1214-abliterated",
+                     "prefix": "dsv41-1214-abl", "title": "DeepSeek V4.1 Flash 1214 abliterated (orcarouter)",
+                     "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                             "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                     "gb": 125},
     # zephel01's 16 GB GPU + 64 GB RAM quants of the two Qwen3.5-MoE 122B models (the files at the repo's top level;
     # the quant names the local folder).  Ornith's NextN drafter is in its second shard: the engine reads it there
     "ornith": {"repo": "zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF", "quant": "IQ3_XXS-B", "quants": ("IQ3_XXS-B", "24G64G", "32G128G", "16G64G"),
@@ -1122,7 +1205,8 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-1214-gsq")
+V41_KEYS = ("v41", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")
+DSPARK_1214_KEYS = ("v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")   # (--dspark: Lucebox's 1214 drafter)
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -2578,7 +2662,7 @@ def main() -> int:
     model = MODELS[a.model]
     if a.quant and model["quants"] and a.quant not in model["quants"]:
         ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
-    if a.dspark and a.model not in ("v4", "v41-1214-gsq"):
+    if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
     if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
         ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's and "
@@ -2879,7 +2963,7 @@ def main() -> int:
         S.ok("DSpark drafter: off - zephel01's V4 GGUFs run faster without it on a discrete GPU (--dspark turns it on)")
     elif a.model == "v4":
         dspark_step(a, data, cfg, fresh, had, gpus, backend)
-    elif a.model == "v41-1214-gsq":
+    elif a.model in DSPARK_1214_KEYS:
         dspark_step(a, data, cfg, fresh, had, gpus, backend, DSPARK_1214)
     elif a.model in INK2M_KEYS:
         ink_dspark_step(a, mdir, cfg, gpus, backend)

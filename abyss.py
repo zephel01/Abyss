@@ -2253,7 +2253,9 @@ def calibrate_config(cfg_path: Path) -> bool:
     """Tune the CPU lane on this PC (tools/calibrate_glm.py): the result goes into the config's env and into
     CAL_STORE for this PC, model and context (a setup again applies it)."""
     cfg = read_json(cfg_path)
-    if cfg.get("backend") == "hip":
+    # (a config without "backend" whose engine is the HIP build counts too - issue #76: a hand-made config ran the
+    # tuning on the HIP engine, which never answered its first measurement)
+    if cfg.get("backend") == "hip" or "build-hip" in Path(str(cfg.get("exe") or "")).parts:
         warn("the tuning measures the CUDA engine's CPU lane (NVIDIA GPUs): the HIP port keeps its own settings")
         return False
     busy = busy_gpus(cfg)
