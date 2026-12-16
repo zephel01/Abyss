@@ -101,6 +101,33 @@ Other people's 1214 GGUFs:
   build: DeepSeek's MXFP4 experts unchanged, Q8_0 / Q6_K dense, Q5_K Engram table): unsloth UD-IQ1_M **0.197** (same top
   token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%). The reference is not unsloth's (BF16 dense), so compare the ranking.
 
+**Benchmark of the 1214 GGUFs (v1.3.269, 2026-12-16 - 12-17)** - RTX 5090 32 GB on PCIe Gen4 x4 + 121 GB RAM (Strix
+Halo), CPU lane (no iGPU lane), RAM tier 60 GB unless noted, Lucebox's 1214 drafter, greedy, thinking off. Decode: two
+1,024-token answers (Japanese prose / Python code), the second run of each; prompt: 8.8K and 33K tokens.
+
+| GGUF | decode prose / code (tok/s) | prompt 8.8K / 33K (tok/s) | drafts accepted |
+| --- | --- | --- | --- |
+| zephel01 132G | 62.3 / 60.1 | 488 / 1,428 | 89.6% |
+| zephel01 132G, no drafter | 60.1 / 51.1 | 500 / 1,471 | - |
+| zephel01 139G | 56.2 / 51.1 | 445 / 631 | (72% on LiveCodeBench) |
+| unsloth UD-IQ1_M | 65.2 / 60.1 | 499 / 1,503 | (71% on LiveCodeBench) |
+| AtomicChat GSQ-RCO IQ1_M | 69.1 / 72.2 | 642 / 1,771 | 89.7% |
+| orcarouter abliterated Mix-128G | 86.8 / 80.1 | 770 / 2,078 | 88.7% |
+| peasantsmith Maya-XS (packed by hand, unsloth's tokenizer files) | 71.5 / 71.4 | 295 / 1,293 | 87.0% |
+
+- **The RAM tier** (132G, `STRATA_GLM_RAM_GB`; the same runs): 60 GB 62.3 / 60.1, **80 GB** 69.6 / 67.0 (+11-12%),
+  **90 GB** 74.1 / 69.7 (+16-19%); the 7K prompt 386 -> 539 -> 627 tok/s, 8.8K 488 -> 663 -> 817. The prompt gains
+  most: its time is mostly SSD reads. The process peaked at 95 GB (80) and 106 GB (90); **100 GB froze the 121 GB box** (the
+  tier is pinned: no OOM kill, the whole PC stops). The setup writes RAM - 34 GB (87 here); raise it by hand only with
+  the RAM free (MANUAL, `STRATA_GLM_RAM_GB`).
+- **LiveCodeBench** (33 problems, temperature 1.0, top_p 0.95, up to 32,768 tokens, the drafter on): 139G **32/33**,
+  unsloth UD-IQ1_M **31/33** (mean 10,196 / 11,049 tokens); zephel01's 1017 132G 31/33 with 16,464 tokens on average -
+  1214 reaches the same answers with about a third fewer tokens.
+- **AMD** (#78): 139G on a Radeon AI PRO R9700 (gfx1201) + EPYC + 247 GB DDR4: Japanese, tool calls, the needle;
+  28-33 tok/s decode, 84% of the drafts accepted.
+- The drafter's speed-up is smaller than its acceptance suggests: a verify window costs 45-80 ms against 24-29 ms for
+  one token (the CPU lane and the SSD reads grow with the window), so 132G gains +4% on prose and +18% on code.
+
 **Other 1214 GGUFs, from their headers only** (types, Engram table, shards; not run): what the engine reads.
 
 | repository | reads (no change needed) | does not read yet |

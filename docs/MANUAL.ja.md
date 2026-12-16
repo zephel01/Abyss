@@ -2292,7 +2292,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | 設定 | 既定値 | |
 | --- | --- | --- |
 | `STRATA_GLM_WARM` | オン | `0`: 起動時に読み込まない（使われたエキスパートから載っていく。最初の応答が遅い） |
-| `STRATA_GLM_RAM_GB` | 空き RAM から | pinned の RAM 層の大きさを GB で固定。大きくすると SSD の待ちは減るが、そのエキスパートは CPU のレーンが計算する。DDR4 のデスクトップの V4.1 で 80 → 88 GB にすると SSD の待ち 11.1 → 8.7 ms、レーン 9.4 → 10.6 ms、生成 +3%（docs/BENCH） |
+| `STRATA_GLM_RAM_GB` | 空き RAM から | pinned の RAM 層の大きさを GB で固定。大きくすると SSD の待ちは減るが、そのエキスパートは CPU のレーンが計算する。DDR4 のデスクトップの V4.1 で 80 → 88 GB にすると SSD の待ち 11.1 → 8.7 ms、レーン 9.4 → 10.6 ms、生成 +3%（docs/BENCH）。RTX 5090（Gen4 x4）＋ 121 GB の V4.1 1214 132G では 60 → 80 → 90 GB で生成 +11〜12% / +16〜19%、8.8K のプロンプト 488 → 663 → 817 tok/s（docs/deepseek41）。RAM は 30 GB ほど空けておく: RAM 層は pinned なので、超えると OOM で止まらずに PC 全体が固まる（121 GB の PC で 100 GB）。セットアップは V4.1 で RAM − 34 GB を書く。自分で決めるときは `--env STRATA_GLM_RAM_GB=<n>` か設定の "env" |
 | `STRATA_GLM_PIN_CAP_GB` | なし | テスト用。RAM 層とその前後の pinned のバッファの合計がこの GB を超えると確保に失敗させ、RAM より先に pin できる量が尽きる GPU ドライバー（Windows の AMD、#49）をまねる。そのときの起動の動きを確かめられる: 小さいバッファは RAM 層より先に pin し、RAM 層は残りに合わせて縮み、層の後に 512 MB の予備が入らないときは止まらずに層のスロットを返す（ログに `gave back ... GB of RAM-tier slots`） |
 | `STRATA_GLM_EXPERT_HELPER` / `_GIB` | オフ / 13 GiB | DeepSeek V4.1、CUDA のみ: 2 枚目の GPU の番号（例 `1`）と、そこに常駐させるデコード用エキスパートの置き場の大きさ。`0` でオフ。プロンプトは 1 枚目のまま。GPU が無い、置き場が入らない、ヘルパーでエラーが出たときは CPU で計算します。分割しない native pack と CPU レーンが必要で、レイヤーグラフはオフのとき。DSpark の検証窓でも使います（v1.3.94）。[設定と制限（英語）](EXPERT_HELPER.md) |
 | `STRATA_GLM_RAM_HEADROOM_GB` | 6（ユニファイドメモリでは 16） | RAM 層を決めるとき、システムのために空けておく RAM。AMD のセットアップは config に 16 を書く |

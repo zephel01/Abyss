@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.269 - 2026-12-17
+
+**A benchmark of the DeepSeek V4.1 Flash 1214 GGUFs, the RAM tier's size, and two --bench / --gpu-tune fixes.**
+- **Benchmark** ([docs/deepseek41](docs/deepseek41/README.md), RTX 5090 Gen4 x4 + 121 GB RAM, RAM tier 60 GB, the
+  1214 drafter): decode prose / code 132G 62.3 / 60.1, 139G 56.2 / 51.1, unsloth UD-IQ1_M 65.2 / 60.1, GSQ-RCO IQ1_M
+  69.1 / 72.2, orcarouter Mix-128G 86.8 / 80.1 tok/s. LiveCodeBench 33: 139G 32/33, UD-IQ1_M 31/33 (1017 132G
+  31/33 with 50-60% more tokens).
+- **The RAM tier** (`STRATA_GLM_RAM_GB`): on that box 60 -> 80 -> 90 GB gave decode +11-12% / +16-19% and an 8.8K prompt
+  488 -> 663 -> 817 tok/s; 100 GB froze the whole PC (the tier is pinned). MANUAL now says how to set it
+  (`--env STRATA_GLM_RAM_GB=<n>`) and to keep about 30 GB of RAM free. The setup's default (RAM - 34 GB) is unchanged.
+- **#79** `--bench`: the "pcie" / "cpu" verdict follows the split of the answer without the drafter (a lane busy 73%
+  of a token with 38 experts over PCIe came out "pcie" while the split gave the lane 61%), and the slot advice is left
+  out when the link already runs at the GPU's full width.
+- **#76** `--gpu-tune` (and `--calibrate`): a config without `"backend"` whose exe is the HIP build counts as HIP; before,
+  `--gpu-tune` picked the CUDA tool for it.
+- HIP, the GLM hc cooperative launch of v1.3.265: checked on a Strix Halo iGPU (gfx1151) - the same output (GLM-5.3-Flash,
+  deterministic), the launch not refused, decode 0.9 ms a token slower (49.0 -> 50.0 ms, ~1.9%); kept for its safety
+  against the grid-barrier freeze.
+
 ## v1.3.268 - 2026-12-15
 
 **zephel01's own DeepSeek V4.1 Flash 1214 GGUFs in the setup (BETA).**
