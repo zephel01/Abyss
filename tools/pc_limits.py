@@ -128,6 +128,16 @@ def link_now(chain) -> tuple:
     return min(c[0] for c in chain), min(c[1] for c in chain), chain[0][2], chain[0][3]
 
 
+def link_full(chain) -> bool:
+    """True when the GPU's link already runs at its own full width and generation (a faster slot would not help)."""
+    ln = link_now(chain)
+    if not ln:
+        return False
+    g, w, gm, wm = ln
+    cur = PCIE_LANE_GBS.get(g, 0) * w
+    return cur > 0 and PCIE_LANE_GBS.get(gm, 0) * max(wm, 16) <= cur * 1.05
+
+
 def split_token(rec: dict, facts: dict) -> dict:
     """A token's ms split into parts (estimates: the parts overlap a little): SSD waits, the CPU lane, PCIe fetches,
     host gaps (with the GPU timeline's profile) and the GPU's own compute (the rest)."""

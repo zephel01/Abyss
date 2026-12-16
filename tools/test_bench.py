@@ -97,6 +97,35 @@ class BenchTests(unittest.TestCase):
         for k in ("ssd", "cpu", "pcie", "gpu"):
             self.assertEqual(len(A.BENCH_ADVICE[k]), 2)
 
+    def test_the_split_decides_lane_against_pcie(self):   # (issue #79: lane 73% of a token, 38 experts over PCIe)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pc_limits as PL
+        rec = stat(ms=40.7, lane_ms=29.8, fetch=38.4)
+        self.assertEqual(A.bench_verdict([rec])[0], "pcie")
+        parts = PL.split_token(rec, {"pcie_ms": 0.49})                    # lane 29.8 ms, PCIe 18.8 ms
+        self.assertEqual(A.refine_verdict("pcie", parts), "cpu")
+        self.assertEqual(A.refine_verdict("cpu", dict(parts, pcie=40.0)), "pcie")
+        self.assertEqual(A.refine_verdict("ssd", parts), "ssd")
+        self.assertEqual(A.refine_verdict("pcie", None), "pcie")
+
+    def test_backend_from_the_exe_when_the_key_is_missing(self):   # (issue #76: --gpu-tune / --calibrate)
+        self.assertEqual(A.cfg_backend({"backend": "hip"}), "hip")
+        self.assertEqual(A.cfg_backend({"exe": "/x/Abyss/build-hip/abyss"}), "hip")
+        self.assertEqual(A.cfg_backend({"exe": "/x/Abyss/build/abyss"}), "cuda")
+        self.assertEqual(A.cfg_backend({"backend": "cuda", "exe": "/x/build-hip/abyss"}), "cuda")
+
+    def test_no_slot_advice_on_a_full_link(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pc_limits as PL
+        self.assertTrue(PL.link_full([(4, 16, 4, 16)]))                   # Gen4 x16 on a Gen4 x16 GPU
+        self.assertFalse(PL.link_full([(4, 4, 5, 16)]))                   # an x4 link on a Gen5 x16 GPU
+        self.assertFalse(PL.link_full(None))
+        for backend in (None, "hip"):
+            moves = A.advice("pcie", backend, True)[1]
+            self.assertNotIn("slot", moves)
+            self.assertTrue(moves)
+            self.assertIn("slot", A.advice("pcie", backend)[1])
+
     @unittest.skipIf(os.name == "nt", "sysfs and symlinks: Linux")
     def test_pcie_chain_takes_the_narrowest_link(self):
         # an AMD card: its own switch shows Gen5 x16, the OCuLink root port Gen4 x4

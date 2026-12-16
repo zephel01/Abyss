@@ -97,7 +97,7 @@ import calibrate_glm as CAL  # noqa: E402  the CPU lane's tuning for this PC (./
 import prebuilt as P  # noqa: E402  the prebuilt CUDA engine from the GitHub release (no toolkit / compiler needed)
 # where a token's time goes, the bottleneck and its advice: shared with Abyss Terminal (tools/bench_rules.py)
 from bench_rules import (BENCH_ADVICE, BENCH_ADVICE_HIP, GAP_LINE, SPEC_LINE, STAT_LINE, _mean, advice,  # noqa: E402,F401
-                         bench_records, bench_verdict, lane_name as log_lane_name)
+                         bench_records, bench_verdict, lane_name as log_lane_name, refine_verdict)
 
 WIN = S.WIN
 ME = "START-ABYSS.bat" if WIN else "./abyss.sh"      # how this is started, for the messages
@@ -2249,13 +2249,22 @@ def busy_gpus(cfg: dict) -> list:
     return [(i, used[i]) for i in cfg_gpus(cfg) if used.get(i, 0) > 1024]
 
 
+def cfg_backend(cfg: dict) -> str:
+    """"hip" or "cuda" for a config: its "backend" key, or "hip" when the key is missing and its exe is the HIP build
+    (issue #76: a hand-made config without the key whose engine is build-hip/abyss)."""
+    b = cfg.get("backend")
+    if b:
+        return str(b)
+    return "hip" if "build-hip" in Path(str(cfg.get("exe") or "")).parts else "cuda"
+
+
 def calibrate_config(cfg_path: Path) -> bool:
     """Tune the CPU lane on this PC (tools/calibrate_glm.py): the result goes into the config's env and into
     CAL_STORE for this PC, model and context (a setup again applies it)."""
     cfg = read_json(cfg_path)
     # (a config without "backend" whose engine is the HIP build counts too - issue #76: a hand-made config ran the
     # tuning on the HIP engine, which never answered its first measurement)
-    if cfg.get("backend") == "hip" or "build-hip" in Path(str(cfg.get("exe") or "")).parts:
+    if cfg_backend(cfg) == "hip":
         warn("the tuning measures the CUDA engine's CPU lane (NVIDIA GPUs): the HIP port keeps its own settings")
         return False
     busy = busy_gpus(cfg)
@@ -2323,8 +2332,9 @@ def gpu_tune(a) -> int:
     on that GPU (removed again when the engine's own is as fast), and abyss-gpu-tune.txt gets a report to paste into
     a GitHub issue - the engine's table of per-GPU defaults grows from those."""
     cfgs = all_configs()
-    backend = a.backend or (read_json(cfgs[0]).get("backend", "cuda") if cfgs else ("hip" if S.amd_gpus() else "cuda"))
-    cfgs = [p for p in cfgs if read_json(p).get("backend", "cuda") == backend]
+    # (the backend from the exe too: a config without "backend" whose engine is the HIP build got the CUDA tool, #76)
+    backend = a.backend or (cfg_backend(read_json(cfgs[0])) if cfgs else ("hip" if S.amd_gpus() else "cuda"))
+    cfgs = [p for p in cfgs if cfg_backend(read_json(p)) == backend]
     select_build_backend(backend)
     tool_name = "abyss_gpu_tune.exe" if WIN else "abyss_gpu_tune"
     tool = BUILD / tool_name
@@ -3225,6 +3235,11 @@ def bench(cfg_path: Path, version: str, deep: bool = False, full: bool = False) 
     dec_recs = recs[1:1 + n_dec] if len(recs) >= 1 + n_dec else []
     lane_name = log_lane_name(log_lines)
     verdict, evidence = bench_verdict(dec_recs, lane_name)
+    # (the lane against PCIe by the split of the answer without the drafter, and no slot advice on a full link: #79)
+    facts = PL.engine_facts(log_lines, pack)
+    plain = recs[1 + n_dec] if len(recs) > 1 + n_dec else None
+    verdict = refine_verdict(verdict, PL.split_token(plain, facts) if plain else None)
+    full_link = PL.link_full(next(iter(chains.values()), None))
     quality = None
     if pack is not None:
         say("  quality check: scoring a known text against a known-good run of this model ...")
@@ -3270,7 +3285,7 @@ def bench(cfg_path: Path, version: str, deep: bool = False, full: bool = False) 
     lines += [f"prefill (reading the prompt): {r[2]:.0f} tokens/s, {r[1]}" for r in results if r[0] == "prefill"]
     lines += ["", "where a token's time goes (the engine's counters, decode answers):"] + [f"- {x}" for x in evidence]
     if verdict:
-        what, moves = advice(verdict, cfg.get("backend"))
+        what, moves = advice(verdict, cfg.get("backend"), full_link)
         lines += [f"- likely bottleneck: {what}", f"- what moves it: {moves}"]
     if shares:
         how = (f"\"STRATA_GLM_PCIE_SHARE\": \"{{s:.2f}}\" in {cfg_path.name}'s \"env\"" if cfg.get("backend") == "hip"
@@ -3284,10 +3299,8 @@ def bench(cfg_path: Path, version: str, deep: bool = False, full: bool = False) 
             now = 1000.0 / now if now > 0 else _mean(dec)
         lines += sweep_report(shares, own, own_disk, plan_share(log_lines), now, lane_name, how)
     # what limits this PC: the answer without the drafter (spec=0) split, and what would change each part
-    facts = PL.engine_facts(log_lines, pack)
     routes = PL.read_routes(sorted(route_dir.glob("route*")), facts.get("layers") or 0)
     shutil.rmtree(route_dir, ignore_errors=True)
-    plain = recs[1 + n_dec] if len(recs) > 1 + n_dec else None
     lines += ["", "What limits this PC (estimates from this run's measurements; --deep adds the host gaps):"]
     lines += PL.what_limits(plain, facts, next(iter(chains.values()), None), disk, routes,
                             found[0]["vram_gb"] if found else None, lane_name)

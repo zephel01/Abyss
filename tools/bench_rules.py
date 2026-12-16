@@ -119,12 +119,31 @@ def lane_name(log_lines) -> str:
     return "iGPU lane" if any(IGPU_LANE in x for x in log_lines) else "CPU lane"
 
 
-def advice(verdict: str, backend: str | None = None) -> tuple:
+SLOT_ADVICE = "the GPU's slot (Gen4 x16 moves 4x what an x4 / OCuLink link does), "
+
+
+def refine_verdict(verdict: str, parts: dict | None) -> str:
+    """The CPU lane against PCIe by the split of a token without the drafter (pc_limits.split_token), where there is
+    one: bench_verdict calls the lane only at 80% of a token, so a lane at 73% with 38 experts a token over the link
+    came out "pcie" while the split gave the lane 61% and PCIe 38% (issue #79).  SSD and GPU verdicts stay."""
+    if not parts or verdict not in ("pcie", "cpu"):
+        return verdict
+    lane, pcie = parts.get("lane", 0.0), parts.get("pcie", 0.0)
+    if verdict == "pcie" and lane > pcie:
+        return "cpu"
+    if verdict == "cpu" and pcie > lane:
+        return "pcie"
+    return verdict
+
+
+def advice(verdict: str, backend: str | None = None, link_full: bool = False) -> tuple:
     """(what the bottleneck is, what moves it) for a bench_verdict key - HIP's own advice where it has one; ("", "")
-    for none."""
+    for none.  `link_full`: the GPU's link already runs at its full width, so the slot advice is left out (#79)."""
     if verdict not in BENCH_ADVICE:
         return "", ""
     what, moves = BENCH_ADVICE[verdict]
     if backend == "hip":
         moves = BENCH_ADVICE_HIP.get(verdict, moves)
+    if link_full and moves.startswith(SLOT_ADVICE):
+        moves = moves[len(SLOT_ADVICE):]
     return what, moves
