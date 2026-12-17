@@ -487,6 +487,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--download-model`, `--yes` | 確認せずにダウンロード、すべての質問に既定値で答える |
 | `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
 | `--dspark`, `--no-dspark` | DeepSeek の DSpark ドラフトモデル（6.9 GB、`../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF` へ）をダウンロードして設定でオンにする / 設定でオフにする（ファイルは残す）。GPU 1 枚のときだけ。`--model inkling2mini` では drafter（unsloth の `dspark-Inkling-2-Mini-Q8_0_Old.gguf`、または新しい形の `dspark-Inkling-2-Mini-Q8_0.gguf`。`STRATA_INK_DSPARK` を参照）はダウンロードしない。ファイルがあれば、expert が横に収まるときエンジンが読み込む（`STRATA_INK_DSPARK`）。`--no-dspark` は `STRATA_INK_DSPARK=0` を書く |
+| `--uncensor`、`--no-uncensor` | DeepSeek V4.1 の 1017 / 1214：同梱の実行時の拒否方向の編集ファイル（元の重みに合わせて `data/abl/dsv41-1017.abl` か `dsv41-1214.abl`、82 KB）を設定の `"uncensor"` に書き込む／外す。リクエストごとに入り切りできる（`"uncensor": false` で外す）。ほかのモデルは `--abl-build` で作る（[UNCENSOR](UNCENSOR.ja.md)） |
 | `--tools-only` | Abyss-tools だけを作る / 更新する |
 | `--prebuilt` | エンジンをコンパイルせず、ビルド済みのものをダウンロードする（`nvcc` か C++ コンパイラが無いときは自動でこちらになる。下を参照） |
 

@@ -211,6 +211,8 @@ class Tokenizer:
             pre = self.pre = "qwen35"
         if pre == "hunyuan-dense":   # (Tencent Hy-MT3: llama-vocab.cpp gives it hy_v4's three expressions, no clean_spaces)
             pre = self.pre = "hy_v4"
+        if pre in ("deepseek3", "deepseek-v3"):   # (peasantsmith's DeepSeek V4.1 Maya GGUFs: llama-vocab.cpp gives DeepSeek
+            pre = self.pre = "joyai-llm"           # V3's pre the same three expressions as joyai-llm, no clean_spaces)
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
                        "gigachat4", "ernie55", "gemma4", "llama-bpe"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
@@ -570,12 +572,16 @@ DEEPSEEK_USER_DEFINED = ("<think>", "</think>", "｜DSML｜", "<dsml:", "</dsml:
 def deepseek_special_types(tokens: list[str], types: list[int]) -> list[int]:
     out = list(types)
     for i in range(min(len(tokens), len(out))):
-        if i < 128000 or out[i] != 1:
+        # (NORMAL in most V4 / V4.1 GGUFs; USER_DEFINED for the chat and FIM markers in peasantsmith's Maya ones, where
+        # every other V4.1 GGUF has them CONTROL: the same rule for both, so a reply never shows them as text)
+        if i < 128000 or out[i] not in (1, 4):
             continue
         t = tokens[i]
         if t in DEEPSEEK_USER_DEFINED:
             out[i] = 4
         elif (t.startswith("<｜") and t.endswith("｜>")) or t == "<|EOT|>":
+            out[i] = 3
+        elif out[i] == 4 and t.startswith("<|") and t.endswith("|>"):   # (Maya's image placeholders: CONTROL elsewhere)
             out[i] = 3
     return out
 

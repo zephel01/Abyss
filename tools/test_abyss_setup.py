@@ -2760,5 +2760,41 @@ class GatedRepo(unittest.TestCase):
             ask.assert_not_called()
             self.assertTrue((mdir / "m.gguf.done").exists())
 
+
+class UncensorStep(unittest.TestCase):
+    """--uncensor: the shipped edit for the model's base (1017 / 1214) into the config; --no-uncensor takes it out."""
+
+    def run_step(self, model, cfg, on=True):
+        with mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            A.uncensor_step(Namespace(model=model, uncensor=on, no_uncensor=not on), cfg)
+        return json.loads(cfg.read_text(encoding="utf-8")), warn
+
+    def test_files_shipped(self):
+        for f in set(A.ABL_FILES.values()):
+            p = A.ROOT / "data" / "abl" / f
+            self.assertTrue(p.is_file(), p)
+            self.assertEqual(p.read_bytes()[:4], b"ABL2")
+
+    def test_base_picks_file_and_off_removes(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-x.json"
+            for model, f in (("v41", "dsv41-1017.abl"), ("v41-1214", "dsv41-1214.abl"), ("v41-1214-maya", "dsv41-1214.abl")):
+                cfg.write_text(json.dumps({"exe": "e", "args": []}), encoding="utf-8")
+                c, _ = self.run_step(model, cfg)
+                self.assertEqual(Path(c["uncensor"]).name, f)
+                self.assertEqual(c["exe"], "e")
+                c, _ = self.run_step(model, cfg, on=False)
+                self.assertNotIn("uncensor", c)
+
+    def test_other_models_left_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-x.json"
+            for model in ("v41-1214-abl", "v4", "qwen4-35b"):
+                cfg.write_text(json.dumps({"exe": "e"}), encoding="utf-8")
+                c, warn = self.run_step(model, cfg)
+                self.assertNotIn("uncensor", c)
+                warn.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

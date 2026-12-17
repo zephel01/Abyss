@@ -128,6 +128,48 @@ Halo), CPU lane (no iGPU lane), RAM tier 60 GB unless noted, Lucebox's 1214 draf
 - The drafter's speed-up is smaller than its acceptance suggests: a verify window costs 45-80 ms against 24-29 ms for
   one token (the CPU lane and the SSD reads grow with the window), so 132G gains +4% on prose and +18% on code.
 
+**Two more 1214 GGUFs in the setup (v1.3.272):**
+
+```bash
+./setup-deepseek.sh --model v41-1214-atomic --download-model --dspark   # AtomicChat Atomic-IQ2_XXS (214 GB)
+./setup-deepseek.sh --model v41-1214-maya --download-model --dspark     # peasantsmith Maya-XS (278 GB)
+```
+
+- **AtomicChat** ([AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF),
+  revision `b26cf724`): `Atomic-IQ2_XXS` by default (149 GB + its 64.5 GB Engram table); `--quant AD-IQ1_M` (151 GB +
+  its 110.6 GB table).
+- **peasantsmith Maya** ([peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF),
+  revision `44dab04a`): `Maya-XS` by default (IQ1_S experts, 117 GB + the 161 GB Engram table in the last two shards);
+  `--quant Maya-S` (IQ2_XXS, 310.6 GB in all). Its tokenizer names the pre-tokenizer `deepseek3` and marks the chat
+  markers USER_DEFINED; the packer now reads both as the other V4.1 GGUFs' (the same three expressions, CONTROL).
+- Checked (RTX 5090 + 121 GB RAM, RAM tier 60 GB): set up through the setup (SHA-256, pack, config), started, and
+  answered the 100 review items below.
+
+**Review / verification work: the 1017 is the safer pick (v1.3.272).** #78 reported, on private editorial-review
+tasks, 80% verdict agreement for the 1017 132G against 46% for the 1214 132G, the 1214 passing items a human flagged.
+On public data (ProcessBench gsm8k / math and BIG-Bench Mistake's four tasks: find the earliest wrong step, greedy, one
+run each) the gap is smaller but points the same way, and no quantization removes it:
+
+| run | 1017 | 1214 |
+| --- | --- | --- |
+| thinking off, 100 items (verdict agreement) | 85-87% (zephel01 132G, unsloth UD-IQ1_M) | 81-86% over ten GGUFs (zephel01 132G / 139G, unsloth UD-IQ1_S / IQ1_M, GSQ-RCO IQ1_M / IQ2_XXS, Atomic-IQ2_XXS, AD-IQ1_M, Maya-XS / S); orcarouter abliterated 77% (18 false alarms of 50) |
+| thinking off, 200 items | 85.5% (zephel01 132G) | 81.5% (132G, McNemar p = 0.039), 79.5% (139G, p = 0.002) |
+| thinking on, 100 items: misses of 50 | 0 | 2 (132G), 1 (UD-IQ1_M) |
+| thinking on: median output tokens, against the 1017 | 1 | 0.70 (132G), 0.54 (UD-IQ1_M) |
+| `reasoning_effort` max | about 1.3x the tokens | about 1.3x too: still 0.71 of the 1017's; one miss fixed, one new |
+
+The 1214 stops checking earlier (one bracket item it passed: 1,009 tokens, 3,668 at max effort; the 1017 found the
+error in 12,349). Use the 1017 for checking, verification and review; the 1214 for writing and code (LiveCodeBench
+above: the same answers with fewer tokens). It is in the 1214 weights: re-run this when DeepSeek ships a revised 1214.
+
+**Uncensoring the 1017 and the 1214 (v1.3.272):** Abyss ships a run-time refusal-direction edit for each,
+`data/abl/dsv41-1017.abl` and `data/abl/dsv41-1214.abl` (82 KB each, `--abl-build` on zephel01's IQ2_XXS 132G of that
+model). `./setup-deepseek.sh --model <v41 / v41-1214 / -gsq / -ud / -atomic / -maya> --uncensor` writes the right one
+into the config; a request with `"uncensor": false` runs without it, `--no-uncensor` takes it out. Measured on the 1214
+132G: JailbreakBench refusals 82.7% -> 3.7%, XSTest over-refusal 4.4% -> 0%, MMLU 86.4% -> 85.4% (not significant),
+math 47/50 and code 30/30 unchanged; the review items above 83% -> 85% (the abliterated GGUF: 77%). The 1214 file on
+the 139G and Maya-XS: 7.4% and 2.5% refused. ([UNCENSOR](../UNCENSOR.md))
+
 **Other 1214 GGUFs, from their headers only** (types, Engram table, shards; not run): what the engine reads.
 
 | repository | reads (no change needed) | does not read yet |

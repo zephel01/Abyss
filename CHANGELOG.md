@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.272 - 2026-12-18
+
+**Two more DeepSeek V4.1 1214 GGUFs in the setup, the 1017 / 1214 uncensoring files shipped (`--uncensor`), and a
+note: for review work the 1017 is the safer pick.**
+- AtomicChat's 1214 GGUFs (MIT): `./setup-deepseek.sh --model v41-1214-atomic` (Atomic-IQ2_XXS, 214 GB; `--quant
+  AD-IQ1_M`, 262 GB; pinned to commit `b26cf724`). peasantsmith's Maya GGUFs (MIT): `--model v41-1214-maya` (Maya-XS,
+  278 GB; `--quant Maya-S`, 311 GB; pinned to `44dab04a`). Both started and answered the 100 review items below on an
+  RTX 5090 + 121 GB RAM.
+- The packer's tokenizer reads Maya's GGUFs: the pre-tokenizer `deepseek3` is the same as `joyai-llm` (the same three
+  expressions, no clean_spaces), and the chat markers and image placeholders Maya marks USER_DEFINED are CONTROL, as
+  in the other V4.1 GGUFs (before: the pack stopped with "the 'deepseek3' pre-tokenizer is not transcribed").
+- Uncensoring DeepSeek V4.1 without building a file: `data/abl/dsv41-1017.abl` and `data/abl/dsv41-1214.abl` (82 KB
+  each), and the setup's `--uncensor` / `--no-uncensor` writes the one for the model's base into the config (or takes
+  it out); requests switch it (`"uncensor": false`). 1214 132G: JailbreakBench refusals 82.7% -> 3.7%, XSTest
+  over-refusal 4.4% -> 0%, MMLU 86.4% -> 85.4% (not significant), math and code unchanged, review items 83% -> 85%
+  ([UNCENSOR](docs/UNCENSOR.md), [docs/deepseek41](docs/deepseek41/README.md)).
+- #78: the 1214 misses more errors in review work than the 1017. On public data (ProcessBench, BIG-Bench Mistake) ten
+  1214 GGUFs score 81-86% against the 1017's 85-87%, with thinking on only the 1214 misses errors, and it thinks ~30%
+  less (0.70x; 0.71x at `reasoning_effort` max). It is in the weights, not the quantization: docs/deepseek41 now says
+  to use the 1017 for checking and review.
+
 ## v1.3.271 - 2026-12-17
 
 **Kujirachan's Loyal 6GB CHiPS-Abliterated in the setup (beta), and a prompt that could wait for ever with

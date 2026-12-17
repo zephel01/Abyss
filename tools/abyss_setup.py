@@ -15,6 +15,10 @@
                                              table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA)
     ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
                                              without the Engram table; gated - accept the terms first; --dspark, BETA)
+    ./setup-deepseek.sh --model v41-1214-atomic  DeepSeek V4.1 Flash 1214: AtomicChat's Atomic-IQ2_XXS (214 GB, 149 GB
+                                             without the Engram table; --quant AD-IQ1_M; --dspark, BETA)
+    ./setup-deepseek.sh --model v41-1214-maya    DeepSeek V4.1 Flash 1214: peasantsmith's Maya-XS (278 GB, 117 GB without
+                                             the Engram table; --quant Maya-S; --dspark, BETA)
     ./setup-deepseek.sh --model ornith       Ornith-1.5-122B, zephel01's IQ3_XXS-B for a 16 GB GPU + 64 GB RAM
                                              (--quant 24G64G: the IQ4_XS file for a 24-32 GB GPU + 64 GB RAM)
     ./setup-deepseek.sh --model ornith35     Ornith-1.5-35B-A3B, the official Q4_K_M for an 8-16 GB GPU + 32 GB RAM
@@ -550,6 +554,89 @@ MODELS = {
                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                              "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                      "gb": 125},
+    # AtomicChat's DeepSeek V4.1 Flash 1214 GGUFs (MIT, 2026-12-14): the repo beside GSQ-RCO.  Atomic-IQ2_XXS (213.5 GB:
+    # the Engram table in shard 3, 64.5 GB) and AD-IQ1_M (261.5 GB: shard 3 the Engram table, 110.6 GB, its own bytes).
+    # The local folder is the quant's name (the repo's IQ2_XXS/ is Atomic-IQ2_XXS here).  Pinned to the commit checked
+    "v41-1214-atomic": {"repo": "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF", "quant": "Atomic-IQ2_XXS",
+                        "quants": ("Atomic-IQ2_XXS", "AD-IQ1_M"),
+                        "revision": "b26cf7244a61c4590c8940ab4421694f4a483e33",
+                        "files_by_quant": {
+        "Atomic-IQ2_XXS": (
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00001-of-00007.gguf", 5779232,
+             "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00002-of-00007.gguf", 542996704,
+             "c516e804946f598f5bed1c569ba7194adc55524be1b525b73bd93035d7176801"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00003-of-00007.gguf", 64513919616,
+             "22c9b164d81537c9440d5cdd947264530ef76a56ba5c8d7a4fbf77509d32a218"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00004-of-00007.gguf", 47368486240,
+             "e900da4c52ad320069e59bb760c8f8156fc6df188ae9e1f94f98667a7e44e2d7"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00005-of-00007.gguf", 47605430912,
+             "2874d3777d6ad1e582e16a72dbfa12a94e734f3ed344c4264c4f34c6656b05d4"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00006-of-00007.gguf", 47460328352,
+             "b2f5190adf5aad48a2117e4603222a65910a81e123fa791ed9be4f107f2a9d27"),
+            ("IQ2_XXS/DeepSeek-V4.1-Flash-1214-Atomic-IQ2_XXS-00007-of-00007.gguf", 6015173792,
+             "3a573bb30e1aa798cf3b4ca4d52b70efd1a81e8af8fa8f42b8843a19dc4a3300"),
+        ),
+        "AD-IQ1_M": (
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00001-of-00007.gguf", 5779232,
+             "30c77997638e5dcff515f7653ea112e469901ee284594a60ca10a05bc6335e5c"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00002-of-00007.gguf", 703303904,
+             "aadfe2e773604091b523cf66b77e4dcd0dbe8821e941da655127c8cdf584fb26"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00003-of-00007.gguf", 110595290592,
+             "3ce217f45ad13cd81cb8d167226315132f5b6c9a569afec2ae4ce63707a3e0a3"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00004-of-00007.gguf", 47791621344,
+             "fb76ceda86e7e3265f16f25d4df2ebfac7ca38cf659caa42f98a14bef89eed74"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00005-of-00007.gguf", 47666234368,
+             "5e85385cde8a364b7cd3066386499dd3aa4519223a1fb9b19634aa99c987f541"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00006-of-00007.gguf", 46749793184,
+             "7df0b7a0a8bc6c9e761abc1bcc128700cedcedc6a493ee2151f8da691ed126a1"),
+            ("AD-IQ1_M/DeepSeek-V4.1-Flash-1214-AD-IQ1_M-00007-of-00007.gguf", 7980348288,
+             "49a7022fb22f154a186f949030e00a9db07f26a45373d9ab4f6ecb3820f0ca86"),
+        ),
+                        },
+                        "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-{q}-", "model_name": "deepseek-v4.1-flash-1214-atomic",
+                        "prefix": "dsv41-1214", "title": "DeepSeek V4.1 Flash 1214 (AtomicChat)",
+                        "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                             "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                        "gb": 149, "gb_by_quant": {"AD-IQ1_M": 151}},
+    # peasantsmith's DeepSeek V4.1 Flash 1214 Maya GGUFs (MIT, 2026-12-16): Maya-XS (IQ1_S experts, 278.1 GB) and Maya-S
+    # (IQ2_XXS, 310.6 GB); the last two shards (80.6 GB each) hold the Engram table.  Pinned to the commit checked
+    "v41-1214-maya": {"repo": "peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF", "quant": "Maya-XS",
+                      "quants": ("Maya-XS", "Maya-S"),
+                      "revision": "44dab04ab9dabc68f7edc097e20ce43105bc9b1a",
+                      "files_by_quant": {
+        "Maya-XS": (
+            ("Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00001-of-00005.gguf", 47592530496,
+             "ed566685e50f25c854979ef00038eb2759f141a7c9803fbd32d1e3b9d8ace932"),
+            ("Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00002-of-00005.gguf", 47886741408,
+             "572adff86855eae959c7047c7aa24dbc3db54a03569464b708dbe90c730c7fe7"),
+            ("Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00003-of-00005.gguf", 21359426432,
+             "3b06f4d595663b54998d3a819d88d90bf29a39617a21cf616cb2c2f25652f5df"),
+            ("Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00004-of-00005.gguf", 80641295472,
+             "eb5522d10145c7fe7a292fd80d192d04695405ad875e17c33d224395d366d20a"),
+            ("Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00005-of-00005.gguf", 80643503412,
+             "f8312f9dbc60ce6442840e0dc6c3bb34c8d57b7d171d5fffc0e68a0a8d81f72c"),
+        ),
+        "Maya-S": (
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00001-of-00006.gguf", 47502366464,
+             "75cd5c01adbb889bb8c47654c4abadfa6db3cf59137e6f1f3a2220379f033b10"),
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00002-of-00006.gguf", 47964269056,
+             "d02610e6190d5d9c3c5479d39f7d812904a994dd8e3d0d77e0d932f32f565bb0"),
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00003-of-00006.gguf", 47955645344,
+             "6c7606e90bc4e247f4b432dbda2c15c9fe79d25720e229774e9e9621795708a3"),
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00004-of-00006.gguf", 5893087808,
+             "3ba2b18527180c9205ef79946f184ad86cd5c3e9c2321e1e3acea43938a36405"),
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00005-of-00006.gguf", 80641295472,
+             "8eed2ce41ba40ac28459bbecb7973ed6b4fb3973a1900cad31e9baa29eec3e71"),
+            ("Maya-S/DeepSeek-V4.1-Flash-1214-Maya-S-IQ2_XXS-00006-of-00006.gguf", 80643503412,
+             "98b00639b9d132890c37f01d899e9461d1fc5467e42601022d9840c19055ef2d"),
+        ),
+                      },
+                      "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-{q}-", "model_name": "deepseek-v4.1-flash-1214-maya",
+                      "prefix": "dsv41-1214", "title": "DeepSeek V4.1 Flash 1214 Maya (peasantsmith)",
+                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                             "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                      "gb": 117, "gb_by_quant": {"Maya-S": 150}},
     # zephel01's 16 GB GPU + 64 GB RAM quants of the two Qwen3.5-MoE 122B models (the files at the repo's top level;
     # the quant names the local folder).  Ornith's NextN drafter is in its second shard: the engine reads it there
     "ornith": {"repo": "zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF", "quant": "IQ3_XXS-B", "quants": ("IQ3_XXS-B", "24G64G", "32G128G", "16G64G"),
@@ -1301,8 +1388,8 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")
-DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl")   # (--dspark: Lucebox's 1214 drafter)
+V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")
+DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -1863,6 +1950,32 @@ def write_config(name: str, pack: Path, ctx: int, port: int | None, rewrite: boo
     run.chmod(0o755)
     S.ok(f"{run.name} written")
     return cfg, run
+
+
+# the run-time refusal-direction edits Abyss ships (--abl-build on zephel01's IQ2_XXS 132G of each; one a base model:
+# measured on other quants of it too - docs/UNCENSOR.md)
+ABL_FILES = {"v41": "dsv41-1017.abl", "v41-1214": "dsv41-1214.abl", "v41-1214-gsq": "dsv41-1214.abl",
+             "v41-1214-ud": "dsv41-1214.abl", "v41-1214-atomic": "dsv41-1214.abl", "v41-1214-maya": "dsv41-1214.abl"}
+
+
+def uncensor_step(a, cfg: Path) -> None:
+    """--uncensor / --no-uncensor: the config's "uncensor" (the server passes it as --uncensor; requests switch it)."""
+    c = json.loads(cfg.read_text(encoding="utf-8"))
+    if a.no_uncensor:
+        if c.pop("uncensor", None) is not None:
+            cfg.write_text(json.dumps(c, indent=1) + "\n", encoding="utf-8")
+        S.ok(f"{cfg.name}: no refusal-direction edit")
+        return
+    f = ABL_FILES.get(a.model)
+    if f is None:
+        S.warn("--uncensor: Abyss ships the edit for DeepSeek V4.1 1017 and 1214 only (" +
+               ("this one is abliterated already" if a.model == "v41-1214-abl" else
+                "for this model make one with --abl-build: docs/UNCENSOR.md") + "); the config stays as it is")
+        return
+    c["uncensor"] = str(ROOT / "data" / "abl" / f)
+    cfg.write_text(json.dumps(c, indent=1) + "\n", encoding="utf-8")
+    S.ok(f"{cfg.name}: the refusal-direction edit data/abl/{f} on (a request with \"uncensor\": false runs without it; "
+         "--no-uncensor takes it out)")
 
 
 def ling_nextn_step(first: Path, pack: Path) -> None:
@@ -2757,6 +2870,10 @@ def main() -> int:
                     "of VRAM; one GPU, DeepSeek V4 Flash 0731). Asked when the config is new")
     ap.add_argument("--no-dspark", action="store_true", help="turn the DSpark drafter off in the config (the file stays; "
                     "inkling2mini and its derivatives: its drafter, on when the file is on disk - STRATA_INK_DSPARK=0)")
+    ap.add_argument("--uncensor", action="store_true", help="(DeepSeek V4.1 1017 / 1214) add the run-time refusal-direction "
+                    "edit Abyss ships for that model (data/abl/, 82 KB) to the config: requests then run with it, a request "
+                    "with \"uncensor\": false without it (docs/UNCENSOR.md)")
+    ap.add_argument("--no-uncensor", action="store_true", help="take the refusal-direction edit out of the config again")
     ap.add_argument("--dflash", action="store_true", help="(qwen38) download the DFlash 2 drafter (0.65 GB) and turn it on "
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
                     "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
@@ -3074,6 +3191,9 @@ def main() -> int:
     # order, which need not be nvidia-smi's - on a PC with two cards --gpu 1 could run on the other one)
     cfg, _ = write_config(name, pack, ctx, a.port, a.rewrite_config,
                           gpus if (len(gpus) > 1 or a.gpu is not None) and backend == "cuda" else None, extra or None, model)
+
+    if a.uncensor or a.no_uncensor:
+        uncensor_step(a, cfg)
 
     # the engine's per-GPU kernel choices measured on these GPUs (./abyss.sh --gpu-tune; under a minute a GPU, no
     # model): a faster one goes into the config's env.  Never stops the setup

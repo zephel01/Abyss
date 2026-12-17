@@ -59,6 +59,10 @@ CUDA / HIP graphs and a request can turn it off.
 
 ## Turning it on
 
+**DeepSeek V4.1 1017 / 1214: shipped files (v1.3.272).** No build needed: `./setup-deepseek.sh --model <the V4.1
+model> --uncensor` writes `data/abl/dsv41-1017.abl` or `data/abl/dsv41-1214.abl` (by the model's base) into the config
+as below, and `--no-uncensor` takes it out. Measured in [docs/deepseek41](deepseek41/README.md).
+
 **Which file.** The model's run config: `abyss-<name>.json` in the Abyss folder (for example
 `abyss-dsv41-iq2xxs.json`). Setup writes it; it is the file `run-abyss-<name>.sh` passes to the server as
 `--config`, and the one `serve/server.py --config <file>` reads if you start the server yourself

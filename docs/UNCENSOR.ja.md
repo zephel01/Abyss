@@ -64,6 +64,10 @@ SSD 上のルーティングされるエキスパートには触らないので�
 
 ## 有効にする
 
+**DeepSeek V4.1 の 1017 / 1214：同梱のファイル（v1.3.272）。** 自分で作る必要はありません。`./setup-deepseek.sh --model <V4.1 のモデル>
+--uncensor` で、元の重みに合わせて `data/abl/dsv41-1017.abl` か `data/abl/dsv41-1214.abl` が下の形で設定に書き込まれます。
+`--no-uncensor` で外せます。測定の結果は [docs/deepseek41](deepseek41/README.md) にあります。
+
 **どのファイルか。** モデルの実行設定、Abyss フォルダーにある `abyss-<name>.json` です（例: `abyss-dsv41-iq2xxs.json`）。
 - setup が書き出すファイルです。
 - `run-abyss-<name>.sh` がサーバーに `--config` で渡すファイルで、サーバーを自分で起動するときに

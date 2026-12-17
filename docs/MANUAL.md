@@ -492,6 +492,7 @@ so it can be run again at any time:
 | `--download-model`, `--yes` | download without asking; the defaults for every question |
 | `--rewrite-config` | write `abyss-<name>.json` again (otherwise an existing one is kept; a DSpark drafter it named stays on, and so do its server settings: port, host, API key, MCP servers) |
 | `--dspark`, `--no-dspark` | download DeepSeek's DSpark drafter (6.9 GB, to `../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF`) and turn it on in the config; turn it off (the file stays). One GPU only. `--model inkling2mini`: its drafter (unsloth's `dspark-Inkling-2-Mini-Q8_0_Old.gguf` or the newer-layout `dspark-Inkling-2-Mini-Q8_0.gguf`; see `STRATA_INK_DSPARK`) is not downloaded - when it is on disk the engine loads it if the experts fit beside it (`STRATA_INK_DSPARK`), `--no-dspark` writes `STRATA_INK_DSPARK=0` |
+| `--uncensor`, `--no-uncensor` | DeepSeek V4.1 1017 / 1214: write the shipped run-time refusal-direction edit (`data/abl/dsv41-1017.abl` or `dsv41-1214.abl`, by the model's base; 82 KB) into the config as `"uncensor"`, or take it out. Requests switch it (`"uncensor": false` runs without it). Other models: make one with `--abl-build` ([UNCENSOR](UNCENSOR.md)) |
 | `--tools-only` | only create / update Abyss-tools |
 | `--prebuilt` | download the prebuilt engine instead of compiling it (taken by itself when `nvcc` or the C++ compiler is missing; see below) |
 

@@ -40,6 +40,22 @@ class TinyVocab(unittest.TestCase):
         self.assertEqual(tk.pre, "hy_v4")
         self.assertEqual(split_sequential("1234 日本語abc", tk._seq), split_sequential("1234 日本語abc", tiny("hy_v4")._seq))
 
+    def test_deepseek3_is_joyai(self):
+        # the DeepSeek V4.1 Maya GGUFs' pre `deepseek3` (llama.cpp's `deepseek-v3`): joyai-llm's three expressions, the
+        # pre every other V4.1 GGUF names
+        for pre in ("deepseek3", "deepseek-v3"):
+            tk = tiny(pre)
+            self.assertEqual(tk.pre, "joyai-llm")
+            self.assertEqual(split_sequential("1234 日本語abc", tk._seq),
+                             split_sequential("1234 日本語abc", tiny("joyai-llm")._seq))
+
+    def test_deepseek_markers_control_whatever_the_file_says(self):
+        # Maya's GGUFs type the chat / FIM markers and the image placeholders USER_DEFINED; the other V4.1 GGUFs CONTROL
+        from strata_tokenizer import deepseek_special_types
+        tokens = ["x"] * 128000 + ["<｜User｜>", "<|place_holder_mm_span_0001|>", "<think>", "<|other|>", "plain"]
+        got = deepseek_special_types(tokens, [1] * 128000 + [4, 4, 4, 1, 1])
+        self.assertEqual(got[128000:], [3, 3, 4, 1, 1])
+
     def test_unbuildable_entry_is_one_token(self):
         tk = tiny("inkling2")
         self.assertEqual(tk.encode("Xyz"), [tk.ids["Xyz"]])           # no merge builds it
