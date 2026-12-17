@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.270 - 2026-12-17
 
 **LoyalAI's Loyal 6GB runs (beta): a ternary Qwen3.8-27B in TQ1_0 blocks with the Hadamard signs after the transform.**
 - Loyal 6GB (LoyalAI, Apache-2.0; beta, NVIDIA): `./setup-deepseek.sh --model loyal6gb` (its one file, 6.16 GB, pinned to
