@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.271 - 2026-12-17
+
+**Kujirachan's Loyal 6GB CHiPS-Abliterated in the setup (beta), and a prompt that could wait for ever with
+STRATA_GLM_DISK_READERS fixed.**
+- Loyal 6GB CHiPS-Abliterated (Kujirachan, Apache-2.0, a preview: Loyal 6GB with six tensors rewritten to reduce
+  refusals; beta, NVIDIA): `./setup-deepseek.sh --model loyal6gb-chips` (the same-size file, 6.16 GB, every weight
+  ternary; `--quant Q8_0-edits`, 6.37 GB, the six tensors as Q8_0; pinned to commit `69fc5ea8`;
+  [MANUAL](docs/MANUAL.md#loyal-6gb-chips-abliterated-beta)), set up as Loyal 6GB. RTX 5090, 4K prompt + 512, median
+  of 3, 8K context, beside the original (176.2 tok/s): decode 183.7 / 180.8 tok/s with Qwen3.8-27B's NextN block; prompt
+  path against token path KL 0.00026 / 0.00025; against the original KL 0.0142 / 0.0075 (same top token 94.8 / 96.3%).
+  The refusals themselves were not measured here (the card: 0 explicit refusals of 90, 58 for the original).
+- The setup links a pinned side file already checked beside another quant or model (the NextN block Loyal 6GB and both
+  CHiPS files borrow) instead of downloading it again.
+- Prompt path (DeepSeek V4.1 and every config with `STRATA_GLM_DISK_READERS` > 0, which the setup writes for V4.1): a
+  disk reader could start reading into a landing slot whose previous expert was still in flight (after a layer's skip
+  moved the copy cursor past predicted experts that were never routed). When the newer read landed first the prompt
+  waited for ever with the GPU idle (seen on an AMD iGPU, gfx1151, with a 2K prompt: 7 of 7 runs); where it did not hang,
+  the slot could hold two experts' bytes. A reader now also waits for the slot's last expert to land. Workaround for
+  older versions: `STRATA_GLM_DISK_READERS=0`.
+
 ## v1.3.270 - 2026-12-17
 
 **LoyalAI's Loyal 6GB runs (beta): a ternary Qwen3.8-27B in TQ1_0 blocks with the Hadamard signs after the transform.**
