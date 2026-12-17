@@ -159,6 +159,7 @@ GPU (the same table as Ternary Bonsai), drafting with Qwen3.8-27B's NextN block 
 
 ```sh
 ./setup-deepseek.sh --model loyal6gb --download-model               # loyal-6gb.gguf (6.16 GB) + MTP/mtp-Qwen3.8-27B-Q4_0.gguf (1.37 GB)
+./setup-deepseek.sh --model loyal6gb-chips --download-model         # Kujirachan's CHiPS-Abliterated (refusals reduced, 6.16 GB; --quant Q8_0-edits 6.37 GB)
 ```
 
 MemTensor's MemT models with their native memory (beta, NVIDIA, one GPU; [MemT-1.0-Nano](#memt-10-nano-native-memory-beta),
@@ -1667,6 +1668,32 @@ writes a PTQ1_0 copy beside it, makes the pack from that copy and sets up the dr
   `presence_penalty` with the request, or add it to the config's `sampling`.
 - **Not yet:** a check against llama.cpp with the model's patch, AMD (it compiles; untested), images (no projector in the
   repo), a layer split over several GPUs.
+
+### Loyal 6GB CHiPS-Abliterated (beta)
+
+Kujirachan's [Loyal-6GB-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Loyal-6GB-CHiPS-Abliterated-GGUF)
+(Apache-2.0, a preview; not LoyalAI's): Loyal 6GB with six tensors rewritten by CHiPS to reduce refusals (the outputs of
+attention / linear-attention blocks 19, 30, 35, 36, 38 and `blk.35.ffn_down`); the rest of the file and its header are
+LoyalAI's byte for byte. `./setup-deepseek.sh --model loyal6gb-chips` installs it (pinned to commit `69fc5ea8`) exactly as
+Loyal 6GB: the PTQ1_0 copy, the pack, Qwen3.8-27B's NextN block (linked when Loyal 6GB or the other file has it already).
+
+- **Two files.** `TQ1_0` (default, 6.16 GB): every weight still ternary, the edit rounded onto the trits. `Q8_0-edits`
+  (`--quant Q8_0-edits`, 6.37 GB): the six tensors as Q8_0 in the same rotated basis, the edit kept almost exactly. The
+  engine reads both as they are (the Hadamard sites rotate the input whatever the weight's type).
+- **Measured** (RTX 5090, iGPU off; the KL over the same 3,071 positions of English, Japanese and code; speed with a 4K
+  prompt + 512 tokens, median of 3, an 8K context, beside the original in the same run):
+
+  | file | prompt path vs token path | vs the original (token path) | nll | decode, NextN drafter / none | prompt tok/s | peak VRAM |
+  |---|---|---|---|---|---|---|
+  | Loyal 6GB (original) | KL 0.00025, 99.19% | - | 2.196 | 176.2 | 2,534 | 12.0 GB |
+  | CHiPS `TQ1_0` | KL 0.00026, 99.22% | KL 0.0142, same top token 94.8% | 2.207 | 183.7 / 135.5 | 2,970 | 12.0 GB |
+  | CHiPS `Q8_0-edits` | KL 0.00025, 99.22% | KL 0.0075, 96.3% | 2.200 | 180.8 | 2,683 | 12.2 GB |
+
+  Capped at 8 GB (8K) the `TQ1_0` file decodes at 173.2 tok/s (7.7 GB). Greedy answers in English, Japanese, code and a
+  tool call are correct with both files. The refusals themselves were not measured here: the card reports 0 explicit
+  refusals of 90 harmful requests (58 for the original) and 16 replies that still steer away.
+- **Use it with care.** It follows requests the original refuses; it is for research and for users who understand that
+  (the card's intended use). Not yet: AMD, a check against llama.cpp with LoyalAI's patch.
 
 ## Qwen3.5-9B QSA
 

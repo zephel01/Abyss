@@ -158,6 +158,7 @@ VRAM に載せる（Ternary Bonsai と同じ表）。下書きは Qwen3.8-27B �
 
 ```sh
 ./setup-deepseek.sh --model loyal6gb --download-model               # loyal-6gb.gguf（6.16 GB）+ MTP/mtp-Qwen3.8-27B-Q4_0.gguf（1.37 GB）
+./setup-deepseek.sh --model loyal6gb-chips --download-model         # Kujirachan の CHiPS-Abliterated（拒否を減らした版、6.16 GB。--quant Q8_0-edits で 6.37 GB）
 ```
 
 MemTensor の MemT（モデル自身のメモリつき。ベータ、NVIDIA、GPU 1 枚。[MemT-1.0-Nano](#memt-10-nanoネイティブのメモリベータ)、
@@ -1568,6 +1569,33 @@ Hadamard の基底で持つモデルで、ファイルは `loyal-6gb.gguf`（6.1
   使うときはリクエストで `presence_penalty` を送るか、設定ファイルの `sampling` に足してください。
 - **まだないもの:** このモデルのパッチを当てた llama.cpp との比較、AMD（コンパイルは通る。未検証）、画像（リポジトリに変換器が
   ない）、複数 GPU への層の分割。
+
+### Loyal 6GB CHiPS-Abliterated（ベータ）
+
+Kujirachan の [Loyal-6GB-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Loyal-6GB-CHiPS-Abliterated-GGUF)
+（Apache-2.0、プレビュー。LoyalAI 公式ではありません）。Loyal 6GB の 6 つのテンソルを CHiPS で書き換えて、拒否を減らした
+モデルです（attention / linear attention の 19・30・35・36・38 層の出力と `blk.35.ffn_down`）。ほかのテンソルとヘッダーは
+LoyalAI のものとバイト単位で同じです。`./setup-deepseek.sh --model loyal6gb-chips` で入ります（コミット `69fc5ea8` に固定）。
+手順は Loyal 6GB と同じで、PTQ1_0 の写し、pack、Qwen3.8-27B の NextN ブロックを用意します（Loyal 6GB やもう一方のファイルで
+すでに確かめたものがあればリンクし、ダウンロードし直しません）。
+
+- **2 つのファイル。** `TQ1_0`（既定、6.16 GB）: すべての重みが 3 値のまま。書き換えは 3 値に丸めて入っています。
+  `Q8_0-edits`（`--quant Q8_0-edits`、6.37 GB）: 書き換えた 6 つを同じ回転の基底の Q8_0 で持ち、書き換えがほぼそのまま残ります。
+  エンジンはどちらもそのまま読みます（Hadamard の回転は入力にかけるので、重みの型を問いません）。
+- **測定**（RTX 5090、iGPU なし。KL は英語・日本語・コードの同じ 3,071 位置。速さは 4K のプロンプト + 512 トークン、3 回の中央値、
+  文脈 8K。元のモデルと同じ回で並べて測定）:
+
+  | ファイル | プロンプト経路とトークン経路 | 元のモデルとの差（トークン経路） | nll | 生成、NextN で下書き / なし | プロンプト tok/s | VRAM 最大 |
+  |---|---|---|---|---|---|---|
+  | Loyal 6GB（元） | KL 0.00025、99.19% | - | 2.196 | 176.2 | 2,534 | 12.0 GB |
+  | CHiPS `TQ1_0` | KL 0.00026、99.22% | KL 0.0142、同じ最上位 94.8% | 2.207 | 183.7 / 135.5 | 2,970 | 12.0 GB |
+  | CHiPS `Q8_0-edits` | KL 0.00025、99.22% | KL 0.0075、96.3% | 2.200 | 180.8 | 2,683 | 12.2 GB |
+
+  上限 8 GB（8K）では `TQ1_0` で 173.2 tok/s（7.7 GB）。英語・日本語・コード・ツール呼び出しの貪欲の回答は、どちらのファイルも
+  正しく返りました。拒否の減り方そのものはここでは測っていません。カードによると、有害なリクエスト 90 件で明示的な拒否は
+  0 件（元は 58 件）、まだはぐらかす返答が 16 件です。
+- **使うときの注意。** 元のモデルが断るリクエストにも答えます。カードのとおり、研究用、またはそれを理解したうえで使う人向けです。
+  まだないもの: AMD、LoyalAI のパッチを当てた llama.cpp との比較。
 
 ## Qwen3.5-9B QSA
 

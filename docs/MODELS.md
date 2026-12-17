@@ -475,7 +475,7 @@ Q8_0 on the same engine. Speeds: RTX 5090, iGPU lane off, a 4K prompt + 512 toke
 | `Q2_0` (the same repo, no MTP block) | 7.67 GB | the same weights as PTQ1_0 (every value compared) | decode 130.6 tok/s (no drafter), prompts 3,313 | when PTQ1_0 is not wanted; no MTP drafts |
 | for scale: Qwen3.8-27B unsloth `UD-Q4_K_XL` | 17.7 GB | against Q8_0 KL 0.0067, 96.4% | 137.4 / 76.8 tok/s (MTP / none); capped at 12 / 8 GB 28.0 / 15.6 | [Qwen3.8-27B](MANUAL.md#qwen38-27b-dense) |
 
-### Loyal 6GB (beta, unreleased)
+### Loyal 6GB (beta)
 
 LoyalAI's Loyal 6GB: Qwen3.8-27B fine-tuned with ternary weights in a blockwise Hadamard basis, as Ternary Bonsai, but in
 TQ1_0 blocks with the signs after the transform ([MANUAL](MANUAL.md#loyal-6gb-beta)). The setup rewrites its TQ1_0 tensors
@@ -486,6 +486,7 @@ tokens, median of 3, a 128K context.
 | file | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
 | `loyal-6gb.gguf` ([LoyalAI/loyal-6gb](https://huggingface.co/LoyalAI/loyal-6gb); `--model loyal6gb`) | 6.16 GB (PTQ1_0 copy 6.35 GB) + 1.37 GB NextN file | prompt path against token path KL 0.00023, same top token 99.45%; CPU lane against GPU KL 0.00023; greedy EN / JA / code / tool call / reasoning answers correct, the same with and without drafts. Not compared with llama.cpp (its patch) | decode 144.1 tok/s with the NextN block (66% accepted), 120.9 without; prompts 3,734 tok/s; capped at 8 GB (8K) 149.9 | all in VRAM from an 8 GB GPU (8K; 16 GB: 128K) |
+| `loyal-6gb-CHiPS-Abliterated.gguf` / `-Q8_0-edits.gguf` ([Kujirachan's CHiPS-Abliterated](https://huggingface.co/Kujirachan/Loyal-6GB-CHiPS-Abliterated-GGUF), refusals reduced, a preview; `--model loyal6gb-chips`, `--quant Q8_0-edits`) | 6.16 / 6.37 GB + the same NextN file | prompt path against token path KL 0.00026 / 0.00025; against the original KL 0.0142 / 0.0075 (same top token 94.8 / 96.3%), nll 2.207 / 2.200 (original 2.196); greedy EN / JA / code / tool call correct. Refusals not measured here ([MANUAL](MANUAL.md#loyal-6gb-chips-abliterated-beta)) | 8K context, beside the original (176.2): decode 183.7 / 180.8 tok/s with the NextN block, 135.5 without; capped at 8 GB 173.2 | as Loyal 6GB |
 
 ### 9B dense models (Qwen3.5-9B's shapes)
 

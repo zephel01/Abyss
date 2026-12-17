@@ -1053,6 +1053,46 @@ class LoyalAllInVram(unittest.TestCase):
             self.assertIn("tq1_repack.py", str(ran[0][1]))
 
 
+class LoyalChips(unittest.TestCase):
+    """--model loyal6gb-chips (Kujirachan's Loyal 6GB CHiPS-Abliterated): both files pinned by commit, size and SHA-256,
+    set up as loyal6gb (rewritten as PTQ1_0, Qwen3.8-27B's NextN block borrowed, its VRAM table)."""
+    KEY = "loyal6gb-chips"
+
+    def test_the_files(self):
+        m = A.MODELS[self.KEY]
+        self.assertEqual(A.REVISIONS[m["repo"]], "69fc5ea82026bcd211b42d9d2c97cc979a1b9c2c")
+        self.assertEqual(m["quants"], ("TQ1_0", "Q8_0-edits"))
+        self.assertEqual([f[:2] for q in m["quants"] for f in m["files_by_quant"][q]],
+                         [("loyal-6gb-CHiPS-Abliterated.gguf", 6163839520),
+                          ("loyal-6gb-CHiPS-Abliterated-Q8_0-edits.gguf", 6373677600)])
+        for q in m["quants"]:
+            self.assertTrue(m["files_by_quant"][q][0][0].startswith(m["prefix_tmpl"].format(q=q)))
+        self.assertIn("/69fc5ea82026bcd211b42d9d2c97cc979a1b9c2c/", A.hf_file(m["repo"], "loyal-6gb-CHiPS-Abliterated.gguf"))
+
+    def test_set_up_as_loyal6gb(self):
+        m, base = A.MODELS[self.KEY], A.MODELS["loyal6gb"]
+        for k in ("tq1_repack", "mtp_borrow", "text_only", "vram_ctx", "ffn_gb", "sampling", "gpu_min", "ram_min"):
+            self.assertEqual(m[k], base[k], k)
+        self.assertEqual(A.dense_context(self.KEY, 7.6, 65536), 8192)
+
+    def test_the_borrowed_block_is_linked_from_another_model(self):
+        repo, path, _, _ = A.MODELS[self.KEY]["mtp_borrow"]
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models"
+            old = models / "LoyalAI" / "loyal-6gb" / "TQ1_0" / path
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"abc")
+            sha = hashlib.sha256(b"abc").hexdigest()
+            st = old.stat()
+            old.with_name(old.name + ".sha256").write_text(f"{sha} {st.st_size} {int(st.st_mtime)}")
+            mdir = models / "Kujirachan" / "Loyal-6GB-CHiPS-Abliterated-GGUF" / "Q8_0-edits"
+            a = mock.Mock(download_model=False, yes=True)
+            with mock.patch.object(A.S, "download") as dl, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, repo, path, mdir, "block", (path, 3, sha))
+            dl.assert_not_called()
+            self.assertTrue(os.path.samefile(got, old))
+
+
 class DenseAllInVram(unittest.TestCase):
     """--model qwen38-27b (Qwen3.8-27B, the whole file in one GPU's VRAM): the context a GPU holds, a stop on a GPU too
     small (before any download or build), one GPU only, unsloth's file picked by its prefix."""
