@@ -458,6 +458,19 @@ prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、
 | `Q2_0`（同じリポジトリ、MTP ブロックなし） | 7.67 GB | PTQ1_0 と同じ重み（全部の値を比べた） | 生成 130.6 tok/s（下書きなし）、プロンプト 3,313 | PTQ1_0 を使わないとき。MTP の下書きなし |
 | 比較用: Qwen3.8-27B unsloth の `UD-Q4_K_XL` | 17.7 GB | Q8_0 との KL 0.0067、96.4% | 137.4 / 76.8 tok/s（MTP あり / なし）。上限 12 / 8 GB で 28.0 / 15.6 | [Qwen3.8-27B](MANUAL.ja.md#qwen38-27bdense) |
 
+### Loyal 6GB（ベータ、未リリース）
+
+LoyalAI の Loyal 6GB。Qwen3.8-27B を 3 値の重みで学習し直し、Ternary Bonsai と同じくブロックごとの Hadamard の基底で持つ
+モデル。ただし重みは TQ1_0 のブロックで、符号は変換のあとに掛けます（[MANUAL](MANUAL.ja.md#loyal-6gbベータ)）。セットアップは
+TQ1_0 のテンソルを一度 PTQ1_0 に書き直し（`tools/tq1_repack.py`、値は同じ）、下書きは Qwen3.8-27B の NextN ブロックでします
+（ファイルには入っていない）。
+品質: 英語・日本語・コードの 3,070 位置の SCORE。速さ: RTX 5090、iGPU レーンなし、4K のプロンプト + 512 トークン、3 回の中央値、
+文脈 128K。
+
+| ファイル | 大きさ | 品質 | 速さ | 向き |
+| --- | ---: | --- | --- | --- |
+| `loyal-6gb.gguf`（[LoyalAI/loyal-6gb](https://huggingface.co/LoyalAI/loyal-6gb)。`--model loyal6gb`） | 6.16 GB（PTQ1_0 の写しは 6.35 GB）+ NextN のファイル 1.37 GB | プロンプト経路とトークン経路の KL 0.00023、同じ最上位 99.45%。CPU レーンと GPU の KL 0.00023。英語・日本語・コード・ツール呼び出し・推論ありの貪欲の回答は正しく、下書きのありなしで同じ。llama.cpp（パッチあり）とは未比較 | 生成は NextN ブロックありで 144.1 tok/s（採用 66%）、なしで 120.9。プロンプト 3,734 tok/s。上限 8 GB（8K）で 149.9 | 8 GB の GPU からすべて VRAM に載る（8K。16 GB で 128K） |
+
 ### 9B の dense モデル（Qwen3.5-9B の形）
 
 どれも Qwen3.5-9B と同じ形の dense の `qwen35` 経路で動く（SenseNova-Loop-9B はループする形）。テキストのみ、GPU 1 枚。速さは RTX 5090。

@@ -334,6 +334,9 @@ class Model:
             mm = np.memmap(p, dtype=np.uint8, mode="r")
             for t in g.tensors:
                 size = t.expected_bytes()
+                if t.type_name == "TQ1_0":   # (Loyal 6GB: the engine reads the same trits as PTQ1_0)
+                    raise ValueError(f"{p.name}: {t.name} is TQ1_0 - write a PTQ1_0 copy first (tools/tq1_repack.py "
+                                     f"--gguf {p.name} --out <stem>-PTQ1_0.gguf: the same values) and pack that")
                 if size is None or g.data_start + t.offset + size > mm.size:
                     raise ValueError(f"{p.name}: unsupported or truncated tensor {t.name}")
                 if t.name in self.where:

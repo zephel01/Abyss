@@ -247,9 +247,11 @@ struct Glm5Geometry {
     // blockwise Hadamard-rotated basis, so their input is rotated first - x' = H_B (signs * P x) per block of prism_block
     // values (H the normalized Sylvester-Walsh-Hadamard, P the GDN value heads' grouped order on ssm_out's input when
     // prism_gdn_grouped) - and the embedding row (prism_inv_embd) is restored after the lookup: h = signs * (H z).
-    // prism_block 0: not a prism file
+    // prism_block 0: not a prism file.  prism_post (sign_mode "explicit-post", LoyalAI's Loyal 6GB): the signs follow
+    // the butterflies - x' = signs * H_B (P x), the embedding h = H (signs * z).  prism_head: output.weight is rotated
+    // (Ternary Bonsai); Loyal 6GB keeps its head plain, so the head reads x as it is
     int prism_block = 0;
-    bool prism_inv_embd = false, prism_gdn_grouped = false;
+    bool prism_inv_embd = false, prism_gdn_grouped = false, prism_post = false, prism_head = true;
     std::map<int, std::vector<float>> prism_signs;   // by input width
     std::vector<std::string> prism_rot;               // the rotated weights' names (prism.hadamard.weight_names)
     bool prism_has(const std::string& n) const { return std::find(prism_rot.begin(), prism_rot.end(), n) != prism_rot.end(); }

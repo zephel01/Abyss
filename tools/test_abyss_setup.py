@@ -1011,6 +1011,48 @@ class BonsaiAllInVram(unittest.TestCase):
         self.assertFalse("Ternary-Bonsai-2.5-27B-Q2_0.gguf".startswith(m["prefix_tmpl"].format(q="PTQ1_0")))
 
 
+class LoyalAllInVram(unittest.TestCase):
+    """--model loyal6gb (LoyalAI's Loyal 6GB): the file pinned by commit, size and SHA-256; its VRAM table; the TQ1_0 file
+    rewritten as PTQ1_0 beside it before the pack; Qwen3.8-27B's NextN block borrowed (the file has none)."""
+    KEY = "loyal6gb"
+
+    def test_the_file(self):
+        m = A.MODELS[self.KEY]
+        self.assertEqual(m["repo"], "LoyalAI/loyal-6gb")
+        self.assertEqual(A.REVISIONS[m["repo"]], "0508997ee518ecf7372cddf59200c83a694ab27f")
+        self.assertEqual(m["files_by_quant"]["TQ1_0"], (("loyal-6gb.gguf", 6163839520,
+                                                          "fd6c4ab8bad7bd626b70c14fe139818b2501c54ced96130672afc01aed8ec079"),))
+        self.assertIn("/0508997ee518ecf7372cddf59200c83a694ab27f/", A.hf_file(m["repo"], "loyal-6gb.gguf"))
+        self.assertTrue(m["tq1_repack"] and m["text_only"])
+        self.assertTrue("loyal-6gb.gguf".startswith(m["prefix_tmpl"].format(q="TQ1_0")))
+
+    def test_the_repacked_name(self):
+        self.assertEqual(A.tq1_repack_name(Path("/m/loyal-6gb.gguf")), Path("/m/loyal-6gb-PTQ1_0.gguf"))
+
+    def test_the_borrowed_draft_block(self):
+        repo, path, size, sha = A.MODELS[self.KEY]["mtp_borrow"]
+        self.assertEqual((repo, path, size), ("unsloth/Qwen3.8-27B-GGUF", "MTP/mtp-Qwen3.8-27B-Q4_0.gguf", 1369590656))
+        self.assertEqual(len(sha), 64)
+
+    def test_the_context_a_gpu_holds(self):
+        f = A.dense_context
+        self.assertEqual(f(self.KEY, 7.6, 65536), 8192)
+        self.assertEqual(f(self.KEY, 15.6, 131072), 131072)
+        self.assertIsNone(f(self.KEY, 5.9, 8192))
+
+    def test_the_repack_step_runs_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "loyal-6gb.gguf"
+            src.write_bytes(b"x")
+            ran = []
+            with mock.patch.object(A.S, "run", side_effect=lambda cmd, **k: (ran.append(cmd), A.tq1_repack_name(src).write_bytes(b"y"))), \
+                    mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                self.assertEqual(A.tq1_repack_step(src), A.tq1_repack_name(src))
+                self.assertEqual(A.tq1_repack_step(src), A.tq1_repack_name(src))
+            self.assertEqual(len(ran), 1)
+            self.assertIn("tq1_repack.py", str(ran[0][1]))
+
+
 class DenseAllInVram(unittest.TestCase):
     """--model qwen38-27b (Qwen3.8-27B, the whole file in one GPU's VRAM): the context a GPU holds, a stop on a GPU too
     small (before any download or build), one GPU only, unsloth's file picked by its prefix."""

@@ -475,6 +475,18 @@ Q8_0 on the same engine. Speeds: RTX 5090, iGPU lane off, a 4K prompt + 512 toke
 | `Q2_0` (the same repo, no MTP block) | 7.67 GB | the same weights as PTQ1_0 (every value compared) | decode 130.6 tok/s (no drafter), prompts 3,313 | when PTQ1_0 is not wanted; no MTP drafts |
 | for scale: Qwen3.8-27B unsloth `UD-Q4_K_XL` | 17.7 GB | against Q8_0 KL 0.0067, 96.4% | 137.4 / 76.8 tok/s (MTP / none); capped at 12 / 8 GB 28.0 / 15.6 | [Qwen3.8-27B](MANUAL.md#qwen38-27b-dense) |
 
+### Loyal 6GB (beta, unreleased)
+
+LoyalAI's Loyal 6GB: Qwen3.8-27B fine-tuned with ternary weights in a blockwise Hadamard basis, as Ternary Bonsai, but in
+TQ1_0 blocks with the signs after the transform ([MANUAL](MANUAL.md#loyal-6gb-beta)). The setup rewrites its TQ1_0 tensors
+as PTQ1_0 once (`tools/tq1_repack.py`, the same values) and drafts with Qwen3.8-27B's NextN block (the file has none).
+Quality: SCORE over 3,070 positions of English, Japanese and code. Speeds: RTX 5090, iGPU lane off, a 4K prompt + 512
+tokens, median of 3, a 128K context.
+
+| file | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `loyal-6gb.gguf` ([LoyalAI/loyal-6gb](https://huggingface.co/LoyalAI/loyal-6gb); `--model loyal6gb`) | 6.16 GB (PTQ1_0 copy 6.35 GB) + 1.37 GB NextN file | prompt path against token path KL 0.00023, same top token 99.45%; CPU lane against GPU KL 0.00023; greedy EN / JA / code / tool call / reasoning answers correct, the same with and without drafts. Not compared with llama.cpp (its patch) | decode 144.1 tok/s with the NextN block (66% accepted), 120.9 without; prompts 3,734 tok/s; capped at 8 GB (8K) 149.9 | all in VRAM from an 8 GB GPU (8K; 16 GB: 128K) |
+
 ### 9B dense models (Qwen3.5-9B's shapes)
 
 All run on the dense `qwen35` path with Qwen3.5-9B's shapes (SenseNova-Loop-9B loops over them); text only, one GPU.

@@ -8,6 +8,10 @@
 // The F32 ssm_alpha / ssm_beta rows read that same x: they are rotated once at load (row' = H S row, exact up to FP32
 // rounding), so W x = W' x' holds for them too.  The embedding rows (token_embd, stored rotated) are restored after the
 // lookup: h = S H z.
+// sign_mode "explicit-post" (LoyalAI's Loyal 6GB, Glm5Geometry::prism_post): W' = W (P^T) H S, so x' = S H P x - the
+// signs after the butterflies - and alpha / beta's rows get that same transform (row' = S H row; S H is orthogonal, so
+// W x = (W (S H)^T) (S H x)); an embedding stored that way would be restored by h = H S z.  Its head (output.weight) is
+// not rotated (prism_head false): the head's q8_1 rows stay those rms_q8 wrote.
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -57,9 +61,10 @@ bool Glm5Model::prism_alloc(std::string& err) {
         return false;
     }
     P->done.assign((size_t) g_.n_layers + 8, 0);
-    std::fprintf(stderr, "prism: Hadamard blocks of %d, %zu rotated weights, sign vectors for %zu widths%s%s\n",
-                 g_.prism_block, g_.prism_rot.size(), g_.prism_signs.size(), g_.prism_inv_embd ? ", embedding restored" : "",
-                 g_.prism_gdn_grouped ? ", GDN grouped" : "");
+    std::fprintf(stderr, "prism: Hadamard blocks of %d, %zu rotated weights, sign vectors for %zu widths%s%s%s%s\n",
+                 g_.prism_block, g_.prism_rot.size(), g_.prism_signs.size(), g_.prism_post ? " (after the transform)" : "",
+                 g_.prism_inv_embd ? ", embedding restored" : "", g_.prism_gdn_grouped ? ", GDN grouped" : "",
+                 g_.prism_head ? "" : ", plain head");
     return true;
 }
 
@@ -78,6 +83,7 @@ static pk::Rot prism_rot_of(const Glm5Geometry& g, const Prism* P, int n, bool g
     r.B = g.prism_block;
     const auto it = P->signs.find(n);
     r.signs = it != P->signs.end() ? it->second : nullptr;
+    r.post = g.prism_post;
     if (gdn && g.prism_gdn_grouped) {
         r.hd = g.ssm_state;
         r.nk = g.ssm_k_heads;
@@ -133,7 +139,7 @@ bool Glm5Model::prism_gdn(float* y, int rows, int ld, void* yq, uint16_t* y16, i
 }
 
 bool Glm5Model::prism_q8(const float* x, int n, int rows, void* xq, cudaStream_t s) {
-    if (!prism_on()) return true;
+    if (!prism_on() || !g_.prism_head) return true;   // (a plain head: xq is already x's q8_1)
     Prism* P = fast_->prism;
     if (P == nullptr || (size_t) rows * n > P->tmp_floats) return false;
     const pk::Rot r = prism_rot_of(g_, P, n, false);
@@ -150,15 +156,19 @@ bool Glm5Model::prism_emb(float* e, int rows, int ld, cudaStream_t s) {
     return pk::unrotate(r, e, ld, e, ld, nullptr, 0, rows, s);
 }
 
-// the kernel's steps in the same order (each butterfly one FP32 add or subtract, then the exact scale and sign)
+// the kernel's steps in the same order (each butterfly one FP32 add or subtract, then the exact scale and sign; post:
+// the sign first)
 void Glm5Model::prism_emb_host(float* row) const {
     if (!prism_on() || !g_.prism_inv_embd) return;
     const int B = g_.prism_block, n = g_.n_embd;
     const float scale = (float) (1.0 / std::sqrt((double) B));
     const auto it = g_.prism_signs.find(n);
     const float* sg = it != g_.prism_signs.end() ? it->second.data() : nullptr;
+    const bool pre = g_.prism_post;
     for (int b0 = 0; b0 < n; b0 += B) {
         float* x = row + b0;
+        if (pre && sg != nullptr)
+            for (int i = 0; i < B; ++i) x[i] *= sg[b0 + i];
         for (int h = 1; h < B; h <<= 1)
             for (int p = 0; p < B / 2; ++p) {
                 const int i = (p / h) * 2 * h + (p % h), j = i + h;
@@ -168,7 +178,7 @@ void Glm5Model::prism_emb_host(float* row) const {
             }
         for (int i = 0; i < B; ++i) {
             float v = x[i] * scale;
-            if (sg != nullptr) v *= sg[b0 + i];
+            if (!pre && sg != nullptr) v *= sg[b0 + i];
             x[i] = v;
         }
     }

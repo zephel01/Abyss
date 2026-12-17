@@ -853,19 +853,23 @@ bool Glm5Geometry::from_gguf_qwen35(const strata::GgufFile& g, Glm5Geometry& out
         const std::string sm = str("prism.hadamard.sign_mode");
         if (!dense || loop || B < 32 || B > 1024 || (B & (B - 1)) != 0 ||
             str("prism.hadamard.transform") != "normalized-sylvester-walsh-hadamard" ||
-            str("prism.hadamard.axis") != "input-last-dimension" || (sm != "explicit" && sm != "identity")) {
+            str("prism.hadamard.axis") != "input-last-dimension" ||
+            (sm != "explicit" && sm != "explicit-post" && sm != "identity")) {
             err = "prism: the prism.hadamard keys ask for a transform this engine does not apply (a dense qwen35 file, "
                   "block 32-1024, normalized Sylvester-Walsh-Hadamard over the input dimension)";
             return false;
         }
         out.prism_block = B;
+        // explicit-post (LoyalAI's Loyal 6GB): W' = W H S, so the signs multiply after the butterflies (llama.cpp's
+        // runtime/llama-cpp-explicit-post.patch in the model's repo: W x = W' (S (H x)))
+        out.prism_post = sm == "explicit-post";
         const auto* wn = g.get("prism.hadamard.weight_names");
         if (wn == nullptr || wn->type != strata::MetaType::ARRAY || wn->items.size() != wn->count || wn->count == 0) {
             err = "prism: prism.hadamard.weight_names is missing";
             return false;
         }
         for (const auto& it : wn->items) out.prism_rot.push_back(it.s);
-        if (sm == "explicit") {
+        if (sm == "explicit" || sm == "explicit-post") {
             const auto* sw = g.get("prism.hadamard.sign_widths");
             const auto* sv = g.get("prism.hadamard.sign_values");
             if (sw == nullptr || sv == nullptr || sw->type != strata::MetaType::ARRAY || sv->type != strata::MetaType::ARRAY ||
@@ -917,7 +921,7 @@ bool Glm5Geometry::from_gguf_qwen35(const strata::GgufFile& g, Glm5Geometry& out
             if (!ok) { err = "prism: " + n + " is rotated, but this engine does not rotate its input"; return false; }
         }
         // and every trunk layer rotates all of them (the sites rotate a whole input: its consumers must agree); the head
-        // too; the NextN block none (its rows are plain)
+        // may be rotated or plain (Ternary Bonsai: rotated; Loyal 6GB: plain - prism_head); the NextN block none
         std::string miss;
         for (int il = 0; il < out.n_layers; ++il) {
             const std::string P = "blk." + std::to_string(il) + ".";
@@ -930,7 +934,15 @@ bool Glm5Geometry::from_gguf_qwen35(const strata::GgufFile& g, Glm5Geometry& out
             for (const char* k : fk)
                 if (!out.prism_has(P + k)) miss += P + k + " ";
         }
-        if (!out.prism_has("output.weight")) miss += "output.weight ";
+        out.prism_head = out.prism_has("output.weight");
+        // TQ1_0 (Loyal 6GB's ternary weights): the same trits as PTQ1_0 in another order - this engine's kernels read
+        // PTQ1_0, so the file is rewritten once (tools/tq1_repack.py, lossless; the setup does it)
+        for (const auto& t : g.tensors())
+            if (t.type == 34) {
+                err = "prism: " + t.name + " is TQ1_0 - rewrite the file with tools/tq1_repack.py (TQ1_0 -> PTQ1_0, the "
+                      "same ternary values; ./setup-deepseek.sh --model loyal6gb does it) and pack that file";
+                return false;
+            }
         if (!miss.empty()) {
             err = "prism: not every trunk weight is rotated (" + miss.substr(0, 300) + ") - this engine rotates whole sites";
             return false;

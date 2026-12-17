@@ -154,6 +154,13 @@ from an 8 GB GPU (8 GB: 8K, 9.5 GB: 32K, 12 GB: 64K, 16 GB: 128K; [Ternary Bonsa
 ./setup-deepseek.sh --model bonsai27b --quant Q2_0 --download-model # the Q2_0 file (7.67 GB, the same weights, no MTP block)
 ```
 
+Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, beta): its one file (6.16 GB), rewritten once as PTQ1_0, all in VRAM from an 8 GB
+GPU (the same table as Ternary Bonsai), drafting with Qwen3.8-27B's NextN block ([Loyal 6GB](#loyal-6gb-beta)):
+
+```sh
+./setup-deepseek.sh --model loyal6gb --download-model               # loyal-6gb.gguf (6.16 GB) + MTP/mtp-Qwen3.8-27B-Q4_0.gguf (1.37 GB)
+```
+
 MemTensor's MemT models with their native memory (beta, NVIDIA, one GPU; [MemT-1.0-Nano](#memt-10-nano-native-memory-beta),
 [MemT-1.0-Flash](#memt-10-flash-native-memory-beta)):
 
@@ -1618,6 +1625,48 @@ scale per 128) stored in a blockwise Hadamard basis. Two files hold the same wei
   127.2, 64K at 2,634 then 88.2 (74.5 without MTP).
 - **Not yet:** images (no projector file in the repo), AMD (it compiles; untested), a layer split over several GPUs, the
   DFlash 2 drafter (Qwen3.8-27B's: not tried with this model). The Q2_0 file drafts nothing (n-gram drafts only).
+
+## Loyal 6GB (beta)
+
+The engine runs LoyalAI's [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb) (Apache-2.0, "the first checkpoint"):
+Qwen3.8-27B fine-tuned with ternary weights in a blockwise Hadamard basis, as [Ternary Bonsai](#ternary-bonsai-25-27b-beta),
+in one file, `loyal-6gb.gguf` (6.16 GB). `./setup-deepseek.sh --model loyal6gb` installs it (pinned to commit `0508997e`),
+writes a PTQ1_0 copy beside it, makes the pack from that copy and sets up the draft block. Text only.
+
+- **How it differs from Ternary Bonsai.** The ternary weights are ggml's TQ1_0 (256 values in 54 bytes), not PTQ1_0.
+  Both hold the same thing - five trits a byte, an FP16 scale - in another order, so `tools/tq1_repack.py` rewrites each
+  TQ1_0 block as two PTQ1_0 blocks with the same scale (lossless: the same floats, bit for bit,
+  `tools/test_tq1_repack.py`; 6.16 -> 6.35 GB, about 1.5 minutes) and every PTQ1_0 path of the engine reads them. The
+  sign mode is `explicit-post`: the signs come after the Hadamard (`x' = S . (H x)`, the model's llama.cpp patch), and
+  the engine applies them there on the token path, the prompt path, the verify window and the CPU lane; the F32
+  `ssm_alpha` / `ssm_beta` rows (F16 in the file, widened at load) get the same transform once at load. The head
+  (Q3_K) and the embedding (Q2_K) are not rotated. The file's header names a NextN layer, but it holds none: the engine
+  drafts with Qwen3.8-27B's NextN block (unsloth's `MTP/mtp-Qwen3.8-27B-Q4_0.gguf`, 1.37 GB on disk, 254 MB of it in VRAM).
+- **Quality.** No llama.cpp with the model's patch was run here. The prompt path against the token path: KL 0.00023, the
+  same top token 99.45% over 3,070 positions of English, Japanese and code (Ternary Bonsai: 0.00015, 99.4%); the CPU lane
+  (FFN rows in RAM, capped at 7 GB) against the GPU: KL 0.00023, 99.3%. The same file read with the signs before the
+  transform (the `explicit` order) gives nll 14.2 instead of 2.30 - the order matters and this one is right. Greedy
+  answers in English, Japanese and code, a tool call and with reasoning on are correct, and the same with and without
+  the drafter.
+- **Speed** (RTX 5090, iGPU off, 4K prompt + 512 tokens, median of 3, a 128K context):
+
+  | file | decode, NextN drafter | decode, no drafter | prompt tok/s | peak VRAM |
+  |---|---|---|---|---|
+  | Loyal 6GB (PTQ1_0 copy) | **144.1** (66% accepted) | 120.9 | 3,734 / 3,842 | 20.0 / 19.0 GB |
+  | Ternary Bonsai PTQ1_0 (its own MTP block) | 185.3 (82%) | 125.5 | 3,162 | 11.8 GB |
+  | Loyal 6GB capped at 8 / 9.5 / 12 / 16 GB (8K / 32K / 64K / 128K, one run) | 149.9 / 149.4 / 149.8 / 149.5 | | 2,880-2,896 | 7.7-9.7 GB |
+
+  The borrowed block is Qwen3.8-27B's, not trained on this model's states, so fewer drafts are accepted than with
+  Ternary Bonsai's own. The uncapped peak holds the whole 8 GB KV cache of the 128K context and the prompt path's
+  buffer, both sized from the free VRAM.
+- **Memory.** The same GPU sizes as Ternary Bonsai (with the draft block; only one layer's last 1,024-2,048 FFN rows on
+  the CPU at each): 8 GB at 8K, 9.5 GB at 32K, 12 GB at 64K, 16 GB at 128K. Below that the CPU lane computes more FFN rows,
+  slowly, as for Ternary Bonsai.
+- **Sampling.** The card's: temperature 1.0, top-p 0.95, top-k 20. It suggests a presence penalty of 1.5 for
+  conversations with tool calls; the setup leaves it out (it can change names and code the model must repeat) - send
+  `presence_penalty` with the request, or add it to the config's `sampling`.
+- **Not yet:** a check against llama.cpp with the model's patch, AMD (it compiles; untested), images (no projector in the
+  repo), a layer split over several GPUs.
 
 ## Qwen3.5-9B QSA
 

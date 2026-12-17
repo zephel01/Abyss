@@ -7,6 +7,22 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+**LoyalAI's Loyal 6GB runs (beta): a ternary Qwen3.8-27B in TQ1_0 blocks with the Hadamard signs after the transform.**
+- Loyal 6GB (LoyalAI, Apache-2.0; beta, NVIDIA): `./setup-deepseek.sh --model loyal6gb` (its one file, 6.16 GB, pinned to
+  commit `0508997e`; [MANUAL](docs/MANUAL.md#loyal-6gb-beta)). RTX 5090, 4K prompt + 512, median of 3: decode 144.1 tok/s
+  with Qwen3.8-27B's NextN block (66% accepted), 120.9 without; prompts 3,734 tok/s; all in VRAM from an 8 GB GPU (8K).
+  Prompt path against token path KL 0.00023 (99.45% same top token, 3,070 positions).
+- prism files: `sign_mode` `explicit-post` (the signs after the Hadamard, `x' = S . (H x)`; the embedding's inverse
+  `H . (S z)`) on every path - the GPU kernels, the CPU lane and the F32 alpha / beta rows rotated at load; a head that is
+  not rotated (`output.weight` outside `prism.hadamard.weight_names`) reads its input as it is.
+- `tools/tq1_repack.py`: a GGUF's TQ1_0 tensors rewritten as PTQ1_0 (each 256-value block as two 128-value blocks with
+  the same scale; the same floats bit for bit, `tools/test_tq1_repack.py`), so the PTQ1_0 kernels serve them. The setup
+  runs it; `iq_pack.py` and the engine name it when they meet TQ1_0. `gguf_io.py` knows PTQ1_0 and dequantizes both.
+- The setup can borrow a NextN draft block from another repo (`mtp_borrow`): Loyal 6GB's header names one, but the file
+  has none.
+
 ## v1.3.269 - 2026-12-17
 
 **A benchmark of the DeepSeek V4.1 Flash 1214 GGUFs, the RAM tier's size, and two --bench / --gpu-tune fixes.**

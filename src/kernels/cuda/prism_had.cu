@@ -38,11 +38,12 @@ __device__ __forceinline__ void q81_store(float v, Q81* dst, int lane) {
     if (lane == 0) dst->ds = make_half2(d, fmaxf(-65504.0f, fminf(65504.0f, sum)));
 }
 
-// one block of B values of one row: gather (P, S or none), the butterflies, the scale (and S after them for the inverse)
+// one block of B values of one row: gather (P, S or none), the butterflies, the scale (and S after them for the inverse).
+// SPRE: S before the butterflies (rotate, explicit; unrotate, explicit-post), else after the scale
 template <bool INV>
 __global__ void __launch_bounds__(kThreads) had_kernel(const float* __restrict__ x, int ldx, float* y, int ldy,
                                                        uint16_t* y16, int ld16, const float* __restrict__ signs, int B,
-                                                       int hd, int nk, int rep, float scale, Q81* yq, int n) {
+                                                       int hd, int nk, int rep, float scale, Q81* yq, int n, bool spre) {
     __shared__ float sh[1024];
     const int blk = blockIdx.x, row = blockIdx.y, t = threadIdx.x;
     const float* xr = x + (size_t) row * ldx;
@@ -55,7 +56,7 @@ __global__ void __launch_bounds__(kThreads) had_kernel(const float* __restrict__
             src = h + hd * (k + nk * rr);
         }
         float v = xr[src];
-        if (!INV && signs != nullptr) v *= signs[gi];
+        if (spre && signs != nullptr) v *= signs[gi];
         sh[i] = v;
     }
     __syncthreads();
@@ -73,7 +74,7 @@ __global__ void __launch_bounds__(kThreads) had_kernel(const float* __restrict__
     for (int i = t; i < B; i += kThreads) {
         const int gi = base + i;
         float v = sh[i] * scale;
-        if (INV && signs != nullptr) v *= signs[gi];
+        if (!spre && signs != nullptr) v *= signs[gi];
         if (yr != nullptr) yr[gi] = v;
         if (hr != nullptr) hr[gi] = __half_as_ushort(__float2half_rn(v));
         if (yq != nullptr) q81_store(v, yq + (size_t) row * (n / 32) + gi / 32, t & 31);   // (a warp: 32 in a row)
@@ -87,7 +88,7 @@ __global__ void __launch_bounds__(kThreads) had_kernel(const float* __restrict__
 template <bool INV>
 __global__ void __launch_bounds__(128) had1024_kernel(const float* __restrict__ x, int ldx, float* y, int ldy,
                                                       uint16_t* y16, int ld16, const float* __restrict__ signs, int hd,
-                                                      int nk, int rep, float scale, Q81* yq, int n) {
+                                                      int nk, int rep, float scale, Q81* yq, int n, bool spre) {
     __shared__ float sh[1024];
     const int blk = blockIdx.x, row = blockIdx.y, t = threadIdx.x, lane = t & 31;
     const float* xr = x + (size_t) row * ldx;
@@ -105,7 +106,7 @@ __global__ void __launch_bounds__(128) had1024_kernel(const float* __restrict__ 
         const float4 a = x4[0], b = x4[1];
         v[0] = a.x; v[1] = a.y; v[2] = a.z; v[3] = a.w; v[4] = b.x; v[5] = b.y; v[6] = b.z; v[7] = b.w;
     }
-    if (!INV && signs != nullptr) {
+    if (spre && signs != nullptr) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) v[i] *= signs[base + 8 * t + i];
     }
@@ -140,7 +141,7 @@ __global__ void __launch_bounds__(128) had1024_kernel(const float* __restrict__ 
         for (int k = 0; k < 4; ++k) {
             const int gi = base + c + 256 * k;
             float o = r[k] * scale;
-            if (INV && signs != nullptr) o *= signs[gi];
+            if (!spre && signs != nullptr) o *= signs[gi];
             if (y != nullptr) y[(size_t) row * ldy + gi] = o;
             if (y16 != nullptr) y16[(size_t) row * ld16 + gi] = __half_as_ushort(__float2half_rn(o));
             if (yq != nullptr) q81_store(o, yq + (size_t) row * (n / 32) + gi / 32, lane);
@@ -169,10 +170,10 @@ bool rotate(const Rot& r, const float* x, int ldx, float* y, int ldy, uint16_t* 
     const dim3 grid((unsigned) (r.n / r.B), (unsigned) rows);
     if (r.B == 1024 && fast_on() && (r.rep > 1 || (((uintptr_t) x | (size_t) ldx * 4) & 15) == 0))
         had1024_kernel<false><<<grid, 128, 0, s>>>(x, ldx, y, ldy, y16, ld16, r.signs, r.hd, r.nk, r.rep, 1.0f / 32.0f,
-                                                   (Q81*) yq, r.n);
+                                                   (Q81*) yq, r.n, !r.post);
     else
     had_kernel<false><<<grid, kThreads, 0, s>>>(x, ldx, y, ldy, y16, ld16, r.signs, r.B, r.hd, r.nk, r.rep,
-                                                (float) (1.0 / std::sqrt((double) r.B)), (Q81*) yq, r.n);
+                                                (float) (1.0 / std::sqrt((double) r.B)), (Q81*) yq, r.n, !r.post);
     return cudaGetLastError() == cudaSuccess;
 }
 
@@ -180,10 +181,11 @@ bool unrotate(const Rot& r, const float* z, int ldz, float* y, int ldy, uint16_t
     if (!shape_ok(r, rows)) return false;
     const dim3 grid((unsigned) (r.n / r.B), (unsigned) rows);
     if (r.B == 1024 && fast_on() && (((uintptr_t) z | (size_t) ldz * 4) & 15) == 0)
-        had1024_kernel<true><<<grid, 128, 0, s>>>(z, ldz, y, ldy, y16, ld16, r.signs, 0, 0, 0, 1.0f / 32.0f, nullptr, r.n);
+        had1024_kernel<true><<<grid, 128, 0, s>>>(z, ldz, y, ldy, y16, ld16, r.signs, 0, 0, 0, 1.0f / 32.0f, nullptr, r.n,
+                                                  r.post);
     else
     had_kernel<true><<<grid, kThreads, 0, s>>>(z, ldz, y, ldy, y16, ld16, r.signs, r.B, 0, 0, 0,
-                                               (float) (1.0 / std::sqrt((double) r.B)), nullptr, r.n);
+                                               (float) (1.0 / std::sqrt((double) r.B)), nullptr, r.n, r.post);
     return cudaGetLastError() == cudaSuccess;
 }
 

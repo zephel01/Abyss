@@ -9,7 +9,8 @@ for the same calls when gguf-py is at hand (STRATA_GGUF_PY), and the pack tools'
 real models (worklog 2026-11-16_no-llamacpp).
 
 Also here: the row dequantizers of the plain types (F32, F16, BF16, Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0, Q2_K .. Q6_K, MXFP4)
-in single-precision steps (each product and sum rounded on its own, as numpy float32 does), the round-to-nearest-even
+in single-precision steps (each product and sum rounded on its own, as numpy float32 does; TQ1_0 / PTQ1_0 through
+tq1_repack.py), the round-to-nearest-even
 BF16 conversion, and the GGUF type table.  The i-quants and the other formats have no Python dequantizer here: a tool
 that needs one says so (dequantize raises NeedsLlamaCpp).
 """
@@ -42,6 +43,7 @@ TYPES = {
     29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 34: ("TQ1_0", 256, 54), 35: ("TQ2_0", 256, 66),
     39: ("MXFP4", 32, 17), 40: ("NVFP4", 64, 36), 41: ("Q1_0", 128, 18), 42: ("Q2_0", 64, 18),
     43: ("F8_E4M3", 1, 1),   # plain FP8 E4M3 codes (Maya's Hy4 Engram, RadixArk's Qwen4 NVFP4 PLE table; its scale apart)
+    143: ("PTQ1_0", 128, 28),   # PrismML's dense ternary (Ternary Bonsai; tools/tq1_repack.py writes it from TQ1_0)
 }
 TYPE_ID = {v[0]: k for k, v in TYPES.items()}
 
@@ -435,6 +437,9 @@ def dequantize(raw, t) -> np.ndarray:
         q = b[:, 8:136].reshape(-1, 8, 16)
         v = np.concatenate([kv[q & 0xF], kv[q >> 4]], axis=2)                              # (n, 8, 32)
         return (v * dl[:, :, None]).reshape(-1)
+    if t in (34, 143):   # TQ1_0, PTQ1_0: the ternary types (tq1_repack.py's element orders)
+        import tq1_repack
+        return tq1_repack.dequantize(raw, t)
     raise NeedsLlamaCpp("dequantizing %s needs llama.cpp's gguf-py (STRATA_GGUF_PY)" % type_name(t))
 
 

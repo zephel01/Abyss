@@ -170,6 +170,7 @@ struct Glm5Model::Q35dRam {
     // same blockwise transform (kg a multiple of the block: q35d_place), the signs at their global positions
     int prism_B = 0;
     const float* prism_sg = nullptr;   // n_ff signs (host), or nullptr
+    bool prism_post = false;           // explicit-post (Loyal 6GB): the signs after the butterflies and the scale
     std::vector<uint8_t> act, hq;   // kVerifyCols columns of the lane's activations
     std::vector<float> ff;
     std::atomic<uint64_t> calls{0}, cols{0}, us{0};
@@ -340,7 +341,7 @@ void Glm5Model::Q35dRam::compute(int il, int nt) {
         pool->run(nt * (FC / B), [&](int job) {
             const int t = job / (FC / B), b0 = (job % (FC / B)) * B;
             float* x = ff.data() + (size_t) t * FC + b0;
-            if (prism_sg != nullptr)
+            if (prism_sg != nullptr && !prism_post)
                 for (int i = 0; i < B; ++i) x[i] *= prism_sg[kg0 + b0 + i];
             for (int h = 1; h < B; h <<= 1)
                 for (int q = 0; q < B / 2; ++q) {
@@ -351,6 +352,8 @@ void Glm5Model::Q35dRam::compute(int il, int nt) {
                 }
             const float sc = (float) (1.0 / std::sqrt((double) B));
             for (int i = 0; i < B; ++i) x[i] *= sc;
+            if (prism_sg != nullptr && prism_post)
+                for (int i = 0; i < B; ++i) x[i] *= prism_sg[kg0 + b0 + i];
         });
     }
     const auto t1 = std::chrono::steady_clock::now();
@@ -443,6 +446,7 @@ bool Glm5Model::q35d_place(std::string& err) {
         Q->prism_B = g.prism_block;
         const auto it = g.prism_signs.find(g.n_ff_dense);
         Q->prism_sg = it != g.prism_signs.end() ? it->second.data() : nullptr;
+        Q->prism_post = g.prism_post;
     }
     for (int il = 0; il < NL; ++il)
         for (int r = 0; r < 3; ++r)
