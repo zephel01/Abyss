@@ -4032,8 +4032,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         cudaSetDevice(dev_);
         for (;;) {
             const int k = rnext.fetch_add(1);
+            // (k >= KL: the slot's last reader, k - KL, has landed too - copied alone is not enough: a layer's skip
+            // or groups_end moves copied past predicted experts never routed while their reads are still in flight,
+            // and a reader for k then read into the same slot at once; landing first, the older read's land_seq
+            // overwrote k's and landed never passed k - a prompt that waited for ever, the GPU idle (gfx1151, 1214
+            // GSQ-RCO IQ1_M, STRATA_GLM_DISK_READERS=8, 2K prompt), and the slot's bytes two experts' mixed)
             for (int spin = 0; dq.n.load(std::memory_order_acquire) <= k ||
-                               (k >= KL && dq.copied.load(std::memory_order_acquire) < k - KL + 1);
+                               (k >= KL && (dq.copied.load(std::memory_order_acquire) < k - KL + 1 ||
+                                            dq.landed.load(std::memory_order_acquire) < k - KL + 1));
                  ++spin) {
                 if (dq.stop.load()) return;
                 if (spin < 1024) std::this_thread::yield();
