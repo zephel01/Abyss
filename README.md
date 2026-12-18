@@ -537,7 +537,7 @@ kernels match the FP32 ones to ~2e-6, and speculative decoding gives the token p
 | [Ornith-1.5-122B](docs/ornith/README.md) | Ornith (Qwen3.5-MoE): files, the NextN drafter, setup, measurements |
 | [Models](docs/MODELS.md) · [日本語](docs/MODELS.ja.md) | quality and speed of every measured file, reference numbers per GPU, users' reports |
 | [Benchmark](docs/BENCH.md) · [日本語](docs/BENCH.ja.md) | `./abyss.sh --bench` and `--check`: what they measure, the verdict, what limits a PC, how to report |
-| [Decode expert helper](docs/EXPERT_HELPER.md) | opt-in CUDA second-GPU expert tier (`STRATA_GLM_EXPERT_HELPER`), CPU fallback, and memory-capacity comparisons |
+| [Decode expert helper](docs/EXPERT_HELPER.md) | opt-in second-GPU expert tier (CUDA; HIP not yet run on two Radeons) (`STRATA_GLM_EXPERT_HELPER`), CPU fallback, and memory-capacity comparisons |
 | [V4.1 spec](docs/deepseek41/SPEC.md) | what V4.1 changes against V4's forward pass, and where Abyss implements it |
 | [EXL3](docs/exl3/README.md) | exllamav3 quants of GLM-5.3-Flash: which PCs they suit, the quants offered, packing, measurements, settings |
 | [Maya docs](docs/maya/README.md) | Maya's documentation, unchanged: GLM-5.3-Flash, its installer (`./abyss.sh`), tuning, AMD, multi-GPU |

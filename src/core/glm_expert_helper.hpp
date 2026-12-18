@@ -1,5 +1,13 @@
 #pragma once
 // Private Decode-only expert tier. Host expert blobs stay in the existing RAM tier for CPU fallback.
+// CUDA and HIP (two Radeons, #77).  Nothing crosses from one GPU to the other: no peer access, no cross-device event -
+// the inputs, plans and answers go through pinned host memory, and the helper's own stream is the only thing waited on.
+// HIP differences: a call's plan pointers, weights and inputs are staged in ONE pinned block of the helper's own and
+// cross in ONE copy into one device block (stage_h -> stage_d; CUDA sends them as three or more copies, the inputs
+// straight from the caller's memory - with HIP a copy from memory it does not know as pinned is a blocking call, and
+// every queued command costs a Radeon tens of microseconds whatever its size); the uploads of prepare() are
+// synchronized every GiB; the helper card's architecture is checked against the build's code objects by the caller
+// (expert_helper_decode_begin).
 #include "strata/kernels/glm_fast.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -39,6 +47,24 @@ class GlmExpertHelper {
         failed = true;
         return false;
     }
+    // The wait for a call's answer: cudaStreamSynchronize.  HIP, STRATA_GLM_EXPERT_HELPER_SPIN=1 (off by default: not
+    // measured on two discrete Radeons yet; a Radeon 8060S alone showed no gain): the stream is asked until it is done
+    // (hipStreamQuery, as the iGPU lane waits for its calls) and then synchronized for the status
+    cudaError_t settle() {
+#if defined(STRATA_USE_HIP)
+        static const bool spin = [] {
+            const char* v = getenv("STRATA_GLM_EXPERT_HELPER_SPIN");
+            return v != nullptr && std::atoi(v) != 0;
+        }();
+        if (spin) {
+            cudaError_t e;
+            while ((e = cudaStreamQuery(stream)) == cudaErrorNotReady) {
+            }
+            if (e != cudaSuccess) return e;
+        }
+#endif
+        return cudaStreamSynchronize(stream);
+    }
 public:
     int device, primary = -1, emb = 0, ff = 0, experts = 0;
     size_t budget, used = 0;
@@ -47,6 +73,14 @@ public:
     cudaStream_t stream = nullptr;
     uint8_t *pool = nullptr, *owned_d = nullptr;
     float *x_d = nullptr, *out_d = nullptr, *out_h = nullptr;
+#if defined(STRATA_USE_HIP)
+    // HIP only: [kCols * kPer plan pointers | kCols * kPer weights | kCols * emb inputs], pinned and on the helper -
+    // md.plan_ptr, md.plan_w and x_d point into stage_d, ptr_h, w_h and x_h into stage_h
+    uint8_t *stage_d = nullptr, *stage_h = nullptr;
+    float* x_h = nullptr;
+    static constexpr size_t kHead = (size_t) 8 * 16 * (sizeof(unsigned long long) + sizeof(float));   // kCols * kPer
+    size_t stage_bytes(int cols) const { return kHead + (size_t) cols * emb * sizeof(float); }
+#endif
     void *xq = nullptr, *hq = nullptr;
     unsigned long long* ptr_h = nullptr;
     float* w_h = nullptr;
@@ -93,6 +127,25 @@ public:
         const auto alloc = [&](auto** ptr, size_t bytes) {
             return check(cudaMalloc((void**) ptr, bytes), "allocate", err);
         };
+#if defined(STRATA_USE_HIP)
+        static_assert(kHead == (size_t) kCols * kPer * (sizeof(unsigned long long) + sizeof(float)), "stage layout");
+        if (!check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream", err) ||
+            !alloc(&pool, budget) || !alloc(&stage_d, stage_bytes(kCols)) ||
+            !alloc(&out_d, (size_t) kCols * E * sizeof(float)) || !alloc(&xq, (size_t) E / 32 * 36) ||
+            !alloc(&hq, (size_t) kPer * FF / 32 * 36) || !alloc(&md.cpu_flag, sizeof(int)) ||
+            !alloc(&md.cpu_part, (size_t) E * sizeof(float)) ||
+            !check(cudaHostAlloc((void**) &out_h, (size_t) kCols * E * sizeof(float), cudaHostAllocPortable), "output staging", err) ||
+            !check(cudaHostAlloc((void**) &stage_h, stage_bytes(kCols), cudaHostAllocPortable), "input staging", err) ||
+            !check(cudaMemsetAsync(md.cpu_flag, 0, sizeof(int), stream), "clear flag", err) ||
+            !check(cudaStreamSynchronize(stream), "init sync", err)) return false;
+        std::memset(stage_h, 0, stage_bytes(kCols));
+        md.plan_ptr = (unsigned long long*) stage_d;
+        md.plan_w = (float*) (stage_d + (size_t) kCols * kPer * sizeof(unsigned long long));
+        x_d = (float*) (stage_d + kHead);
+        ptr_h = (unsigned long long*) stage_h;
+        w_h = (float*) (stage_h + (size_t) kCols * kPer * sizeof(unsigned long long));
+        x_h = (float*) (stage_h + kHead);
+#else
         if (!check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream", err) ||
             !alloc(&pool, budget) || !alloc(&x_d, (size_t) kCols * E * sizeof(float)) ||
             !alloc(&out_d, (size_t) kCols * E * sizeof(float)) || !alloc(&xq, (size_t) E / 32 * 36) ||
@@ -105,6 +158,7 @@ public:
             !check(cudaHostAlloc((void**) &w_h, (size_t) kCols * kPer * sizeof(float), cudaHostAllocPortable), "weight staging", err) ||
             !check(cudaMemsetAsync(md.cpu_flag, 0, sizeof(int), stream), "clear flag", err) ||
             !check(cudaStreamSynchronize(stream), "init sync", err)) return false;
+#endif
         DeviceScope main_device(primary);
         if (!check(main_device.status, "select primary", err) || !alloc(&owned_d, owned.size()) ||
             !check(cudaMemset(owned_d, 0, owned.size()), "clear ownership", err)) return false;
@@ -122,6 +176,9 @@ public:
             !check(cudaStreamSynchronize(stream), "prepare settle", err)) return false;
         int layers = 0;
         for (size_t bytes : blobs) layers += bytes != 0;
+#if defined(STRATA_USE_HIP)
+        size_t pending = 0;
+#endif
         for (size_t il = 0; il < slots.size(); ++il) {
             const size_t bytes = blobs[il];
             if (bytes == 0) continue;
@@ -157,6 +214,15 @@ public:
                 resident[(size_t) key] = slot.ptr;
                 owned[(size_t) key] = 1;
                 ++uploads; upload_bytes += bytes;
+#if defined(STRATA_USE_HIP)
+                // (HIP: the copies land in batches of ~1 GiB instead of thousands of queued commands; a fault is
+                // then reported within a batch of the copy that caused it)
+                pending += bytes;
+                if (pending >= ((size_t) 1 << 30)) {
+                    if (!check(cudaStreamSynchronize(stream), "uploads", err)) return false;
+                    pending = 0;
+                }
+#endif
             }
         }
         if (!check(cudaStreamSynchronize(stream), "uploads", err)) return false;
@@ -179,9 +245,14 @@ public:
             ptr_h[i] = (unsigned long long) resident[(size_t) il * experts + ids[i]];
             w_h[i] = weights[i];
         }
+#if defined(STRATA_USE_HIP)
+        std::memcpy(x_h, x, (size_t) emb * sizeof(float));
+        bool ok = check(cudaMemcpyAsync(stage_d, stage_h, stage_bytes(1), cudaMemcpyHostToDevice, stream), "input", err);
+#else
         bool ok = check(cudaMemcpyAsync(x_d, x, (size_t) emb * sizeof(float), cudaMemcpyHostToDevice, stream), "input", err) &&
             check(cudaMemcpyAsync(md.plan_ptr, ptr_h, (size_t) ne * sizeof(unsigned long long), cudaMemcpyHostToDevice, stream), "plan", err) &&
             check(cudaMemcpyAsync(md.plan_w, w_h, (size_t) ne * sizeof(float), cudaMemcpyHostToDevice, stream), "weights", err);
+#endif
         if (ok) {
             namespace gf = strata::kernels::glmf;
             gf::helper_launch_begin();
@@ -217,13 +288,22 @@ public:
                 ptr_h[kPer * c + i] = (unsigned long long) resident[(size_t) il * experts + ids[gf::kMaxK * c + i]];
                 w_h[kPer * c + i] = w[gf::kMaxK * c + i];
             }
+#if defined(STRATA_USE_HIP)
+            std::memcpy(x_h + (size_t) c * emb, x[c], (size_t) emb * sizeof(float));
+#else
             ok = ok && check(cudaMemcpyAsync(x_d + (size_t) c * emb, x[c], (size_t) emb * sizeof(float),
                                              cudaMemcpyHostToDevice, stream), "input", err);
+#endif
         }
+#if defined(STRATA_USE_HIP)
+        // (the plans and the n columns' inputs in one copy; a skipped column's rows are read by no kernel)
+        ok = ok && check(cudaMemcpyAsync(stage_d, stage_h, stage_bytes(n), cudaMemcpyHostToDevice, stream), "input", err);
+#else
         ok = ok && check(cudaMemcpyAsync(md.plan_ptr, ptr_h, (size_t) n * kPer * sizeof(unsigned long long),
                                          cudaMemcpyHostToDevice, stream), "plan", err) &&
              check(cudaMemcpyAsync(md.plan_w, w_h, (size_t) n * kPer * sizeof(float), cudaMemcpyHostToDevice, stream),
                    "weights", err);
+#endif
         if (ok) {
             gf::helper_launch_begin();
             for (int c = 0; c < n; ++c) {
@@ -250,8 +330,7 @@ public:
     bool finish_cols(int n, const int* ne, float* const* out, std::string& err) {
         const auto t = Clock::now();
         DeviceScope selected(device);
-        const bool ok = check(selected.status, "select device", err) &&
-            check(cudaStreamSynchronize(stream), "completion", err);
+        const bool ok = check(selected.status, "select device", err) && check(settle(), "completion", err);
         if (ok)
             for (int c = 0; c < n; ++c) {
                 if (ne[c] <= 0) continue;
@@ -264,8 +343,7 @@ public:
     bool finish(float* sum, std::string& err) {
         const auto t = Clock::now();
         DeviceScope selected(device);
-        const bool ok = check(selected.status, "select device", err) &&
-            check(cudaStreamSynchronize(stream), "completion", err);
+        const bool ok = check(selected.status, "select device", err) && check(settle(), "completion", err);
         if (ok) for (int i = 0; i < emb; ++i) sum[i] += out_h[i];
         wait_ms += ms(t);
         return ok;
@@ -290,14 +368,23 @@ public:
         DeviceScope selected(device);
         if (selected.status == cudaSuccess) {
             if (stream) cudaStreamSynchronize(stream);
+#if defined(STRATA_USE_HIP)
+            for (void* ptr : {(void*) pool, (void*) stage_d, (void*) out_d, xq, hq, (void*) md.cpu_flag, (void*) md.cpu_part})
+                if (ptr) cudaFree(ptr);
+#else
             for (void* ptr : {(void*) pool, (void*) x_d, (void*) out_d, xq, hq,
                              (void*) md.plan_ptr, (void*) md.plan_w, (void*) md.cpu_flag, (void*) md.cpu_part})
                 if (ptr) cudaFree(ptr);
+#endif
             if (stream) cudaStreamDestroy(stream);
         }
         if (out_h) cudaFreeHost(out_h);
+#if defined(STRATA_USE_HIP)
+        if (stage_h) cudaFreeHost(stage_h);
+#else
         if (ptr_h) cudaFreeHost(ptr_h);
         if (w_h) cudaFreeHost(w_h);
+#endif
         if (owned_d) {
             DeviceScope main_device(primary);
             if (main_device.status == cudaSuccess) cudaFree(owned_d);

@@ -484,6 +484,7 @@ so it can be run again at any time:
 | Option | |
 | --- | --- |
 | `--quant UD-IQ3_XXS` | another quant of unsloth/DeepSeek-V4-Flash-0731-GGUF (default `UD-Q2_K_XL`, the tested one) |
+| `--quant list` | the quants `--model` takes, and nothing else. `--model v41-1214-ud` (trial): every GGUF set of the repo, verified or unverified (beta) - [Every quant of the repo](#every-quant-of-the-repo---quant-list-trial) |
 | `--name NAME` | the model's name in `abyss-<name>.json` (default `dsv4-<quant>`, e.g. `dsv4-q2_k_xl`) |
 | `--context N`, `--port N` | the context (default 65536) and the port (default 8082) |
 | `--data-dir DIR`, `--tools-dir DIR` | other places for Abyss-data and Abyss-tools: `DIR` is the folder that plays the role of `Abyss-data` (not the model folder); models go under `DIR/models/<author>/<repo>/<quant>/` |
@@ -1136,6 +1137,36 @@ measurements, and [docs/deepseek41/SPEC.md](deepseek41/SPEC.md) what the model c
 - **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105): with ISTA-DASLab's V4.1 mmproj and
   the image router bias, set up by hand: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41).
 - **Not yet:** a layer split, conversation slots on disk.
+
+### Every quant of the repo (`--quant list`, trial)
+
+`--model v41-1214-ud` (unsloth's DeepSeek V4.1 Flash 1214 GGUFs) takes every GGUF set of its repo, not only the three
+this setup was tested with:
+
+```bash
+./setup-deepseek.sh --model v41-1214-ud --quant list                        # the sets: size, shards, verified or not
+./setup-deepseek.sh --model v41-1214-ud --quant UD-Q2_K_XL --download-model # any name of that list
+```
+
+- `--quant list` reads the repo's file list at the commit the entry is pinned to (Hugging Face's public API, no token
+  sent) and prints each set; nothing else is done. **verified** are the quants set up and measured with this version
+  (UD-IQ1_M, UD-IQ1_S, UD-IQ2_XXS); the rest are **unverified (beta)**.
+- An unverified `--quant` is set up exactly as a verified one - the same pinned commit, every file checked against the
+  SHA-256 of the repo's list, the same config - after two things in step 1: a warning (its quality and speed are not
+  measured; please report how it runs in an [issue](https://github.com/zephel01/Abyss/issues)), and a check of the
+  set's tensor types. The check reads only the shards' headers over HTTP range requests (~6 MB a set) and compares
+  every tensor's type with what the engine has kernels for (GPU experts and their gate / up pairs, the CPU lane, the
+  dense GEMV, the Engram table's row decoder, what the pack converts). A set outside them is refused with the tensors
+  named, before anything is downloaded. Passing the check means the types run, not that the set was tried.
+- Step 1 also says how much of the set this PC's VRAM + RAM hold (the Engram table's shard is read from the SSD and not
+  counted): under 80%, the experts that do not fit are read from the SSD at every token and a smaller quant suits the
+  PC better. A download larger than the free disk space stops before it starts.
+- At the pinned commit (2026-12-18, headers only): UD-IQ3_XXS (395 GB), UD-IQ3_S (424 GB), UD-Q2_K_XL (335 GB),
+  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB) and Q8_0 (515 GB) pass the check; UD-Q8_K_XL (Engram table in FP8,
+  `F8_E4M3`) and BF16 (Engram rows of 512 bytes; the engine reads up to 272) are refused. None of them has been run:
+  their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
+- A run again without the network uses the checked file list kept beside the files (`.abyss-quant.json`).
+  `tools/hf_quants.py --model v41-1214-ud` prints the list and every set's types without setting anything up.
 
 ## Qwen3.8-Flash-Next
 
@@ -2501,7 +2532,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_GLM_WARM` | on | `0`: no warm-up at start (the tiers fill as experts are used; the first answers are slower) |
 | `STRATA_GLM_RAM_GB` | from free RAM | a fixed size of the pinned RAM tier in GB. A larger tier cuts SSD waits but gives the CPU lane those experts: on a DDR4 desktop with V4.1, 80 -> 88 GB cut SSD waits 11.1 -> 8.7 ms a token, the lane rose 9.4 -> 10.6 ms, decode +3% (docs/BENCH). V4.1 1214 132G on an RTX 5090 (Gen4 x4) + 121 GB: 60 -> 80 -> 90 GB decode +11-12% / +16-19%, an 8.8K prompt 488 -> 663 -> 817 tok/s (docs/deepseek41). Keep about 30 GB of RAM free: the tier is pinned, so past that the whole PC freezes instead of an OOM kill (100 GB on that 121 GB box). The setup writes RAM - 34 GB for V4.1; `--env STRATA_GLM_RAM_GB=<n>` or the config's "env" sets your own |
 | `STRATA_GLM_PIN_CAP_GB` | off | a test hook: the RAM tier and the pinned buffers beside it fail to allocate once their total would pass this many GB, as a GPU driver whose pinnable limit runs out before the RAM does (AMD on Windows, #49). The start then shows what it does in that case: the small buffers are pinned before the tier, the tier shrinks to what is left, and when a 512 MB spare no longer fits after it the tier gives slots back (`gave back ... GB of RAM-tier slots` in the log) instead of stopping |
-| `STRATA_GLM_EXPERT_HELPER` / `_GIB` | off / 13 GiB | DeepSeek V4.1, CUDA: a separate visible GPU index (e.g. `1`) and its resident Decode-expert pool budget. `0` disables it. Prefill stays on the primary; absent hardware, a pool that cannot fit, or a helper error retains CPU execution. Requires an unsplit native pack and CPU lane, with layer graphs off; DSpark verify windows use it too (v1.3.94). [Configuration and limits](EXPERT_HELPER.md) |
+| `STRATA_GLM_EXPERT_HELPER` / `_GIB` | off / 13 GiB | DeepSeek V4.1, CUDA and (from this version, not yet run on two Radeons) HIP: a separate visible GPU index (e.g. `1`) and its resident Decode-expert pool budget. `0` disables it. Prefill stays on the primary; absent hardware, a pool that cannot fit, or a helper error retains CPU execution. Requires an unsplit native pack and CPU lane, with layer graphs off; DSpark verify windows use it too (v1.3.94). [Configuration and limits](EXPERT_HELPER.md) |
 | `STRATA_GLM_RAM_HEADROOM_GB` | 6 (16 with unified memory) | RAM left free for the system when the RAM tier is sized; the AMD setup writes 16 into its configs |
 | `STRATA_PAGEFILE_GROWTH` | on | Windows: the RAM tier (and the other checks of free RAM) counts the commit a page file can still gain by growing - a system-managed one up to 3 x RAM or 4 GB, at most 1/8 of its drive, one with initial < maximum up to its maximum, never past the drive's free space less 1 GB. Before v1.3.174 only its current size counted: with a page file of 8 GB initial / 32 GB maximum the tier came out several GB smaller than the free RAM. `0` = the current size only, as before. A fixed-size page file (initial = maximum) is not affected |
 | `STRATA_GLM_RAM_FRAC` | 0.73 | Linux, a discrete GPU, no `STRATA_GLM_RAM_GB`: the RAM tier pins at most the larger of this share of the RAM and the RAM less `STRATA_GLM_RAM_KEEP_GB` (on machines of 100 GiB of RAM or more; smaller ones keep the share alone, as before). More than ~73% pinned thrashed a 94 GB machine. Set on its own, the share alone caps the tier (the behaviour before the keep). Held to 0.05..0.95 (a value that would lift the cap is clamped, with a line in the log) |

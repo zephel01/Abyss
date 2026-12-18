@@ -12,7 +12,9 @@
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
     ./setup-deepseek.sh --model v41-1214-ud  DeepSeek V4.1 Flash 1214: unsloth's UD-IQ1_M (250 GB, 140 GB without the Engram
-                                             table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA)
+                                             table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA;
+                                             --quant list: every set of the repo, --quant <one of them> sets it
+                                             up after a check of its tensor types from the headers - unverified)
     ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
                                              without the Engram table; gated - accept the terms first; --dspark, BETA)
     ./setup-deepseek.sh --model v41-1214-atomic  DeepSeek V4.1 Flash 1214: AtomicChat's Atomic-IQ2_XXS (214 GB, 149 GB
@@ -169,6 +171,7 @@ sys.path.insert(0, str(ROOT))
 import setup as S  # noqa: E402
 sys.path.insert(0, str(ROOT / "tools"))
 import prebuilt as P  # noqa: E402  the prebuilt CUDA engine (no toolkit / compiler needed)
+import hf_quants as H  # noqa: E402  every quant of a repo ("any_quant" entries): the file list, the headers' types
 
 REPO = "unsloth/DeepSeek-V4-Flash-0731-GGUF"
 # Qwen3.8-27B UD-Q4_K_XL, the whole file in VRAM: the GPU size (GB, as the card reports it) each context needs.  RTX 5090
@@ -483,6 +486,9 @@ MODELS = {
     "v41-1214-ud": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "quant": "UD-IQ1_M",
                     "quants": ("UD-IQ1_M", "UD-IQ1_S", "UD-IQ2_XXS"),
                     "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+                    # (every other set of the repo at that commit by --quant too, its types checked from the headers
+                    # before the download - tools/hf_quants.py; --quant list names them: unverified, beta)
+                    "any_quant": "deepseek41",
                     "files_by_quant": {
         "UD-IQ1_S": (
             ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782365,
@@ -1509,6 +1515,98 @@ def quant_files(quant: str, repo: str = REPO, folder: str | None = None, prefix:
     if repo == REPO and quant in KNOWN:
         return KNOWN[quant]
     S.fail(f"{repo} has no quant {quant!r}", "names are the folders on https://huggingface.co/" + repo)
+
+
+ISSUES = "https://github.com/zephel01/Abyss/issues"
+
+
+def quant_list(key: str) -> int:
+    """--quant list: the quants --model takes.  An "any_quant" entry: every GGUF set of its repo at the pinned commit
+    (Hugging Face's public file list, no token sent), the ones this setup was tested with marked verified."""
+    model = MODELS[key]
+    if not model.get("any_quant"):
+        S.say(f"--model {key}: --quant {', '.join(model['quants'] or (model['quant'],))} (default {model['quant']})")
+        return 0
+    try:
+        sets = H.entry_quants(model)
+    except (OSError, ValueError) as e:
+        S.fail(f"cannot read the file list of {model['repo']} ({e})", "check the internet connection; the verified "
+               "quants need no list: --quant " + " / ".join(model["quants"]))
+    S.say(f"{model['title']}: {model['repo']} at commit {model['revision'][:12]}")
+    for line in H.list_lines(model, sets):
+        S.say("  " + line)
+    S.say("  verified: set up and measured with this version.  unverified (beta): --quant <name> checks the set's tensor")
+    S.say("  types from its headers (a few MB) before the download and refuses a set the engine cannot run; its quality")
+    S.say(f"  and speed are not measured - please report how it runs: {ISSUES}")
+    return 0
+
+
+def any_quant_files(key: str, quant: str, data: Path) -> dict | None:
+    """An "any_quant" entry's quant outside its tested ones: {"files": [(path, size, sha256)], "cached": the list a
+    setup run before checked, when it is there} from the repo's file list at the pinned commit - None when the repo
+    has no such set.  Without the network the checked list beside the files is taken."""
+    model = MODELS[key]
+    cached = H.load_cache(data / "models" / model["repo"] / quant, model["revision"], quant)
+    try:
+        sets = H.entry_quants(model)
+    except (OSError, ValueError) as e:
+        if cached:
+            return {"files": cached["files"], "cached": cached, "names": []}
+        S.fail(f"cannot read the file list of {model['repo']} ({e})", "check the internet connection; the verified "
+               "quants need no list: --quant " + " / ".join(model["quants"]))
+    if quant not in sets:
+        return {"files": None, "names": list(sets)}
+    if cached and cached["files"] != sets[quant]:
+        cached = None
+    return {"files": sets[quant], "cached": cached, "names": list(sets)}
+
+
+def any_quant_step(a, model: dict, quant: str, found: dict, gpus, mdir: Path) -> None:
+    """Step 1 for a quant this setup was not tested with: the warning, the set's tensor types from its headers (range
+    requests, nothing downloaded) against the engine's lists - a set outside them stops here - and what this PC holds
+    of it."""
+    files = found["files"]
+    total = sum(f[1] for f in files)
+    S.warn(f"--quant {quant} is unverified (beta): {model['repo']} has it, this setup was not tested with it - its "
+           f"quality and speed are unknown.  Please report how it runs: {ISSUES}")
+    cached = found.get("cached")
+    if cached and all((mdir / Path(f[0]).name).exists() for f in files):
+        weights = cached["weights"]
+        S.ok(f"{quant}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB (its tensor types were "
+             "checked when it was set up)")
+    else:
+        try:
+            rep = H.check_set(model["any_quant"], len(files), H.set_headers(model["repo"], model["revision"], files))
+        except (OSError, ValueError) as e:
+            S.fail(f"cannot read the headers of {model['repo']} {quant} ({e})",
+                   "check the internet connection and run again: an unverified quant is not downloaded unchecked")
+        if rep["problems"]:
+            S.fail(f"{model['repo']} {quant} has tensors this version of Abyss cannot run ({len(rep['problems'])}; "
+                   "nothing was downloaded):\n" + "\n".join("         " + x for x in H.problem_lines(rep["problems"])),
+                   f"another quant: --quant list names them; or report it: {ISSUES}")
+        weights = rep["weights"]
+        S.ok(f"{quant}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB; the engine has kernels "
+             f"for every tensor type ({H.types_line(rep['types'])}; {rep['bytes'] / 1e6:.1f} MB of headers read)")
+        for note in rep["notes"]:
+            S.say("  (" + note + ")")
+        H.save_cache(mdir, model["revision"], quant, files, weights)
+    # what VRAM + RAM hold of it (the Engram table's shard is read from the SSD row by row and is not counted): the
+    # rule of the PC-size files - under 80% of the weights, a smaller file suits the PC better
+    wgb = sum(files[i][1] for i in weights) / 1e9
+    vram = sum((g.get("vram_gb") or 0) for g in gpus or [])
+    have = S.ram_gb() + vram
+    if wgb < total / 1e9:
+        S.say(f"  ({wgb:.0f} GB of weights + a {total / 1e9 - wgb:.0f} GB table read from the SSD - keep it on a fast NVMe)")
+    if have < wgb * 0.8:
+        S.warn(f"this PC's VRAM + RAM ({have:.0f} GB) hold {100 * have / wgb:.0f}% of the {wgb:.0f} GB of weights: the "
+               "experts that do not fit are read from the SSD at every token (slow); a smaller quant suits it better "
+               "(--quant list)")
+    missing = sum(f[1] for f in files if not (mdir / Path(f[0]).name).exists())
+    where = mdir if mdir.exists() else next(p for p in mdir.parents if p.exists())
+    free = shutil.disk_usage(where).free
+    if missing > free:
+        S.fail(f"{quant} needs {missing / 1e9:.0f} GB on {where}'s disk, {free / 1e9:.0f} GB is free",
+               "free the space, or --data-dir on a larger disk; or a smaller quant (--quant list)")
 
 
 def link_mirror(flat: Path, mdir: Path, paths: list[str]) -> bool:
@@ -2850,7 +2948,8 @@ def main() -> int:
                     "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU), qwen4-35b: Qwen4-35B-A3B (BETA, images too on NVIDIA: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), qwen4-35b-gsq: Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS (a 24 GB GPU; IQ2_S for a 20 GB GPU, or IQ3_S; MTP drafts), qwen4-35b-ja: Qwen4-35B-A3B-ja-clean (skillbridge's fine-tune for answers that stay in Japanese, over unsloth's UD-Q4_K_XL, or UD-IQ2_XXS for a 16 GB GPU; MTP drafts, images too on NVIDIA), qwen4-35b-unc: Qwen4-35B-A3B Uncensored (AtomicChat's, refusals edited out by its maker: its AD-IQ4_XS, a 32 GB GPU (~26 GB), or AD-IQ3_S for a 24 GB GPU, AD-IQ2_XXS for a 16-20 GB GPU, AD-Q4_K_M for a 32 GB GPU; the Repair LoRA merged, MTP drafts, images too on NVIDIA), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; text only), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, text only, BETA), loyal6gb: Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, an 8 GB+ GPU, text only, BETA), loyal6gb-chips: the same with refusals reduced (Kujirachan's CHiPS-Abliterated preview: its same-size file, or Q8_0-edits; BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU, text only), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, text only: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM); "
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size), "
                     "hydra: Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash; zephel01's IQ2_XXS 32G96G)")
-    ap.add_argument("--quant", help="v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
+    ap.add_argument("--quant", help="list: the quants --model takes (v41-1214-ud: every set of the repo, verified or "
+                    "not), and nothing else is done; v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
                     "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL).  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
@@ -2909,8 +3008,15 @@ def main() -> int:
         make_tools(tools)
         return 0
     model = MODELS[a.model]
+    if a.quant == "list":
+        return quant_list(a.model)
+    any_found = None   # (an "any_quant" entry: a set of the repo outside the tested ones, its files from the repo's list)
     if a.quant and model["quants"] and a.quant not in model["quants"]:
-        ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}")
+        if model.get("any_quant"):
+            any_found = any_quant_files(a.model, a.quant, Path(a.data_dir).expanduser().resolve())
+        if not any_found or not any_found["files"]:
+            ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}" +
+                     (f"; {model['repo']} has {', '.join(any_found['names'])} (--quant list)" if any_found else ""))
     if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
     if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
@@ -2979,7 +3085,10 @@ def main() -> int:
     name = a.name or model["prefix"] + "-" + quant.lower().removeprefix("ud-") + \
         ("-norepair" if model.get("repair_lora") and a.no_repair else "")
     mdir = data / "models" / repo / quant
-    if own and a.model != "ornith" or quant in ("24G64G", "32G128G", "16G64G"):
+    if any_found:   # (a set of the repo this setup was not tested with: checked from its headers before anything else)
+        S.ok(f"RAM {S.ram_gb():.0f} GB")
+        any_quant_step(a, model, quant, any_found, gpus, mdir)
+    elif own and a.model != "ornith" or quant in ("24G64G", "32G128G", "16G64G"):
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is made for a {model['vram']} GB GPU + {model['ram']} GB RAM: with "
              f"VRAM, ~{model['gb']} GB holds every expert; less reads from the SSD)")
         if S.ram_gb() + (gpus[0].get("vram_gb") or 0 if gpus else 0) < model["gb"] * 0.8:
@@ -3111,6 +3220,7 @@ def main() -> int:
     # (ja-clean: the base's files with ja-clean's tensors written over them - ja_overlay_step lists them)
     files = [] if model.get("ja_overlay") else list(model["files"]) if model.get("files") else \
         list(model["files_by_quant"][quant]) if quant in (model.get("files_by_quant") or {}) else \
+        list(any_found["files"]) if any_found else \
         quant_files(quant, repo, (model.get("quant_folders") or {}).get(quant, model.get("folder")),
                     model.get("prefix_file", "") if quant not in (model.get("quant_folders") or {})
                     else model["prefix_file"].rstrip(".") + "-")

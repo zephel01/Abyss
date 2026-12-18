@@ -83,6 +83,7 @@ STRATA_GLM_EXPERT_HELPER_GIB  # src/core/glm_fast_path.cu
 STRATA_GLM_EXPERT_HELPER_PROMOTE  # src/core/glm_fast_path.cu
 STRATA_GLM_EXPERT_HELPER_RESYNC  # src/core/glm_fast_path.cu
 STRATA_GLM_EXPERT_HELPER_SAME_GPU  # src/core/glm_expert_helper.hpp
+STRATA_GLM_EXPERT_HELPER_SPIN  # src/core/glm_expert_helper.hpp
 STRATA_GLM_HC1  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_HC2  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_HC_GRAM  # src/kernels/cuda/glm_fast.cu

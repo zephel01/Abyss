@@ -21,6 +21,9 @@ static void check(bool ok, const char* what) {
 
 int main() {
     namespace cpu = strata::kernels::cpu;
+    // ggml-cpu's dots are this test's reference: its tables (fp16 -> fp32 among them) are filled by ggml_cpu_init.
+    // Nothing else here calls it when the experts take the own dots (the default on x86), and a reference dot was 0
+    ggml_cpu_init();
     cpu::NativeFmt glm, f;
     std::string err;
     // GLM-5.3-Flash's experts (n_embd 4096, n_ff 2048, IQ1_S gate/up, Q2_K down) fit the pool's activation buffers

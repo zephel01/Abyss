@@ -115,7 +115,7 @@ float s_kv(int n, const void* vx, const void* vy) {
         const __m128i h = _mm_add_epi32(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
         const __m128i h2 = _mm_add_epi32(h, _mm_unpackhi_epi64(h, h));
         const int s = _mm_cvtsi128_si32(_mm_add_epi32(h2, _mm_shuffle_epi32(h2, 1)));
-        sumf = MX ? std::fma(scale(i), (float) s, sumf) : sumf + scale(i) * (float) s;
+        sumf = std::fma(scale(i), (float) s, sumf);   // (own_dot_body.hpp's dot_kv_pairs: fused for both types)
     }
     return sumf;
 }
@@ -173,7 +173,7 @@ float s_q2_0(int n, const void* vx, const void* vy) {
             const int s = hsum_i(sdot(q, ld(y[2 * i + k].qs)));
             sumi = std::fma(f16(y[2 * i + k].d), (float) s, sumi);
         }
-        sumf = sumf + f16(x[i].d) * sumi;
+        sumf = std::fma(f16(x[i].d), sumi, sumf);   // (own_dot_body.hpp's dot_q2_0: fused)
     }
     return sumf;
 }

@@ -519,7 +519,7 @@ FP32 のものと 2e-6 程度で一致し、投機デコードは 1 トークン
 | [Ornith-1.5-122B](docs/ornith/README.md) | Ornith（Qwen3.5-MoE）: ファイル、NextN ドラフト、セットアップ、計測（英語） |
 | [モデル評価](docs/MODELS.ja.md) · [Models](docs/MODELS.md) | 測ったファイルすべての品質と速さ、GPU ごとの参考値、利用者の報告 |
 | [ベンチマーク](docs/BENCH.ja.md) · [Benchmark](docs/BENCH.md) | `./abyss.sh --bench` と `--check`: 何を測るか、判定、PC の速さを止めているもの、報告のしかた |
-| [デコード用エキスパートヘルパー](docs/EXPERT_HELPER.md) | CUDA で 2 枚目の GPU にエキスパートを置くオプション（`STRATA_GLM_EXPERT_HELPER`）、CPU への戻し方、メモリ量別の比較（英語） |
+| [デコード用エキスパートヘルパー](docs/EXPERT_HELPER.md) | 2 枚目の GPU にエキスパートを置くオプション（CUDA。HIP は Radeon 2 枚での実走がまだ）（`STRATA_GLM_EXPERT_HELPER`）、CPU への戻し方、メモリ量別の比較（英語） |
 | [V4.1 の仕様](docs/deepseek41/SPEC.md) | V4 の計算から V4.1 で変わる点と、Abyss での実装箇所（英語） |
 | [EXL3](docs/exl3/README.md) | GLM-5.3-Flash の exllamav3 量子化: 向いている PC、選べる量子化、pack、測定結果、設定（英語） |
 | [Maya のドキュメント](docs/maya/README.md) | Maya の文書をそのまま残したもの: GLM-5.3-Flash、インストーラ（`./abyss.sh`）、チューニング、AMD、複数 GPU |

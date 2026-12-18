@@ -7,6 +7,47 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+**The Decode expert helper on AMD (HIP, #77: not yet run on two Radeons, testers wanted), the CPU lane's one-token
+IQ2 / IQ3 rows on CPUs without AVX-512 (#79), and the own dots' IQ4_NL / Q2_0 last-bit fix.**
+- **#77** The expert helper (`STRATA_GLM_EXPERT_HELPER`: a second GPU as a resident Decode-expert pool for DeepSeek
+  V4.1) runs in the HIP build; before, a HIP engine refused it as untested. It never needed peer access - everything
+  crosses through pinned host memory. On HIP a call's plan, weights and inputs go over in one pinned copy, the
+  placement synchronizes its uploads every GiB, and a helper card of an architecture the engine was not compiled for
+  is refused with a message (the CPU lane stays). `STRATA_GLM_EXPERT_HELPER_SPIN=1` (HIP, off by default, not
+  measured) waits with `hipStreamQuery` instead of sleeping in `hipStreamSynchronize`. CUDA: the same calls as before.
+- A check without a model: `build-hip/hip_expert_helper` (ctest `hip_expert_helper`; `--bench` times a route of 8
+  experts) uploads synthetic V4.1-shaped experts and compares the helper's answers with the same kernels on the
+  model's GPU, on two cards or one. **Not run on two discrete Radeons yet**: on a Radeon 8060S (gfx1151) it passes bit
+  for bit with the helper on the model's own GPU, and that is all we could test. The config and what to look for in the
+  log: [EXPERT_HELPER](docs/EXPERT_HELPER.md#amd-hip).
+- **#79** CPU lane without AVX-512 (Core Ultra, Core 12th-14th gen, Zen 2 / 3): the one-token IQ2_XXS, IQ2_XS, IQ2_S,
+  IQ3_XXS and IQ3_S rows of a decode step's CPU experts decode a 256-value block's signs and scales once, in vectors,
+  instead of rebuilding them from scalar registers for every 32 values; IQ2_XS and IQ2_S get a one-token kernel there
+  for the first time, and the two-token IQ2_XXS / IQ2_XS rows use the same decode. The results are bit-identical to
+  before on every ISA. Measured on a Zen 5 held to AVX2 + AVX-VNNI (`STRATA_FORCE_AVX2=1`; no Intel or Zen 2 / 3 CPU
+  was measured), DeepSeek V4.1 Flash UD-Q2_K_XL's layer mix, synthetic experts from DRAM: 8 threads 256 -> 229 us an
+  expert (-11%), 16 threads (memory-bound) 152 -> 145 (-5%). With AVX-512 the IQ2_S / IQ3_S one-token rows take it
+  too: 8 / 16 threads 218 -> 214 / 133 -> 130 us.
+- Setup: any quant of a model's Hugging Face repo, a trial on `--model v41-1214-ud` (unsloth's DeepSeek V4.1 Flash
+  1214). `--quant list` shows every quant at the pinned commit with its size, shards and verified / unverified; `--quant
+  <name>` takes any of them (sizes and SHA-256 from the repo at that commit, checked as for the pinned ones). Before any
+  download it reads the shards' GGUF headers (range requests, a few MB) and refuses a set with a tensor type the engine
+  cannot run (UD-Q8_K_XL: an FP8 Engram table; BF16: Engram rows past the engine's width). Unverified quants print a
+  warning: quality and speed unknown, reports welcome. `tools/hf_quants.py`.
+- `native_lane_bench` (a tests build): the native rows on synthetic experts, no model file - `--st` / `--mt` timings
+  and `--hash`, the rows' bits, the same on every ISA (`STRATA_FORCE_AVX2=1` / `STRATA_NO_AVXVNNI=1` pick the ISA).
+- The own CPU dots (`own_dot`, the arithmetic of ggml-cpu's x86 dots): an IQ4_NL row with an odd number of 32-value
+  blocks and a Q2_0 row of more than one block could differ from ggml-cpu's result in the last bit (`own_dot_test`:
+  IQ4_NL n = 96, Q2_0 from n = 192). ggml-cpu's scalar steps there (`sumf += d * sumi`) are one FMA as GCC 15
+  compiles them; the own dots multiplied, then added. Both are fused now, in the portable and the AVX2 build. Rows
+  that go through these dots (Q2_0 rows on the split path, which has no dedicated Q2_0 kernel) can change in the last
+  bit; the pool's own Q2_0 kernels and the lane's Q8_1 rows are not touched.
+- Tests: `native_split_test` took ggml-cpu's dots as its reference without `ggml_cpu_init`, so ggml's fp16 table was
+  empty and its first comparison failed (the engine's rows were right; `STRATA_NO_OWN_AVX2=1` hid it);
+  `test_abyss_setup`'s kept-config test failed when run from a checkout that has a HIP build in it.
+
 ## v1.3.273 - 2026-12-18
 
 **Hydra-1-Flash in the setup (beta): `./setup-deepseek.sh --model hydra`.**

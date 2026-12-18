@@ -579,6 +579,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(hip_expert_kernel_bench PRIVATE strata_kernels strata_hip_runtime)
     add_test(NAME hip_expert_kernel_parity COMMAND hip_expert_kernel_bench --parity-only)
     set_tests_properties(hip_expert_kernel_parity PROPERTIES TIMEOUT 120)
+    # the Decode expert helper (STRATA_GLM_EXPERT_HELPER, #77) without a model: its answers against the same kernels
+    # on the model's GPU - two visible cards, or the helper on the one card itself (`hip_expert_helper --bench` times it)
+    add_executable(hip_expert_helper tests/hip/expert_helper.cpp)
+    target_include_directories(hip_expert_helper PRIVATE third_party/ggml)
+    target_link_libraries(hip_expert_helper PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_expert_helper COMMAND hip_expert_helper)
+    list(APPEND _strata_hip_tests hip_expert_helper)
     add_executable(hip_expert_cache_staging tests/hip/expert_cache_staging.cpp)
     target_link_libraries(hip_expert_cache_staging PRIVATE strata_engine)
     add_test(NAME hip_expert_cache_staging COMMAND hip_expert_cache_staging)
@@ -1401,6 +1408,12 @@ if(STRATA_BUILD_TESTS)
   # in the engine's jobs (what the start-up timing compares with a copy over PCIe) - a benchmark, not a test
   add_executable(exl3_cpu_bench src/kernels/cpu/exl3_cpu_bench.cpp)
   target_link_libraries(exl3_cpu_bench PRIVATE strata_kernels_cpu)
+  # the native CPU lane rows on synthetic experts: --hash (the rows' bits: the same on every ISA), --st / --mt
+  # (timings; STRATA_FORCE_AVX2=1 / STRATA_NO_AVXVNNI=1 pick the ISA) - a benchmark, and a bit check by hand
+  if(STRATA_NATIVE_EXPERTS)
+    add_executable(native_lane_bench src/kernels/cpu/native_lane_bench.cpp)
+    target_link_libraries(native_lane_bench PRIVATE strata_kernels_cpu)
+  endif()
 
   if(UNIX AND NOT APPLE)
     add_executable(direct_file_async_test tests/platform/direct_file_async.cpp src/platform/direct_file.cpp)

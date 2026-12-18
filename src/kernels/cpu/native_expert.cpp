@@ -163,6 +163,11 @@ RowsFn exact_rows(int type) {
 // gate/up expert from DRAM on the Ryzen AI Max+ 395: 1 thread 1142 -> 944 us, 8 threads 174 -> 142) - so it is
 // bit-identical to ggml's dot (checked here once, 306 results).  On every AVX-2
 // CPU, like ggml-cpu's own dot (it has no AVX-512 form for these).  STRATA_GLM_CPU_1T=0 keeps ggml's dot.
+// IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S: a block's signs and scales decoded once, in vectors (iq_avx2.cpp's
+// Dec1) - the CPUs without AVX-512 (Core Ultra, Core 12th-14th gen, Zen 2 / 3) run these for every decode expert of
+// DeepSeek V4.1's UD sets, and those with it for IQ2_S (9.6 -> 8.1 ns a block on a Zen 5 core) and IQ3_S.
+// DeepSeek V4.1 UD-Q2_K_XL's layer mix, a Zen 5 held to AVX2 + AVX-VNNI, synthetic experts from DRAM
+// (native_lane_bench --mt): 8 threads 256 -> 229 us an expert, 16 threads (memory-bound) 152 -> 145.
 RowsFn pick_rows1(int type) {
     static const bool on = [] {
         const char* mt = std::getenv("STRATA_GLM_CPU_MT");

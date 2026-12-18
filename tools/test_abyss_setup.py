@@ -923,10 +923,13 @@ class ToolkitSwitch(unittest.TestCase):
 
     def test_a_kept_config_takes_the_engines_lib_dirs(self):
         cfg = self.root / "abyss-dsv4-r9700.json"
-        mine = {"exe": "build-hip/strata", "backend": "hip", "lib_dirs": ["/home/u/rocm_sdk/lib"], "port": 8082,
+        # (an exe under the test's folder: a relative "build-hip/strata" became build-hip/abyss - migrate_config_exe -
+        # when the tests ran from a checkout with a HIP build in it, and the comparison below failed)
+        exe = str(self.root / "build-hip" / "strata")
+        mine = {"exe": exe, "backend": "hip", "lib_dirs": ["/home/u/rocm_sdk/lib"], "port": 8082,
                 "env": {"GPU_MAX_HW_QUEUES": "2", "STRATA_GLM_RAM_GB": "80"}}
         cfg.write_text(json.dumps(mine), encoding="utf-8")
-        extra = {"exe": "build-hip/strata", "backend": "hip", "lib_dirs": ["/opt/rocm/core-10.0/lib"], "env": {}}
+        extra = {"exe": exe, "backend": "hip", "lib_dirs": ["/opt/rocm/core-10.0/lib"], "env": {}}
         with mock.patch.object(A, "ROOT", self.root):
             A.write_config("dsv4-r9700", self.root / "pack", 65536, 8080, False, None, extra)
             got = json.loads(cfg.read_text(encoding="utf-8"))

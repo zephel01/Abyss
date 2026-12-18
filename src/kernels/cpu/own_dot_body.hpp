@@ -171,7 +171,8 @@ float dot_q5_1(int n, const void* vx, const void* vy) {
     return acc.hsum() + summs;
 }
 // IQ4_NL / MXFP4: blocks in pairs, even ones into one accumulator set and odd ones into another (added lane by lane
-// before the horizontal sum); an odd last block is a scalar step (MXFP4 fused, IQ4_NL a multiply then an add)
+// before the horizontal sum); an odd last block is one fused scalar step (ggml-cpu's `sumf += d * sumi` as GCC
+// contracts it with FMA on: own_dot_test, n = 96)
 template <bool MX>
 float dot_kv_pairs(int n, const void* vx, const void* vy) {
     using B = typename std::conditional<MX, block_mxfp4, block_iq4_nl>::type;
@@ -201,7 +202,7 @@ float dot_kv_pairs(int n, const void* vx, const void* vy) {
         dec_kv(x[i].qs, kv, w);
         int32_t s = 0;
         for (int j = 0; j < 32; ++j) s += w[j] * (int32_t) y[i].qs[j];
-        sumf = MX ? std::fma(scale(i), (float) s, sumf) : sumf + scale(i) * (float) s;
+        sumf = std::fma(scale(i), (float) s, sumf);
     }
     return sumf;
 }
@@ -229,7 +230,8 @@ float dot_nvfp4(int n, const void* vx, const void* vy) {
     return acc.hsum();
 }
 // Q2_0 (64 values, codes 0..3 meaning -1..2) against two Q8_0 blocks: a scalar sum, one fused step per Q8_0 block,
-// then the weight block's scale a multiply and an add
+// then the weight block's scale another fused step (ggml-cpu's generic dot as GCC contracts it with FMA on: both
+// `sumi += d1 * sumi_block` and `sumf += d0 * sumi`)
 float dot_q2_0(int n, const void* vx, const void* vy) {
     const block_q2_0* x = (const block_q2_0*) vx;
     const block_q8_0* y = (const block_q8_0*) vy;
@@ -242,7 +244,7 @@ float dot_q2_0(int n, const void* vx, const void* vy) {
             for (int j = 0; j < 32; ++j) s += ((int32_t) ((x[i].qs[8 * k + j / 4] >> (2 * (j % 4))) & 3) - 1) * b.qs[j];
             sumi = std::fma(h2f(b.d), (float) s, sumi);
         }
-        sumf = sumf + h2f(x[i].d) * sumi;
+        sumf = std::fma(h2f(x[i].d), sumi, sumf);
     }
     return sumf;
 }

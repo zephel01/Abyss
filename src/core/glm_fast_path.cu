@@ -21,6 +21,7 @@
 #include "strata/core/knobs.hpp"
 #include "strata/platform/memory.hpp"
 #include "strata/core/glm_model.hpp"
+#include "strata/core/device.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/token_ban.hpp"
@@ -2605,9 +2606,6 @@ bool Glm5Model::fast_setup(std::string& err) {
         char* cap_end = nullptr;
         const double gib = cap ? std::strtod(cap, &cap_end) : 13.0;
         const char* reason = nullptr;
-#if defined(STRATA_USE_HIP)
-        reason = "this prototype supports CUDA only";
-#endif
         if (end == helper || *end || device < 0 || device > INT_MAX ||
             (cap && (cap_end == cap || *cap_end)) || !std::isfinite(gib) || gib < 0.25 || gib > 128)
             reason = "invalid device or VRAM budget";
@@ -2660,6 +2658,30 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
         return;
     }
     std::string err;
+#if defined(STRATA_USE_HIP)
+    // HIP (#77): the helper card runs this binary's expert kernels, so it must be one of the compiled architectures
+    // and wave32 - the load checked only the model's card.  Said here, before anything is allocated, instead of as a
+    // failed launch in the first route
+    if (!H.opened) {
+        std::string why;
+        try {
+            const strata::core::DeviceInfo hi = strata::core::device_info(H.device);
+            std::fprintf(stderr, "expert helper: HIP%d %s (%s), %.2f of %.2f GB free; the model on HIP%d\n", H.device,
+                         hi.name.c_str(), hi.arch.c_str(), (double) hi.free_bytes / 1073741824.0,
+                         (double) hi.total_bytes / 1073741824.0, dev_);
+        } catch (const std::exception& e) {
+            why = e.what();
+        }
+        cudaSetDevice(dev_);   // (device_info leaves the card it asked about current)
+        cudaGetLastError();
+        if (!why.empty()) {
+            H.failed = true;
+            std::fprintf(stderr, "expert helper disabled: %s; using the CPU lane\n", why.c_str());
+            F->expert_helper.reset();   // (nothing was allocated; no route has read its ownership table)
+            return;
+        }
+    }
+#endif
     if (!H.opened && !H.open(dev_, g_.n_embd, g_.n_ff_exp, g_.n_layers, g_.n_expert, err)) {
         H.disable();
         std::fprintf(stderr, "%s; using the CPU lane\n", err.c_str());
