@@ -4503,7 +4503,7 @@ static bool pack_shard_mmap(const std::string& path, strata::core::Glm5Model::Sh
 // without; RTX 5090 Laptop, Intel RST RAID 0 of two NVMe drives, Maya-S24).  Once the load is done the fast path
 // reads the shards through h_direct only, and token_embd through pack_emb_src_: the table moves to the heap
 // (~0.7 GB for GLM-5.3-Flash's Q8_0 rows) and the views go.  Kept when a shard has no unbuffered handle (its reads
-// fall back to the view) or with STRATA_GLM_KEEP_MAP=1.
+// fall back to the view), for the dense qwen35 and MemT (below), or with STRATA_GLM_KEEP_MAP=1.
 // Linux (DeepSeek V4 / V4.1 and Hy4): the same, then the shards' page cache goes (POSIX_FADV_DONTNEED).  The dense
 // weights went to VRAM through the mapping and stayed there as mapped page cache, counted against the engine's memory
 // beside the pinned RAM tier that fast_setup allocates next: V4.1 UD-IQ2_XXS at an 89 GB tier on a 123 GB host peaked at
@@ -4515,6 +4515,11 @@ void strata::core::Glm5Model::pack_release_views() {
     const char* km = getenv("STRATA_GLM_KEEP_MAP");
     if (km != nullptr && std::atoi(km) != 0) return;
 #ifdef _WIN32
+    // (#81: the models that read their mapping after the load keep it here too - the dense qwen35's deferred FFN and
+    // head, which q35d_place copies from the mapping in fast_setup, and MemT's memory rows; the views went before and
+    // q35d_place read unmapped memory: an access violation at the start, STRATA_Q35D_RAM=0 - FFN uploaded at the load -
+    // the only way round it)
+    if (q35d_ != nullptr || g_.memt) return;
     for (const Shard& s : pack_shards_)
         if (s.base != nullptr && s.h_direct == nullptr) return;
 #else
