@@ -36,6 +36,10 @@ IQ2 / IQ3 rows on CPUs without AVX-512 (#79), and the own dots' IQ4_NL / Q2_0 la
   download it reads the shards' GGUF headers (range requests, a few MB) and refuses a set with a tensor type the engine
   cannot run (UD-Q8_K_XL: an FP8 Engram table; BF16: Engram rows past the engine's width). Unverified quants print a
   warning: quality and speed unknown, reports welcome. `tools/hf_quants.py`.
+- **#81** Windows: the engine no longer crashes at startup with the dense Qwen3.8 models (Loyal 6GB and the other
+  qwen38-27b files) unless `STRATA_Q35D_RAM=0`: the shards' file mappings were released after the load on Windows for
+  every model, but the dense path still copies its FFN from them when it places the layers in VRAM / RAM. They are kept
+  now for the dense Qwen3.8 path and MemT (the same latent problem); Linux unchanged.
 - `native_lane_bench` (a tests build): the native rows on synthetic experts, no model file - `--st` / `--mt` timings
   and `--hash`, the rows' bits, the same on every ISA (`STRATA_FORCE_AVX2=1` / `STRATA_NO_AVXVNNI=1` pick the ISA).
 - The own CPU dots (`own_dot`, the arithmetic of ggml-cpu's x86 dots): an IQ4_NL row with an odd number of 32-value
