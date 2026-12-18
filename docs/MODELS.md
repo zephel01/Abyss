@@ -101,6 +101,21 @@ Lossy settings (Maya-S-v2, 5090): `STRATA_GLM_DEFER=1` -19% a token, nll +0.063.
 8 GB cards (issue #23, an RTX A2000 Laptop): Maya-S-v2 starts with its dense pack re-quantized to IQ4_XS (5.6 -> 3.6
 GiB, the recipe in [Small VRAM](SMALL-VRAM.md)); 4-4.7 tok/s there, bound by a 512 GB SSD's reads.
 
+### Hydra-1-Flash (beta, v1.3.273)
+
+[perplexity-ai/hydra-1-flash](https://huggingface.co/perplexity-ai/hydra-1-flash) (MIT): Perplexity's multi-agent RL
+fine-tune of GLM-5.3-Flash (the same architecture; Abyss runs it on the GLM path). Our GGUF is made from Perplexity's
+FP8 release (GPTQ with our own calibration).
+
+| file (source) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) (zephel01) | 96.5 GB | KL 0.381 against the FP8, top-1 83.9%. Thinking off: review items (ProcessBench / BIG-Bench Mistake, 100) 79% (GLM-5.3 32G96G 77%), LegalBench 10 tasks x 20: 166/200 (165) | 5090, RAM tier 60: 8K prompt 1,104 tok/s, decode 51.9 tok/s | `--model hydra` |
+
+As a plain chat model it is about the same as GLM-5.3-Flash; its training is for web research with Perplexity's
+harness (tools, several agents), which Abyss does not provide. Japanese: the main facts right, without broken
+characters, but it adds plausible wrong details. The Abyss pack skips the NextN (MTP) layer (the RL left it
+unchanged).
+
 ### Ornith-1.5-122B (Qwen3.5-MoE)
 
 Download counts not surveyed. UD-Q4_K_XL holds all its experts in 32 GB of VRAM + a 60 GB RAM tier: no SSD reads.

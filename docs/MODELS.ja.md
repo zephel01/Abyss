@@ -98,6 +98,20 @@ lossy な設定（Maya-S-v2、5090）: `STRATA_GLM_DEFER=1` は -19% / トーク
 8 GB のカード（issue #23、RTX A2000 Laptop）: Maya-S-v2 は dense pack を IQ4_XS に再量子化すると起動します（5.6 → 3.6
 GiB、手順は[VRAM の小さいカード](SMALL-VRAM.ja.md)）。そこでは 4〜4.7 tok/s で、512 GB SSD の読みが上限でした。
 
+### Hydra-1-Flash（beta、v1.3.273）
+
+[perplexity-ai/hydra-1-flash](https://huggingface.co/perplexity-ai/hydra-1-flash)（MIT）：Perplexity が GLM-5.3-Flash を
+複数エージェントの強化学習で鍛えたモデル（構造は同じで、Abyss では GLM の経路で動く）。私たちの GGUF は Perplexity の
+FP8 から作った（自前のキャリブレーションで GPTQ）。
+
+| ファイル（入手先） | サイズ | 品質 | 速さ | おすすめ |
+| --- | ---: | --- | --- | --- |
+| [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF)（zephel01） | 96.5 GB | FP8 との KL 0.381、top-1 83.9%。thinking オフ：誤り探し（ProcessBench / BIG-Bench Mistake の 100 問）79%（GLM-5.3 32G96G は 77%）、LegalBench 10 タスク × 20 問：166/200（165） | 5090、RAM 層 60：8K プロンプト 1,104 tok/s、生成 51.9 tok/s | `--model hydra` |
+
+普通のチャットモデルとしては GLM-5.3-Flash とほぼ同じ。学習は Perplexity のハーネス（ツール、複数のエージェント）で
+調べものをするためのもので、Abyss にはそのハーネスはない。日本語は主な事実は合っていて文字化けもないが、もっともらしい
+誤った補足を足すことがある。Abyss の pack は NextN（MTP）層を読み飛ばす（RL でも変わっていない層）。
+
 ### Ornith-1.5-122B（Qwen3.5-MoE）
 
 ダウンロード数は未調査。UD-Q4_K_XL は VRAM 32 GB + RAM 層 60 GB で全エキスパートが載り、SSD を読まない。

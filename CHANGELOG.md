@@ -7,6 +7,20 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.273 - 2026-12-18
+
+**Hydra-1-Flash in the setup (beta): `./setup-deepseek.sh --model hydra`.**
+- [perplexity-ai/hydra-1-flash](https://huggingface.co/perplexity-ai/hydra-1-flash) (MIT) is Perplexity's multi-agent
+  RL fine-tune of GLM-5.3-Flash; it runs on the GLM path. The setup takes zephel01's
+  [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) (96.5 GB), made from
+  Perplexity's FP8 release (GPTQ with our own calibration), with the same RAM tier and verify-window settings as
+  `--model glm`.
+- RTX 5090, RAM tier 60: 8K prompt 1,104 tok/s, decode 51.9 tok/s. KL against the FP8 0.381 (top-1 83.9%).
+- Thinking off, against our GLM-5.3-Flash 32G96G on the same PC: review items (ProcessBench / BIG-Bench Mistake, 100)
+  79% vs 77%, LegalBench (10 tasks x 20) 166 vs 165 of 200. As a plain chat model it is about the same as GLM-5.3;
+  its training is for web research with Perplexity's own harness (tools, several agents), which Abyss does not have.
+- [MODELS](docs/MODELS.md#hydra-1-flash-beta-v13273).
+
 ## v1.3.272 - 2026-12-18
 
 **Two more DeepSeek V4.1 1214 GGUFs in the setup, the 1017 / 1214 uncensoring files shipped (`--uncensor`), and a

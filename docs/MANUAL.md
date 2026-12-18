@@ -445,6 +445,7 @@ off for the V4 sizes, which run faster without it on a discrete GPU):
 ./setup-deepseek.sh --model qwen38 --quant 24G64G --download-model   # Qwen3.8-Flash-Next-IQ3_M-24G64G (93.7 GB)
 ./setup-deepseek.sh --model glm --quant 32G96G --download-model      # GLM-5.3-Flash-IQ2_XS-32G96G (94.1 GB)
 ./setup-deepseek.sh --model glm --quant 32G128G --download-model     # GLM-5.3-Flash-IQ3_XXS-32G128G (127.9 GB)
+./setup-deepseek.sh --model hydra --download-model                    # Hydra-1-Flash-IQ2_XXS-32G96G (96.5 GB, beta)
 ./setup-deepseek.sh --quant 16G64G --download-model                  # DeepSeek-V4-Flash-0731-IQ1_S-16G64G (61.7 GB)
 ./setup-deepseek.sh --quant 32G64G --download-model                  # DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G (72.0 GB)
 ./setup-deepseek.sh --quant 32G96G --download-model                  # DeepSeek-V4-Flash-0731-IQ2_M-32G96G (96.8 GB)

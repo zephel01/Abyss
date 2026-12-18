@@ -85,6 +85,7 @@ class PickQuant(unittest.TestCase):
                                                      "extra": None})
         self.assertEqual(self.pick("glm", "32/96")["quant"], "32G96G")
         self.assertEqual(self.pick("glm", "32/128")["quant"], "32G128G")
+        self.assertEqual(self.pick("hydra", "32/96")["quant"], "32G96G")   # Hydra-1-Flash: one size (glm's engine path)
         self.assertEqual(self.pick("glm", "32/123")["quant"], "32G128G")   # 128 GB with an iGPU's carve-out
 
     def test_ornith_keeps_the_122b_and_names_the_397b(self):
@@ -2717,6 +2718,7 @@ class VramTierEnv(unittest.TestCase):
 
     def test_cuda_only(self):
         self.assertEqual(A.vram_tier_env("glm", "hip", 16, 96), {})
+        self.assertEqual(A.vram_tier_env("hydra", "cuda", 16, 96), {"STRATA_GLM_WINDOW": "2"})
         self.assertEqual(A.vram_tier_env("v41", "cuda", 0, 96), {})
 
 
