@@ -2548,11 +2548,17 @@ static void glm_image_rows(strata::core::Glm5Model& model, const std::vector<int
     // gemma4 (Gemma 4 26B-A4B): <|image|> 258880 a row, between <|image> and <image|>; the rows take the text's own
     // 1-D positions (no M-RoPE), unscaled, and a window layer reads an image's run both ways (gemma4_fast_path.cu)
     constexpr int64_t kGem4ImageToken = 258880;
+    // nemochonk (NemoChonk-Nano, Mistral 5 Nano): [IMG] 10 a row - a grid row's cells, an [IMG_BREAK] row after every
+    // grid row but the last (the encoder's own v.token_embd.img_break, in the record) - then [IMG_END] as a token; the
+    // rows take the text's own 1-D positions (the model has no rotary), are read causally like text, unscaled, and go
+    // into each of the 3 residual streams as a token's row does
+    constexpr int64_t kNcImageToken = 10;
     const bool img_ling = model.geometry().ling;
-    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4) ||
-                           model.geometry().is_hy4();
+    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4 &&
+                            !model.geometry().nc) || model.geometry().is_hy4();
     const int64_t image_token = model.geometry().v41 ? kV41ImageToken : model.geometry().is_hy4() ? kHy4ImageToken
                                 : model.geometry().gem4 ? kGem4ImageToken
+                                : model.geometry().nc ? kNcImageToken
                                 : model.geometry().ink ? kInkImageToken
                                 : img_ling ? kLingImageToken : img_mrope ? kQwenImageToken : kGlmImageToken;
     const int64_t E = model.geometry().is_hy4() ? model.geometry().hy_dim : model.geometry().n_embd;

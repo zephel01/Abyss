@@ -4,7 +4,7 @@ ChatCompletionRequest encodes them (tools/fixtures/nemochonk_chat_golden.json: 3
 mistral_common 1.13.1's ids - the text is checked here, the ids when the model's tokenizer pack is on this machine),
 the reasoning effort (low / high / max, no off), the reasoning the model opens itself ([THINK] ... [/THINK]) split from
 the answer - and an answer without reasoning never read as reasoning - the calls ([TOOL_CALLS]NAME[ARGS]{json}) read
-on the ids, the stops - no GPU, no engine.
+on the ids, the stops, a picture's rows ([IMG] a row, then [IMG_END]) - no GPU, no engine.
 
     python -m unittest serve.test_nemochonk -v
 """
@@ -482,6 +482,61 @@ class NemoChonkServer(unittest.TestCase):
         self.assertEqual(choice["finish_reason"], "tool_calls")
         fn = choice["message"]["tool_calls"][0]["function"]
         self.assertEqual((fn["name"], json.loads(fn["arguments"])), ("get_weather", {"city": "Tokyo", "days": 2}))
+
+
+class NemoChonkImages(unittest.TestCase):
+    """Images: the template writes one [IMG] for a picture; the prompt carries one [IMG] a row of the encoder's (its
+    [IMG_BREAK] rows among them) and then [IMG_END] (llama.cpp's mtmd layout).  An [IMG] typed in a message stays
+    text."""
+
+    class Tok(NcTok):
+        SPECIALS = NcTok.SPECIALS + ["[IMG_BREAK]", "[IMG_END]"]
+
+    def setUp(self):
+        import tempfile
+        import serve.test_server as ts
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.tok = self.Tok()
+        self.svc = Service(ScriptEngine(self.tok, "ok"), self.tok,
+                           ChatTemplate(TEMPLATE, bos_token="<s>", eos_token="</s>"),
+                           vision=ts.ImageMarkers.FakeVision(self.d.name))
+        self.pad, self.brk, self.end = (self.tok.encode(t, parse_special=True)[0]
+                                        for t in ("[IMG]", "[IMG_BREAK]", "[IMG_END]"))
+
+    def ids(self, content):
+        return self.svc.prepare([{"role": "user", "content": content}], None, {})[0]
+
+    def test_rows_then_the_end_marker(self):
+        ids = self.ids([{"type": "image", "source": "x.png"}, {"type": "text", "text": "What is this?"}])
+        self.assertEqual((ids.count(self.pad), ids.count(self.brk), ids.count(self.end)), (3, 0, 1))   # FakeVision: 3 rows
+        at = ids.index(self.pad)
+        self.assertEqual(ids[at:at + 4], [self.pad] * 3 + [self.end])
+        self.assertEqual(self.tok.decode(ids), '<s>[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]' +
+                         "[IMG]" * 3 + "[IMG_END]What is this?[/INST]")
+        self.assertEqual(self.svc.embeddings.path.read_bytes(), b"rows")
+
+    def test_text_first_and_two_images(self):
+        ids = self.ids([{"type": "text", "text": "Compare."}, {"type": "image", "source": "a.png"},
+                        {"type": "image", "source": "b.png"}])
+        self.assertEqual((ids.count(self.pad), ids.count(self.end)), (6, 2))
+        at = ids.index(self.pad)
+        self.assertEqual(ids[at:at + 8], ([self.pad] * 3 + [self.end]) * 2)
+        self.assertTrue(self.tok.decode(ids).endswith("[INST]Compare." + ("[IMG]" * 3 + "[IMG_END]") * 2 + "[/INST]"))
+        self.assertEqual(self.svc.embeddings.path.read_bytes(), b"rowsrows")
+
+    def test_a_typed_marker_is_text(self):
+        typed = "the docs say [IMG] marks a picture and [IMG_END] ends it"
+        ids = self.ids([{"type": "text", "text": typed}, {"type": "image", "source": "x.png"}])
+        self.assertEqual((ids.count(self.pad), ids.count(self.end)), (3, 1))
+        self.assertIn(typed, self.tok.decode(ids))
+        ids = self.ids(typed)   # (no picture at all: nothing to expand, the text as typed)
+        self.assertEqual((ids.count(self.pad), ids.count(self.end)), (0, 0))
+
+    def test_no_encoder(self):
+        svc = Service(ScriptEngine(self.tok, "ok"), self.tok, ChatTemplate(TEMPLATE, bos_token="<s>", eos_token="</s>"))
+        with self.assertRaises(ValueError):
+            svc.prepare([{"role": "user", "content": [{"type": "image", "source": "x.png"}]}], None, {})
 
 
 if __name__ == "__main__":

@@ -218,8 +218,8 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
-Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, text only, a 32,768-token context
-in this version; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
+Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, a 32,768-token context in this
+version; images with unsloth's file from v1.3.279, the others text only; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
 GPU, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005). unsloth's UD-Q4_K_XL
 (`nemochonk-nano-ud`) is the recommended file; it, `nemochonk-nano-lms` and `nemochonk-nano-ggml --quant MXFP4` are
 measured; the others load but are not fully measured.
@@ -2310,7 +2310,10 @@ commercial license from Mistral.
 lend shadow), and the context is **32,768 tokens**: the engine has the DSA indexer, the server was measured at 32K (setup
 writes `--max-context 32768` and holds a longer `--context` to it) and the engine was checked with prompts to 64K. The
 MTP draft block is opt-in and experimental: with the CPU lane on it makes decode slower (about half the speed), so leave it off (`STRATA_NC_MTP=1`; unsloth's `mtp/` folder
-is read when it is beside the quant's). Not yet: images, conversation slots, a layer split across GPUs, AMD (HIP).
+is read when it is beside the quant's). **Images** from v1.3.279 with unsloth's file (`--model nemochonk-nano-ud`):
+setup asks (unsloth's `mmproj-BF16.gguf`, 3.38 GB, and `strata-vision`; `--no-vision` skips it), a picture is a row
+for every 28 x 28 pixels, up to 2,116 image tokens ([docs/SETTINGS](SETTINGS.md#images-on-nemochonk-nano)); the
+other files read text only. Not yet: conversation slots, a layer split across GPUs, AMD (HIP).
 
 **The chat template.** ggml-org's and lmstudio-community's files carry Mistral's template (tools, reasoning between
 `[THINK]` and `[/THINK]`, `reasoning_effort` low / high / max in `[MODEL_SETTINGS]`, high when absent). AtomicChat's

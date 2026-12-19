@@ -2470,10 +2470,12 @@ class NemoChonk(unittest.TestCase):
             for pt in pats:
                 st.enter_context(pt)
             warn = st.enter_context(mock.patch.object(A.S, "warn"))
+            self.vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))   # (the images step: its own tests)
             say = A.S.say
             self.assertEqual(A.main(), 0)
             said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
-        name = f"abyss-{key}-{q.lower()}.json"
+        name = f"abyss-{key}-{q.lower().removeprefix('ud-')}.json" if key == "nemochonk-nano-ud" else \
+            f"abyss-{key}-{q.lower()}.json"
         return flat, flat / q, pack, json.loads((d / name).read_text(encoding="utf-8")), \
             [c.args[0] for c in warn.call_args_list], said
 
@@ -2512,8 +2514,74 @@ class NemoChonk(unittest.TestCase):
 
     def test_the_default_quant_and_the_uncensored_name(self):
         with tempfile.TemporaryDirectory() as d:
-            _, _, _, got, _, _ = self.run_setup(Path(d), "nemochonk-nano-unc", None, 96.0)
+            _, _, _, got, _, said = self.run_setup(Path(d), "nemochonk-nano-unc", None, 96.0)
         self.assertEqual(got["model_name"], "nemochonk-nano-95b-a7b-uncensored")   # (abyss-nemochonk-nano-unc-iq2_xxs.json)
+        self.vis.assert_not_called()   # (images: unsloth's key only)
+        self.assertIn("text only", said)
+
+    def test_unsloths_key_sets_up_images(self):
+        # the images step: shard 1 (the vocabulary's source), the pack, the pinned mmproj, llama.cpp's default cap
+        with tempfile.TemporaryDirectory() as d:
+            flat, mdir, pack, got, warns, said = self.run_setup(Path(d), "nemochonk-nano-ud", None, 121.0)
+            first = Path(A.MODELS["nemochonk-nano-ud"]["files_by_quant"]["UD-Q4_K_XL"][0][0]).name
+            self.assertEqual(self.vis.call_count, 1)
+            self.assertEqual(self.vis.call_args.args[2:4], (mdir / first, pack))
+            self.assertEqual(self.vis.call_args.args[7:], (A.NEMOCHONK_MMPROJ, "nemochonk", "NemoChonk-Nano",
+                                                           {"max_tokens": 2116}))
+        self.assertIn("images too", said)
+        self.assertNotIn("text only", said)
+        for key in A.NEMOCHONK_KEYS:
+            if key not in A.NEMOCHONK_VISION_KEYS:
+                with tempfile.TemporaryDirectory() as d:
+                    self.run_setup(Path(d), key, None, 121.0)
+                self.vis.assert_not_called()
+
+    def test_the_image_encoder_pin(self):
+        pin, m = A.NEMOCHONK_MMPROJ, A.MODELS["nemochonk-nano-ud"]
+        self.assertEqual(A.NEMOCHONK_VISION_KEYS, ("nemochonk-nano-ud",))
+        self.assertEqual((pin["repo"], pin["revision"]), (m["repo"], m["revision"]))   # (the commit the GGUFs are pinned to)
+        self.assertEqual(pin["file"], ("mmproj-BF16.gguf", 3375479264,
+                                       "6bbdcc3e5c69bc909d19fbd9f7eaaf35096018354398ec723198d932b0b1087b"))
+        self.assertEqual(A.NEMOCHONK_IMAGE_TOKENS, 46 * 46)
+        # (the pinned llama.cpp does not know arch nemochonk: a stand-in vocabulary of the model's width)
+        self.assertEqual(A.VISION_VOCAB_ARCH["nemochonk"][0], "llama")
+        self.assertEqual(A.VISION_VOCAB_ARCH["nemochonk"][1]["embedding_length"], 3072)
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn("if a.model in NEMOCHONK_VISION_KEYS:   # (strata-vision", src)
+        root = Path(A.__file__).parent.parent
+        self.assertIn("nemochonkv_patch.py", (root / "abyss.py").read_text(encoding="utf-8"))
+
+    def test_the_patch_is_anchored_and_idempotent(self):
+        # tools/vision/nemochonkv_patch.py on stand-ins for the four files: each edit once, a second run changes
+        # nothing, a file without its anchor is refused and nothing of it is written
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nemochonkv_patch",
+                                                      Path(A.__file__).parent / "vision" / "nemochonkv_patch.py")
+        P = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(P)
+        files = {"clip-model.h": (P.H_OLD, P.H_NEW), "clip.cpp": (P.C_OLD, P.C_NEW), "mtmd.cpp": (P.M_OLD, P.M_NEW),
+                 "mtmd-image.cpp": (P.I_OLD, P.I_NEW)}
+        with tempfile.TemporaryDirectory() as t:
+            mtmd = Path(t) / "tools" / "mtmd"
+            mtmd.mkdir(parents=True)
+            for name, (old, _) in files.items():
+                (mtmd / name).write_text("// before\n" + old + "\n// after\n", encoding="utf-8")
+            with mock.patch("builtins.print"):
+                self.assertEqual(P.main(["x", t]), 0)
+                once = {name: (mtmd / name).read_text(encoding="utf-8") for name in files}
+                self.assertEqual(P.main(["x", t]), 0)
+            for name, (old, new) in files.items():
+                self.assertEqual((mtmd / name).read_text(encoding="utf-8"), once[name], name)
+                self.assertEqual(once[name], "// before\n" + new + "\n// after\n", name)
+            for line in ("hparams.image_resize_opencv = true;", "std::min(nc_side * nc_side, 46 * 46)",
+                         'nc_algo == "bicubic_opencv"', "hparams.set_limit_image_tokens(8, 1024);"):
+                self.assertEqual(once["clip.cpp"].count(line), 1, line)
+            self.assertIn("return nemochonkv_preprocess(hparams, img);", once["mtmd-image.cpp"])
+            self.assertIn("constexpr float a = -0.75f;", once["mtmd-image.cpp"])
+            (mtmd / "mtmd.cpp").write_text("nothing here\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                P.main(["x", t])
+            self.assertEqual((mtmd / "mtmd.cpp").read_text(encoding="utf-8"), "nothing here\n")
 
     def test_a_longer_context_is_held_to_the_engines(self):
         with tempfile.TemporaryDirectory() as d:
@@ -3168,6 +3236,24 @@ class TierCVision(unittest.TestCase):
         for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
             with tempfile.TemporaryDirectory() as t:
                 self.assertIsNone(self.run_step(Path(t), "gemma4", A.GEMMA4_MMPROJ, "gemma4", bias=False, **kw)[0])
+
+    def test_nemochonk_names_its_pin_a_vocab_and_the_cap(self):
+        # (the pinned llama.cpp does not know nemochonk: the pack's vision-vocab.gguf; 2,116 image tokens a picture)
+        import gguf_reader
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            v, urls, pin = self.run_step(d, "nemochonk-nano-ud", A.NEMOCHONK_MMPROJ, "nemochonk",
+                                         {"max_tokens": A.NEMOCHONK_IMAGE_TOKENS}, bias=False)
+            self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/mmproj-BF16.gguf"])
+            self.assertEqual(v, {"exe": str(d / "strata-vision"), "mmproj": str(d / "data" / "models" / pin["repo"] /
+                                                                              "mmproj-BF16.gguf"),
+                                 "model": str(d / "pack" / "vision-vocab.gguf"), "gpu": True, "max_tokens": 2116})
+            md = gguf_reader.GGUFFile(str(d / "pack" / "vision-vocab.gguf")).metadata
+            self.assertEqual((md["general.architecture"], md["llama.embedding_length"]), ("llama", 3072))
+        for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
+            with tempfile.TemporaryDirectory() as t:
+                self.assertIsNone(self.run_step(Path(t), "nemochonk-nano-ud", A.NEMOCHONK_MMPROJ, "nemochonk",
+                                                bias=False, **kw)[0])
 
     def test_the_setup_asks_for_images(self):
         src = Path(A.__file__).read_text(encoding="utf-8")
