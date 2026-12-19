@@ -480,7 +480,10 @@ with the same image rows, KL 0.000006-0.0045 over its greedy answers to seven pi
 Meta's Muse-Glimmer-1.5-30B (Apache-2.0; GGUF architecture `muse-glimmer`): dense 28B, 52 layers - 39 with a 2,048-position
 sliding window and 13 with global attention. The files are unsloth's [GGUFs](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF),
 pinned to commit `29b3d2c` (`./setup-deepseek.sh --model muse-glimmer`; [MANUAL](MANUAL.md#muse-glimmer-15-30b-beta)). NVIDIA,
-one GPU, text only. Quality: KL against llama.cpp on the same file. Speeds: RTX 5090, all in VRAM, decode without drafts
+one GPU. Images from v1.3.279 (unsloth's `mmproj-Muse-Glimmer-1.5-30B-BF16.gguf` with `strata-vision`, up to 1,024 rows a
+picture; [SETTINGS](SETTINGS.md#images-on-muse-glimmer-15-30b)): against llama.cpp with the same image rows, KL
+0.0001-0.0006 over its greedy answers to six picture prompts (llama.cpp read a renamed copy of the mmproj: no build at
+hand knows its projector name `muse-glimmer-1.5`). Quality: KL against llama.cpp on the same file. Speeds: RTX 5090, all in VRAM, decode without drafts
 and prompts at 2K / 8K / 32K, Abyss against llama.cpp (llama-bench). The n-gram drafts are on; the repo's DFlash-2
 drafter is opt-in (`STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, the same output): UD-Q4_K_XL 102-178 tok/s.
 

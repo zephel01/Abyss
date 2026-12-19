@@ -48,6 +48,46 @@ skips).**
   llama-server with that file and unsloth's mmproj, the headline prompt: KL 0.0003 on both paths (0.0006 with
   strata-vision's own rows).
 
+**Images on Muse-Glimmer-1.5-30B (`--model muse-glimmer`, both quants; NVIDIA, one GPU; setup asks, `--no-vision`
+skips).**
+- The encoder is `strata-vision` with unsloth's `mmproj-Muse-Glimmer-1.5-30B-BF16.gguf` (3.85 GB, pinned to the commit
+  of the GGUFs, size and SHA-256 checked): a 50-block vision tower of width 1,536 with 2-D rotary positions and window
+  attention in three of every four blocks, a 2x2 pixel shuffle and a three-layer adapter into the model's 6,656. The
+  pinned llama.cpp has this tower as `muse-glimmer`; `tools/vision/musev_patch.py` lets it read the 1.5 file - the
+  projector name `muse-glimmer-1.5`, the patch embedding's two kernels (both applied to the picture and added) - and
+  sets the position grid's resampling and the default size (1,024 rows a picture) as llama.cpp later did. A picture
+  is one row per 28 x 28 pixels after a Lanczos resize, up to 1,024 rows (`"max_tokens"` in the config's `vision`
+  raises it, up to 4,096). The encoder reads the vocabulary from the pack's `vision-vocab.gguf`.
+- Where the encoder runs. Muse-Glimmer is dense - there is no expert cache to lend an encoder - so setup decides: on a
+  GPU that holds the file, the encoder and the 64K context together (a 32 GB card with UD-Q4_K_XL: 4.6 GB beside the
+  model's 19.9 GB) the encoder stays loaded on the GPU (0.05-0.3 s a picture); otherwise - a 24 GB card, or Q8_0 on a
+  32 GB card - it runs on the CPU (4-6 s for 250-370 rows, 17 s for 972 on a 16-core CPU, once a picture) and the text
+  runs as fast as without images. Measured on an RTX 5090 with the encoder resident where it does not fit: 2.1 GB of
+  the FFN in RAM and 61 tok/s instead of 95 (UD-Q4_K_XL, the card held to 24 GB), 2.8 GB and 41 instead of 56 (Q8_0).
+  The DFlash-2 drafter (`STRATA_MUSE_DFLASH`) fits beside UD-Q4_K_XL and the resident encoder on a 32 GB card (27.9 GB
+  in use, the same answers); with Q8_0 on 32 GB it is dropped, as before.
+- The engine: a picture is `<|image_start|>`, one row a `<|patch|>`, `<|image_end|>` (the template writes a lone
+  `<|patch|>`; llama.cpp's mtmd writes the same sequence). The rows go through the embedding's norm like a token's row,
+  take the text's own positions and are read causally, so the token path, the prompt path and the verify window read
+  them as they read text; nothing in those paths changed. Text-only requests compute exactly as before (both quants:
+  a 583-position log-softmax dump through the token path and through the prompt path, and 96 greedy tokens with the
+  default drafts - the same bits as v1.3.278).
+- Checked against llama.cpp - with one caveat: no llama.cpp build at hand reads the projector name
+  `muse-glimmer-1.5`, so the reference read a copy of the mmproj with the name changed to `muse-glimmer` and the two
+  patch kernels summed into one (the older file's layout); with it llama-server reads the newspaper scan word for
+  word. Encoder, PNG pictures, row cosine against llama.cpp's (a current build): median 0.9999, mean 0.992-0.998, min
+  0.49-0.82 on five pictures - a few rows of this tower move with the arithmetic alone (llama.cpp's own encoder on the
+  GPU against its CPU run: mean 0.998, min 0.81-0.83; flash attention on against off: min 0.43-0.99), and on the CPU
+  the two builds agree to mean 0.9998 on the photo. Engine, with llama.cpp's image rows: KL to llama-server's top-20
+  log-probs over its greedy answers 0.0001-0.0006 on six prompts (the newspaper, the photo, English and Japanese, two
+  pictures, a 972-row scan), token path and prompt path, the same top token at 486 of 487 positions on either path -
+  the text-only figure for this file is 0.0004. With our encoder's rows 0.0005-0.0051; llama.cpp's own rows from a
+  second run (flash attention off) score 0.0016-0.0037.
+- Through the server (temperature 0, effort low): the newspaper's headline word for word, the paper and the date
+  (PNG and JPEG, OpenAI and Anthropic API), the photo in English and in Japanese, two pictures in one message; the
+  prompts' token counts equal llama-server's. A second turn continues from the saved state (408 of 464 prompt tokens
+  reused); the same question with the picture upside down does not, and is answered as an upside-down photo.
+
 ## v1.3.278 - 2026-12-19
 
 **Images on Gemma 4 26B-A4B (`--model gemma4`; NVIDIA, one GPU; setup asks, `--no-vision` skips).**

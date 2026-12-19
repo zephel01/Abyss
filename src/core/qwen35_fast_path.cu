@@ -2743,9 +2743,11 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
 // layers take no positions.  qwen4exp (Qwen4-35B-A3B): the same table reaches its QSA indexer too - the queries
 // rotate with their cells' (t, h, w), a compressed key with its block's first cell's (native_qsa_indexer.cu) - and
 // the n-gram (PLE) table hashes an image cell as <|image_pad|> 248056, as HF's input_ids do; Laguna has no vision tower.
+// muse (Muse-Glimmer-1.5, laguna layers): the rows replace the <|patch|> embeddings on the text's own 1-D positions
+// (no table) and are normed and read as a token's row - the token path, the prompt path and the verify window as text.
 bool Glm5Model::images_ok(std::string& why) const {
     if (g_.v41 || (!g_.qwen35() && !g_.dsv4())) return true;   // (GLM-5.3's and V4.1's paths: their own rules)
-    if (g_.laguna) { why = "this model has no vision tower"; return false; }
+    if (g_.laguna && !g_.muse) { why = "this model has no vision tower"; return false; }
     if (g_.dsv4()) { why = "this model has no vision tower"; return false; }
     return true;
 }
