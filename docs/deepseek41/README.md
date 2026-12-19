@@ -513,5 +513,5 @@ but with a 3.4 GB/s SSD 37.4 ms a token still loses to 34.9 without lookahead; r
 
 MTP drafts from the model's own layers (the 1017 FP8 release has three MTP layers; no GGUF carries them - the DSpark
 drafter above, v1.3.53, is the opt-in alternative), conversation slots on disk and a layer split. (The
-one-command setup is there from v1.3.100: `./setup-deepseek.sh --model v41`, above.) Images work in a limited way (see the Images row in SPEC.md section 8): the `vision` entry of the config is written by hand, and large or several pictures and the GPU encoder are untried. The prompt's attention has been batched since v1.3.60 (it ran a token at a time, ~5 ms each,
+one-command setup is there from v1.3.100: `./setup-deepseek.sh --model v41`, above.) Images: from v1.3.277 setup offers them for every V4.1 key (unsloth's mmproj of the checkpoint, `strata-vision` on the GPU in memory the engine lends it; [SETTINGS](../SETTINGS.md#images-on-deepseek-v41)); several pictures in one request are untried. The prompt's attention has been batched since v1.3.60 (it ran a token at a time, ~5 ms each,
 before).

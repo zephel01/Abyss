@@ -1885,14 +1885,15 @@ def fetch(url: str, dst: Path, want: str | None) -> None:
 
 
 def compile_vision(pc, meta, llama: Path, src: str) -> bool:
-    """strata-vision: llama.cpp's mtmd at the pinned commit with GLM-5.3-Flash's and Hy4-flash's vision towers added
-    (tools/vision/glm5next_patch.py, then hy4v_patch.py, both idempotent), for the same GPUs and toolkit as the
-    engine."""
+    """strata-vision: llama.cpp's mtmd at the pinned commit with GLM-5.3-Flash's, Hy4-flash's and DeepSeek V4.1's vision
+    towers added (tools/vision/glm5next_patch.py, hy4v_patch.py, then dsv41v_patch.py, all idempotent), for the same
+    GPUs and toolkit as the engine."""
     cmake = pick_cmake()
     if cmake is None:
         return False
     run([sys.executable, str(ROOT / "tools" / "vision" / "glm5next_patch.py"), str(llama)])
     run([sys.executable, str(ROOT / "tools" / "vision" / "hy4v_patch.py"), str(llama)])
+    run([sys.executable, str(ROOT / "tools" / "vision" / "dsv41v_patch.py"), str(llama)])
     gen = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", (VBUILD / "CMakeCache.txt").read_text(errors="replace"), re.M) \
         if (VBUILD / "CMakeCache.txt").exists() else None
     ninja = venv_tool("ninja") or shutil.which("ninja")

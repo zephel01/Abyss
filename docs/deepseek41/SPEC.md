@@ -355,7 +355,7 @@ collapses with the last FFN `pre` (`head_kernel`).
 | Candidate blocks past 16K | done (fixed in v1.3.32: 24,005 tokens through the decode path) |
 | Speculative decoding / verify window | done from v1.3.53: Lucebox's DSpark drafter (opt-in, `STRATA_DS4_DSPARK`) and the n-gram drafts through the verify window; the model's own MTP layers: no (the 1017 FP8 release has them; the GGUFs do not) |
 | Layer split | not yet |
-| Images | partly: the image encoder is llama.cpp's `strata-vision` (b11870 or later, projector `deepseek41v`), run on the CPU; image positions take the encoder's vectors, route with `exp_probs_b_vl` and skip the Engram. Tried on one GPU with one 4-file GGUF (three pictures); not tried: the GPU encoder lending expert memory, large or several pictures, GGUFs of the newer 6-file layout, HIP. Setup does not install it (the `vision` entry is written by hand) |
+| Images | yes (v1.3.277: setup offers them for every V4.1 key): the image encoder is `strata-vision` with the `deepseek41v` projector (`tools/vision/dsv41v_patch.py` on the pinned llama.cpp; by hand: llama.cpp b11870 or later), on the GPU in memory the engine lends it (6.5 GB at 1,024 image tokens), full-precision attention; image positions take the encoder's vectors, route with `exp_probs_b_vl` and skip the Engram. Checked through the server on four GGUFs (zephel01's 1214 132G and 1017 132G, unsloth's 1214 UD-IQ1_M, AtomicChat's Atomic-IQ2_XXS: a newspaper page and a photo, English and Japanese); not tried: several pictures in one request, HIP |
 
 ## 9. Where ds4 and llama.cpp disagree
 

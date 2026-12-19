@@ -216,7 +216,13 @@ grep -o -- '--config" "[^"]*' ~/llm/apps/Abyss/run-abyss-dsv4-q2_k_xl.sh
 
 ### DeepSeek V4.1 の画像
 
-DeepSeek V4.1 の画像エンコーダーは、セットアップでは入りません。設定ファイルの `vision` を手で書きます（`exe` は llama.cpp b11870 以降で作った `strata-vision`、`mmproj` はモデルの `deepseek41v` の変換器ファイル、`model` はモデルの最初の GGUF ファイルで、エンコーダーが語彙を読みます）。`STRATA_GLM_VL_BIAS` は、画像の位置で専門家を選ぶときの偏り（`exp_probs_b_vl`。層数 × 専門家数、リトルエンディアンの F32、ヘッダーなし）のファイルを指します。指定がなければ、パックの横の `exp_probs_b_vl.f32` を読みます。これは GGUF に `exp_probs_b_vl.bias` があるとき `tools/iq_pack.py` が書き出します。どちらも無ければモデルは普通に起動し、画像つきの要求は断られます。画像の位置では、この偏りで専門家を選び、Engram は何も足しません。文字の位置は変わりません。HIP のビルドでは画像は使えません。
+v1.3.277 から、`./setup-deepseek.sh` の DeepSeek V4.1 のキー（`v41`、`v41-1214`、`v41-1214-gsq`、`v41-1214-ud`、`v41-1214-abl`、`v41-1214-atomic`、`v41-1214-maya`）はすべて、画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。チェックポイントごとの unsloth の `mmproj-BF16.gguf`（0.97 GB。コミットに固定し、大きさと SHA-256 を確かめる。`v41` は 1017 のもの、1214 のキーは 1214 のもの。1214 は画像の塔を学習し直しているので、2 つのファイルは入れ替えられません）を `<data>/models/unsloth/<リポジトリ>/` に 1 つだけ置き、`strata-vision` を 1 回だけ作り（llama.cpp の画像ライブラリに `tools/vision/dsv41v_patch.py` で `deepseek41v` の変換器を足したもの。固定している llama.cpp はこれより古いため。10～20 分）、`vision` を書きます。`exe` はエンコーダー、`mmproj` はそのファイル、`model` は `<パック>/vision-vocab.gguf`（モデルのトークナイザーを、固定している llama.cpp が知っているアーキテクチャーの名前で書いたもの。`deepseek41` は知らないため）、`"gpu": true`、`"no_flash_attn": true` です（fp16 の注意では、1017 の塔で新聞のページの数行が llama.cpp 自身のエンコーダーに対してコサイン 0.63 までずれた。全精度なら 0.9995）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で、画像 1 枚の上限 1,024 トークンのとき 6.5 GB）、その要求の画像が終わると止まります。画像 1 枚は最大 1,024 行になり、読む順に並びます（開始、格子の各行とその改行、終了）。
+
+`STRATA_GLM_VL_BIAS` は、画像の位置で専門家を選ぶときの偏り（`exp_probs_b_vl`。層数 × 専門家数、リトルエンディアンの F32、ヘッダーなし）のファイルを指します。指定がなければ、パックの横の `exp_probs_b_vl.f32` を読みます。これは GGUF に `exp_probs_b_vl.bias` があるとき `tools/iq_pack.py` が書き出します。セットアップが扱う V4.1 の GGUF（zephel01、unsloth、AtomicChat、orcarouter、peasantsmith のもの）にはすべて入っていて、値は 1017 も 1214 も同じです。どちらも無ければモデルは普通に起動し、画像つきの要求は断られ、セットアップも画像を設定しません。画像の位置では、この偏りで専門家を選び、Engram は何も足しません。文字の位置は変わりません。NVIDIA、GPU 1 枚だけです。HIP のビルドでは画像は使えません。
+
+### Hy4-flash の画像
+
+v1.3.277 から、`./setup-deepseek.sh --model hy4` は画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。AngelSlim の `mmproj-Hy4-flash-bf16.gguf`（1.04 GB。固定し、大きさと SHA-256 を確かめる。peasantsmith の Maya の mmproj と同じ塔を全精度で持つ）をダウンロードし、`strata-vision` を 1 回だけ作り（`tools/vision/hy4v_patch.py` 入り）、`vision` を書きます。`model` は `<パック>/vision-vocab.gguf`（トークナイザーを qwen2vl の名前で書いたもの。エンコーダーが画像を格子として並べるため）、`"gpu": true` です。行は M-RoPE の格子に、改行の列つきで置かれ、その前後はチャットテンプレート自身の画像の目印です。エンコーダーは画像が来たときに起動し、エンジンが貸す GPU メモリで動きます（RTX 5090 で、4,096 画像トークンのとき 2.5 GB）。NVIDIA、GPU 1 枚だけです。
 
 ### Qwen3.8-27B の画像
 
@@ -224,7 +230,7 @@ DeepSeek V4.1 の画像エンコーダーは、セットアップでは入りま
 
 ### Qwen3.5 / 3.8 の MoE モデルの画像
 
-v1.3.277 から、`./setup-deepseek.sh --model qwen38`（Qwen3.8-Flash-Next）、`--model qwen35`（Qwen3.5-122B-A10B）、`--model ornith35`、`--model cyber-tiel-35b` も、Qwen4 と同じように画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。モデルの `qwen3vl_merger` の mmproj をコミットに固定してダウンロードし（大きさと SHA-256 を確かめる。Qwen3.8-Flash-Next と Qwen3.5-122B-A10B は unsloth の `mmproj-BF16.gguf`、各 0.91 GB。ornith-ai の `mmproj-Ornith-1.5-35B-BF16.gguf` と peculiar-ragdoll の `mmproj-BF16.gguf` は各 0.90 GB）、リポジトリのフォルダーに 1 つだけ置き、`vision` を書きます。`exe` は `abyss-vision`、`"gpu": true`、`"prep": "qwen3vl_merger"` です（サーバーが Qwen の前処理と同じように画像を縮める。縦横は 32 の倍数、65,536 画素以上）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で、4096 画像トークンのとき約 2.9 GB）、その要求の画像が終わると止まります。NVIDIA、GPU 1 枚だけです。配布しているビルド済みエンジンにはまだ `abyss-vision` が入っていません。
+v1.3.277 から、`./setup-deepseek.sh --model qwen38`（Qwen3.8-Flash-Next）、`--model qwen35`（Qwen3.5-122B-A10B）、`--model ornith35`、`--model cyber-tiel-35b`、`--model sensenova-loop-9b`（密でループするモデル。同じエンコーダーの形で幅 4096）も、Qwen4 と同じように画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。モデルの `qwen3vl_merger` の mmproj をコミットに固定してダウンロードし（大きさと SHA-256 を確かめる。Qwen3.8-Flash-Next と Qwen3.5-122B-A10B は unsloth の `mmproj-BF16.gguf`、各 0.91 GB。ornith-ai の `mmproj-Ornith-1.5-35B-BF16.gguf` と peculiar-ragdoll の `mmproj-BF16.gguf` は各 0.90 GB。SenseNova-Loop-9B は sensenova の `mmproj-SenseNova-Loop-9B-F16.gguf`、0.92 GB。guideboardlabs のリポジトリには無いため）、リポジトリのフォルダーに 1 つだけ置き、`vision` を書きます。`exe` は `abyss-vision`、`"gpu": true`、`"prep": "qwen3vl_merger"` です（サーバーが Qwen の前処理と同じように画像を縮める。縦横は 32 の倍数、65,536 画素以上）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で、4096 画像トークンのとき約 2.9 GB）、その要求の画像が終わると止まります（SenseNova-Loop-9B は密なモデルで貸すキャッシュが無く、CPU で符号化します）。NVIDIA、GPU 1 枚だけです。配布しているビルド済みエンジンにはまだ `abyss-vision` が入っていません。
 
 ### Ling-3.2-air の画像
 

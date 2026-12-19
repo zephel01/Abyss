@@ -171,7 +171,7 @@ MemTensor's MemT models with their native memory (beta, NVIDIA, one GPU; [MemT-1
 ./setup-deepseek.sh --model memt-flash --download-model   # 9.3 GB over the V4 0731 32G96G L97 shards (96.8 GB, set up too)
 ```
 
-Tencent's Hy4-flash (beta, NVIDIA, one GPU, text only; [Hy4-flash](#hy4-flash-beta)): our 32G96G GGUF for a
+Tencent's Hy4-flash (beta, NVIDIA, one GPU; images too from v1.3.277; [Hy4-flash](#hy4-flash-beta)): our 32G96G GGUF for a
 32 GB GPU + 96 GB RAM, with the model card's sampling (temperature 0.9, top_p 1.0) and V4.1's RAM tier (RAM - 34 GB: 60 on 94 GB, 89 on 123 GB; v1.3.212-226 also capped it at 65% of RAM, 80 on 123 GB):
 
 ```sh
@@ -1162,8 +1162,11 @@ measurements, and [docs/deepseek41/SPEC.md](deepseek41/SPEC.md) what the model c
 - **Speculative decoding** (v1.3.53, opt-in): Lucebox's DSpark drafter for V4.1, set by hand with
   `STRATA_DS4_DSPARK=<file>` (the setup's `--dspark` installs V4 0731's drafter, not this one; Lucebox's V4.1 drafter
   repository is no longer on Hugging Face, v1.3.100), with the n-gram window; the model's own MTP layers are in no GGUF.
-- **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105): with ISTA-DASLab's V4.1 mmproj and
-  the image router bias, set up by hand: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41).
+- **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105; set up by every V4.1 key from v1.3.277):
+  unsloth's mmproj of the checkpoint (1017's or 1214's), `strata-vision` with full-precision attention, and the image
+  router bias the pack carries: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41). Checked on zephel01's 1214 132G,
+  unsloth's UD-IQ1_M, AtomicChat's Atomic-IQ2_XXS and the 1017 132G: a newspaper's headline read word for word, its date,
+  and a photo described in English and Japanese.
 - **1214 or 1017 for review work.** With short thinking the 1214 (`--model v41-1214*`) finds fewer errors than the 1017
   in review / error-finding tasks: on public ProcessBench / BIG-Bench Mistake subsets, across 10 GGUFs of the 1214. It
   is in the weights, not the quantization. For review work use the 1017 (`--model v41`); with the 1214, give it a larger
@@ -1877,7 +1880,9 @@ after the first pass - and two-stream mHC (a small router per sublayer: two inpu
 made doubly stochastic by Sinkhorn) carries the residual through the looped part. From v1.3.169 the engine runs
 [guideboardlabs' GGUFs](https://huggingface.co/guideboardlabs/SenseNova-Loop-9B-GGUF) (llama.cpp arch `sensenova_loop`) on the
 dense qwen35 path, and `./setup-deepseek.sh --model sensenova-loop-9b` installs them (Q4_K_M by default, or Q3_K_M / Q4_0 / Q8_0;
-the sampling is the GGUF's: temperature 1.0, top_p 0.95). Text only.
+the sampling is the GGUF's: temperature 1.0, top_p 0.95). Images too from v1.3.277 (sensenova's F16 mmproj with
+`abyss-vision`, as Qwen3.5's: [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models); the picture's rows take their
+M-RoPE positions on the loop path too: a newspaper's headline read word for word, a photo described in English and Japanese).
 
 - **How it runs**: the second pass reads the first pass's weights but keeps its own KV rows and linear-attention state
   (each of the 56 layers has its own). RoPE has YaRN (factor 2 over 262,144) as in the file. One GPU (no layer split yet);
@@ -2137,10 +2142,12 @@ one, 16 heads); `STRATA_HY4_ENG_ASYNC=0` a token's Engram rows read before its l
 layer 0 runs, each Engram layer waiting for its own rows - the same values); `STRATA_HY4_PREFILL_ENG_ASYNC=0` a prompt
 chunk's Engram rows read before its layers start (default: read while they run, each Engram layer waiting for its own
 rows - the same rows). The Engram gate's three norms (value, key, the stream it is gated by) add FP32's machine epsilon (1.19e-7), as the model's reference code does (its `RMSNorm(eps=None)` adds that for BF16 inputs too); up to v1.3.198 Abyss added bf16's 2^-7, which shrank the small layer-1/11 streams and opened the gates 2-8x. Against the reference math on the BF16 weights (mixed 457 tokens, ja / en / code 1,024 each), KL Q8_0 1.21 / 0.46 / 1.38 / 0.36 -> 0.12 / 0.11 / 0.04 / 0.03, our 32G96G pack C 1.25 / 0.71 / 1.47 / 0.31 -> 0.57 / 0.51 / 0.74 / 0.21; JSON / code stray answers 2/48 -> 0/48. `STRATA_HY4_ENG_EPS=0.0078125` brings the old value back. Decode reads the attention's v_b as its stored Q8_0 (v1.3.231; before, a 1.1 GB F32 copy - the same tokens, the room goes to the expert pool); `STRATA_HY4_VB_Q8=0` brings the F32 copy back. `STRATA_GLM_PREFILL_PROF=1` /
-`STRATA_GLM_PROF=<n>` break the prompt / token time down by stage (`hy4_*` and the token path's stages). Images: the
-mmproj (`mmproj-Hy4-Flash-Maya-XS.gguf`) runs on strata-vision (`tools/vision/hy4v_patch.py`, applied by setup's
-vision build) with a vocab-only GGUF from `python tools/vision/hy4v_ref.py vocab --gguf <shard 1> --out <dir>/hy4-vocab.gguf`
-as its `"model"`. Not yet: the MTP drafter, AMD (HIP).
+`STRATA_GLM_PROF=<n>` break the prompt / token time down by stage (`hy4_*` and the token path's stages). Images: from v1.3.277
+`--model hy4` sets them up (AngelSlim's BF16 mmproj, strata-vision with `tools/vision/hy4v_patch.py`, the vocabulary
+written beside the pack: [SETTINGS](SETTINGS.md#images-on-hy4-flash); checked on peasantsmith's Maya-S, the same engine
+path: a newspaper's headline and date read right, a photo described in English and Japanese). By hand, a Maya mmproj
+(`mmproj-Hy4-Flash-Maya-XS.gguf`, the same tower) runs the same way with a vocab-only GGUF from
+`python tools/vision/hy4v_ref.py vocab --gguf <shard 1> --out <dir>/hy4-vocab.gguf` as its `"model"`. Not yet: the MTP drafter, AMD (HIP).
 
 ## Raon-1 mini (beta, v1.3.211)
 

@@ -28,6 +28,33 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   named the paper, and described the photo in English and in Japanese. Cyber-Tiel was not run (its text model is not on
   the test PC); its mmproj holds Ornith-35B's tensors.
 
+**Images on DeepSeek V4.1, Hy4-flash and SenseNova-Loop-9B (NVIDIA, one GPU; setup asks, `--no-vision` skips).**
+- Every DeepSeek V4.1 key (`v41`, `v41-1214`, `-gsq`, `-ud`, `-abl`, `-atomic`, `-maya`): unsloth's mmproj-BF16 of the
+  checkpoint (0.97 GB, pinned; the 1214 tower is retrained - all 298 tensors differ from 1017's - so the 1214 keys take
+  1214's) with `strata-vision`, which now carries the `deepseek41v` projector on the pinned llama.cpp
+  (`tools/vision/dsv41v_patch.py`, ported from llama.cpp; the aligner's merge also runs on CUDA now). The encoder reads
+  the vocabulary from `<pack>/vision-vocab.gguf` (the tokenizer under an architecture the pinned llama.cpp knows), runs
+  on the GPU in memory the engine lends it (6.5 GB at 1,024 image tokens) and with full-precision attention
+  (`"no_flash_attn": true`: fp16 K / V moved a few rows of a page of text to cosine 0.63 on 1017's tower). Until now the
+  `vision` entry was written by hand.
+- The image rows' router bias (`exp_probs_b_vl`) needs nothing new: `tools/iq_pack.py` already writes it beside the
+  pack, and every V4.1 GGUF setup takes carries it (zephel01's, unsloth's, AtomicChat's, orcarouter's, peasantsmith's;
+  the same values in all, 1017 and 1214). A pack without it stays text only.
+- `hy4`: AngelSlim's BF16 mmproj (1.04 GB, pinned; the tower of the Maya mmproj files at full precision) with
+  `strata-vision`'s hy4v tower, the vocabulary under qwen2vl beside the pack. `sensenova-loop-9b`: sensenova's F16
+  mmproj (0.92 GB, pinned; guideboardlabs' repo has none) with `abyss-vision` as the Qwen3.5 models; the loop path
+  places the rows on their M-RoPE grid as it was. No engine change.
+- Encoders, row cosine min / mean: DeepSeek V4.1 (full-precision attention, as set up) against llama.cpp's mtmd (a
+  current build, also in full precision): 1214 0.99968 / 0.99999 (text) and 0.9985 / 0.99999 (photo), 1017 0.9993 /
+  0.99998 and 0.9983 / 0.99998. Hy4 against the float64 reference
+  (`tools/vision/hy4v_ref.py`) 0.9989 / 0.99997 and 0.9983 / 0.99998 (mtmd: 0.9805 / 0.99986). SenseNova against the
+  float64 reference (`qwen4v_ref.py`) 0.9982 / 0.99999 and 0.9991 / 0.99998.
+- Through the server (RTX 5090, temperature 0, thinking off) - DeepSeek V4.1 on zephel01's 1214 132G, unsloth's 1214
+  UD-IQ1_M, AtomicChat's 1214 Atomic-IQ2_XXS and zephel01's 1017 132G; Hy4 on peasantsmith's Maya-S (the 32G96G file
+  was not on the test PC: the same engine path and tower); SenseNova-Loop-9B Q4_K_M: each read the newspaper's headline
+  word for word and named the paper, and described the photo in English and in Japanese; the date (Anthropic API) right
+  on all but SenseNova (July 20 for July 21).
+
 ## v1.3.276 - 2026-12-19
 
 **Muse-Glimmer-1.5-30B in the setup (beta): `./setup-deepseek.sh --model muse-glimmer`.**
