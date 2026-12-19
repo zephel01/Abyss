@@ -522,6 +522,10 @@ struct Glm5Model::FastState {
         int lag_heads = 0, lag_ring = 0;
         bool lag_swa = false;
         WSlot lag_g;
+        // ---- muse (Muse-Glimmer, on the laguna layers): the sandwich norms' post norms - post_attention_norm on the
+        // attention's output, post_ffw_norm on the FFN's (post_norm is ffn_norm, the FFN's pre-norm); lag_g is the
+        // per-channel output gate (n_embd -> n_head x 128)
+        const float *mu_post_a = nullptr, *mu_post_f = nullptr;
         // ---- qwen4exp (q4x, qwen35_fast_path.cu): the hyper-connections' mixers, [0] the attention's, [1] the FFN's
         struct Hc4 {
             const float* norm = nullptr;                            // the grouped norm's gamma [hc][n_embd]

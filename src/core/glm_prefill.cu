@@ -36,6 +36,7 @@
 #include "strata/kernels/nemochonk_fast.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/laguna_fast.hpp"
+#include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/ling_fast.hpp"
 #include "strata/kernels/raon_fast.hpp"
 #include "strata/kernels/prompt_flash_attn.hpp"
@@ -5107,11 +5108,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 Q35Bufs B = carve_q35(c, (size_t) tn, g);
                 const int64_t pt0 = p0 + t0;
                 const int D = lk::kHeadDim, H = Ly.lag_heads, HDq = H * D, KV = g.attn_head_kv * D;
-                float* gl = B.qf + (size_t) tn * HDq;
+                float* gl = B.qf + (size_t) tn * HDq;   // (muse: HDq a row, as q35's gate half)
+                const int GW = g.muse ? HDq : H;
                 hgemm_q(Ly.aq, HDq, E, x16, E, B.qf, HDq, tn, 0.0f);
                 hgemm_q(Ly.ak, KV, E, x16, E, B.k, KV, tn, 0.0f);
                 hgemm_q(Ly.av, KV, E, x16, E, B.v, KV, tn, 0.0f);
-                if (!g.hyv3) hgemm_q(Ly.lag_g, H, E, x16, E, gl, H, tn, 0.0f);
+                if (!g.hyv3) hgemm_q(Ly.lag_g, GW, E, x16, E, gl, GW, tn, 0.0f);
                 S->mark("lag_proj", s);
                 const bool swa = Ly.lag_swa;
                 for (int a = 0; a < tn; a += Glm5Geometry::kLagSlice) {
@@ -5120,7 +5122,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                        Ly.k_norm, g.norm_eps, H, g.attn_head_kv, swa ? g.n_rot_swa : g.n_rot,
                                        swa ? F->lag_freq_swa : F->lag_freq, swa ? F->lag_mscale_swa : F->lag_mscale,
                                        pt0 + a, an, Ly.lag_ring, Ly.kc, Ly.vc, B.q + (size_t) a * HDq, s, nullptr,
-                                       q35_kv_);
+                                       q35_kv_, g.muse);
                     // the tensor-core kernel (prompt_flash_attn), else (HIP, under sm_80, STRATA_PROMPT_FA_OLD=1)
                     // the CUDA-core one
                     if (!strata::kernels::fpa::attn(B.q + (size_t) a * HDq, Ly.kc, Ly.vc, Ly.lag_ring, H,
@@ -5130,7 +5132,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                  swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), nullptr, 1, B.ao + (size_t) a * HDq, s,
                                  q35_kv_);
                 }
-                if (!g.hyv3) lk::gate_rows(B.ao, gl, tn, H, s);
+                if (g.muse) strata::kernels::muse::sigmoid_gate(B.ao, gl, (int64_t) tn * HDq, s);
+                else if (!g.hyv3) lk::gate_rows(B.ao, gl, tn, H, s);
                 S->mark("lag_attn", s);
                 if (t0 + tn == T) dump_row("attn_gated-" + std::to_string(il), B.ao, HDq, tn - 1);
                 if (!skip_output) {
@@ -5584,6 +5587,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 
         S->mark(Ly.recr ? "kda" : "dsa", s);
         if (skip_output) continue;   // every KDA/DSA cache update above still ran; these output rows feed nothing
+        if (g.muse) strata::kernels::muse::norm_rows(S->mixer, Ly.mu_post_a, g.muse_post_eps, T, E, s);   // (its post norm)
         abl_out(il, 0, S->mixer, T, E, s);
         dump_row("mixer-" + std::to_string(il), S->mixer, E);
         if (g.v41)
@@ -5773,6 +5777,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             }
             if (dram) q35d_unstage(il, s);
             S->mark("dense_ffn", s);
+            if (g.muse) strata::kernels::muse::norm_rows(S->ffn, Ly.mu_post_f, g.muse_post_eps, T, E, s);   // (its post norm)
             abl_out(il, 1, S->ffn, T, E, s);
             dump_row("ffn_out-" + std::to_string(ia), S->ffn, E);
             continue;
@@ -5797,6 +5802,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             }
             if (dram) q35d_unstage(il, s);
             S->mark("dense_ffn", s);
+            if (g.muse) strata::kernels::muse::norm_rows(S->ffn, Ly.mu_post_f, g.muse_post_eps, T, E, s);   // (its post norm)
             abl_out(il, 1, S->ffn, T, E, s);
             dump_row("ffn_out-" + std::to_string(ia), S->ffn, E);
             continue;
@@ -8172,6 +8178,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                 cudaMemcpyAsync(S->img_d, fl.data(), (size_t) T, cudaMemcpyHostToDevice, fast_->cs);
         }
         abl_res(S->x, T, E, fast_->cs);
+        if (g.muse) strata::kernels::muse::norm_rows(S->x, nullptr, g.norm_eps, T, E, fast_->cs);   // (muse: rms, no weight)
         gb::embed_rows(S->x, S->R, T, E, fast_->cs);
         if (g.v41 || g.q4x) S->toks_h.assign(tokens.begin() + i, tokens.begin() + i + T);
         return true;
@@ -8279,7 +8286,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                     if (ow.type == 0) job.w = ow.f32;
                     const bool hd = q35d_head_split() ? q35d_head(fast_->head_xq, 1, sc_ + sc_logits, fast_->cs, err, fast_->head_x)
                                                       : gf::mv(&job, 1, fast_->cs);
-                    if (hd && (g.ink || g.giga || g.gem4)) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, fast_->cs);
+                    if (hd && g.softcapped()) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, fast_->cs, g.logit_scale());
                     if (hd && g.ernie) ernie_multimax(sc_ + sc_logits, fast_->cs);
                     if (!hd ||
                         !glmfast::cuda_ok(cudaMemcpyAsync(logits.data(), sc_ + sc_logits,

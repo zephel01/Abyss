@@ -29,11 +29,12 @@ void rope_freqs(int n_rot, double base, double freq_scale, int orig_ctx, double 
 /// T rows at positions p0 + t: q [T][n_head][128] -> rms(q) * q_norm, RoPE -> q_out; k [T][n_head_kv][128] ->
 /// rms(k) * k_norm, RoPE, and v as they are, into the FP16 caches' rows (p0 + t) % ring ([ring][n_head_kv][128]).
 /// freq: device, n_rot / 2 doubles (rope_freqs).  cs: rope_table's rows for these positions and this freq / mscale
-/// (null: computed here - the same values).
+/// (null: computed here - the same values).  norm_pairs (Muse-Glimmer): NORM RoPE - the pairs (2i, 2i + 1) turn by
+/// freq[i] - in place of NEOX's (i, i + n_rot / 2).  n_rot 0: no RoPE at all.
 void attn_prep_rows(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm,
                     float eps, int n_head, int n_head_kv, int n_rot, const double* freq, float mscale, int64_t p0,
                     int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s,
-                    const float2* cs = nullptr, int kv = 0);
+                    const float2* cs = nullptr, int kv = 0, bool norm_pairs = false);
 
 /// The (cos, sin) x mscale attn_prep_rows uses for rows p0 .. p0 + T - 1: cs [T][n_rot / 2] (a token's layers of one
 /// kind share them: one table a token instead of a sincos a layer)

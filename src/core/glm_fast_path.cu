@@ -24,6 +24,7 @@
 #include "strata/core/device.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/inkling_fast.hpp"
+#include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -8627,9 +8628,10 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
     } else if (g.nc) {   // (nemochonk: the row into each of its hc streams, [stream][n_embd])
         for (int h = 0; h < g.hc; ++h)
             cudaMemcpyAsync(state_ + (size_t) h * g.n_embd, F->emb, (size_t) g.n_embd * sizeof(float), cudaMemcpyDeviceToDevice, F->cs);
-    } else if (g.qwen35() && !g.q4x && !g.raon)   // one residual stream (qwen4exp, raon: hc copies, as the others)
+    } else if (g.qwen35() && !g.q4x && !g.raon) {   // one residual stream (qwen4exp, raon: hc copies, as the others)
         cudaMemcpyAsync(state_, F->emb, (size_t) g.n_embd * sizeof(float), cudaMemcpyDeviceToDevice, F->cs);
-    else
+        if (g.muse) strata::kernels::muse::norm_rows(state_, nullptr, g.norm_eps, 1, g.n_embd, F->cs);   // (muse: rms, no weight)
+    } else
         gf::embed_streams(F->emb, state_, g.n_embd, F->cs);
     if (g.q4x && !q4x_ple_issue(token, p, err)) return false;   // (the PLE rows' SSD reads, collected before layer 1)
     if (g.v41) {
@@ -8766,7 +8768,7 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;
     }
-    if (g.ink || g.giga || g.gem4) strata::kernels::ink::softcap(tail->sc_ + tail->sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
+    if (g.softcapped()) strata::kernels::ink::softcap(tail->sc_ + tail->sc_logits, g.n_vocab, g.ink_softcap, FT->cs, g.logit_scale());   // (inkling, giga, gemma4, muse)
     if (g.ernie) tail->ernie_multimax(tail->sc_ + tail->sc_logits, FT->cs);   // (ERNIE-5.5: MultiMax on the logits)
     // STRATA_TEST_NAN_AT=<position> (a test): that position's logits all NaN - the token path must stop with one
     // message, not read past the embedding table
@@ -9928,7 +9930,7 @@ bool Glm5Model::part_token_head(int64_t p, std::string& err) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;
     }
-    if (g.ink || g.giga || g.gem4) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, FT->cs);   // (inkling)
+    if (g.softcapped()) strata::kernels::ink::softcap(sc_ + sc_logits, g.n_vocab, g.ink_softcap, FT->cs, g.logit_scale());   // (inkling, giga, gemma4, muse)
     if (FT->zero_copy) {
         gf::argmax(sc_ + sc_logits, g.n_vocab, FT->tok_hd, FT->cs);
     } else {

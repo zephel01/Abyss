@@ -272,9 +272,14 @@ NEMOCHONK_F32 = ("attn_norm.weight", "ffn_norm.weight", "ffn_pre_exp_norm.weight
                  "indexer.proj.weight", "indexer.k_norm.weight", "indexer.k_norm.bias",
                  "indexer.q_norm.weight", "indexer.q_norm.bias",
                  "nextn.enorm.weight", "nextn.hnorm.weight", "nextn.shared_head_norm.weight")
+# muse-glimmer (Muse-Glimmer-1.5-30B): a dense model - every matrix served as stored (the attention projections and its
+# per-channel output gate, the dense FFN, the embedding, the head); the F32 norms into dense.bin.  No experts
+MUSE_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_gate.weight",
+                  "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "token_embd.weight", "output.weight")
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
-                 "gigachat4", "ernie5_5", "gemma4", "deepseek32", "nemochonk")   # unsloth spells glm5-next without the hyphen
+                 "gigachat4", "ernie5_5", "gemma4", "deepseek32", "nemochonk",
+                 "muse-glimmer")   # unsloth spells glm5-next without the hyphen
 
 
 def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
@@ -291,7 +296,7 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk"):
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk", "muse-glimmer"):
         return False
     if name in BF16_OUTPUT:
         return True
@@ -453,7 +458,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             # a trailing ne3 of 1 adds no bytes: some converters write glm5-next's conv weights as
             # [4, 1, 8192, 1] instead of [4, 1, 8192], and index_shape packs both as (4, 8192)
             dims = len(t.shape) - (len(t.shape) == 4 and int(t.shape[3]) == 1)
-            if arch == "nemochonk":
+            if arch in ("nemochonk", "muse-glimmer"):
                 # (the third-party files - llama-quantize's output - write every re-typed tensor with 4 dimensions,
                 # [3, 1, 1, 1] for a [3]: the trailing 1s add no bytes and the row records the shape without them)
                 while len(t.shape) > 1 and int(t.shape[-1]) == 1:
@@ -563,6 +568,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             elif arch == "nemochonk" and not name.endswith(NEMOCHONK_NATIVE_OK):
                 print("%s is %s: not on the nemochonk native set (NEMOCHONK_NATIVE_OK) nor read as F32 "
                       "(NEMOCHONK_F32); refusing to pack it silently" % (t.name, t.type_name))
+                return 1
+            elif arch == "muse-glimmer" and not name.endswith(MUSE_NATIVE_OK):
+                print("%s is %s: not on the muse-glimmer native set (MUSE_NATIVE_OK); refusing to pack it silently"
+                      % (t.name, t.type_name))
                 return 1
             elif arch == "gemma4" and not name.endswith(GEMMA4_NATIVE_OK):
                 print("%s is %s: not on the gemma4 native set (GEMMA4_NATIVE_OK); refusing to pack it silently"
@@ -1123,6 +1132,10 @@ def main() -> int:
         print("nemochonk: packing for the Glm5Model runner's qwen35moe path, nemochonk layers (every matrix served as "
               "stored, the F32 rows written as F32; the up/down experts read in place, no gate role; the MTP block "
               "dropped)")
+    if arch == "muse-glimmer":
+        prefix = "muse-glimmer."
+        print("muse-glimmer: packing for the Glm5Model runner's qwen35moe path, laguna layers as a dense model (every "
+              "matrix served as stored; no experts)")
     if arch == "qwen4exp":
         prefix = "qwen4exp."
     if arch in ("qwen35moe", "qwen35"):
@@ -1132,7 +1145,7 @@ def main() -> int:
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
                 "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
-                "deepseek32", "qwen4exp", "nemochonk"):
+                "deepseek32", "qwen4exp", "nemochonk", "muse-glimmer"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None and arch == "qwen4exp":   # (no NextN block to tell apart: the whole file is the trunk)
             pass
@@ -1237,7 +1250,7 @@ def main() -> int:
 
     # ---- the experts (a dense qwen35 has none: native_experts.txt keeps the header the engine reads the shards from;
     # nor has a dense Qwen4 - qwen4exp with blk.N.ffn_gate / ffn_up / ffn_down and no routed experts)
-    if arch == "qwen35" or (arch == "qwen4exp" and not any(n.endswith("_exps.weight") for n in T)):
+    if arch in ("qwen35", "muse-glimmer") or (arch == "qwen4exp" and not any(n.endswith("_exps.weight") for n in T)):
         with open(out / "native_experts.txt", "w", encoding="utf-8", newline="\n") as fo:
             fo.write("# strata native experts v3: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
                      "[shard | gate_shard up_shard down_shard] "

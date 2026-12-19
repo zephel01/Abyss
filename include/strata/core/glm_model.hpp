@@ -175,8 +175,25 @@ struct Glm5Geometry {
         return lag_swa[(size_t) il] ? std::min<int64_t>(ctx, (int64_t) n_swa + kLagSlice) : ctx;
     }
     static bool from_gguf_laguna(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+    // ---- muse (Muse-Glimmer-1.5-30B, GGUF arch muse-glimmer; llama.cpp src/models/muse-glimmer.cpp; the muse branches
+    // of qwen35_fast_path.cu / glm_prefill.cu, kernels/muse_fast.hpp): arch stays 2 with laguna AND muse set - a dense
+    // model (n_expert 0: q35_dense(), every layer a SwiGLU FFN of n_ff_dense) whose layers are all attention, on the
+    // laguna attention kernels: GQA head_dim 128, q / k RMS norms (k_norm all ones, q_norm the qk scale), the window
+    // layers (lag_swa, window n_swa) NORM RoPE (pairs 2i, 2i + 1) of rope_base_swa over the whole head, the full layers
+    // no RoPE at all (n_rot 0: llama.cpp's rope_pattern = the window pattern), scale 1 / sqrt(128); a per-channel
+    // sigmoid output gate (attn_gate: n_embd -> n_head x 128, of the attention's input x) before attn_output.  Sandwich
+    // norms: R += rms(m, muse_post_eps) * post_attention_norm, x = rms(R) * ffn_norm, R += rms(f, muse_post_eps) *
+    // post_ffw_norm (the weights' +1 already folded in the GGUF).  The embedding row is RMS-normed without a weight
+    // (norm_eps); the head's logits are times muse_logit_scale, then the final softcap (ink_softcap)
+    bool muse = false;
+    float muse_post_eps = 1e-8f, muse_logit_scale = 1.0f;
+    static bool from_gguf_muse(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+    /// the logits' factor before the softcap (muse's logit_scale; 1 for every other model)
+    float logit_scale() const { return muse ? muse_logit_scale : 1.0f; }
+    /// the models with a final logit softcap (ink_softcap)
+    bool softcapped() const { return ink || giga || gem4 || muse; }
 
-    // ---- hy4 (Tencent Hy4-flash, GGUF arch hy_v4_flash; src/core/hy4_fast_path.cu, kernels/hy4_fast.hpp): arch 3.
+    // ---- hy4(Tencent Hy4-flash, GGUF arch hy_v4_flash; src/core/hy4_fast_path.cu, kernels/hy4_fast.hpp): arch 3.
     // n_embd is the EXPERTS' width here - the latent MoE runs its 512 experts in 1536 (ffn_routed_down / _up around
     // them), so the expert machinery (pool, RAM tier, CPU lane) is sized by n_embd as for every other model; the
     // residual is hy_dim wide (4 hyper-connection streams, no stream-mixing matrix).  Gated MLA attention (one shared

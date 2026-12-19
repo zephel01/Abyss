@@ -622,6 +622,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
         return from_gguf_qwen35(g, out, err) && eog_from_gguf(g, out);
     if (g.get("qwen4exp.block_count")) return from_gguf_qwen4exp(g, out, err) && eog_from_gguf(g, out);
     if (g.get("laguna.block_count") || g.get("hy_v3.block_count")) return from_gguf_laguna(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("muse-glimmer.block_count")) return from_gguf_muse(g, out, err) && eog_from_gguf(g, out);
     if (g.get("hy_v4_flash.block_count")) return from_gguf_hy4(g, out, err) && eog_from_gguf(g, out);
     if (g.get("inkling2_loop.block_count") || g.get("inkling2.block_count"))
         return from_gguf_inkling(g, out, err) && eog_from_gguf(g, out);
@@ -1168,6 +1169,89 @@ bool Glm5Geometry::from_gguf_laguna(const strata::GgufFile& g, Glm5Geometry& out
             err = "laguna: a layer's head_count is not a multiple of head_count_kv";
             return false;
         }
+    out.n_head_kv.assign((size_t) out.n_layers, out.attn_head_kv);
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
+// muse (Muse-Glimmer-1.5-30B): the hparams llama.cpp's loader reads (src/models/muse-glimmer.cpp load_arch_hparams).
+// A dense model on the laguna attention (Glm5Geometry::muse): no experts (n_expert 0, every layer a dense FFN), every
+// layer attention; the window layers by attention.sliding_window_pattern (an array, or a period as load_swa_pattern(ml,
+// 4): a layer is a window layer when il % period < period - 1); RoPE on the window layers only (rope_pattern =
+// is_swa), NORM pairs over the whole head of rope.freq_base_swa (default rope.freq_base)
+bool Glm5Geometry::from_gguf_muse(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "muse-glimmer.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        if (!v) return def;
+        if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
+        return v->is_num() ? v->num() : def;
+    };
+    out.arch = 2;
+    out.laguna = true;
+    out.muse = true;
+    out.hc = 1;
+    out.n_embd = (int) num("embedding_length", 6656);
+    out.n_layers = (int) num("block_count", 52);
+    out.nextn = 0;
+    out.attn_head_kv = (int) num("attention.head_count_kv", 2);
+    out.head_dim = (int) num("attention.key_length", 128);
+    const int v_len = (int) num("attention.value_length", 128);
+    const int n_head = (int) num("attention.head_count", 32);
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-5);
+    out.muse_post_eps = 1e-8f;   // (the post norms' eps: a constant in llama.cpp, not a key)
+    out.rope_base = (float) num("rope.freq_base", 500000.0);
+    out.rope_base_swa = (float) num("rope.freq_base_swa", out.rope_base);
+    out.n_rot = 0;                 // (the full layers: no RoPE)
+    out.n_rot_swa = out.head_dim;  // (the window layers: the whole head)
+    out.n_swa = (int) num("attention.sliding_window", 2048);
+    out.yarn_factor = 1.0f;
+    out.ink_softcap = (float) num("final_logit_softcapping", 0.0);
+    out.muse_logit_scale = (float) num("logit_scale", 1.0);
+    out.n_expert = out.n_exp_used = out.n_ff_exp = out.n_ff_shexp = out.n_shared = 0;
+    out.n_ff_dense = (int) num("feed_forward_length", 19968);
+    out.dense_lead = out.n_layers + 1;   // (every layer dense)
+    out.swiglu_exp = out.swiglu_shexp = INFINITY;
+    // no delta-net layers: the GDN scratch at its smallest (qwen35_alloc sizes a few buffers by it)
+    out.ssm_state = 32;
+    out.ssm_k_heads = out.ssm_v_heads = 1;
+    out.ssm_inner = 32;
+    out.d_conv = 4;
+    out.kda_head_dim = out.head_dim;
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY)
+        out.n_vocab = (int) v->count;
+    else
+        out.n_vocab = 202048;
+    out.lag_heads.assign((size_t) std::max(out.n_layers, 0), n_head);
+    out.n_head = n_head;
+    out.lag_swa.assign((size_t) std::max(out.n_layers, 0), 0);
+    if (out.n_swa > 0) {
+        const auto* v = g.get(p + "attention.sliding_window_pattern");
+        if (v != nullptr && v->type == strata::MetaType::ARRAY) {
+            if (v->items.size() < (size_t) out.n_layers) {
+                err = "muse-glimmer: attention.sliding_window_pattern lists fewer entries than layers";
+                return false;
+            }
+            for (int il = 0; il < out.n_layers; ++il) out.lag_swa[(size_t) il] = v->items[(size_t) il].u != 0;
+        } else {
+            const int period = (int) num("attention.sliding_window_pattern", 4);
+            for (int il = 0; il < out.n_layers; ++il)
+                out.lag_swa[(size_t) il] = period == 0 || il % period < period - 1;
+        }
+    }
+    if (out.n_layers < 1 || out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_ff_dense <= 0 || out.n_ff_dense % 256 != 0) {
+        err = "muse-glimmer: block_count / embedding_length / feed_forward_length are off (the kernels take widths of 256s)";
+        return false;
+    }
+    if (out.head_dim != 128 || v_len != 128 || n_head <= 0 || out.attn_head_kv <= 0 || n_head % out.attn_head_kv != 0) {
+        err = "muse-glimmer: the attention kernels take head_dim 128 and q heads a multiple of the KV heads";
+        return false;
+    }
+    if (!(out.ink_softcap > 0.0f) || !(out.muse_logit_scale > 0.0f)) {
+        err = "muse-glimmer: final_logit_softcapping / logit_scale are missing";
+        return false;
+    }
     out.n_head_kv.assign((size_t) out.n_layers, out.attn_head_kv);
     out.indexer_full.assign((size_t) out.n_layers, 1);
     out.comp_ratio.assign((size_t) out.n_layers, 0);

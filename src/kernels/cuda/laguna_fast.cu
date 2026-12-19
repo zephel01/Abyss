@@ -112,7 +112,8 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
                                                   const float* __restrict__ k_norm, float eps, int n_head, int n_head_kv,
                                                   int n_rot, const double* __restrict__ freq, float mscale, int64_t p0,
                                                   int ring, uint16_t* __restrict__ kc, uint16_t* __restrict__ vc,
-                                                  float* __restrict__ q_out, const float2* __restrict__ cs_tab) {
+                                                  float* __restrict__ q_out, const float2* __restrict__ cs_tab,
+                                                  bool norm_pairs) {
     __shared__ float sv[kD];
     __shared__ float sred[kD / 32];
     const int b = blockIdx.x, t = blockIdx.y, d = threadIdx.x;
@@ -130,9 +131,9 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
     __syncthreads();
     const int64_t p = p0 + t;
     float y = xn;
-    if (d < n_rot) {   // NEOX pairs (i, i + n_rot / 2)
+    if (d < n_rot) {   // NEOX pairs (i, i + n_rot / 2); norm_pairs: NORM pairs (2i, 2i + 1)
         const int half = n_rot / 2;
-        const int i = d < half ? d : d - half;
+        const int i = norm_pairs ? d >> 1 : d < half ? d : d - half;
         float c, s;
         if (cs_tab != nullptr) {   // (rope_table's: the same values, computed once a row)
             const float2 v = cs_tab[(size_t) t * half + i];
@@ -144,8 +145,8 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
             c = (float) cs * mscale;
             s = (float) sn * mscale;
         }
-        const float x0 = sv[i], x1 = sv[i + half];
-        y = d < half ? x0 * c - x1 * s : x0 * s + x1 * c;
+        const float x0 = norm_pairs ? sv[2 * i] : sv[i], x1 = norm_pairs ? sv[2 * i + 1] : sv[i + half];
+        y = (norm_pairs ? (d & 1) == 0 : d < half) ? x0 * c - x1 * s : x0 * s + x1 * c;
     }
     if (is_q) {
         q_out[((size_t) t * n_head + g) * kD + d] = y;
@@ -369,10 +370,11 @@ void rope_freqs(int n_rot, double base, double freq_scale, int orig_ctx, double 
 
 void attn_prep_rows(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm,
                     float eps, int n_head, int n_head_kv, int n_rot, const double* freq, float mscale, int64_t p0,
-                    int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s, const float2* cs, int kv) {
+                    int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s, const float2* cs, int kv,
+                    bool norm_pairs) {
     if (T <= 0) return;
     (kv == 2 ? prep_kernel<2> : prep_kernel<0>)<<<dim3(n_head + n_head_kv, T), kD, 0, s>>>(
-        q, k, v, q_norm, k_norm, eps, n_head, n_head_kv, n_rot, freq, mscale, p0, ring, kc, vc, q_out, cs);
+        q, k, v, q_norm, k_norm, eps, n_head, n_head_kv, n_rot, freq, mscale, p0, ring, kc, vc, q_out, cs, norm_pairs);
 }
 
 void rope_table(const double* freq, int n_rot, float mscale, int64_t p0, int T, float2* cs, cudaStream_t s) {

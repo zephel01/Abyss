@@ -24,6 +24,7 @@
 #include "strata/kernels/qsa27.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/laguna_fast.hpp"
+#include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/rope.hpp"
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/mrope.hpp"
@@ -137,10 +138,15 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         Ly.aq = q("attn_q.weight", E, (int64_t) H * D);
         Ly.ak = q("attn_k.weight", E, (int64_t) g.attn_head_kv * D);
         Ly.av = q("attn_v.weight", E, (int64_t) g.attn_head_kv * D);
-        if (!g.hyv3) Ly.lag_g = q("attn_gate.weight", E, H);   // (hy_v3: no output gate)
+        if (!g.hyv3) Ly.lag_g = q("attn_gate.weight", E, g.muse ? (int64_t) H * D : H);   // (hy_v3: no output gate;
+                                                                                          // muse: one a channel)
         Ly.out = q("attn_output.weight", (int64_t) H * D, E);
         Ly.q_norm = f32("attn_q_norm.weight");
         Ly.k_norm = f32("attn_k_norm.weight");
+        if (g.muse) {   // (the sandwich norms' post norms)
+            Ly.mu_post_a = f32("post_attention_norm.weight");
+            Ly.mu_post_f = f32("post_ffw_norm.weight");
+        }
         return;
     }
     if (Ly.recr) {
@@ -2075,11 +2081,13 @@ bool Glm5Model::fast_laguna_attn(int il, int64_t p64, std::string& err) {
     cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, D = lk::kHeadDim, H = Ly.lag_heads, HD = H * D, KV = g.attn_head_kv * D;
+    // (muse: the gate's logits one a channel, in q35_qf's second half)
+    float* gl = g.muse ? F->q35_qf + HD : F->lag_gl;
     gf::MvJob j[4];
     j[0] = {Ly.aq.q, F->xq, F->x, F->q35_qf, nullptr, 1.0f, Ly.aq.type, E, HD};
     j[1] = {Ly.ak.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.ak.type, E, KV};
     j[2] = {Ly.av.q, F->xq, F->x, F->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
-    j[3] = {Ly.lag_g.q, F->xq, F->x, F->lag_gl, nullptr, 1.0f, Ly.lag_g.type, E, H};
+    j[3] = {Ly.lag_g.q, F->xq, F->x, gl, nullptr, 1.0f, Ly.lag_g.type, E, g.muse ? HD : H};
     if (!gf::mv(j, g.hyv3 ? 3 : 4, s)) { err = "laguna: the attention projections"; return false; }
     if (F->prof_on) F->mark("lag_attn_mv");
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
@@ -2087,7 +2095,7 @@ bool Glm5Model::fast_laguna_attn(int il, int64_t p64, std::string& err) {
         q35_dump(s, "Qcur", il, F->q35_qf, HD);
         q35_dump(s, "Kcur", il, F->q35_k, KV);
         q35_dump(s, "Vcur", il, F->q35_v, KV);
-        if (!g.hyv3) q35_dump(s, "attn_gate_proj", il, F->lag_gl, H);
+        if (!g.hyv3) q35_dump(s, "attn_gate_proj", il, gl, g.muse ? HD : H);
     }
     const bool swa = Ly.lag_swa;
     const int nr = swa ? g.n_rot_swa : g.n_rot;
@@ -2096,14 +2104,15 @@ bool Glm5Model::fast_laguna_attn(int il, int64_t p64, std::string& err) {
     float2* cs = swa ? F->lag_cs_swa : F->lag_cs;
     if (il == (swa ? F->lag_first_swa : F->lag_first)) lk::rope_table(fq, nr, ms, p64, 1, cs, s);   // (a token's first layer of its kind)
     lk::attn_prep_rows(F->q35_qf, F->q35_k, F->q35_v, Ly.q_norm, Ly.k_norm, g.norm_eps, H, g.attn_head_kv, nr, fq, ms,
-                       p64, 1, Ly.lag_ring, Ly.kc, Ly.vc, F->q35_q, s, cs, q35_kv_);
+                       p64, 1, Ly.lag_ring, Ly.kc, Ly.vc, F->q35_q, s, cs, q35_kv_, g.muse);
     lk::attn(F->q35_q, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, p64, 1, swa ? g.n_swa : 0,
              1.0f / std::sqrt((float) D), F->q35_part, lk::kMaxSplits, F->q35_ao, s, q35_kv_);
     if (dumps) {
         q35_dump(s, "Qcur_rope", il, F->q35_q, HD);
         q35_dump(s, "attn_out", il, F->q35_ao, HD);
     }
-    if (!g.hyv3) lk::gate_rows(F->q35_ao, F->lag_gl, 1, H, s);
+    if (g.muse) strata::kernels::muse::sigmoid_gate(F->q35_ao, gl, HD, s);
+    else if (!g.hyv3) lk::gate_rows(F->q35_ao, F->lag_gl, 1, H, s);
     if (F->prof_on) F->mark("lag_attend");
     if (dumps) q35_dump(s, "attn_gated", il, F->q35_ao, HD);
     gf::quantize_q8_1(F->q35_ao, F->q35_aoq, HD, s);
@@ -2244,6 +2253,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
         } else {
             if (!fast_qwen35_attn(il, p, err)) return false;
         }
+        if (g.muse) strata::kernels::muse::norm_rows(F->mixer, Ly.mu_post_a, g.muse_post_eps, 1, g.n_embd, s);   // (its post norm)
         abl_out(il, 0, F->mixer, 1, g.n_embd, s);
         gf::rms_q8(state_, F->mixer, Ly.post_norm, g.norm_eps, g.n_embd, F->x, F->xq, s);
         if (prism_l(il) && !prism_in(F->x, g.n_embd, 1, g.n_embd, F->xq, nullptr, 0, s)) { err = "prism: the FFN's input"; return false; }
@@ -2257,6 +2267,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
         } else if (!fast_moe(il, pf_pending, err)) {
             return false;
         }
+        if (g.muse) strata::kernels::muse::norm_rows(F->ffn, Ly.mu_post_f, g.muse_post_eps, 1, g.n_embd, s);   // (its post norm)
         abl_out(il, 1, F->ffn, 1, g.n_embd, s);
         if (dumps) {
             if (Ly.moe) q35_dump(s, "ffn_shexp_gated", il, F->sh_out, g.n_embd);
@@ -2469,6 +2480,7 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
         } else if (!fast_moe(il, pf_pending, err)) {
             return false;
         }
+        if (g.muse) strata::kernels::muse::norm_rows(F->ffn, Ly.mu_post_f, g.muse_post_eps, 1, g.n_embd, s);   // (its post norm)
         abl_out(il, 1, F->ffn, 1, g.n_embd, s);
         q4x_trace(s, p, il, "e_ffn", F->ffn, g.n_embd);
         if (dumps) q35_dump(s, "ffn_out", il, F->ffn, g.n_embd);
@@ -2666,6 +2678,7 @@ bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
         } else if (!fast_moe(il, pf_pending, err)) {
             return false;
         }
+        if (g.muse) strata::kernels::muse::norm_rows(F->ffn, Ly.mu_post_f, g.muse_post_eps, 1, g.n_embd, s);   // (its post norm)
         abl_out(il, 1, F->ffn, 1, g.n_embd, s);
         q4x_trace(s, p, il, "e_ffn", F->ffn, g.n_embd);
         if (dumps) q35_dump(s, "ffn_out", il, F->ffn, g.n_embd);

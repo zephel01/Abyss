@@ -278,8 +278,9 @@ void gate_sigmoid(float* o, int64_t os, const float* g, int64_t gs, int n, int T
 /// h[t] += a[t], n floats a row
 void add_rows(float* h, int64_t hs, const float* a, int64_t as, int n, int T, cudaStream_t s);
 
-/// x = cap tanh(x / cap), n floats (cap <= 0: nothing)
-void softcap(float* x, int64_t n, float cap, cudaStream_t s);
+/// x = cap tanh(pre x / cap), n floats (cap <= 0: nothing).  pre: the logits' factor before the cap (Muse-Glimmer's
+/// logit_scale; 1 for the others)
+void softcap(float* x, int64_t n, float cap, cudaStream_t s, float pre = 1.0f);
 
 /// The loop controllers' GEMVs on BF16 rows (STRATA_INK_CTL_BF16): unsloth's GGUF stores the controllers in F32, but
 /// every value there is a BF16 value (the low 16 bits zero), so the rows are kept as their high halves - the same
