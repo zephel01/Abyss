@@ -7,6 +7,11 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.275 - 2026-12-19
+
+**v1.3.274 with the Windows build fixed: its Windows prebuilt failed to compile (a POSIX-only seek in NemoChonk's
+parity aid, `fseeko`; `_fseeki64` on Windows now). Nothing else changed - the notes of v1.3.274 below apply.**
+
 ## v1.3.274 - 2026-12-19
 
 **NemoChonk-Nano (Mistral 5 Nano) in the setup (beta): `./setup-deepseek.sh --model nemochonk-nano-ud`. The Decode
