@@ -7,6 +7,36 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.280 - unreleased (draft)
+
+**The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for
+Hy4 (#82 follow-ups).**
+- The expert helper (`STRATA_GLM_EXPERT_HELPER`, DeepSeek V4.1) is priced once after its first placement: the CPU
+  lane's start-up timings and split, the helper's own round trip (timed on its placed experts), the share of the
+  RAM-tier experts' routes it holds and the VRAM hit rate give a route's RAM-tier time with and without it. When the
+  helper does not save at least 2% on paper - the CPU lane already takes a route's RAM-tier experts (a CPU much faster
+  than the link, the lean of #23), the helper holds few of the experts that go over PCIe, or its round trip is slow -
+  the engine prints `expert helper declined: the CPU lane is cheaper (...)`, frees the helper and runs without it, as
+  `--layer-split auto` declines a slower split; otherwise `expert helper priced: ... -> on`.
+  `STRATA_GLM_EXPERT_HELPER_FORCE=1` keeps it, to measure. An estimate from start-up numbers, conservative: #77's two
+  boxes had about the same start-up timings, and the helper gained +10% Decode on one and nothing on the other - the
+  price keeps it on both; an A/B run is still the measure (docs/EXPERT_HELPER.md). Checked on one RTX 5090 in the
+  same-GPU test mode (DeepSeek V4.1 1214 IQ2_XXS): with this PC's split (a route's 6 experts all on the CPU) it is
+  declined (+0.0%, the helper's round trip 0.028 ms + 0.004 an expert); with a split set by hand that leaves half
+  of them on PCIe it is kept (-12.4%) and serves 731 experts, 0 fallbacks; without the helper the start-up split and
+  the output are as before. `tests/expert_helper_price_test.cpp` checks the price on synthetic numbers.
+- Engram rows with O_DIRECT (`STRATA_DS41_ENGRAM_DIRECT=1`, #82): a read that fails or comes back short still falls
+  back to the buffered pread, and now says so - once a process
+  (`deepseek41: Engram table <k>: an O_DIRECT read at byte <n> failed (<errno or short count>) - falling back to the
+  buffered read`) - and the `deepseek41 Engram` stats line counts them (`O_DIRECT, <n> reads fell back to
+  buffered`), so "on but no faster" can be told from "on and falling back". DeepSeek V4.1 1214, deterministic, 64
+  greedy tokens: off / on / on with every O_DIRECT read failing or short (forced) give the same md5 as v1.3.279; no
+  fallback line when nothing fails.
+- Hy4's Engram table (96-byte rows at random from ~63 GB) can be read the same way: `STRATA_HY4_ENGRAM_DIRECT=1` (off
+  by default), the same reader (src/core/engram_direct.hpp), fallback, log line and count (in the `hy4 engram reads`
+  line). Hy4-Flash Maya-S IQ2_S, deterministic, 64 greedy tokens: off / on / on with every O_DIRECT read failing give
+  the same md5 as v1.3.279. Thanks to the #82 contributor for the suggestion.
+
 ## v1.3.279 - 2026-12-19
 
 **Images on NemoChonk-Nano (every key, with unsloth's image encoder; NVIDIA, one GPU; setup asks, `--no-vision`
