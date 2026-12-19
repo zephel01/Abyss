@@ -10,6 +10,7 @@
 //     into the 4 streams before the layer's hyper-connection read;
 //   * the hyper-connections collapse with the previous sublayer's pre (glm_fast_path.cu fast_layers), and the head
 //     with the last FFN's.
+#include "engram_direct.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/core/knobs.hpp"
@@ -143,6 +144,7 @@ struct V41Engram {
     // STRATA_DS41_ENGRAM_DIRECT=1: the rows read with O_DIRECT (fdd) - none of the ~200 GB tables' pages go
     // through the page cache, whose state (what earlier prompts left there) made a 66K prompt's row reads swing 10x
     int fdd[2] = {-1, -1};
+    std::atomic<uint64_t> direct_fallbacks{0};   // O_DIRECT reads that failed or came back short: read buffered
 #endif
     uint64_t off[2] = {0, 0}, rows[2] = {0, 0};
     int layer[2] = {-1, -1};
@@ -259,11 +261,8 @@ bool engram_open(const std::string& pack, V41Engram& E, std::string& err) {
             E.fd[k] = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             if (E.fd[k] < 0) { err = "deepseek41: cannot open the Engram table in " + path; return false; }
             posix_fadvise(E.fd[k], 0, 0, POSIX_FADV_RANDOM);   // (264-byte rows at random: no readahead)
-            if (const char* d = getenv("STRATA_DS41_ENGRAM_DIRECT"); d != nullptr && std::atoi(d) != 0) {
-                E.fdd[k] = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECT);
-                std::fprintf(stderr, "deepseek41: Engram table %d read with O_DIRECT%s (STRATA_DS41_ENGRAM_DIRECT=1)\n", k,
-                             E.fdd[k] < 0 ? " - refused, buffered as before" : "");
-            }
+            if (strata::core::engram_direct::wanted("STRATA_DS41_ENGRAM_DIRECT"))
+                E.fdd[k] = strata::core::engram_direct::open(path.c_str(), "deepseek41", k, "STRATA_DS41_ENGRAM_DIRECT");
 #endif
             E.off[k] = off;
             E.rows[k] = rows;
@@ -559,9 +558,15 @@ bool Glm5Model::dsv41_alloc(std::string& err) {
 void Glm5Model::dsv41_engram_report() const {
     if (const auto* E = (const V41Engram*) v41_eng_) {
         const uint64_t h = E->hits.load(), m = E->misses.load();
-        std::fprintf(stderr, "deepseek41 Engram CUDA%d: %llu rows, %.1f%% from the row cache, %llu read (+%llu prefetched)\n",
+        char fb[96] = "";
+#ifndef _WIN32
+        if (E->fdd[0] >= 0 || E->fdd[1] >= 0)   // (STRATA_DS41_ENGRAM_DIRECT=1)
+            std::snprintf(fb, sizeof fb, "; O_DIRECT, %llu reads fell back to buffered",
+                          (unsigned long long) E->direct_fallbacks.load());
+#endif
+        std::fprintf(stderr, "deepseek41 Engram CUDA%d: %llu rows, %.1f%% from the row cache, %llu read (+%llu prefetched)%s\n",
                      dev_, (unsigned long long) (h + m), 100.0 * (double) h / (double) std::max<uint64_t>(1, h + m),
-                     (unsigned long long) m, (unsigned long long) E->p_reads.load());
+                     (unsigned long long) m, (unsigned long long) E->p_reads.load(), fb);
     }
 }
 
@@ -683,33 +688,10 @@ static bool engram_read(V41Engram& E, int k, uint64_t at, uint8_t* dst, size_t n
         done += (size_t) r;
     }
 #else
-    if (E.fdd[k] >= 0) {   // O_DIRECT: the 4 KB blocks around [at, at + n) into an aligned per-thread buffer
-        struct Bounce {
-            uint8_t* p = nullptr;
-            size_t cap = 0;
-            ~Bounce() { std::free(p); }
-        };
-        static thread_local Bounce bb;
-        const uint64_t a0 = at & ~(uint64_t) 4095, a1 = (at + n + 4095) & ~(uint64_t) 4095;
-        const size_t need = (size_t) (a1 - a0);
-        if (bb.cap < need) {
-            std::free(bb.p);
-            bb.p = (uint8_t*) std::aligned_alloc(4096, need);
-            bb.cap = bb.p ? need : 0;
-        }
-        size_t got = 0;
-        while (bb.p != nullptr && got < need) {
-            const ssize_t r = pread(E.fdd[k], bb.p + got, need - got, (off_t) (a0 + got));
-            if (r < 0 && errno == EINTR) continue;
-            if (r <= 0) break;   // (short at the file's end: the rows are inside it)
-            got += (size_t) r;
-        }
-        if (got >= (size_t) (at - a0) + n) {
-            std::memcpy(dst, bb.p + (at - a0), n);
-            return true;
-        }
-        // (fall through: the buffered fd as before)
-    }
+    // O_DIRECT: the 4 KB blocks around [at, at + n) into an aligned per-thread buffer; a failed or short read falls
+    // through to the buffered fd (counted, logged once)
+    if (E.fdd[k] >= 0 && strata::core::engram_direct::read(E.fdd[k], at, dst, n, &E.direct_fallbacks, "deepseek41", k))
+        return true;
     while (done < n) {
         const ssize_t r = pread(E.fd[k], dst + done, n - done, (off_t) (at + done));
         if (r < 0 && errno == EINTR) continue;
