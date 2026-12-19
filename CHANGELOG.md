@@ -7,6 +7,44 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.280 - unreleased (draft)
+
+**The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for
+Hy4 (#82 follow-ups).**
+- The expert helper (`STRATA_GLM_EXPERT_HELPER`, DeepSeek V4.1) is priced against the CPU lane, then tried in the
+  decode (#77). Once after its first placement the engine prices it: the CPU lane's start-up timings and split, the
+  helper's own round trip (timed on its placed experts), the share of the RAM-tier experts' routes it holds and the
+  VRAM hit rate give a route's RAM-tier time with and without it. When the helper does not save at least 2% on paper
+  (the CPU lane already takes a route's RAM-tier experts, the helper holds few of the PCIe side's, or its round trip is
+  slow) the engine prints `expert helper declined: the CPU lane is cheaper (...)`, frees it and runs without it, as
+  `--layer-split auto` declines a slower split. The start-up numbers cannot see everything - #77's two boxes had about
+  the same ones, and the helper gained +10% on one and nothing on the other - so a helper the price keeps is then
+  tried during the first decode steps: windows of 16 steps with the helper on and off in turn (a warm-up, then on off
+  off on on off off on), each window's median step time, and the helper stays only when it is at least 3% faster:
+  `expert helper trial: on X tok/s, off Y tok/s (...) -> kept | declined (the CPU lane is cheaper)`. Declined, it stops
+  at once and its pool is freed at the end of that request. The windows switch only between decode steps, where the
+  routes have drained; a step with the helper off runs as without it. `STRATA_GLM_EXPERT_HELPER_TRIAL=0` skips the
+  trial (`=N`: steps a window), `STRATA_GLM_EXPERT_HELPER_FORCE=1` skips price and trial, to measure.
+  Checked on one RTX 5090 in the same-GPU test mode (DeepSeek V4.1 1214 IQ2_XXS, the helper on the model's own card,
+  which it can only slow down): this PC's own split (a route's 6 experts all on the CPU) is declined by the price
+  (+0.0%); a split set by hand that leaves half of them on PCIe is priced -12.4% and kept, then the trial measures it
+  on 5.47 vs off 8.08 steps/s and declines it, freeing the pool at the request's end; with FORCE=1 no trial, 2,585
+  experts served, 0 fallbacks. Without the helper the start-up split and the outputs are as before (deterministic
+  md5, and the 64-token greedy output with the CPU lane on). `STRATA_DETERMINISTIC=1` turns the CPU lane off, so the
+  helper is off in that mode (its output equals the same run without it). `tests/expert_helper_price_test.cpp`
+  checks the price and the trial's decision on synthetic numbers.
+- Engram rows with O_DIRECT (`STRATA_DS41_ENGRAM_DIRECT=1`, #82): a read that fails or comes back short still falls
+  back to the buffered pread, and now says so - once a process
+  (`deepseek41: Engram table <k>: an O_DIRECT read at byte <n> failed (<errno or short count>) - falling back to the
+  buffered read`) - and the `deepseek41 Engram` stats line counts them (`O_DIRECT, <n> reads fell back to
+  buffered`), so "on but no faster" can be told from "on and falling back". DeepSeek V4.1 1214, deterministic, 64
+  greedy tokens: off / on / on with every O_DIRECT read failing or short (forced) give the same md5 as v1.3.279; no
+  fallback line when nothing fails.
+- Hy4's Engram table (96-byte rows at random from ~63 GB) can be read the same way: `STRATA_HY4_ENGRAM_DIRECT=1` (off
+  by default), the same reader (src/core/engram_direct.hpp), fallback, log line and count (in the `hy4 engram reads`
+  line). Hy4-Flash Maya-S IQ2_S, deterministic, 64 greedy tokens: off / on / on with every O_DIRECT read failing give
+  the same md5 as v1.3.279. Thanks to the #82 contributor for the suggestion.
+
 ## v1.3.279 - 2026-12-19
 
 **Images on NemoChonk-Nano (every key, with unsloth's image encoder; NVIDIA, one GPU; setup asks, `--no-vision`

@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "engram_direct.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -228,6 +229,12 @@ struct Hy4State {
     float* erow_fh = nullptr;      // pinned 64 x eng_dim floats (a table that is not FP8: decoded on the host)
     // Engram (pack/engram.txt)
     EngFile eng_fd = kEngNone;
+#ifndef _WIN32
+    // STRATA_HY4_ENGRAM_DIRECT=1: the rows read with O_DIRECT (eng_fdd; engram_direct.hpp, as V4.1's) - the 96-byte
+    // rows at random from the ~63 GB table do not churn the page cache; a failed or short read: eng_fd (counted)
+    int eng_fdd = -1;
+    std::atomic<uint64_t> eng_direct_fb{0};
+#endif
     uint64_t eng_table = 0, eng_rows = 0;
     int eng_dim = 96, eng_ng = 3, eng_hpn = 8, eng_pad = 120002;
     int eng_type = -1;              // the table's ggml type (-1: FP8 E4M3 codes, decoded on the GPU)
@@ -279,6 +286,17 @@ struct Hy4State {
     uint64_t tok_reads = 0;
     uint8_t* snap = nullptr;   // the conversation snapshot (hy4_snap_copy): every window ring, every tk4
 };
+
+namespace {
+// n bytes of the Engram table's shard at byte at -> dst: O_DIRECT when on, else (or when that read fails) buffered
+bool eng_read(Hy4State* H, uint8_t* dst, size_t n, uint64_t at) {
+#ifndef _WIN32
+    if (H->eng_fdd >= 0 && strata::core::engram_direct::read(H->eng_fdd, at, dst, n, &H->eng_direct_fb, "hy4", 0))
+        return true;
+#endif
+    return eng_pread(H->eng_fd, dst, n, at);
+}
+}   // namespace
 
 size_t al(size_t b) { return (b + 255u) & ~(size_t) 255u; }
 size_t q8b(int64_t n) { return (size_t) (n / 32) * 36; }
@@ -612,6 +630,10 @@ bool Glm5Model::hy4_setup(std::string& err) {
             err = "hy4: cannot open the Engram table's shard " + path;
             return false;
         }
+#ifndef _WIN32
+        if (strata::core::engram_direct::wanted("STRATA_HY4_ENGRAM_DIRECT"))
+            H->eng_fdd = strata::core::engram_direct::open(path.c_str(), "hy4", 0, "STRATA_HY4_ENGRAM_DIRECT");
+#endif
         const char* ee = getenv("STRATA_HY4_ENG_EPS");
         if (ee != nullptr && ee[0]) H->eng_eps = (float) std::atof(ee);
         const char* re = getenv("STRATA_HY4_ENG_ROW_EPS");
@@ -710,7 +732,7 @@ bool Glm5Model::hy4_embed(int32_t token, int64_t p, const float* img, std::strin
         H->pool->start(n_rows, [H](int k) {
             const uint64_t at = H->eng_table + H->eng_sel[k] * (uint64_t) H->eng_rb;
             uint8_t* dst = H->erow_h + (size_t) k * H->eng_rb;
-            if (!eng_pread(H->eng_fd, dst, (size_t) H->eng_rb, at))
+            if (!eng_read(H, dst, (size_t) H->eng_rb, at))
                 H->eng_bad.store(true, std::memory_order_relaxed);
             else if (H->eng_type >= 0)
                 strata::qt::traits(H->eng_type)->to_float(dst, H->erow_fh + (size_t) k * H->eng_dim, H->eng_dim);
@@ -723,7 +745,7 @@ bool Glm5Model::hy4_embed(int32_t token, int64_t p, const float* img, std::strin
     H->pool->run(n_rows, [&](int k) {
         const uint64_t at = H->eng_table + rows[k] * (uint64_t) H->eng_rb;
         uint8_t* dst = H->erow_h + (size_t) k * H->eng_rb;
-        if (!eng_pread(H->eng_fd, dst, (size_t) H->eng_rb, at)) {
+        if (!eng_read(H, dst, (size_t) H->eng_rb, at)) {
             bad = true;
             return;
         }
@@ -1100,17 +1122,28 @@ void Glm5Model::hy4_destroy() {
     Hy4State* H = S(hy4_);
     if (H->eng_pending && H->pool) H->pool->wait();
     if (H->pf_pending && H->pf_pool) H->pf_pool->wait();
-    if ((fast_ != nullptr && (fast_->prof_on || fast_->timing)) && (H->tok_reads > 0 || H->pf_reads > 0))
+    if ((fast_ != nullptr && (fast_->prof_on || fast_->timing)) && (H->tok_reads > 0 || H->pf_reads > 0)) {
+        char fb[96] = "";
+#ifndef _WIN32
+        if (H->eng_fdd >= 0)   // (STRATA_HY4_ENGRAM_DIRECT=1)
+            std::snprintf(fb, sizeof fb, "; O_DIRECT, %llu reads fell back to buffered",
+                          (unsigned long long) H->eng_direct_fb.load());
+#endif
         std::fprintf(stderr, "hy4 engram reads: tokens %llu, the host waited %.1f ms for their rows (%.3f ms a token; %s), "
-                             "prompt %llu rows, the host waited %.1f ms for them (%s)\n",
+                             "prompt %llu rows, the host waited %.1f ms for them (%s)%s\n",
                      (unsigned long long) H->tok_reads, H->tok_read_ms,
                      H->tok_read_ms / (double) std::max<uint64_t>(1, H->tok_reads),
                      H->eng_async ? "async: past what layer 0 hid" : "sync: the GPU idle meanwhile", (unsigned long long) H->pf_reads,
-                     H->pf_read_ms, H->pf_async ? "async: past what the layers before each Engram layer hid" : "sync");
+                     H->pf_read_ms, H->pf_async ? "async: past what the layers before each Engram layer hid" : "sync", fb);
+    }
     H->pool.reset();
     H->pf_pool.reset();
     eng_close(H->eng_fd);   // (the Engram table's shard: opened once in hy4_setup)
     H->eng_fd = kEngNone;
+#ifndef _WIN32
+    if (H->eng_fdd >= 0) ::close(H->eng_fdd);
+    H->eng_fdd = -1;
+#endif
     if (H->arena != nullptr) cudaFree(H->arena);
     for (void* d : H->owned) cudaFree(d);
     if (H->snap != nullptr) cudaFree(H->snap);
@@ -1443,7 +1476,7 @@ bool hy4_eng_chunk(Hy4State* H, const Glm5Geometry& g, int64_t p0, int T, bool a
                     const uint64_t r = H->eng_off[(size_t) gh] + mix[nn] % H->eng_size[(size_t) gh];
                     const size_t k = ((size_t) li * T + t) * 16 + h;
                     uint8_t* dst = rows_h + k * H->eng_rb;
-                    if (!eng_pread(H->eng_fd, dst, (size_t) H->eng_rb, H->eng_table + r * (uint64_t) H->eng_rb)) {
+                    if (!eng_read(H, dst, (size_t) H->eng_rb, H->eng_table + r * (uint64_t) H->eng_rb)) {
                         H->pf_bad = true;
                         ok = false;
                         break;

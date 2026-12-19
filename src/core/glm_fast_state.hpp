@@ -928,6 +928,17 @@ struct Glm5Model::FastState {
     //      weighted sum (cpu_ans_h) before its down combine.  cpu_plan: how many of f RAM-tier experts go to the host.
     //      A split of 3+ GPUs shares one pool across its parts (fast_cpu_lane_setup).
     std::unique_ptr<GlmExpertHelper> expert_helper;
+    // the expert helper's decode TRIAL (#77, STRATA_GLM_EXPERT_HELPER_TRIAL): window ht_i of kHtWindows + 1 (0: a
+    // warm-up; -1: none running) of ht_win decode steps, the helper on or off by helper_trial_on; the windows' median
+    // step times summed by side.  ht_declined: the trial declined it - the helper stops at once, its pool is freed at the
+    // request's end (expert_helper_decode_end, after the routes drain)
+    static constexpr int kHtWindows = 8;
+    int ht_win = 16, ht_i = -1, ht_n = 0;
+    std::vector<float> ht_dt;
+    double ht_sum[2] = {0.0, 0.0};
+    int ht_cnt[2] = {0, 0};
+    std::chrono::steady_clock::time_point ht_last{};
+    bool ht_decoding = false, ht_declined = false;
     std::shared_ptr<glmfast::Workers> cpu_pool;
     // the CPU lane's decode width and the pool's whole size (> 0: the spare-core rule left lane_wide - lane_narrow
     // cores to the service, main and disk threads in a decode; a prompt's CPU share takes them all - LaneWide)
@@ -935,6 +946,7 @@ struct Glm5Model::FastState {
     int cpu_node = -1;                         // the NUMA node the pool is pinned to (-1: unpinned) ...
     std::vector<int> cpu_pin;                  // ... and its CPUs (the service thread runs there too)
     double cpu_c_ms = 0.0, cpu_p_ms = 0.0;   // the lane's calibration: an expert on the CPU, one over PCIe
+    double cpu_pd_ms = 0.0, cpu_over_ms = 0.0;   // ... the split's: the decode's PCIe path, a lane call's overhead
     double cpu_ps_ms = 0.0;                  // ... one in a stream of copies (the prompt's staging)
     unsigned long long cpu_plan = 0;
     unsigned long long cpu_plan_start = 0;   // ... the plan the engine started with (set_pcie_share(-1) restores it)
