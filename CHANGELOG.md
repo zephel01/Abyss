@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.282 - unreleased (draft)
+## v1.3.282 - 2026-12-20
 
 **NemoChonk-Nano: a 131,072-token context from setup, 262,144 with `--context`; MTP drafts no longer halve decode.**
 - NemoChonk-Nano (every `nemochonk-nano*` key): setup writes `--max-context 131072` (32,768 before), `--context` takes
