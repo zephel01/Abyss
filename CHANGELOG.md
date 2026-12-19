@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.281 - unreleased (draft)
+## v1.3.281 - 2026-12-20
 
 **The expert helper: the decode trial decides, the start-up price only stops a clear loss (#77).**
 - On v1.3.280 a two-R9700 box saw the start-up price flip between two boots: declined at -1.4% (the helper priced
