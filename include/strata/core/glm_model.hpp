@@ -1100,10 +1100,13 @@ public:
     bool nc_dsa_select(int il, int64_t p, std::string& err, const float* x = nullptr, const void* xq = nullptr);
     // the latent MoE's two halves (fast_nc_moe and the verify window run them a column): the route of a column's router
     // logits and latent, then the wait / fetch / experts / routed norm / latent_up + the shared expert's out -> ffn
-    void nc_moe_route(int il, const float* rlog, const float* lat, float* latq, const void* vmd);
+    void nc_moe_route(int il, const float* rlog, const float* lat, float* latq, const void* vmd, int win_more = 0);
+    // the CPU lane takes this layer's RAM-tier experts: the token path's routes, and a verify window's columns too
+    // (STRATA_NC_WIN_LANE=0: a window's experts on the GPU, as before v1.3.282); never the MTP block's
+    bool nc_lane(int il, bool window) const;
     bool nc_moe_experts(int il, const void* vmd, const float* latq, void* hq, float* yl, const float* sh_out, float* ffn,
                         std::string& err);
-    bool nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err);
+    bool nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err, bool win = false);
     // the MTP block (blk.<n_layers>, load_mtp) as the drafter behind qwen35_fast_path.cu's q35_mtp_* hooks:
     // nc_mtp_rows - the block's K / V and indexer-key rows of positions p0 .. p0 + n - 1 from their head inputs
     // (read(hc_head_read, output_norm), h_stride floats apart) and next tokens; nc_mtp_step - the block whole at p

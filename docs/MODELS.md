@@ -431,11 +431,11 @@ residual streams - 32 gated-delta-product mixers, 8 attention blocks with one KV
 positions) - and a latent MoE of 512 experts (top 10, ReLU^2) in 28 of them. Third-party GGUFs as their makers
 quantized them ([MANUAL](MANUAL.md#nemochonk-nano-beta)); license: Mistral 5 Ecosystem Open-Weight License. In this
 version: a batched prompt path (chunked gated delta product, the DSA indexer, the lend shadow), decode with the RAM
-tier's experts on the CPU lane (on by default), a 32,768-token context (measured through the server; the engine's
-needles pass at 64K), NVIDIA, one GPU; images from v1.3.279, every file (unsloth's `mmproj-BF16.gguf` with
+tier's experts on the CPU lane (on by default), a 131,072-token context (v1.3.282; measured through the server, needles
+at 30K / 62K / 125K; `--context` up to 262,144, needles at 251K pass), NVIDIA, one GPU; images from v1.3.279, every file (unsloth's `mmproj-BF16.gguf` with
 `strata-vision`, up to 2,116 image tokens a picture; [SETTINGS](SETTINGS.md#images-on-nemochonk-nano); against
 llama.cpp with the same image rows, KL 0.0005-0.0014 over its greedy continuations of six picture prompts; the
-other files checked through the server); MTP drafts opt-in only (`STRATA_NC_MTP=1`: slower with the CPU lane on, leave it off).
+other files checked through the server); MTP drafts opt-in (`STRATA_NC_MTP=1`; from v1.3.282 code and short answers +12-14%, long prose and Japanese within 2% of plain decode).
 unsloth's UD-Q4_K_XL is the recommended file and the one measured: RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
 Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the
 same file: KL 0.00059 a position (4,590 positions), the same top token at 98.9%. The other files load but are not
@@ -443,7 +443,7 @@ fully measured.
 
 | file (source) | size | experts | state | use |
 | --- | ---: | --- | --- | --- |
-| `UD-Q4_K_XL` ([unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards; **recommended**) | 53.4 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured: llama.cpp perplexity 11.7226; KL 0.00134 against llama.cpp on the same file, the same top token at 98.0%; decode 156-159 tok/s with the CPU lane (llama.cpp 90.9, `-ncmoe 19`); prompts 2K 1,292 tok/s, 8K 3,187, 32K 5,682, 64K 5,875 (llama.cpp pp2048 229); ~65 s to the server ready; through the server Japanese, effort low / high, a tool round trip, a JSON schema and needles at 14K / 21.8K in a 32K context pass | `--model nemochonk-nano-ud` |
+| `UD-Q4_K_XL` ([unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards; **recommended**) | 53.4 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured: llama.cpp perplexity 11.7226; KL 0.00134 against llama.cpp on the same file, the same top token at 98.0%; decode 156-159 tok/s with the CPU lane (llama.cpp 90.9, `-ncmoe 19`); prompts 2K 1,292 tok/s, 8K 3,187, 32K 5,682, 64K 5,875 (llama.cpp pp2048 229); ~65 s to the server ready; through the server Japanese, effort low / high, a tool round trip, a JSON schema and needles at 14K / 21.8K in a 32K context pass; with a 128K context (v1.3.282) needles at 30K / 62K / 125K and a picture before 70K tokens of text pass, a 125K prompt is read at 5,838 tok/s (21 s; llama-server 183 tok/s, 11 min 24 s) and answered at 107-108 tok/s (llama-server 73), KL against llama.cpp 0.00121 at 16K-32K and 0.00134 at 125K-127K | `--model nemochonk-nano-ud` |
 | `IQ2_XXS` ([AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)) | 28.9 GB | 23.5 GB: IQ2_XXS, Q2_K down in 2 layers; the rest Q8_0 | loads and runs on an RTX 5090, every expert in VRAM (a 22.0 GB pool); not fully measured | `--model nemochonk-nano` |
 | `Q4_K_M` (AtomicChat, 2 shards) | 59.1 GB | 55.7 GB: Q4_K / Q6_K; the rest Q4_K / Q6_K | loads; not fully measured | `--model nemochonk-nano --quant Q4_K_M` |
 | `IQ2_XXS` / `Q4_K_M` ([AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)) | 28.9 / 59.1 GB | as AtomicChat's | loads; not fully measured | `--model nemochonk-nano-unc` (`--quant Q4_K_M`) |

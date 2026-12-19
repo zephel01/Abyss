@@ -2401,7 +2401,7 @@ class NemoChonk(unittest.TestCase):
                          "resolve/00da9f5e09de51131679705f0e655ecf7e0412be/" + path)
 
     def test_the_context_is_one_constant(self):
-        self.assertEqual(A.NEMOCHONK_CONTEXT, 32768)   # (the context the server was measured at: change it there)
+        self.assertEqual(A.NEMOCHONK_CONTEXT, 131072)   # (the context the server was measured at: change it there)
         self.assertEqual({A.MODELS[k]["context"] for k in A.NEMOCHONK_KEYS}, {A.NEMOCHONK_CONTEXT})
         # (the places that spell the number out, which a new value must reach too: the help text, the manuals)
         self.assertIn(f"a {A.NEMOCHONK_CONTEXT:,}-token context in this version", " ".join(A.__doc__.split()))
@@ -2592,11 +2592,17 @@ class NemoChonk(unittest.TestCase):
 
     def test_a_longer_context_is_held_to_the_engines(self):
         with tempfile.TemporaryDirectory() as d:
-            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano-lms", None, 96.0, ("--context", "65536"))
-        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT)])
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano-lms", None, 96.0, ("--context", "524288"))
+        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT_MAX)])
         self.assertEqual(len(warns), 1)
         self.assertIn("the context the server was measured at", warns[0])
         self.assertNotIn("DSA indexer", warns[0])
+        # (up to the longest measured context --context is taken as given, without a warning)
+        self.assertEqual((A.NEMOCHONK_CONTEXT, A.NEMOCHONK_CONTEXT_MAX), (131072, 262144))
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano-lms", None, 96.0, ("--context", "262144"))
+        self.assertEqual(got["args"][2:4], ["--max-context", "262144"])
+        self.assertEqual(warns, [])
 
     def test_small_pcs_are_warned(self):
         gpu = dict(self.GPU, name="RTX 4080", vram_gb=16.0, arch="89")
