@@ -111,6 +111,9 @@ STRATA_GLM_MTP_CHAIN_H  # src/core/qwen35_fast_path.cu
 STRATA_GLM_MTP_KEEP  # src/core/glm_fast_path.cu
 STRATA_GLM_MTP_MISS  # src/core/glm_fast_path.cu
 STRATA_GLM_MVN_2ROW  # src/kernels/cuda/glm_fast.cu
+STRATA_GLM_MVN_PACK  # src/kernels/cuda/glm_fast.cu
+STRATA_GLM_MVN_PACK_HDR  # src/kernels/cuda/glm_fast.cu
+STRATA_GLM_MVN_PACK_ROWS  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MVN_ROWS  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MV_GENERIC  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_NO_PREFILL  # src/core/glm_prefill.cu
@@ -275,6 +278,7 @@ STRATA_Q35D_THREADS  # src/core/qwen35_dense_ram.cu
 STRATA_Q35_ATTN_CHUNK_MIN  # src/kernels/cuda/qwen35_fast.cu
 STRATA_Q35_DFLASH_LAZY  # src/core/dflash2.cu
 STRATA_Q35_DFLASH_MMQ  # src/core/dflash2.cu
+STRATA_Q35_DFLASH_NOVERIFY  # src/program/generate.cpp
 STRATA_Q35_DFLASH_TRACE  # src/program/generate.cpp
 STRATA_Q35_GDN_STEP  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_ARGMAX_MB  # src/core/glm_fast_path.cu

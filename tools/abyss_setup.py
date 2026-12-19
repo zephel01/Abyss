@@ -1505,8 +1505,8 @@ MODELS = {
     # channel, sandwich norms, a normed embedding, a logit scale and softcap (the engine's laguna layers, dense).
     # unsloth's GGUFs pinned to commit 29b3d2c (MUSE_FILES): UD-Q4_K_XL (default, 15.7 GB) or Q8_0 (29.6 GB).  The FFN
     # rows that do not fit the GPU go to RAM.  NVIDIA only (the path is CUDA's; never run on an AMD GPU); one GPU; images
-    # with the repo's mmproj (MUSE_MMPROJ); the repo's DFlash-2 drafter opt-in (STRATA_MUSE_DFLASH, not downloaded
-    # here).  The card's sampling (temperature
+    # with the repo's mmproj (MUSE_MMPROJ); the repo's DFlash-2 drafter opt-in (--dflash: MUSE_DFLASH,
+    # STRATA_MUSE_DFLASH).  The card's sampling (temperature
     # 1.0, top_p 0.95, top_k 64); reasoning_effort xhigh unless the request asks for another (its template's default)
     "muse-glimmer": {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "quant": "UD-Q4_K_XL", "quants": tuple(MUSE_FILES),
                      "revision": "29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
@@ -1687,6 +1687,15 @@ MUSE_MMPROJ = {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "revision": "29b3d2c
                "file": ("mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", 3852786720,
                         "96ae317bb6741636efe642451abe709c223b6d435977b0ba3134e0483ad2f057")}
 MUSE_VISION_GB, MUSE_VISION_ROOM_GB = 4.7, 4.5
+# Muse-Glimmer-1.5-30B's DFlash-2 drafter (the repo's dflash/ folder, Q8_0), at the commit the GGUFs are pinned to:
+# (name, bytes, SHA-256) from Hugging Face's file tree.  Opt-in (--dflash; STRATA_MUSE_DFLASH): up to 7 tokens a step,
+# the verify window keeps the output the model's own.  MUSE_DFLASH_GB: its VRAM (the weights, the context ring, the
+# draft's buffers and the window's packed activations - measured beside UD-Q4_K_XL on an RTX 5090)
+MUSE_DFLASH = {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "rev": "29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
+               "folder": "dflash",
+               "file": ("dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf", 2959526912,
+                        "39f9f578c3a57b6280387c65c9f7092ec25d9c72239a3656506bd666c2d2e164")}
+MUSE_DFLASH_GB = 3.1
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -2695,6 +2704,45 @@ def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool, drafter: dict | No
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q35_DFLASH)")
 
 
+def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool) -> None:
+    """Muse-Glimmer-1.5-30B's DFlash-2 drafter, opt-in: --dflash downloads the repo's Q8_0 drafter (pinned: size and
+    SHA-256 checked) and names it in the config's env (STRATA_MUSE_DFLASH); --no-dflash takes it out (the file stays).
+    Without either the config stays as it is.  fits: the model's file, the image encoder if resident and the drafter
+    in one GPU's VRAM - said when not (the engine drops the drafter while the FFN does not fit beside it)."""
+    conf = json.loads(cfg.read_text(encoding="utf-8"))
+    env = conf.setdefault("env", {})
+    have = env.get("STRATA_MUSE_DFLASH") or None
+
+    def save(what: str) -> None:
+        cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+        S.ok(what)
+
+    if a.no_dflash or (have and len(gpus) > 1):   # (the engine runs it on one device only)
+        if have:
+            del env["STRATA_MUSE_DFLASH"]
+            save(f"DFlash 2 drafter off in {cfg.name} (the file stays: {have})")
+        return
+    if not a.dflash:
+        if have:
+            S.ok(f"DFlash 2 drafter: on ({have})")
+        return
+    if len(gpus) > 1:
+        S.ok("DFlash 2 drafter: not with more than one GPU")
+        return
+    if not fits:
+        S.warn(f"the model and the drafter (~{MUSE_DFLASH_GB} GB) do not both fit in this GPU's VRAM: the engine "
+               "drops the drafter while the model's FFN does not fit beside it")
+    name, size, sha = MUSE_DFLASH["file"]
+    dst = data / "models" / MUSE_DFLASH["repo"] / MUSE_DFLASH["folder"] / name
+    S.say(f"  {name}, {size / 1e9:.2f} GB -> {dst.parent}")
+    S.download(DSPARK_URL.format(repo=MUSE_DFLASH["repo"], rev=MUSE_DFLASH["rev"],
+                                 file=MUSE_DFLASH["folder"] + "/" + name), dst, name)
+    if dst.stat().st_size != size or not verified(dst, sha):
+        S.fail(f"{dst.name} does not match Hugging Face's size and SHA-256", "delete it and run again")
+    env["STRATA_MUSE_DFLASH"] = str(dst)
+    save(f"DFlash 2 drafter on in {cfg.name} (STRATA_MUSE_DFLASH)")
+
+
 def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> None:
     """Qwen4-35B-A3B's DFlash 2 drafter, on by default where the whole file and the drafter fit in one GPU's VRAM - an
     NVIDIA GPU, or an AMD card with VRAM of its own (an APU's shared memory: not measured, off): the checkpoint downloaded (SHA-256 checked), converted to the GGUF the engine reads and named in the config's
@@ -3480,9 +3528,11 @@ def main() -> int:
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
                     "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
                     "not fit in VRAM beside the model (it is set up by default where it fits); orcacyber-nano: the same with its own "
-                    "drafter (2.06 GB); qwen4-35b (and dark-frost-35b, langcohesive-35b): RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same")
+                    "drafter (2.06 GB); qwen4-35b (and dark-frost-35b, langcohesive-35b): RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same; "
+                    "muse-glimmer: download the repo's DFlash 2 drafter (2.96 GB, ~3.1 GB of VRAM) and turn it on - 1.2-2.3x "
+                    "the n-gram drafts' speed on an RTX 5090, the same output")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
-                    "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up")
+                    "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up; muse-glimmer: take it out of the config")
     ap.add_argument("--mtp", action="store_true", help="(qwen4-35b, dark-frost-35b, langcohesive-35b) the model file's own MTP block as the drafter "
                     "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS and dark-frost-35b): faster "
                     "Japanese and long-prompt answers, slower code than DFlash 2 at UD-Q4_K_XL (docs/MANUAL.md, Qwen4-35B-A3B)")
@@ -3897,8 +3947,8 @@ def main() -> int:
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
              else " (Gemma 4: the repo's MTP drafter is not used yet)" if a.model == "gemma4"
-             else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - STRATA_MUSE_DFLASH=<its GGUF> in the config's "
-                   "env; the n-gram drafts are on)") if a.model == "muse-glimmer"
+             else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - setup with --dflash downloads it and turns "
+                   "it on; the n-gram drafts are on)") if a.model == "muse-glimmer"
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
                    " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1 - faster on code, even on long prose: docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
@@ -3929,6 +3979,10 @@ def main() -> int:
             MUSE_FILES[quant][0] / 1e9 + MUSE_VISION_GB + MUSE_VISION_ROOM_GB
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, MUSE_MMPROJ, "muse",
                        model["title"], {"max_tokens": 1024}, resident=fits)
+        # (the drafter beside the file and the resident encoder: 27.9 GB of an RTX 5090's 32 with UD-Q4_K_XL)
+        muse_dflash_step(a, data, cfg, gpus, bool(gpus) and backend == "cuda" and (gpus[0].get("vram_gb") or 0.0) + 0.5 >=
+                         MUSE_FILES[quant][0] / 1e9 + (MUSE_VISION_GB if fits else 0.0) + MUSE_VISION_ROOM_GB +
+                         MUSE_DFLASH_GB)
     if a.model in QWEN4_KEYS:
         if not mtp_q4_step(a, cfg, a.model, quant, backend, gpus):
             dflash_q4_step(a, data, cfg, gpus, backend, quant)

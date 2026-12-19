@@ -211,6 +211,8 @@ struct VerifyBuf {
     // replay's scratch state, a mv() reference's outputs
     float *chk_pre = nullptr, *chk_post = nullptr, *chk_ref = nullptr, *mvn_ref = nullptr;
     size_t mvn_ref_n = 0;
+    void* q4pack = nullptr;   // muse: the window's Q4_K activations packed a dot call (gf::mvn_pack_scratch)
+    size_t q4pack_n = 0;
     bool chk_pre_ok = false;
 };
 }  // namespace
@@ -435,6 +437,15 @@ bool Glm5Model::verify_alloc(std::string& err) {
     if (ok && (g.q35_dense() || g.laguna)) {   // the dense qwen35's FFN a column (laguna's layer 0): gate / up rows and the q8_1 h for down
         f(V->glm_dg, (size_t) g.n_ff_dense); f(V->glm_du, (size_t) g.n_ff_dense);
         b(V->glm_dhq, (size_t) g.n_ff_dense / 32 * kQ8);
+    }
+    // muse: the scratch of the window's packed Q4_K GEMVs (mvn_kernel_q4p) - a call's widest activations, the FFN's h
+    if (ok && g.muse) {
+        V->q4pack_n = gf::mvn_pack_bytes(std::max((int) g.n_ff_dense, (int) g.n_embd), TM);
+        if (cudaMalloc(&V->q4pack, V->q4pack_n) != cudaSuccess) {
+            cudaGetLastError();
+            V->q4pack = nullptr;
+            V->q4pack_n = 0;
+        }
     }
     V->st[0] = fast_->cs;
     for (int t = 0; t < TM && ok; ++t) {
@@ -1749,6 +1760,12 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
     const size_t state_n = (size_t) Sd * HV * Sd, conv_n = (size_t) C * (g.d_conv - 1);
     const auto Rt = [&](int t) { return V->R + (size_t) t * 2 * E; };   // (its pair's first half)
     const bool prof = F->prof_on;
+    // muse: the window's Q4_K GEMVs with the activations packed a dot call (the same sums; glm_fast.cu mvn_kernel_q4p)
+    struct PackOn {
+        bool on;
+        PackOn(void* p, size_t n) : on(p != nullptr) { if (on) gf::mvn_pack_scratch(p, n); }
+        ~PackOn() { if (on) gf::mvn_pack_scratch(nullptr, 0); }
+    } pack_on(g.muse ? V->q4pack : nullptr, V->q4pack_n);
     static std::vector<std::string> names;
     if (prof && names.empty())
         for (int n = 1; n <= kVerifyMax; ++n)
