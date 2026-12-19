@@ -235,6 +235,8 @@ class ChatTemplate:
             kwargs.setdefault("bos_token", self.bos_token or "<|begin_of_text|>")   # (the template opens with it)
             # (the template's "Current date" line: strftime_now is not in this environment)
             kwargs.setdefault("current_date", time.strftime("%Y-%m-%d"))
+            if isinstance(schema, dict) and schema:   # (the template's place for response_format: its system turn)
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
             messages = ink_tool_names(messages)   # (a result is headed with its call's name: <|start|>tool NAME)
             if tools:   # (the template reads either form; OpenAI's, as the others get it)
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}

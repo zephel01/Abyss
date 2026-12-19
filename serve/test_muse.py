@@ -88,6 +88,11 @@ class MuseTemplate(unittest.TestCase):
             out = self.t.render(USER, current_date="2026-12-19", **effort_kwargs(value))
             self.assertIn("Reasoning strength: %d." % n, out, value)
 
+    def test_json_schema(self):
+        out = self.t.render(USER, json_schema={"type": "object", "properties": {"a": {"type": "string"}}})
+        self.assertIn('the output must adhere to the following json schema: {"type": "object", "properties": '
+                      '{"a": {"type": "string"}}}', out.replace("&quot;", '"'))
+
     def test_tools_and_a_past_call(self):
         msgs = USER + [{"role": "assistant", "content": "",
                         "tool_calls": [{"function": {"name": "get_weather", "arguments": {"city": "Tokyo"}}}]},
