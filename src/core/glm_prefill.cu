@@ -1679,7 +1679,9 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
                 if (pend > avail + ((size_t) 3 << 30) && q35d_defer_on() &&
                     (getenv("STRATA_Q35D_LOAN") == nullptr || std::atoi(getenv("STRATA_Q35D_LOAN")) != 0))
                     return std::clamp<size_t>(avail / 4, (size_t) 512 << 20, (size_t) 1536 << 20);
-                return std::clamp<size_t>(av / 4, (size_t) 512 << 20, (size_t) 4 << 30);
+                // (muse: half - its Q8_0 on a 32 GB card left ~2.4 GB, whose quarter read a 2K prompt in two chunks of
+                // 1792 + 256 tokens and 32K in 19; half: ~4K-token chunks, 1.5 GB still free after the placement)
+                return std::clamp<size_t>(g.muse ? av / 2 : av / 4, (size_t) 512 << 20, (size_t) 4 << 30);
             }
             if (stride_sum == 0) return avail;
             int64_t k = std::max<int64_t>(0, per - keep);
@@ -1879,7 +1881,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         prefill_destroy();
         return true;
     }
-    if (g.dsv4() && cudaMalloc(&S->toks_d, (size_t) T * sizeof(int)) != cudaSuccess) {   // the hash routing's tokens
+    if ((g.dsv4() || g.muse) && cudaMalloc(&S->toks_d, (size_t) T * sizeof(int)) != cudaSuccess) {   // the hash routing's tokens (muse: the embedding's)
         cudaGetLastError();
         S->toks_d = nullptr;
         std::fprintf(stderr, "glm prefill: CUDA%d the token buffer did not allocate - token by token\n", dev_);
@@ -2036,7 +2038,8 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
         // (no more than the chunk: a small card's 1024-token chunks left half of 2048 rows' 322 MB unused)
         const int rows = [&] {
             const char* v = getenv("STRATA_Q35D_MMQ_ROWS");
-            const int r = std::max(256, std::min(8192, v != nullptr ? std::atoi(v) : 2048)) / 256 * 256;
+            // (muse: 4096 - its 6656 x 19968 FFN at 8K tokens 4,059 -> 4,222 tok/s, 32K 3,682 -> 3,887; 8192: 3,853)
+            const int r = std::max(256, std::min(8192, v != nullptr ? std::atoi(v) : g_.muse ? 4096 : 2048)) / 256 * 256;
             return std::max(256, std::min(r, (int) (S->T + 255) / 256 * 256));
         }();
         const auto al = [](size_t b) { return (b + 255) / 256 * 256; };
@@ -5110,18 +5113,30 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 const int D = lk::kHeadDim, H = Ly.lag_heads, HDq = H * D, KV = g.attn_head_kv * D;
                 float* gl = B.qf + (size_t) tn * HDq;   // (muse: HDq a row, as q35's gate half)
                 const int GW = g.muse ? HDq : H;
-                hgemm_q(Ly.aq, HDq, E, x16, E, B.qf, HDq, tn, 0.0f);
-                hgemm_q(Ly.ak, KV, E, x16, E, B.k, KV, tn, 0.0f);
-                hgemm_q(Ly.av, KV, E, x16, E, B.v, KV, tn, 0.0f);
-                if (!g.hyv3) hgemm_q(Ly.lag_g, GW, E, x16, E, gl, GW, tn, 0.0f);
+                // (muse: the projections through MMQ / the own int8 GEMM where the dense FFN's buffers exist - the
+                // weights as stored, x as q8_1, as llama.cpp; FP16 GEMMs over the dequantized weights took 2.5x the time)
+                const auto proj = [&](const WSlot& w, int N, float* Y) {
+                    if (!g.muse || !mmq_gemm(w, N, E, xs, Y, tn)) hgemm_q(w, N, E, x16, E, Y, N, tn, 0.0f);
+                };
+                proj(Ly.aq, HDq, B.qf);
+                proj(Ly.ak, KV, B.k);
+                proj(Ly.av, KV, B.v);
+                if (!g.hyv3) proj(Ly.lag_g, GW, gl);
                 S->mark("lag_proj", s);
                 const bool swa = Ly.lag_swa;
                 for (int a = 0; a < tn; a += Glm5Geometry::kLagSlice) {
                     const int an = std::min(Glm5Geometry::kLagSlice, tn - a);
+                    // the slice's (cos, sin) once a row (rope_table: prep_kernel's own double sincos, the same values -
+                    // a sincos an element in FP64 took 240 us a layer at 2K rows), in ao16 (written after the slices)
+                    const int nr = swa ? g.n_rot_swa : g.n_rot;
+                    float2* cs = nr > 0 ? reinterpret_cast<float2*>(B.ao16) : nullptr;
+                    if (cs != nullptr)
+                        lk::rope_table(swa ? F->lag_freq_swa : F->lag_freq, nr, swa ? F->lag_mscale_swa : F->lag_mscale,
+                                       pt0 + a, an, cs, s);
                     lk::attn_prep_rows(B.qf + (size_t) a * HDq, B.k + (size_t) a * KV, B.v + (size_t) a * KV, Ly.q_norm,
-                                       Ly.k_norm, g.norm_eps, H, g.attn_head_kv, swa ? g.n_rot_swa : g.n_rot,
+                                       Ly.k_norm, g.norm_eps, H, g.attn_head_kv, nr,
                                        swa ? F->lag_freq_swa : F->lag_freq, swa ? F->lag_mscale_swa : F->lag_mscale,
-                                       pt0 + a, an, Ly.lag_ring, Ly.kc, Ly.vc, B.q + (size_t) a * HDq, s, nullptr,
+                                       pt0 + a, an, Ly.lag_ring, Ly.kc, Ly.vc, B.q + (size_t) a * HDq, s, cs,
                                        q35_kv_, g.muse);
                     // the tensor-core kernel (prompt_flash_attn), else (HIP, under sm_80, STRATA_PROMPT_FA_OLD=1)
                     // the CUDA-core one
@@ -5136,7 +5151,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 else if (!g.hyv3) lk::gate_rows(B.ao, gl, tn, H, s);
                 S->mark("lag_attn", s);
                 if (t0 + tn == T) dump_row("attn_gated-" + std::to_string(il), B.ao, HDq, tn - 1);
-                if (!skip_output) {
+                if (!skip_output && !(g.muse && mmq_gemm(Ly.out, E, HDq, B.ao, mixer, tn))) {
                     gb::f32_to_f16(B.ao, B.ao16, (int64_t) tn * HDq, s);
                     hgemm_q(Ly.out, E, HDq, B.ao16, HDq, mixer, E, tn, 0.0f);
                 }
@@ -8140,6 +8155,20 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
         const int64_t i = cs[(size_t) c];
         if (g.is_hy4())   // (rows of the residual's width into its own streams; the Engram rows read)
             return hy4_prompt_embed(tokens.data() + i, pos_start + i, T, hy4_io(S, (size_t) S->T * E), err);
+        // muse: the rows on the GPU from the host-mapped table (the token path's embed_rows_q, the same dequantization)
+        // - the host's rows and their 54 MB copy took 13 ms of a 2K prompt's 480, the GPU idle
+        if (g.muse && fast_->emb_tab_d != nullptr && S->toks_d != nullptr && !has_image_rows() && !prism_on()) {
+            cudaMemcpyAsync(S->toks_d, tokens.data() + i, (size_t) T * sizeof(int), cudaMemcpyHostToDevice, fast_->cs);
+            if (!strata::kernels::glmf::embed_rows_q(pack_emb_type_, fast_->emb_tab_d, S->toks_d, T, E, S->x, fast_->cs)) {
+                err = "muse: the prompt's embedding rows (no GPU kernel for the table's type)";
+                return false;
+            }
+            S->img_on = false;
+            abl_res(S->x, T, E, fast_->cs);
+            strata::kernels::muse::norm_rows(S->x, nullptr, g.norm_eps, T, E, fast_->cs);   // (rms, no weight)
+            gb::embed_rows(S->x, S->R, T, E, fast_->cs);
+            return true;
+        }
         const auto emb_ta = std::chrono::steady_clock::now();
         if (!glmfast::cuda_ok(cudaStreamSynchronize(fast_->cs), "glm prompt embedding", err)) return false;
         const auto emb_tb = std::chrono::steady_clock::now();

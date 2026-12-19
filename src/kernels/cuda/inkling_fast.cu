@@ -3103,4 +3103,12 @@ void ctrl_tok(const CtrlTok& a, int n_embd, cudaStream_t s) {
     check("ctrl_tok");
 }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, softcap_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::ink

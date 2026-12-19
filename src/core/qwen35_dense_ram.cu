@@ -16,6 +16,7 @@
 // less STRATA_Q35D_RESERVE_MB (512).  STRATA_Q35D_GPU_LAYERS=<n> caps the VRAM layers (tests); STRATA_Q35D_RAM=0 keeps
 // every FFN in VRAM (v1.3.138's load: a card too small stops at the load).  STRATA_Q35D_THREADS: the CPU threads.
 #include "glm_fast_state.hpp"
+#include "strata/kernels/module_warm.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/cpu/lane_q81.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -869,6 +870,21 @@ bool Glm5Model::q35d_place(std::string& err) {
     if (ekv_on()) {   // elastic KV: whole VRAM copies of the RAM layers in the KV's unmapped room, else the KV maps whole
         if (m > 0 && !q35d_elastic_grow(err)) return false;
         if (Q->elastic.empty() && !ekv_kv_all(err)) return false;
+    }
+    // Muse-Glimmer: the modules of its prompt and token paths' kernels loaded now (module_warm.hpp) - lazily the first
+    // prompt loaded them mid-way (~125 ms of a 2K prompt's 604).  After the placement: its reserve counts them
+    if (g.muse) {
+        namespace sk = strata::kernels;
+        for (void (*w)() : {sk::glmf::warm_module, sk::q35::warm_module, sk::glmb::warm_module, sk::lag::warm_module,
+                            sk::fpa::warm_module, sk::ink::warm_module, sk::muse::warm_module,
+                            strata::prefill::own::warm_module, strata::prefill::mmq::warm_module})
+            w();
+        // (and the conversation snapshot's pinned buffer, which the first prompt's end allocated: 15 ms there)
+        if (q35_snap_h_ == nullptr && cudaHostAlloc(&q35_snap_h_, std::max(q35_snap_bytes(), (size_t) 64),
+                                                    cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            q35_snap_h_ = nullptr;
+        }
     }
     return true;
 }

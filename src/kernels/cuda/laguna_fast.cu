@@ -414,4 +414,12 @@ void gate_rows(float* o, const float* g, int T, int n_head, cudaStream_t s) {
     gate_kernel<<<dim3(n_head, T), kD, 0, s>>>(o, g, n_head);
 }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, rope_table_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::lag

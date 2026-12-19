@@ -7152,4 +7152,12 @@ bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, c
     return true;
 }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, quantize_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::glmf

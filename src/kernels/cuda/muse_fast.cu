@@ -62,4 +62,12 @@ void sigmoid_gate(float* o, const float* g, int64_t n, cudaStream_t s) {
 
 int launch_errors() { return g_errors.load(); }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, norm_rows_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::muse

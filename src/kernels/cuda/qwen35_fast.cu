@@ -3418,4 +3418,12 @@ void set_rope_yarn(const float* freq, int half, float mscale) {
     check("set_rope_yarn");
 }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, add_rms_rows_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::q35
