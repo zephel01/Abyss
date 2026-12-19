@@ -50,6 +50,13 @@ size_t attn_part_floats(int rows, int n_head, int max_splits);
 void attn(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0,
           int T, int window, float scale, float* part, int max_splits, float* out, cudaStream_t s, int kv = 0);
 
+/// attn's few-rows case (a token, a verify window) with each row's splits from its own key count: a position sums the
+/// same whatever other rows share the launch (a verify window's row as the token path's), and the 4 warps of a block
+/// share a split's V rows.  false: not taken (part null, 1024+ pairs, a split over the shared scores) - the caller
+/// runs attn.
+bool attn_rows(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0,
+               int T, int window, float scale, float* part, int max_splits, float* out, cudaStream_t s, int kv = 0);
+
 /// o[t][h][d] *= softplus(g[t][h]) (the per-head output gate), T rows of n_head heads of 128.
 void gate_rows(float* o, const float* g, int T, int n_head, cudaStream_t s);
 

@@ -5074,7 +5074,8 @@ template <int K>
 __global__ void __launch_bounds__(1024) rms_q8_kernel(float* __restrict__ h, const float* __restrict__ add,
                                                       const float* __restrict__ w, float eps, int n,
                                                       float* __restrict__ x, block_q8_1* __restrict__ xq,
-                                                      int64_t hs = 0, int64_t as = 0, int64_t xs = 0, int64_t qs = 0) {
+                                                      int64_t hs = 0, int64_t as = 0, int64_t xs = 0, int64_t qs = 0,
+                                                      const float* __restrict__ pw = nullptr, float peps = 0.0f) {
     __shared__ float sred[32];
     if (blockIdx.x > 0) {
         h += blockIdx.x * hs;
@@ -5084,13 +5085,28 @@ __global__ void __launch_bounds__(1024) rms_q8_kernel(float* __restrict__ h, con
     }
     const int tid = threadIdx.x, lane = tid & 31;
     float v[K];
+    // pw (muse's sandwich norms, rms_q8_post): add is first RMS-normed with weight pw (eps peps) - norm_rows' work in
+    // this launch, add itself left as it is
+    float pinv = 1.0f;
+    if (pw != nullptr) {
+        float ps = 0.0f;
+#pragma unroll
+        for (int i = 0; i < K; ++i) {
+            const int e = tid + 1024 * i;
+            v[i] = e < n ? add[e] : 0.0f;
+            ps += v[i] * v[i];
+        }
+        ps = block_sum(ps, sred);
+        pinv = rsqrtf(ps / (float) n + peps);
+        __syncthreads();   // (sred again below)
+    }
     float ss = 0.0f;
 #pragma unroll
     for (int i = 0; i < K; ++i) {
         const int e = tid + 1024 * i;
         float t = e < n ? h[e] : 0.0f;
         if (add != nullptr && e < n) {
-            t += add[e];
+            t += pw != nullptr ? v[i] * pinv * pw[e] : add[e];
             h[e] = t;
         }
         v[i] = t;
@@ -6943,6 +6959,15 @@ void rms_q8(float* h, const float* add, const float* w, float eps, int n, float*
     if (n <= 4096) rms_q8_kernel<4><<<1, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq);
     else rms_q8_kernel<8><<<1, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq);
     launch_check("rms_q8");
+}
+
+void rms_q8_post(float* h, const float* add, const float* pw, float peps, const float* w, float eps, int n, float* x,
+                 void* xq, int rows, int64_t ld, cudaStream_t s) {
+    if (rows < 1) return;
+    const int64_t qs = ld / 32;   // (block_q8_1 rows of ld values)
+    if (n <= 4096) rms_q8_kernel<4><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, ld, ld, ld, qs, pw, peps);
+    else rms_q8_kernel<8><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, ld, ld, ld, qs, pw, peps);
+    launch_check("rms_q8_post");
 }
 
 void rms_q8_rows(float* h, int64_t hs, const float* add, int64_t as, const float* w, float eps, int n, float* x,
