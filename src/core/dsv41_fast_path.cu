@@ -140,6 +140,9 @@ struct V41Engram {
     HANDLE h[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};   // the tables' files, overlapped
 #else
     int fd[2] = {-1, -1};
+    // STRATA_DS41_ENGRAM_DIRECT=1: the rows read with O_DIRECT (fdd) - none of the ~200 GB tables' pages go
+    // through the page cache, whose state (what earlier prompts left there) made a 66K prompt's row reads swing 10x
+    int fdd[2] = {-1, -1};
 #endif
     uint64_t off[2] = {0, 0}, rows[2] = {0, 0};
     int layer[2] = {-1, -1};
@@ -256,6 +259,11 @@ bool engram_open(const std::string& pack, V41Engram& E, std::string& err) {
             E.fd[k] = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             if (E.fd[k] < 0) { err = "deepseek41: cannot open the Engram table in " + path; return false; }
             posix_fadvise(E.fd[k], 0, 0, POSIX_FADV_RANDOM);   // (264-byte rows at random: no readahead)
+            if (const char* d = getenv("STRATA_DS41_ENGRAM_DIRECT"); d != nullptr && std::atoi(d) != 0) {
+                E.fdd[k] = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECT);
+                std::fprintf(stderr, "deepseek41: Engram table %d read with O_DIRECT%s (STRATA_DS41_ENGRAM_DIRECT=1)\n", k,
+                             E.fdd[k] < 0 ? " - refused, buffered as before" : "");
+            }
 #endif
             E.off[k] = off;
             E.rows[k] = rows;
@@ -675,6 +683,33 @@ static bool engram_read(V41Engram& E, int k, uint64_t at, uint8_t* dst, size_t n
         done += (size_t) r;
     }
 #else
+    if (E.fdd[k] >= 0) {   // O_DIRECT: the 4 KB blocks around [at, at + n) into an aligned per-thread buffer
+        struct Bounce {
+            uint8_t* p = nullptr;
+            size_t cap = 0;
+            ~Bounce() { std::free(p); }
+        };
+        static thread_local Bounce bb;
+        const uint64_t a0 = at & ~(uint64_t) 4095, a1 = (at + n + 4095) & ~(uint64_t) 4095;
+        const size_t need = (size_t) (a1 - a0);
+        if (bb.cap < need) {
+            std::free(bb.p);
+            bb.p = (uint8_t*) std::aligned_alloc(4096, need);
+            bb.cap = bb.p ? need : 0;
+        }
+        size_t got = 0;
+        while (bb.p != nullptr && got < need) {
+            const ssize_t r = pread(E.fdd[k], bb.p + got, need - got, (off_t) (a0 + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;   // (short at the file's end: the rows are inside it)
+            got += (size_t) r;
+        }
+        if (got >= (size_t) (at - a0) + n) {
+            std::memcpy(dst, bb.p + (at - a0), n);
+            return true;
+        }
+        // (fall through: the buffered fd as before)
+    }
     while (done < n) {
         const ssize_t r = pread(E.fd[k], dst + done, n - done, (off_t) (at + done));
         if (r < 0 && errno == EINTR) continue;
