@@ -69,6 +69,7 @@ public:
     int device, primary = -1, emb = 0, ff = 0, experts = 0;
     size_t budget, used = 0;
     bool opened = false;
+    bool priced = false;   // (its price against the CPU lane taken, after the first placement - #77)
     std::atomic<bool> active{false}, failed{false};
     cudaStream_t stream = nullptr;
     uint8_t *pool = nullptr, *owned_d = nullptr;
@@ -346,6 +347,38 @@ public:
         const bool ok = check(selected.status, "select device", err) && check(settle(), "completion", err);
         if (ok) for (int i = 0; i < emb; ++i) sum[i] += out_h[i];
         wait_ms += ms(t);
+        return ok;
+    }
+    // the helper's round trip for a route of n (<= kPer) of layer il's resident experts, timed after a placement on a
+    // zero input (the best of reps, after one warm-up): out_launch the caller's own time to send the call (begin),
+    // out_rt from sending it to its answer added (begin + finish).  The counters are left as they were.  (#77: the
+    // price against the CPU lane, expert_helper_decode_begin)
+    bool time_route(int il, int n, int gu, int down, size_t down_off, float limit, int reps, double& out_rt,
+                    double& out_launch, std::string& err) {
+        std::vector<int> ids;
+        for (const auto& slot : slots[(size_t) il])
+            if (slot.key >= 0 && (int) ids.size() < std::min(n, kPer)) ids.push_back(slot.key - il * experts);
+        if (ids.empty()) { err = "expert helper: no resident expert to time"; return false; }
+        const uint64_t c0 = calls, e0 = computed;
+        const double keep_launch = launch_ms, keep_wait = wait_ms;
+        std::vector<float> x((size_t) emb, 0.0f), sum((size_t) emb, 0.0f), w(ids.size(), 1.0f);
+        out_rt = out_launch = 1e30;
+        bool ok = true;
+        for (int r = 0; r <= reps && ok; ++r) {
+            const auto t0 = Clock::now();
+            ok = begin(il, (int) ids.size(), ids.data(), w.data(), x.data(), gu, down, down_off, limit, err);
+            const double tl = ms(t0);
+            ok = ok && finish(sum.data(), err);
+            const double tr = ms(t0);
+            if (ok && r > 0) {
+                out_rt = std::min(out_rt, tr);
+                out_launch = std::min(out_launch, tl);
+            }
+        }
+        calls = c0;
+        computed = e0;
+        launch_ms = keep_launch;
+        wait_ms = keep_wait;
         return ok;
     }
     void disable() {

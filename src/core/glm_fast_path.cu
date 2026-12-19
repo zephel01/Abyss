@@ -15,6 +15,7 @@
 // Victims come only from the requesting layer's own slot partition, so no kernel can be reading a
 // slot while it is overwritten: the device is parked in that layer's wait kernel, the layer's
 // resident experts are excluded, and every other layer's slots are untouched.
+#include "glm_expert_helper_price.hpp"
 #include "glm_fast_state.hpp"
 #include "shard_io.hpp"
 #include "glm_pool_pin.hpp"
@@ -740,27 +741,10 @@ static int k_slots(const Glm5Geometry& g) { return std::max(8, g.n_exp_used); }
 // the CPU lane's split table covers f = 0..plan_f(g) RAM-tier experts a route (4 bits each in 64: at most 15)
 static int plan_f(const Glm5Geometry& g) { return std::min(15, k_slots(g)); }
 
-// a route's time with k of its f RAM-tier experts on the host: the slower of the PCIe lane and the CPU lane
-static double split_t(int f, int k, double c_ms, double over_ms, double p_ms) {
-    return k == 0 ? p_ms * f : std::max(p_ms * (f - k), over_ms + c_ms * k);
-}
-
-// the split's k for f: the least time; ties keep the PCIe lane - unless tie_cpu (fast_cpu_lane_setup's NEAR-TIES),
-// then the largest k within 5% of the best
-static int split_k(int f, double c_ms, double over_ms, double p_ms, bool tie_cpu) {
-    int k = 0;
-    double best = p_ms * f;
-    for (int kk = 1; kk <= f; ++kk) {
-        const double t = split_t(f, kk, c_ms, over_ms, p_ms);
-        if (t < best - 1e-9) {
-            best = t;
-            k = kk;
-        }
-    }
-    for (int kk = f; kk > k && tie_cpu; --kk)
-        if (split_t(f, kk, c_ms, over_ms, p_ms) <= best * 1.05) return kk;
-    return k;
-}
+// the CPU lane's split (a route's time with k of its f RAM-tier experts on the host; the split's k for f):
+// glm_expert_helper_price.hpp, which prices the expert helper by them too
+using strata::core::split_t;
+using strata::core::split_k;
 
 static float* fa_take(uint8_t*& at, size_t floats) {
     float* p = (float*) at;
@@ -2742,6 +2726,86 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
         return;
     }
     H.report("prepared");
+    // THE PRICE (#77): once, after the first placement - the helper's round trip timed on its own experts, against
+    // what the CPU lane's split already gives (glm_expert_helper_price.hpp).  Where the CPU lane is the cheaper side
+    // (it already takes most of a route's RAM-tier experts) the helper is declined and freed, the engine runs as
+    // without it - as --layer-split auto declines a slower split.  STRATA_GLM_EXPERT_HELPER_FORCE=1 keeps it (to
+    // measure); the line is printed either way
+    if (!H.priced) {
+        H.priced = true;
+        int il_t = -1;
+        size_t best = 0;
+        for (int il = 0; il < g_.n_layers; ++il) {
+            size_t n = 0;
+            for (const auto& slot : H.slots[(size_t) il]) n += slot.key >= 0;
+            if (n > best) { best = n; il_t = il; }
+        }
+        double rt1 = 0.0, rtn = 0.0, la1 = 0.0, lan = 0.0;
+        const int nmax = (int) std::min<size_t>(best, (size_t) std::max(2, std::min(g_.n_exp_used, GlmExpertHelper::kPer)));
+        bool timed = il_t >= 0 && nmax >= 2;
+        if (timed) {
+            const auto& L = F->L[(size_t) il_t];
+            std::string terr;
+            timed = H.time_route(il_t, 1, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 8, rt1, la1, terr) &&
+                    H.time_route(il_t, nmax, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 8, rtn, lan, terr);
+            if (!timed) {
+                H.disable();
+                std::fprintf(stderr, "%s; using the CPU lane\n", terr.c_str());
+                F->expert_helper.reset();
+                return;
+            }
+        }
+        // the helper's share of the PCIe side: the route counts of the RAM-held experts it holds, of all RAM-held ones
+        double held = 0.0, all = 0.0;
+        for (int il = 0; il < g_.n_layers; ++il)
+            for (int key : ranked[(size_t) il]) {
+                const double u = (double) F->usage[(size_t) key] + 1.0;
+                all += u;
+                if (H.owned[(size_t) key]) held += u;
+            }
+        // a routed expert is a RAM-tier one: the VRAM misses so far, else the share of experts not in VRAM
+        const uint64_t hi = F->hits.load(), mi = F->misses.load();
+        double q = 0.0;
+        if (hi + mi >= 4096) {
+            q = (double) mi / (double) (hi + mi);
+        } else {
+            size_t in_vram = 0;
+            for (int s : F->slot_of) in_vram += s >= 0;
+            q = 1.0 - (double) in_vram / (double) std::max<size_t>(1, F->slot_of.size());
+        }
+        strata::core::HelperCosts C;
+        C.c_ms = F->cpu_c_ms;
+        C.over_ms = F->cpu_over_ms;
+        C.p_ms = F->cpu_pd_ms;
+        C.plan = F->lean_armed ? F->cpu_plan_late : F->cpu_plan_start;   // (the lean: every RAM-tier expert on the CPU)
+        C.k_routed = g_.n_exp_used;
+        C.q_ram = q;
+        C.cover = all > 0.0 ? held / all : 0.0;
+        if (timed) {
+            C.rt1_ms = std::max(0.0, (rtn - rt1) / (double) (nmax - 1));
+            C.rt0_ms = std::max(0.0, rt1 - C.rt1_ms);
+            C.launch_ms = std::min(la1, lan);
+        }
+        const strata::core::HelperPrice pr = strata::core::price_expert_helper(C);
+        const char* fv = getenv("STRATA_GLM_EXPERT_HELPER_FORCE");
+        const bool force = fv != nullptr && std::atoi(fv) != 0;
+        char why[512];
+        std::snprintf(why, sizeof why, "a route's RAM-tier experts %.3f ms with the CPU lane and PCIe, %.3f ms with the "
+                                       "helper (%+.1f%%); an expert %.3f ms on the CPU, %.3f ms over PCIe, the helper's "
+                                       "round trip %.3f ms + %.3f an expert (send %.3f), it holds %.0f%% of the RAM-tier "
+                                       "experts' routes, %.0f%% of a route's experts in RAM",
+                      pr.lane_ms, pr.helper_ms, 0.0 - 100.0 * pr.saving + 0.0, C.c_ms, C.p_ms, C.rt0_ms, C.rt1_ms, C.launch_ms,
+                      100.0 * C.cover, 100.0 * C.q_ram);
+        if (pr.decline && !force) {
+            std::fprintf(stderr, "expert helper declined: the CPU lane is cheaper (%s); running without the helper "
+                                 "(STRATA_GLM_EXPERT_HELPER_FORCE=1 keeps it)\n", why);
+            H.disable();
+            F->expert_helper.reset();   // (no route has read its ownership table yet; the pool is freed)
+            return;
+        }
+        std::fprintf(stderr, "expert helper priced: %s -> %s\n", why,
+                     pr.decline ? "kept (STRATA_GLM_EXPERT_HELPER_FORCE=1)" : "on");
+    }
 }
 
 void Glm5Model::expert_helper_decode_end() {
@@ -4503,6 +4567,8 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     // the decode's own PCIe path (zero copy, above), the slower of the two timings
     const double over_ms = 0.04;
     const double pd_ms = std::max(p_ms, pz_ms);
+    F->cpu_pd_ms = pd_ms;   // (the expert helper's price, #77)
+    F->cpu_over_ms = over_ms;
     unsigned long long plan = 0;
     std::string tab;
     const char* pv = getenv("STRATA_GLM_CPU_PLAN");
