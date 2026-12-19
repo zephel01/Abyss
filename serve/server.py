@@ -1878,8 +1878,35 @@ def engine_args(cfg: dict) -> list[str]:
     if par not in (None, "", 1, "1") and "--parallel" not in args:
         args += ["--parallel", str(par)]
     if len(gpu_list(cfg)) > 1 and "--layer-split" not in args:
-        args += ["--layer-split", str(cfg.get("layer_split") or "auto")]
+        args += ["--layer-split", layer_split_value(cfg)]
     return args
+
+
+def layer_split_value(cfg: dict) -> str:
+    """The --layer-split the server passes with several GPUs: the config's "layer_split" ("auto" by default) - but "0"
+    when the config's env says STRATA_GLM_SPLIT=0 or turns the expert helper on (#77: the helper needs an unsplit model,
+    and an env-only "STRATA_GLM_SPLIT": "0" used to lose to the server's own "auto")."""
+    if _cfg_env(cfg, "STRATA_GLM_SPLIT").strip() == "0":
+        return "0"
+    helper = _cfg_env(cfg, "STRATA_GLM_EXPERT_HELPER").strip()
+    if helper not in ("", "0"):
+        return "0"
+    return str(cfg.get("layer_split") or "auto")
+
+
+def layer_split_note(cfg: dict) -> str | None:
+    """The startup line about the layer split, from the argument the engine really gets (#77: it used to say "split"
+    from the config alone, also when "args" or the env had turned the split off)."""
+    if len(gpu_list(cfg)) < 2:
+        return None
+    args = engine_args(cfg)
+    val = args[args.index("--layer-split") + 1] if "--layer-split" in args[:-1] else "auto"
+    if val == "0":
+        helper = _cfg_env(cfg, "STRATA_GLM_EXPERT_HELPER").strip()
+        why = f"the expert helper on GPU {gpu_list(cfg)[int(helper)]}" if helper.isdigit() and 0 < int(helper) < \
+            len(gpu_list(cfg)) else "layer split off"
+        return f"[abyss] GPUs {gpu_list(cfg)}: the model on GPU {gpu_list(cfg)[0]}, no layer split ({why})"
+    return f"[abyss] layer split across GPUs {gpu_list(cfg)} ({val})"
 
 
 # the integrated Radeons the iGPU lane (libabyss_igpu.so) runs on
@@ -5524,8 +5551,8 @@ def main() -> int:
             print("loading the vision encoder ...", flush=True)
             vision = Vision(vcfg, log=vlog, env=venv)
         print("loading the model (the first start takes a minute or two) ...", flush=True)
-        if len(gpu_list(cfg)) > 1:
-            print(f"[abyss] layer split across GPUs {gpu_list(cfg)} ({cfg.get('layer_split') or 'auto'})", flush=True)
+        if (note := layer_split_note(cfg)) is not None:
+            print(note, flush=True)
         engine = StrataEngine(cfg["exe"], engine_args(cfg), cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env)
         warn_tight_ram(engine.info.get("arena_mib"))
         if on_demand:

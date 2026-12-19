@@ -63,8 +63,10 @@ uploaded from the RAM tier once.
    }
    ```
 
-   `STRATA_GLM_SPLIT=0` keeps the model on the first card (with two cards listed the server asks for `--layer-split
-   auto`, and the helper needs an unsplit model). The helper needs the CPU lane and no iGPU lane - a discrete-only box
+   `STRATA_GLM_SPLIT=0` keeps the model on the first card: the helper needs an unsplit model. (From v1.3.278 the server
+   passes `--layer-split 0` by itself when the env turns the helper on or sets `STRATA_GLM_SPLIT=0`, and its startup line
+   says `no layer split (the expert helper on GPU N)`; before, an env-only `STRATA_GLM_SPLIT=0` lost to the server's own
+   `--layer-split auto` - put `--layer-split 0` in `"args"` there, #77.) The helper needs the CPU lane and no iGPU lane - a discrete-only box
    such as an EPYC or Threadripper has none. `_GIB`: what is free on the helper card minus about 1 GiB (the helper
    keeps 512 MiB for itself; the engine's line `expert helper: HIP1 ... of ... GB free` shows what there is).
 4. In the engine's log: `expert helper: HIP1 <card> (gfx1201), ...`, then after the first prompt `expert helper
