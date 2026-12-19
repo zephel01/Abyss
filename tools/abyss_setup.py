@@ -3385,7 +3385,8 @@ def main() -> int:
         gb = model["gb_by_quant"].get(quant, model["gb"])
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB: the FFN rows that do not fit the GPU go to RAM)")
         S.say("  Muse-Glimmer-1.5-30B is new in this version (BETA): text only, one NVIDIA GPU; reasoning_effort xhigh")
-        S.say("  unless the request sets low / medium / high")
+        S.say("  unless the request sets low / medium / high.  RTX 5090, all in VRAM: UD-Q4_K_XL decodes ~79 tok/s, Q8_0")
+        S.say("  ~50; prompts ~2,700 tok/s at 2K, ~3,500 at 8K-32K")
         if S.ram_gb() < 30:
             S.warn("Muse-Glimmer keeps the FFN rows that do not fit the GPU in RAM: with under 32 GB of RAM it is not "
                    "measured")
