@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.276 - unreleased (draft)
+## v1.3.276 - 2026-12-19
 
 **Muse-Glimmer-1.5-30B in the setup (beta): `./setup-deepseek.sh --model muse-glimmer`.**
 - **Muse-Glimmer-1.5-30B** (Meta, GGUF arch `muse-glimmer`; beta, NVIDIA only, one GPU, text only; Apache-2.0): dense
