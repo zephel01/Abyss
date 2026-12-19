@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.278 - unreleased (draft)
+## v1.3.278 - 2026-12-19
 
 **Images on Gemma 4 26B-A4B (`--model gemma4`; NVIDIA, one GPU; setup asks, `--no-vision` skips).**
 - The encoder is `strata-vision` with unsloth's `mmproj-BF16.gguf` (1.19 GB, pinned to the commit of the GGUFs, size
