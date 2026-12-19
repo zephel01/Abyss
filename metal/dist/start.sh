@@ -198,27 +198,6 @@ if [ "$GB" -lt "$MIN" ] && [ "$FORCE" != 1 ]; then
     echo "  It would not fit.  --force tries anyway." >&2
     exit 1
 fi
-# the small setting: the GPU's share of memory (recommendedMaxWorkingSetSize) against the model's file, which is about
-# what it needs on the GPU (the MTP layer and token_embd left out, KV and work buffers added).  macOS gives the GPU
-# 2/3 of 32 GB or less (16 GB: 10.7 GB), unless iogpu.wired_limit_mb is set.  ABYSS_TEST_WSET_MB: pretend the limit
-# (as the engine does).
-if [ "$SMALL" != 0 ] && [ -f "$M" ]; then
-    WL=$(sysctl -n iogpu.wired_limit_mb 2>/dev/null || echo 0)
-    if [ -n "${ABYSS_TEST_WSET_MB:-}" ]; then LIM=$ABYSS_TEST_WSET_MB
-    elif [ "${WL:-0}" -gt 0 ] 2>/dev/null; then LIM=$WL
-    elif [ "$GB" -le 32 ]; then LIM=$(( GB * 1024 * 2 / 3 ))
-    else LIM=$(( GB * 1024 * 3 / 4 )); fi
-    GPU=$(( $(stat -f %z "$M" 2>/dev/null || stat -c %s "$M") / 1048576 ))
-    if [ "$GPU" -gt "$LIM" ] && [ "$FORCE" != 1 ]; then
-        if [ "$GB" -le 16 ]; then SUG=12800; else SUG=$(( (GPU + 1536 + 255) / 256 * 256 )); fi
-        echo "start.sh: the model needs about $(awk -v m="$GPU" 'BEGIN {printf "%.1f", m / 1024}') GB of GPU memory; macOS lets the GPU use $LIM MB of" >&2
-        echo "  this Mac's $GB GB.  Raise the limit, then start again:" >&2
-        echo "    sudo sysctl iogpu.wired_limit_mb=$SUG" >&2
-        echo "  (a restart undoes it, or: sudo sysctl iogpu.wired_limit_mb=0).  Close other apps while it runs." >&2
-        echo "  --force starts anyway (the engine warns; loading may fail, or generation stall)." >&2
-        exit 1
-    fi
-fi
 if [ "$GB" -lt 64 ]; then   # below 64 GB: it fits, but other apps' memory decides whether macOS swaps
     echo "start.sh: this Mac has $GB GB; the model keeps about $RES GB of it.  Close Chrome and other large apps" >&2
     echo "  while you use it: when macOS runs short it compresses and swaps, and generation stalls.  64 GB or more" >&2
@@ -240,6 +219,35 @@ else
     for f in "$M" "$E"; do
         [ -f "$f" ] || { echo "start.sh: $f not found (see README.txt, 'Model'; or pass --model / --ple)" >&2; exit 1; }
     done
+fi
+# the small setting (0.2.7, #75): the engine's --mem-check, from the GGUF's header and this setting (no weight page
+# read, no GPU buffer): the GPU memory it needs (buffers, nc-check, KV at the context) + a margin against the limit:
+# iogpu.wired_limit_mb when it is set, else Metal's recommendedMaxWorkingSetSize - the macOS default, which changes with
+# the version (16 GB: 10922 MB on macOS 27.2, 12124 MB on 27.3), so it is asked, not worked out.  The engine checks
+# again at every start (its "memory:" line); ABYSS_TEST_MEM_MB / ABYSS_TEST_WSET_MB / ABYSS_TEST_WIRED_MB pretend
+if [ "$SMALL" != 0 ]; then
+    MC=$(ABYSS_MTP=${ABYSS_MTP:-$MTP} "$D/abyss-metal" --model "$M" --ple "$E" --mem-check 2>/dev/null | grep '^MEMCHECK ' || true)
+    mc() { printf '%s\n' "$MC" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
+    if [ -z "$MC" ]; then
+        echo "start.sh: the GPU memory check did not run; the engine checks again as it starts (abyss-metal.log)" >&2
+    else
+        if [ "$(mc source)" = sysctl ]; then SRC="iogpu.wired_limit_mb"
+        else SRC="Metal's recommendedMaxWorkingSetSize (iogpu.wired_limit_mb is 0: the macOS default)"; fi
+        echo "start.sh: GPU memory: need $(mc need_mb) MB + margin $(mc margin_mb) MB at context $(mc ctx), limit $(mc lim_mb) MB from $SRC; macOS $(mc macos), memory $(mc mem_mb) MB"
+        if [ "$(mc fits)" != 1 ] && [ "$FORCE" != 1 ]; then
+            if [ "$(mc too_small)" = 1 ]; then
+                echo "start.sh: the model needs $(mc need_mb) MB of GPU memory (+ $(mc margin_mb) MB of room); that would leave macOS" >&2
+                echo "  under 3 GB of this Mac's $(mc mem_mb) MB.  It would not fit.  --force tries anyway." >&2
+                exit 1
+            fi
+            echo "start.sh: the model needs $(mc need_mb) MB of GPU memory (+ $(mc margin_mb) MB of room); macOS lets the GPU use" >&2
+            echo "  $(mc lim_mb) MB.  Raise the limit, then start again:" >&2
+            echo "    sudo sysctl iogpu.wired_limit_mb=$(mc suggest_mb)" >&2
+            echo "  (a restart undoes it, or: sudo sysctl iogpu.wired_limit_mb=0).  Close other apps while it runs." >&2
+            echo "  --force starts anyway (the engine warns; loading may fail, or generation stall)." >&2
+            exit 1
+        fi
+    fi
 fi
 # free memory now against the model's size (+4 GB for the engine's buffers and the server): a warning only, as
 # macOS can make room by compressing; but a Mac that is already short stalls while generating

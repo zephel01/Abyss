@@ -3,6 +3,7 @@
 // sum |w x|); ids, ranks, selections and copies: exact.  Run before and after a kernel is replaced (STAGE1 2a).
 #include <tuple>
 #include "forward.h"
+#include "memfit.h"
 #include "ple_host.hpp"
 
 #include "../shaders/common.h"
@@ -300,6 +301,46 @@ static const char *gemv_name(uint32_t t) {
 
 // ---------------------------------------------------------------- GEMV
 // nmat stacked matrices [M, K]; batch b uses ids[b] (or b); x at b * x_bs, y at b * y_bs
+// 0.2.7 (#75): the memory check on a 16 GB Mac (mem_fit: the limit's source, fits with MEM_MARGIN_MB, the suggestion)
+static void test_memfit() {
+    const uint64_t MB = 1048576, mem = 16384;
+    struct Case {
+        const char *name;
+        uint64_t need_mb, rec_mb;
+        long long wired;
+        bool fits;
+        const char *src;
+        uint64_t lim, suggest;
+    } cs[] = {
+        // macOS 27.3's default (sysctl 0): recommendedMaxWorkingSetSize 12124 MB, the 16 GB settings' 11.5 GB
+        {"memfit 16G sysctl 0, rec 12124", 11500, 12124, 0, true, "metal", 12124, 12800},
+        // the sysctl set (SMALL_MAC.ja.md's 12800): it is the limit (the device's value follows it)
+        {"memfit 16G sysctl 12800", 11500, 12800, 12800, true, "sysctl", 12800, 12800},
+        // macOS 27.2.1's default, 2/3 of 16 GB: does not fit, 12800 suggested
+        {"memfit 16G sysctl 0, rec 10922", 11500, 10922, 0, false, "metal", 10922, 12800},
+        // the margin's edge: need + 512 = the limit fits, one MB more does not
+        {"memfit 16G margin edge fits", 12124 - MEM_MARGIN_MB, 12124, 0, true, "metal", 12124, 12800},
+        {"memfit 16G margin edge over", 12124 - MEM_MARGIN_MB + 1, 12124, 0, false, "metal", 12124, 12800},
+        // the full settings (13.1 GB): does not fit; the suggestion is over 12800 (need + 1.5 GB)
+        {"memfit 16G need 13.1 GB", 13100, 12124, 0, false, "metal", 12124, 14848},
+    };
+    for (const Case &c : cs) {
+        const MemFit f = mem_fit(c.need_mb * MB, c.rec_mb * MB, c.wired, mem);
+        const bool ok = f.fits == c.fits && !strcmp(f.source, c.src) && f.lim_mb == c.lim && f.suggest_mb == c.suggest &&
+                        f.need_mb == c.need_mb;
+        report(c.name, ok, (double) f.lim_mb, "lim_mb");
+        if (!ok)
+            printf("  got fits %d source %s lim %llu suggest %llu need %llu\n", f.fits, f.source,
+                   (unsigned long long) f.lim_mb, (unsigned long long) f.suggest_mb, (unsigned long long) f.need_mb);
+    }
+    // too small: a 13.1 GB need's suggestion leaves under 3 GB of 16 GB
+    const MemFit t = mem_fit(13100 * MB, 12124 * MB, 0, mem);
+    report("memfit 16G too small", t.too_small, (double) t.suggest_mb, "suggest_mb");
+    // a byte over a MB rounds the need up
+    const MemFit r = mem_fit(11500 * MB + 1, 12124 * MB, 0, mem);
+    report("memfit need rounds up", r.need_mb == 11501, (double) r.need_mb, "need_mb");
+}
+
 static void test_gemv(const QType &q, int K, int Mr, int nmat, std::vector<int> ids, uint32_t x_bs, uint32_t y_bs,
                       const char *kernel = nullptr) {
     const int batch = ids.empty() ? 1 : (int) ids.size();
@@ -2205,6 +2246,7 @@ int main(int argc, char **argv) {
     const char *only = argc > 1 ? argv[1] : nullptr;
     auto want = [&](const char *g) { return !only || strstr(g, only); };
 
+    if (want("memfit")) test_memfit();
     if (want("nccheck")) {
         for (int nc : {2, 8}) {
             test_nccheck(QT[3], 2048, 1003, nc);   // Q8_0, a ragged M

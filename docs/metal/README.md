@@ -39,7 +39,7 @@ Other Macs (M1, M2, M4, 36 GB and 48 GB, ...) have not been tried yet.  Macs wit
 - From v0.2.2 the engram is read on the CPU (`ABYSS_PLE=host`, the default for a GGUF): only the rows each token needs (16 rows, about 1.2 KB).  macOS keeps the file in its page cache while memory allows; when it does not, the rows come from the SSD.  The output is the same as with `ABYSS_PLE=gpu`.
 - On a 64 GB M3 Max, `recommendedMaxWorkingSetSize` is 53084 MB, which is enough.  A 36 GB Mac's is about 27 GB (75%), above 26.1 GB.  36 GB and 48 GB Macs have not been tried on real hardware.
 - On a 36 GB Mac, the 26.1 GB resident plus the 11.5 GB engram file is more than 36 GB, so the engram cannot all stay in the page cache and some rows come from the SSD.  With every row read from the SSD (`ABYSS_PLE_NOCACHE=1`) on a 64 GB M3 Max, generation was about the same (within 1%) and the p4k prefill about 5% slower.  That was the M3 Max's internal SSD.  Some Macs (256 GB models, for example) have slower SSDs; not checked (a token reads only 16 rows, so it will most likely keep up).
-- If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then goes on (from v0.2.3; macOS may still find the room, or loading may fail).  `start.sh` checks first, stops with the same advice, and goes on with `--force`.  The setting lasts until the next restart (or `sudo sysctl iogpu.wired_limit_mb=0`):
+- If the total is over `recommendedMaxWorkingSetSize`, the engine prints what it needs and this advice, then goes on (from v0.2.3; macOS may still find the room, or loading may fail).  `start.sh` checks first (from v0.2.7: `abyss-metal --mem-check` works out the GPU memory the settings need from the GGUF's metadata, without reading the weights, and adds a 512 MB margin; the limit is `iogpu.wired_limit_mb` when it is set, otherwise Metal's `recommendedMaxWorkingSetSize`; one `start.sh: GPU memory:` line prints both and where the limit came from), stops with the same advice, and goes on with `--force`.  The setting lasts until the next restart (or `sudo sysctl iogpu.wired_limit_mb=0`):
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<the suggested value>
@@ -80,7 +80,7 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
 | No MTP layer (`ABYSS_MTP=0`), context 4096 (`ABYSS_CTX`), ubatch 256 | 11.76 GB |
 | + token_embd on the CPU (`ABYSS_EMBED=host`): what `start.sh` uses on 16 to 23 GB | 11.48 GB |
 
-- A 16 GB Mac's GPU limit is about 2/3 of its memory (10922 MB, 11.45 GB), just under 11.48 GB.  `start.sh` stops and suggests `sudo sysctl iogpu.wired_limit_mb=12800` (above).  That leaves about 3.5 GB for macOS and everything else: quit the browser and other apps.  Do not set it higher.
+- A 16 GB Mac's GPU limit depends on the macOS version: 10922 MB (2/3) up to macOS 27.2, 12124 MB on macOS 27.3 (reported on an M4).  The engine needs about 11.0 GB with these settings (from v0.2.7 counted exactly: 10999 MB at context 4096), plus the 512 MB margin.  At 12124 MB it fits; at 10922 MB `start.sh` stops and suggests `sudo sysctl iogpu.wired_limit_mb=12800` (above).  That leaves about 3.5 GB for macOS and everything else: quit the browser and other apps.  Do not set it higher.
 - The answers are the same as llama.cpp's on the same file (7 checks of STAGE1.ja.md, all within the line: top-1 within 1.0 point, KL within 10%), but a 2-bit file answers less well than Q4.
 - Speed: not measured on a small Mac.  The estimate (SMALL_MAC.ja.md, memory bandwidth × 0.64 ÷ bytes read per token) is about 21 tok/s on an M1 (68 GB/s), more in proportion on faster memory; a small GPU may be slower still, held back by the IQ decoding.  The M3 Max (400 GB/s) imitating the 16 GB setting gave 88 tok/s: that is not a 16 GB Mac's speed.
 - The engram does not stay in the page cache next to the model on these Macs, so most rows come from the SSD (see the 36 GB note above).
@@ -253,12 +253,15 @@ When it cannot run, it says why, then prints `ERR ...` and exits.
 | `ABYSS_CTX` | 8192 | The context when there is no `--max-context` (`start.sh` sets 4096 on 16 to 23 GB) |
 | `ABYSS_TIME_TRACE` | unset | A file: one line per generated token with the GPU end, completion-handler and next-start times, to find pauses ([LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)). The output is the same |
 | `ABYSS_MTP_AUTO` | MLX: 1, GGUF: 0 | 1: when the last 32 drafts' acceptance is below the break-even (from the measured iteration and token times), generate 64 tokens without drafts, then try 16 drafts. The output is the same. Not with the host engram or sampling |
-| `ABYSS_NC_CHECK` | 1 | 1: the first time each multi-column kernel meets a shape, it is run once on random input next to the path it would fall back to (one column at a time); if any bit differs, that shape uses the fallback from then on (a `[nc-check]` line on stderr with the GPU name). The run ends with `nc-check <GPU>: N ok / M off / T ms`. `0` off, `log` a line for every shape, `fail:<part of the kernel name>` (`all`: every shape) forces the fallback for testing |
+| `ABYSS_NC_CHECK` | 1 | 1: the first time each multi-column kernel meets a shape, it is run once on random input next to the path it would fall back to (one column at a time); if any bit differs, that shape uses the fallback from then on (a `[nc-check]` line on stderr with the GPU name). The run ends with `nc-check <GPU>: N ok / M off / T ms` (from v0.2.7 with `(pipelines P ms, gpu wait G ms)`: where the time went). `0` off, `log` a line for every shape, `fail:<part of the kernel name>` (`all`: every shape) forces the fallback for testing |
+| `ABYSS_PSO_WARM` | 1 | 0: do not build the multi-column kernels' pipelines in the background while the model loads (v0.2.7); they are made at the first nc-check instead, as up to v0.2.6.  On a cold shader cache (the first start after an install or a macOS update) building them ahead took 0.2 to 0.5 s off the first answer on the M3 Max |
 | `ABYSS_QSA_SG` | 6144 | The indexer picks its blocks with `qsa_rank_sg` up to this many complete blocks (context 24576), above with `qsa_select` (v0.2.6; the same blocks either way, only the time differs). `0` always `qsa_select` (v0.2.5's way) |
 | `ABYSS_MTP_PRE` | 1 | 0: do not encode MTP's next iteration ahead (MLX folders only) |
 | `ABYSS_WAIT` | spin | `block`: generation waits by sleeping, as up to v0.2.4 (together with `ABYSS_CBEV=shared`) |
 
 `--max-context N` (up to 8192) makes the context shorter.
+
+`--mem-check` (v0.2.7, GGUF only) prints one `MEMCHECK need_mb=... lim_mb=... fits=...` line and exits (0 when it fits, 3 when not): the GPU memory the model and settings need, worked out from the GGUF's metadata without reading the weights or taking GPU memory (under 0.1 s), against the limit with a 512 MB margin.  `start.sh` uses it.
 
 ## Speed (M3 Max 40-core GPU, 64 GB, tok/s)
 

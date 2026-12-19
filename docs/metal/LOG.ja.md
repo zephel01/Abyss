@@ -64,6 +64,16 @@ abyss-metal: log <kind> key=value key=value ...
 
 weights_mb, engram_mb, kv_mb（K・V・ik・pooled）, state_mb（conv・ssm の状態）, scratch_mb（そのほかのバッファ）, ckpt_mb（prefix のチェックポイント分）, total_mb, rec_ws_mb, fits。小数 1 桁。
 
+0.2.7 から（#75）：ncc_mb（nc-check が一時に取るバッファの最大）、wired_mb（sysctl iogpu.wired_limit_mb。0 は macOS の既定）、lim_mb（判定に使う上限）、lim_src（sysctl / metal：上限の出どころ）、margin_mb（判定の余裕。512）、macos。total_mb に ncc_mb が入り、fits は total_mb + margin_mb ≤ lim_mb。
+
+### warm（0.2.7 から。モデルを読んだあと、make_resident の前）
+
+pipelines（バックグラウンドで作り始めた NC カーネルのパイプラインの数。この重みでは 102）。ABYSS_PSO_WARM=0 のときは出ません。終わりの様子は stderr の `abyss-metal: pipelines: N made on use (W ms waited), background D of T in B ms` の 1 行に出ます（--gen は nc-check の行のあと、serve は最初のリクエストの nc-check のあと）。
+
+### ncc（0.2.7 から。nc-check の 1 本ごと）
+
+key（重みの型と列数）、ok、ms（その 1 本にかかった時間、小数 2 桁）、pso_ms（パイプラインを作った、またはバックグラウンドの完成を待った時間）、pso_new（その 1 本で新しく作ったパイプラインの数）、gpu_wait_ms（コマンドバッファの完了を待った時間。GPU のほかの仕事の後ろに並んだ分も入る）、gpu_ms（GPU の上での時間、小数 3 桁）。
+
 ### req（serve のリクエストが終わるごと。DONE の直前）
 
 | キー | 中身 |

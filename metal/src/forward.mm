@@ -5,6 +5,7 @@
 
 #include "../shaders/common.h"
 #include "ple_host.hpp"
+#include "log.h"
 
 #include <chrono>
 #include <cmath>
@@ -125,6 +126,10 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     // every weight's type has a kernel
     auto chk = [&](const WRef &w, const char *what) {
         if (w.ok() && !gemv_kernel(w.type) && err.empty()) err = std::string(what) + ": " + type_name(w.type) + " not handled";
+        if (w.ok()) {   // for nc_kernel_names and ncc_bytes_max
+            wtypes_.insert(w.type);
+            wne_max_ = std::max(wne_max_, (uint64_t) std::max(w.ne[0], w.ne[1]));
+        }
     };
     for (const Layer &l : md.layers) {
         chk(l.hc_attn_di, "hc"); chk(l.hc_attn_up, "hc"); chk(l.hc_ffn_di, "hc"); chk(l.hc_ffn_up, "hc");
@@ -180,7 +185,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     {   // the RoPE table: (cos, sin) per position and frequency, in double
         rope_ = m.alloc((uint64_t) ctx_ * (h.n_rot / 2) * 8, "rope");
         float *r = (float *) rope_.contents;
-        for (int p = 0; p < ctx_; ++p)
+        for (int p = 0; p < (m.dry ? 0 : ctx_); ++p)   // dry (--mem-check): the placeholder, not written
             for (int i = 0; i < h.n_rot / 2; ++i) {
                 const double inv = std::pow(h.base, -2.0 * i / h.n_rot), a = p * inv;
                 r[((uint64_t) p * (h.n_rot / 2) + i) * 2] = (float) std::cos(a);
@@ -276,7 +281,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
             estage_ = m.alloc((uint64_t) ring_ * md.token_embd.row_bytes, "embd_stage");
             eidx_ = m.alloc((uint64_t) 2 * ring_ * 4, "embd_idx");
             int32_t *ix = (int32_t *) eidx_.contents;
-            for (uint32_t i = 0; i < 2 * ring_; ++i) ix[i] = (int32_t) (i % ring_);
+            for (uint32_t i = 0; i < (m.dry ? 0 : 2 * ring_); ++i) ix[i] = (int32_t) (i % ring_);
         }
     }
     if (md.embd_host && !estage_) {
@@ -311,7 +316,7 @@ bool Engine::init(Mtl &m, Model &md, int ctx, std::string &err) {
     if (attn_dense) fprintf(stderr, "ABYSS_ATTN_DENSE: no indexer selection (measurement only)\n");
     if (act_stat) {
         astat_ = m.alloc((uint64_t) ASTAT_MAX * 4, "astat");
-        memset(astat_.contents, 0, (size_t) ASTAT_MAX * 4);
+        if (!m.dry) memset(astat_.contents, 0, (size_t) ASTAT_MAX * 4);
     }
     if (md.has_mtp) {
         Rsave_ = m.alloc(RSAVE_N * hcE * F, "Rsave");
@@ -487,9 +492,39 @@ void Engine::ncc_release() {
 
 std::string Engine::nc_check_line() const {
     char t[256];
-    snprintf(t, sizeof t, "nc-check %s: %d ok / %d off / %.1f ms%s", m_->dev.name.UTF8String, ncc_pass_n, ncc_fail_n,
-             ncc_ms, nc_check ? "" : " (ABYSS_NC_CHECK=0)");
+    // 0.2.7: the parts after the total (the line's start unchanged: 0.2.6's readers match it)
+    snprintf(t, sizeof t, "nc-check %s: %d ok / %d off / %.1f ms%s (pipelines %.1f ms, gpu wait %.1f ms)",
+             m_->dev.name.UTF8String, ncc_pass_n, ncc_fail_n, ncc_ms, nc_check ? "" : " (ABYSS_NC_CHECK=0)", ncc_pso_ms,
+             ncc_gpu_ms);
     return t;
+}
+
+std::vector<std::string> Engine::nc_kernel_names() const {
+    // each weight type's kernels by family, the NC counts and one column (the fallback, and decode's); names not in
+    // the metallib are dropped by Mtl::warm.  In the order the check asks for them (_c8 first, then _c4, _c3, _c2 and
+    // the one column), so that on a slow compiler the first checks' pipelines are the first done
+    static const char *fam[] = {"gemv_", "gemv_gu_", "gemv_rg_", "gemv_un_", "gemv_gu_un_", "gemv_r1_", "hc_up8_"};
+    std::vector<std::string> toks;
+    for (uint32_t t : wtypes_) {
+        const char *k = gemv_kernel(t);
+        if (!k) continue;
+        toks.push_back(k + 5);
+        if (t == T_Q5_K) toks.push_back("q5w");   // the wide Q5_K kernels (wide_down / wide_gu)
+    }
+    toks.push_back("a4");   // hc_up8_a4 (the others are not names)
+    std::vector<std::string> v;
+    for (const char *suf : {"_c8", "_c4", "_c3", "_c2", ""})
+        for (const std::string &tok : toks)
+            for (const char *f : fam) v.push_back(f + tok + suf);
+    v.push_back("gemv_q8w_r1s1");
+    return v;
+}
+
+uint64_t Engine::ncc_bytes_max() const {
+    const Hparams &h = md_->hp;
+    const uint64_t n = std::max({wne_max_, (uint64_t) h.hc * h.E, (uint64_t) h.n_used * std::max<uint64_t>(h.ff_exp, h.E) + h.E,
+                                 (uint64_t) inj_.cs});
+    return 7 * ((n + 63) / 64 * 64) * NCOL * 4;
 }
 
 static bool ncc_forced(const std::string &fail, const std::string &key) {
@@ -509,6 +544,8 @@ bool Engine::nc_pass(const std::string &key, int nc, const std::function<void(Nc
     if (!nc_check) return true;
     if (auto it = ncc_.find(key); it != ncc_.end()) return it->second;
     const double t0 = now_ms_();
+    const double pso0 = m_->pso_ms;
+    const int pn0 = m_->pso_n;
     const size_t used0 = ncc_used_;
     NcChk c;
     make(c);
@@ -535,8 +572,10 @@ bool Engine::nc_pass(const std::string &key, int nc, const std::function<void(Nc
     c.run(false);
     ncc_force_ = 0;
     [enc_ endEncoding];
+    const double tenc = now_ms_();
     [cb commit];
     [cb waitUntilCompleted];
+    const double gwait = now_ms_() - tenc;
     hz_ = hz;
     enc_ = enc;
     col_ = col;
@@ -573,16 +612,24 @@ bool Engine::nc_pass(const std::string &key, int nc, const std::function<void(Nc
     const bool ok = !ndiff && !err && !forced;
     ncc_[key] = ok;
     ncc_used_ = used0;   // the buffers reused by the next check of this encode
-    const double ms = now_ms_() - t0;
+    const double ms = now_ms_() - t0, pms = m_->pso_ms - pso0;
     ncc_ms += ms;
+    ncc_pso_ms += pms;
+    ncc_gpu_ms += gwait;
     (ok ? ncc_pass_n : ncc_fail_n)++;
+    // 0.2.7 (#75): where a check's time goes - pipelines (made, or waited for from Mtl::warm, on this thread), the
+    // wait for the GPU (the side queue's buffer: behind other work on the GPU too), its own GPU time
+    const double gpu_t = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+    if (log_level() >= 1)
+        LogLine("ncc").kv("key", key).kv("ok", ok).kv("ms", ms, 2).kv("pso_ms", pms, 2).kv("pso_new", m_->pso_n - pn0)
+            .kv("gpu_wait_ms", gwait, 2).kv("gpu_ms", gpu_t, 3).emit();
     if (!ok)
         fprintf(stderr, "[nc-check] %s: %s %s: %llu/%llu floats differ (first %llu, max |d| %.3g)%s -> per-column\n",
                 m_->dev.name.UTF8String, key.c_str(), err ? "command buffer failed" : "bits", (unsigned long long) ndiff,
                 (unsigned long long) tot, (unsigned long long) first, maxd, forced ? " (forced: ABYSS_NC_CHECK=fail)" : "");
     else if (nc_check == 2)
-        fprintf(stderr, "[nc-check] %s: %s ok (%llu floats, %.2f ms)\n", m_->dev.name.UTF8String, key.c_str(),
-                (unsigned long long) tot, ms);
+        fprintf(stderr, "[nc-check] %s: %s ok (%llu floats, %.2f ms: pipelines %.2f ms (%d new), gpu wait %.2f ms, gpu %.3f ms)\n",
+                m_->dev.name.UTF8String, key.c_str(), (unsigned long long) tot, ms, pms, m_->pso_n - pn0, gwait, gpu_t);
     return ok;
 }
 

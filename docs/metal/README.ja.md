@@ -39,7 +39,7 @@ English: [README.md](README.md)
 - v0.2.2 から、engram は CPU が読みます（`ABYSS_PLE=host`、GGUF の既定）。読むのは 1 トークンに要る行だけで、16 行・約 1.2 KB です。メモリに余裕があれば macOS がファイルをページキャッシュに残し、足りなければ SSD から読みます。出力は `ABYSS_PLE=gpu` と同じです。
 - 64 GB の M3 Max では `recommendedMaxWorkingSetSize` が 53084 MB で、そのまま動きます。36 GB の Mac では約 27 GB（75%）で、26.1 GB を上回ります。36 GB と 48 GB の Mac は、実機では試していません。
 - 36 GB の Mac では、常駐する 26.1 GB と engram のファイル 11.5 GB を合わせると 36 GB を超えるので、engram はページキャッシュに残りきらず、一部は SSD から読むことになります。毎回 SSD から読む設定（`ABYSS_PLE_NOCACHE=1`）にして M3 Max 64 GB で測ると、生成はほとんど変わらず（差は 1% 以内）、p4k の prefill は約 5% 遅くなりました。測ったのは M3 Max の内蔵 SSD です。256 GB の機種などは SSD が遅いことがあり、確かめていません（1 トークンに読むのは 16 行なので、間に合う見込みは高いです）。
-- 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して、そのまま続けます（v0.2.3 から。macOS が場所を空けられることもあれば、読み込みに失敗することもあります）。`start.sh` は先に確かめて同じ案内を出して止まり、`--force` で続けます。設定は再起動で元に戻ります（`sudo sysctl iogpu.wired_limit_mb=0` でも戻せます）。
+- 起動時に合計が `recommendedMaxWorkingSetSize` を超えると、必要な量と次の案内を出して、そのまま続けます（v0.2.3 から。macOS が場所を空けられることもあれば、読み込みに失敗することもあります）。`start.sh` は先に確かめて同じ案内を出して止まり、`--force` で続けます（v0.2.7 から：`abyss-metal --mem-check` が GGUF のメタデータと設定から GPU に要る量を計算し（重みは読みません）、512 MB の余裕を足して判定します。上限は `iogpu.wired_limit_mb` が設定されていればその値、なければ Metal の `recommendedMaxWorkingSetSize` です。両方の値と上限の出どころを `start.sh: GPU memory:` の 1 行に出します）。設定は再起動で元に戻ります（`sudo sysctl iogpu.wired_limit_mb=0` でも戻せます）。
 
   ```
   sudo sysctl iogpu.wired_limit_mb=<案内の値>
@@ -80,7 +80,7 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
 | MTP 層なし（`ABYSS_MTP=0`）、文脈 4096（`ABYSS_CTX`）、ubatch 256 | 11.76 GB |
 | ＋ token_embd を CPU（`ABYSS_EMBED=host`）：16〜23 GB で `start.sh` が使う設定 | 11.48 GB |
 
-- 16 GB の Mac で GPU が使える上限はメモリの約 2/3（10922 MB、11.45 GB）で、11.48 GB をわずかに下回ります。`start.sh` は止まって `sudo sysctl iogpu.wired_limit_mb=12800` を案内します（上の説明）。macOS とほかのすべてに残るのは約 3.5 GB なので、ブラウザなどのアプリは閉じてください。これより上げないでください。
+- 16 GB の Mac で GPU が使える上限は macOS の版で変わります。macOS 27.2 までは 2/3（10922 MB）、macOS 27.3 では 12124 MB でした（M4 での報告）。この設定でエンジンに要るのは約 11.0 GB（v0.2.7 から正確に数えて、文脈 4096 で 10999 MB）で、これに余裕 512 MB を足して判定します。12124 MB なら収まり、10922 MB なら `start.sh` は止まって `sudo sysctl iogpu.wired_limit_mb=12800` を案内します（上の説明）。macOS とほかのすべてに残るのは約 3.5 GB なので、ブラウザなどのアプリは閉じてください。これより上げないでください。
 - 答えは同じファイルの llama.cpp と同じ水準です（STAGE1.ja.md の 7 本がすべて線の内側：1 位の一致率の差 1.0 ポイント以内、KL の差 10% 以内）。ただ、2 ビットのファイルは Q4 より答えの質が落ちます。
 - 速さ：小さい Mac では測っていません。見込み（SMALL_MAC.ja.md、メモリの帯域 × 0.64 ÷ 1 トークンに読む量）は、M1（68 GB/s）で約 21 tok/s で、帯域の広い Mac ではそれに比例して速くなる見込みです。小さい GPU では IQ の戻しの計算で頭打ちになり、これより遅くなることがあります。M3 Max（400 GB/s）で 16 GB の設定を真似た値は 88 tok/s でしたが、これは 16 GB の Mac の速さではありません。
 - これらの Mac では engram がモデルと並んでページキャッシュに残らないので、行の多くは SSD から読みます（上の 36 GB の注記）。
@@ -253,12 +253,15 @@ abyss-metal: prefill as GEMM, ubatch 2048
 | `ABYSS_CTX` | 8192 | `--max-context` がないときの文脈の長さ（16〜23 GB では `start.sh` が 4096 にします） |
 | `ABYSS_TIME_TRACE` | なし | ファイル名を渡すと、生成の 1 トークンごとに GPU の終了・完了ハンドラ・次の開始の時刻を 1 行ずつ書きます。停止を調べるためのもので、出力は変わりません（[LOG.ja.md](LOG.ja.md#abyss_time_trace生成中の停止を調べる)） |
 | `ABYSS_MTP_AUTO` | MLX：1、GGUF：0 | 1 で、直近 32 個の下書きの受理率が損益分岐（測った 1 反復と 1 トークンの時間から決める）を下回ると、64 トークンを下書きなしで生成し、16 個試してから戻ります。出力は同じ。ホストの engram、サンプリングでは入りません |
-| `ABYSS_NC_CHECK` | 1 | 1 で、複数列の kernel が初めて出会う形ごとに、乱数の入力で 1 回だけ、戻り先の経路（1 列ずつ）と並べて動かします。1 ビットでも違えば、その形はそれ以降戻り先を使います（stderr に GPU 名つきの `[nc-check]` 行）。終わりに `nc-check <GPU>: N ok / M off / T ms` を出します。`0` で切る、`log` で全形の行を出す、`fail:<kernel 名の一部>`（`all` で全形）で試験用に戻り先を強制します |
+| `ABYSS_NC_CHECK` | 1 | 1 で、複数列の kernel が初めて出会う形ごとに、乱数の入力で 1 回だけ、戻り先の経路（1 列ずつ）と並べて動かします。1 ビットでも違えば、その形はそれ以降戻り先を使います（stderr に GPU 名つきの `[nc-check]` 行）。終わりに `nc-check <GPU>: N ok / M off / T ms` を出します（v0.2.7 から `(pipelines P ms, gpu wait G ms)` も：時間の内訳）。`0` で切る、`log` で全形の行を出す、`fail:<kernel 名の一部>`（`all` で全形）で試験用に戻り先を強制します |
+| `ABYSS_PSO_WARM` | 1 | 0 で、モデルを読む間に複数列の kernel のパイプラインをバックグラウンドで作るのをやめます（v0.2.7）。v0.2.6 までと同じく、最初の nc-check のときに作ります。シェーダーのキャッシュが空のとき（インストールや macOS の更新のあと最初の起動）は、先に作っておくと M3 Max で最初の答えまでが 0.2〜0.5 秒縮みました |
 | `ABYSS_QSA_SG` | 6144 | 注意の indexer がブロックを選ぶとき、完成したブロックがこの数（文脈 24576）までは `qsa_rank_sg`、それより多いと `qsa_select` を使います（v0.2.6 から。選ぶブロックはどちらも同じで、時間だけが違います）。`0` で常に `qsa_select`（v0.2.5 のやり方） |
 | `ABYSS_MTP_PRE` | 1 | 0 で、MTP の次の反復を前もって用意するのを止めます（MLX のフォルダーだけ） |
 | `ABYSS_WAIT` | spin | `block` で、生成の待ちを v0.2.4 までの眠って待つやり方に戻します（`ABYSS_CBEV=shared` と一緒に） |
 
 `--max-context N`（8192 まで）で文脈を短くできます。
+
+`--mem-check`（v0.2.7、GGUF のみ）は `MEMCHECK need_mb=... lim_mb=... fits=...` の 1 行を出して終わります（収まれば 0、収まらなければ 3）。モデルと設定に要る GPU メモリを GGUF のメタデータから計算し（重みは読まず、GPU のメモリも取りません。0.1 秒未満）、512 MB の余裕を足して上限と比べます。`start.sh` が使います。
 
 ## 速さ（M3 Max 40 コア、64 GB、単位は tok/s）
 

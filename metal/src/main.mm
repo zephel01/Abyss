@@ -11,6 +11,7 @@
 #include "sampling.hpp"
 #include "prefix_cache.hpp"
 #include "log.h"
+#include "memfit.h"
 #include "commit.h"
 
 #include <CommonCrypto/CommonDigest.h>
@@ -18,6 +19,7 @@
 #include <poll.h>
 #include <sys/sysctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <mach/mach.h>
 #include <csignal>
 #include <unistd.h>
@@ -1195,7 +1197,10 @@ static int usage() {
     fprintf(stderr,
             "usage: abyss-metal --model M.gguf --ple T.gguf_file [--max-context N (default and limit 8192)]\n"
             "         (--tensors | --score --ids F --from C [--ref R] [--out O] | --gen N --ids F --from C [--runs K]"
-            " [--sample \"temperature=0.7 seed=3 ...\"] [--seed-step] [--head H] | --serve)\n");
+            " [--sample \"temperature=0.7 seed=3 ...\"] [--seed-step] [--head H] | --serve | --mem-check)\n"
+            "  --mem-check: the GPU memory this model and these settings need against the limit, one MEMCHECK line,\n"
+            "  then exit (0 fits, 3 does not); from the GGUF's header and the settings alone: no weight is read and no\n"
+            "  GPU memory taken\n");
     return 2;
 }
 
@@ -1294,7 +1299,7 @@ int main(int argc, char **argv) {
             else if (a == "--sample") sample = nxt();
             else if (a == "--seed-step") seed_step = true;
             else if (a == "--head") head = atoi(nxt().c_str());
-            else if (a == "--tensors" || a == "--score" || a == "--serve" || a == "--rcmp") mode = a;
+            else if (a == "--tensors" || a == "--score" || a == "--serve" || a == "--rcmp" || a == "--mem-check") mode = a;
             else if (a == "--gen") { mode = a; gen_n = atoi(nxt().c_str()); }
             else return usage();
         }
@@ -1348,6 +1353,19 @@ int main(int argc, char **argv) {
         }
         fprintf(stderr, "abyss-metal: system: %s\n", Mtl::system_line(m.dev).c_str());
         if (LOG) log_system(m);
+        // --mem-check: Mtl counts the buffers' bytes and makes none (Mtl::dry). A GGUF's load then reads its header
+        // only (Gguf::open: the metadata and tensor table; the tensors' bytes are not read: no no-copy buffer, no
+        // madvise of the weights). An MLX folder copies its weights into its buffers, so it is not taken here
+        const bool dry = mode == "--mem-check";
+        if (dry) {
+            struct stat st;
+            if (stat(model.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+                fprintf(stderr, "abyss-metal: --mem-check reads a GGUF only (an MLX folder's weights are copied to load it)\n");
+                printf("ERR --mem-check: GGUF only\n");
+                return 2;
+            }
+            m.dry = true;
+        }
         if (!md.load(m, model, table, err)) {
             fprintf(stderr, "abyss-metal: cannot load the model: %s\n", err.c_str());
             if (LOG) log_error(0, "", "load", err);
@@ -1416,14 +1434,39 @@ int main(int argc, char **argv) {
             uint64_t need = m.tracked_bytes();
             // serve's conversation cache (ABYSS_PREFIX=1): its snapshots, allocated as it goes - at most one more than
             // the checkpoints (a save's buffer is taken before the oldest checkpoint is dropped)
+            uint64_t ck = 0;
             if (mode == "--serve" && getenv("ABYSS_PREFIX") && atoi(getenv("ABYSS_PREFIX")) != 0) {
-                need += (uint64_t) (prefix_max() + 1) * e.snap_bytes();
+                ck += (uint64_t) (prefix_max() + 1) * e.snap_bytes();
                 // ABYSS_PREFIX_CHECK=1: its 2 buffers (check_resume)
-                if (getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0) need += 2 * e.snap_bytes();
+                if (getenv("ABYSS_PREFIX_CHECK") && atoi(getenv("ABYSS_PREFIX_CHECK")) != 0) ck += 2 * e.snap_bytes();
             }
-            // ABYSS_TEST_WSET_MB: pretend the limit is this many MB (to try this check on a large Mac)
-            const uint64_t lim = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
+            // 0.2.7 (#75): the nc-check's buffers, made after make_resident and freed after each encode (at most this
+            // many bytes at once). The KV cache is not here: every layer's K / V / ik / pooled are made in Engine::init
+            // for the whole context (tracked)
+            const uint64_t ncc = e.nc_check ? e.ncc_bytes_max() : 0;
+            need += ck + ncc;
+            // the limit: sysctl iogpu.wired_limit_mb when set, else Metal's recommendedMaxWorkingSetSize (macOS's
+            // default, which changes with its version: 27.2.1 10922 MB, 27.3 12124 MB on a 16 GB Mac (#75)).
+            // ABYSS_TEST_WSET_MB / ABYSS_TEST_WIRED_MB / ABYSS_TEST_MEM_MB pretend the device's value, the sysctl and
+            // the Mac's memory (to try this check on a large Mac)
+            const uint64_t rec = getenv("ABYSS_TEST_WSET_MB") ? strtoull(getenv("ABYSS_TEST_WSET_MB"), nullptr, 10) * 1048576
                                                               : (uint64_t) m.dev.recommendedMaxWorkingSetSize;
+            const long long wired = getenv("ABYSS_TEST_WIRED_MB") ? atoll(getenv("ABYSS_TEST_WIRED_MB")) : Mtl::wired_limit_mb();
+            const uint64_t mem_mb = getenv("ABYSS_TEST_MEM_MB") ? strtoull(getenv("ABYSS_TEST_MEM_MB"), nullptr, 10)
+                                                                : (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
+            const MemFit f = mem_fit(need, rec, wired, mem_mb);
+            const std::string macos = Mtl::macos_version();
+            // the estimate and its basis, at every start (the limit's source and the macOS version: the default moves)
+            fprintf(stderr,
+                    "abyss-metal: memory: need %llu MB (buffers %llu, nc-check %llu, snapshots %llu; ctx %d) + margin %llu MB, "
+                    "limit %llu MB from %s (iogpu.wired_limit_mb %lld, recommendedMaxWorkingSetSize %llu MB, macOS %s, "
+                    "memory %llu MB): %s\n",
+                    (unsigned long long) f.need_mb, (unsigned long long) (m.tracked_bytes() >> 20),
+                    (unsigned long long) (ncc >> 20), (unsigned long long) (ck >> 20), e.ctx(),
+                    (unsigned long long) MEM_MARGIN_MB, (unsigned long long) f.lim_mb,
+                    f.source[0] == 's' ? "the sysctl" : "Metal (the sysctl is 0: the macOS default)", wired,
+                    (unsigned long long) (rec >> 20), macos.c_str(), (unsigned long long) mem_mb,
+                    f.fits ? "fits" : "does not fit");
             if (LOG) {   // log memory: the check's terms by the buffers' labels (MB)
                 std::map<std::string, uint64_t> by = m.bytes_by_label();
                 const uint64_t w = md.mlx ? md.mlx_weight_bytes : md.main_file().map_size(),
@@ -1435,26 +1478,30 @@ int main(int argc, char **argv) {
                     else if (x.first == "conv_state" || x.first == "ssm_state") st += x.second;
                     else sc += x.second;
                 }
-                const uint64_t ck = need - m.tracked_bytes();
                 LogLine("memory").kv("weights_mb", w / 1048576.0).kv("engram_mb", eg / 1048576.0).kv("kv_mb", kv / 1048576.0)
                     .kv("state_mb", st / 1048576.0).kv("scratch_mb", sc / 1048576.0).kv("ckpt_mb", ck / 1048576.0)
-                    .kv("total_mb", need / 1048576.0).kv("rec_ws_mb", lim / 1048576.0).kv("fits", need <= lim).emit();
+                    .kv("ncc_mb", ncc / 1048576.0).kv("total_mb", need / 1048576.0).kv("rec_ws_mb", rec / 1048576.0)
+                    .kv("wired_mb", wired).kv("lim_mb", (unsigned long long) f.lim_mb).kv("lim_src", f.source)
+                    .kv("margin_mb", (unsigned long long) MEM_MARGIN_MB).kv("macos", macos).kv("fits", f.fits).emit();
             }
-            if (need > lim) {
-                // the limit to suggest: the need + 1.5 GB, rounded up to 256 MB; 12800 on a 16 GB Mac (start.sh's number);
-                // at least 3 GB left for macOS
-                const uint64_t mem_mb = (uint64_t) [NSProcessInfo processInfo].physicalMemory / 1048576;
-                uint64_t mb = (need / 1048576 + 1536 + 255) / 256 * 256;
-                if (mem_mb <= 16384 && mb <= 12800) mb = 12800;
+            if (dry) {   // --mem-check: one line for start.sh, then out
+                printf("MEMCHECK need_mb=%llu margin_mb=%llu lim_mb=%llu source=%s wired_mb=%lld rec_mb=%llu mem_mb=%llu "
+                       "macos=%s ctx=%d fits=%d suggest_mb=%llu too_small=%d\n",
+                       (unsigned long long) f.need_mb, (unsigned long long) MEM_MARGIN_MB, (unsigned long long) f.lim_mb,
+                       f.source, wired, (unsigned long long) (rec >> 20), (unsigned long long) mem_mb, macos.c_str(),
+                       e.ctx(), f.fits ? 1 : 0, (unsigned long long) f.suggest_mb, f.too_small ? 1 : 0);
+                return f.fits ? 0 : 3;
+            }
+            if (!f.fits) {
                 fprintf(stderr,
-                        "abyss-metal: need %.2f GB of GPU memory (weights + KV + work buffers, ctx %d), but "
-                        "recommendedMaxWorkingSetSize is %.2f GB.\n",
-                        need / 1e9, e.ctx(), lim / 1e9);
-                if (mb + 3072 <= mem_mb)
+                        "abyss-metal: need %llu MB of GPU memory (weights + KV + work buffers, ctx %d) and %llu MB to spare, "
+                        "but the limit is %llu MB.\n",
+                        (unsigned long long) f.need_mb, e.ctx(), (unsigned long long) MEM_MARGIN_MB, (unsigned long long) f.lim_mb);
+                if (!f.too_small)
                     fprintf(stderr,
                             "  raise the limit (until the next restart):  sudo sysctl iogpu.wired_limit_mb=%llu\n"
                             "  (this Mac has %llu MB; leave several GB for macOS and other apps)\n",
-                            (unsigned long long) mb, (unsigned long long) mem_mb);
+                            (unsigned long long) f.suggest_mb, (unsigned long long) mem_mb);
                 else
                     fprintf(stderr, "  this Mac has %llu MB of memory, which is probably too small for this model.\n",
                             (unsigned long long) mem_mb);
@@ -1462,10 +1509,18 @@ int main(int argc, char **argv) {
                                 "  ABYSS_EMBED=host leave the MTP layer out and keep token_embd on the host.\n");
                 // v0.2.3: a warning, and it goes on (macOS may still find the room; start.sh stops first, with the
                 // same advice, unless --force)
-                if (LOG) log_error(0, "", "memory", "need " + std::to_string(need >> 20) + " MB, recommendedMaxWorkingSetSize " +
-                                                        std::to_string(lim >> 20) + " MB (going on)");
+                if (LOG) log_error(0, "", "memory", "need " + std::to_string(f.need_mb) + " MB + margin " +
+                                                        std::to_string(MEM_MARGIN_MB) + " MB, limit " +
+                                                        std::to_string(f.lim_mb) + " MB from " + f.source + " (going on)");
                 fprintf(stderr, "abyss-metal: going on anyway; if loading fails or generation stalls, see the advice above\n");
             }
+        }
+        // 0.2.7 (#75): the NC-column kernels' pipelines (and their fallbacks') built in the background from here, so
+        // that the first request's nc-check does not wait for the compiler (a cold shader cache: after an install or
+        // a macOS update). ABYSS_PSO_WARM=0: made on first use, as before
+        if (!(getenv("ABYSS_PSO_WARM") && atoi(getenv("ABYSS_PSO_WARM")) == 0) && mode != "--tensors") {
+            const int n = m.warm(e.nc_kernel_names());
+            if (LOG) LogLine("warm").kv("pipelines", n).emit();
         }
         if (!m.make_resident(err)) {
             fprintf(stderr, "abyss-metal: cannot make the buffers resident: %s\n", err.c_str());
@@ -1683,6 +1738,7 @@ int main(int argc, char **argv) {
                        ng > 1 ? (ng - 1) * 1000.0 / dec : 0.0, ng > 1 ? r.gpu_dec_ms / (ng - 1) : 0.0,
                        (int) [[NSProcessInfo processInfo] thermalState], stopped ? " (stop)" : "", extra);
                 fprintf(stderr, "%s\n", e.nc_check_line().c_str());   // 0.2.6: the NC kernels' check on this GPU
+                fprintf(stderr, "%s\n", m.pso_line().c_str());          // 0.2.7 (#75): the pipelines' time so far
                 if (head > 0) {
                     printf("HEAD run %d seed %llu:", k, (unsigned long long) r.samp.seed);
                     for (int i = 0; i < std::min(head, (int) toks.size()); ++i) printf(" %d", toks[i]);
@@ -1985,6 +2041,7 @@ int main(int argc, char **argv) {
             if (e.ncc_pass_n + e.ncc_fail_n != ncc_seen) {   // 0.2.6: new shapes checked in this request
                 ncc_seen = e.ncc_pass_n + e.ncc_fail_n;
                 fprintf(stderr, "%s\n", e.nc_check_line().c_str());
+                fprintf(stderr, "%s\n", m.pso_line().c_str());
             }
             if (LOG) {   // log req (no text: lengths, times, counts)
                 LogLine l("req");

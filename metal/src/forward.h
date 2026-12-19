@@ -4,6 +4,7 @@
 #include <map>
 #include <unordered_map>
 #include <memory>
+#include <set>
 #include <string>
 #include "model.h"
 #include "hazard.h"
@@ -237,7 +238,16 @@ public:
     std::string nc_fail;   // ABYSS_NC_CHECK=fail:<name part>[,<name part>] ("all": every shape)
     int ncc_pass_n = 0, ncc_fail_n = 0;
     double ncc_ms = 0;
-    std::string nc_check_line() const;   // "nc-check <gpu>: N ok / M off / T ms"
+    // 0.2.7 (#75): ncc_ms's parts - making (or waiting for) pipelines on this thread, and waiting for the GPU
+    double ncc_pso_ms = 0, ncc_gpu_ms = 0;
+    // "nc-check <gpu>: N ok / M off / T ms (pipelines P ms, gpu wait G ms)"
+    std::string nc_check_line() const;
+    // 0.2.7: the pipelines the NC-column dispatches and their fallbacks may make (by the weights' types; those in the
+    // metallib), for Mtl::warm at load
+    std::vector<std::string> nc_kernel_names() const;
+    // the most the check's buffers (ncc_scr: freed after the encode, not in tracked_bytes) can hold at once, for the
+    // memory check: 7 buffers (mix's check, the most) of NCOL columns of the largest vector a check has
+    uint64_t ncc_bytes_max() const;
     void ncc_release();                  // the check's buffers freed (after an encode that made them)
     // tests (kernels.mm "nccheck"): gemv_n's check of one shape on its own, before init (only m and a dummy buffer
     // needed); true: gemv_n takes the NC kernel for it
@@ -257,6 +267,8 @@ private:
     std::unordered_map<std::string, bool> ncc_;
     std::vector<id<MTLBuffer>> ncc_buf_;
     size_t ncc_used_ = 0;
+    std::set<uint32_t> wtypes_;   // the weights' types (init)
+    uint64_t wne_max_ = 0;        // the largest ne[0] / ne[1] of a weight
     // mix()'s GEMVs after the norms (xn_ -> t_ -> x_, inj_): nc columns from col_
     void mix_tail(const WRef &down, const WRef &up, bool inject, int nc, bool q8w, bool up8, bool hca);
     void union_build(int nc);

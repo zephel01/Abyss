@@ -54,8 +54,9 @@ and macOS keeps what it can of the engram (11.5 GB) in its file cache, which mak
       hf download unsloth/Qwen4-35B-A3B-GGUF \
         UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
         engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
-  On 16 GB this is just over the GPU's limit: start.sh stops and suggests  sudo sysctl iogpu.wired_limit_mb=12800
-  (undone by a restart, or by =0).  About 3.5 GB is then left for everything else: quit the browser and other
+  On 16 GB the GPU's limit depends on macOS: 12124 MB on 27.3 fits; 10922 MB up to 27.2 does not, and start.sh
+  stops and suggests  sudo sysctl iogpu.wired_limit_mb=12800  (undone by a restart, or by =0).  From 0.2.7
+  start.sh prints one line, "start.sh: GPU memory: need ... limit ...", with what it checked.  About 3.5 GB is then left for everything else: quit the browser and other
   apps.  A 2-bit file answers less well than Q4.  Speed is not measured on these Macs (estimated about 21 tok/s
   on an M1).  Details: docs/metal/README.md on the metal branch.
 - ABYSS_PLE=gpu ./start.sh keeps the engram on the GPU as before 0.2.2 (about 38 GB; 48 GB or more).
@@ -128,8 +129,9 @@ macOS がファイルのキャッシュに置ける分だけ置き、そのぶ�
       hf download unsloth/Qwen4-35B-A3B-GGUF \
         UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf \
         engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file --local-dir ~/models/qwen4
-  16 GB では GPU の上限をわずかに超えるので、start.sh は止まって  sudo sysctl iogpu.wired_limit_mb=12800  を案内します
-  （再起動か =0 で元に戻ります）。ほかに残るのは約 3.5 GB なので、ブラウザーなどのアプリは閉じてください。2 ビットの
+  16 GB での GPU の上限は macOS の版で変わります。27.3 の 12124 MB なら収まり、27.2 までの 10922 MB では収まらないので、
+  start.sh は止まって  sudo sysctl iogpu.wired_limit_mb=12800  を案内します（再起動か =0 で元に戻ります）。0.2.7 から
+  start.sh は確かめた値を「start.sh: GPU memory: need ... limit ...」の 1 行に出します。ほかに残るのは約 3.5 GB なので、ブラウザーなどのアプリは閉じてください。2 ビットの
   ファイルは Q4 より答えの質が落ちます。これらの Mac での速さは測っていません（M1 で約 21 tok/s の見込み）。
   詳しくは metal ブランチの docs/metal/README.ja.md にあります。
 - ABYSS_PLE=gpu ./start.sh で、0.2.2 より前と同じく engram を GPU に置きます（約 38 GB。48 GB 以上）。

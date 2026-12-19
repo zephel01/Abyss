@@ -2,6 +2,7 @@
 #include "mtl.h"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <vector>
 
@@ -16,6 +17,10 @@
 
 namespace abyss {
 
+static double mono_ms() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 static std::string sysctl_str(const char *name) {
     char buf[256] = {0};
     size_t n = sizeof(buf) - 1;
@@ -29,6 +34,9 @@ static long long sysctl_int(const char *name) {
     if (sysctlbyname(name, &v, &n, nullptr, 0) != 0) return -1;
     return v;
 }
+
+long long Mtl::wired_limit_mb() { return sysctl_int("iogpu.wired_limit_mb"); }
+std::string Mtl::macos_version() { return sysctl_str("kern.osproductversion"); }
 
 std::string Mtl::system_line(id<MTLDevice> dev) {
     char b[512];
@@ -66,6 +74,11 @@ int Mtl::apple_family() const {
 
 std::map<std::string, uint64_t> Mtl::bytes_by_label() const {
     std::map<std::string, uint64_t> by;
+    if (dry) {
+        by = dry_by_;
+        if (by.count("")) by[""] -= overlap_;
+        return by;
+    }
     for (id<MTLBuffer> b : tracked_) by[b.label ? std::string(b.label.UTF8String) : std::string()] += b.length;
     if (by.count("")) by[""] -= overlap_;
     return by;
@@ -112,12 +125,29 @@ bool Mtl::init(std::string &err) {
               (e ? e.localizedDescription.UTF8String : "?");
         return false;
     }
+    for (NSString *n in lib.functionNames) fnames_.insert(n.UTF8String);
     return true;
 }
 
+bool Mtl::has_function(const std::string &name) const { return fnames_.count(name) != 0; }
+
 id<MTLComputePipelineState> Mtl::pso(const std::string &name) {
-    auto it = psos_.find(name);
-    if (it != psos_.end()) return it->second;
+    // nothing building in the background (warm): psos_ is this thread's alone
+    if (pending_n_.load(std::memory_order_acquire) == 0) {
+        auto it = psos_.find(name);
+        if (it != psos_.end()) return it->second;
+    }
+    const double t0 = mono_ms();
+    {
+        std::unique_lock<std::mutex> lk(psmu_);
+        const bool building = pending_.count(name) != 0;
+        pscv_.wait(lk, [&] { return !pending_.count(name); });   // being built by warm(): wait for it
+        auto it = psos_.find(name);
+        if (it != psos_.end()) {
+            if (building) pso_ms += mono_ms() - t0;
+            return it->second;
+        }
+    }
     id<MTLFunction> f = [lib newFunctionWithName:[NSString stringWithUTF8String:name.c_str()]];
     if (!f) {
         fprintf(stderr, "abyss-metal: no kernel %s in the metallib\n", name.c_str());
@@ -129,8 +159,57 @@ id<MTLComputePipelineState> Mtl::pso(const std::string &name) {
         fprintf(stderr, "abyss-metal: pipeline %s: %s\n", name.c_str(), e.localizedDescription.UTF8String);
         exit(2);
     }
-    psos_[name] = p;
+    {
+        std::lock_guard<std::mutex> lk(psmu_);
+        psos_[name] = p;
+    }
+    pso_ms += mono_ms() - t0;
+    ++pso_n;
     return p;
+}
+
+int Mtl::warm(const std::vector<std::string> &names) {
+    if (warm_n == 0) warm_t0_ = mono_ms();
+    int n = 0;
+    for (const std::string &name : names) {
+        if (!has_function(name)) continue;
+        {
+            std::lock_guard<std::mutex> lk(psmu_);
+            if (psos_.count(name) || pending_.count(name)) continue;
+            pending_.insert(name);
+            pending_n_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        id<MTLFunction> f = [lib newFunctionWithName:[NSString stringWithUTF8String:name.c_str()]];
+        const std::string key = name;
+        // a failure here is left to pso(), which makes it again on the caller's thread and stops with the message
+        [dev newComputePipelineStateWithFunction:f
+                               completionHandler:^(id<MTLComputePipelineState> p, NSError *) {
+                                   {
+                                       std::lock_guard<std::mutex> lk(psmu_);
+                                       if (p) psos_[key] = p;
+                                       pending_.erase(key);
+                                       pending_n_.fetch_sub(1, std::memory_order_acq_rel);
+                                   }
+                                   warm_t1_.store(mono_ms());
+                                   warm_done.fetch_add(1);
+                                   pscv_.notify_all();
+                               }];
+        ++n;
+    }
+    warm_n += n;
+    return n;
+}
+
+std::string Mtl::pso_line() const {
+    char b[200];
+    snprintf(b, sizeof b, "abyss-metal: pipelines: %d made on use (%.1f ms waited), background %d of %d in %.1f ms", pso_n,
+             pso_ms, warm_done.load(), warm_n, warm_ms());
+    return b;
+}
+
+double Mtl::warm_ms() const {
+    if (!warm_n) return 0;
+    return (warm_done.load() == warm_n ? warm_t1_.load() : mono_ms()) - warm_t0_;
 }
 
 id<MTLComputePipelineState> Mtl::pso(const std::string &name, uint64_t threads) {
@@ -152,11 +231,24 @@ uint64_t Mtl::max_buf() const {
     return lim;
 }
 
+// dry (--mem-check): the one buffer wrap and alloc hand out, over a static page of the program's own (no-copy:
+// no GPU memory of its own)
+static id<MTLBuffer> dry_placeholder(id<MTLDevice> dev) {
+    alignas(16384) static char page[16384];
+    return [dev newBufferWithBytesNoCopy:page length:sizeof page options:MTLResourceStorageModeShared deallocator:nil];
+}
+
 id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err, const std::string &what, uint64_t overlap) {
     if (len > dev.maxBufferLength) {
         err = "mapping of " + std::to_string(len) + " bytes is over maxBufferLength " +
               std::to_string((uint64_t) dev.maxBufferLength);
         return nil;
+    }
+    if (dry) {   // ptr is not read: the mapping's pages stay unread
+        if (!dry_buf_) dry_buf_ = dry_placeholder(dev);
+        dry_by_[""] += len;
+        overlap_ += overlap;
+        return dry_buf_;
     }
     id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:ptr
                                              length:len
@@ -171,6 +263,11 @@ id<MTLBuffer> Mtl::wrap(void *ptr, uint64_t len, std::string &err, const std::st
 }
 
 id<MTLBuffer> Mtl::alloc(uint64_t len, const char *label) {
+    if (dry) {
+        if (!dry_buf_) dry_buf_ = dry_placeholder(dev);
+        dry_by_[label] += len ? len : 16;
+        return dry_buf_;
+    }
     id<MTLBuffer> b = [dev newBufferWithLength:(len ? len : 16)
                                        options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     if (!b) {
@@ -208,6 +305,10 @@ void Mtl::print_buffers() const {
 
 uint64_t Mtl::tracked_bytes() const {
     uint64_t s = 0;
+    if (dry) {
+        for (auto &x : dry_by_) s += x.second;
+        return s - overlap_;
+    }
     for (id<MTLBuffer> b : tracked_) s += b.length;
     return s - overlap_;
 }
