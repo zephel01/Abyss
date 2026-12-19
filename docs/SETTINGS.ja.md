@@ -220,6 +220,10 @@ v1.3.277 から、`./setup-deepseek.sh` の DeepSeek V4.1 のキー（`v41`、`v
 
 `STRATA_GLM_VL_BIAS` は、画像の位置で専門家を選ぶときの偏り（`exp_probs_b_vl`。層数 × 専門家数、リトルエンディアンの F32、ヘッダーなし）のファイルを指します。指定がなければ、パックの横の `exp_probs_b_vl.f32` を読みます。これは GGUF に `exp_probs_b_vl.bias` があるとき `tools/iq_pack.py` が書き出します。セットアップが扱う V4.1 の GGUF（zephel01、unsloth、AtomicChat、orcarouter、peasantsmith のもの）にはすべて入っていて、値は 1017 も 1214 も同じです。どちらも無ければモデルは普通に起動し、画像つきの要求は断られ、セットアップも画像を設定しません。画像の位置では、この偏りで専門家を選び、Engram は何も足しません。文字の位置は変わりません。NVIDIA、GPU 1 枚だけです。HIP のビルドでは画像は使えません。
 
+### Gemma 4 26B-A4B の画像
+
+v1.3.278 から、`./setup-deepseek.sh --model gemma4` は画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。unsloth の `mmproj-BF16.gguf`（1.19 GB。GGUF と同じコミットに固定し、大きさと SHA-256 を確かめる）を `<data>/models/unsloth/gemma-4-26B-A4B-it-GGUF/` に置き、`strata-vision` を 1 回だけ作り（llama.cpp の画像ライブラリ。固定している llama.cpp には `gemma4v` の変換器が入っていて、`tools/vision/gemma4v_patch.py` が活性化関数、縮小のしかた、既定の大きさを、その後の llama.cpp と同じにします。10～20 分）、`vision` を書きます。`exe` はエンコーダー、`mmproj` はそのファイル、`model` はモデル自身の GGUF（エンコーダーは語彙だけを読みます）、`"gpu": true`、`"max_tokens": 280` です。画像 1 枚は 70～280 行になります（HF のプロセッサーの既定と同じ。縮小後の 48 x 48 ピクセルごとに 1 行）。大きな画像を細かく読ませたいときは `"max_tokens"` を 560 か 1120 にします（遅くなります。1 行がプロンプトの 1 トークンで、プロンプトと同じ速さで読むため）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で 280 行のとき 2.2 GB、1,120 行のとき 2.8 GB）、その要求の画像が終わると止まります。プロンプトの中の画像は `<|image>`、画像の行、`<image|>` です。スライディングウィンドウの層では、画像の行は同じ画像の後ろの行も読みます（モデルが学習したとおり。エンジンは 1 枚の画像の行をまとめて読みます）。文字だけの要求は変わりません。NVIDIA、GPU 1 枚だけです。HIP のビルドでは画像は使えません。
+
 ### Hy4-flash の画像
 
 v1.3.277 から、`./setup-deepseek.sh --model hy4` は画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。AngelSlim の `mmproj-Hy4-flash-bf16.gguf`（1.04 GB。固定し、大きさと SHA-256 を確かめる。peasantsmith の Maya の mmproj と同じ塔を全精度で持つ）をダウンロードし、`strata-vision` を 1 回だけ作り（`tools/vision/hy4v_patch.py` 入り）、`vision` を書きます。`model` は `<パック>/vision-vocab.gguf`（トークナイザーを qwen2vl の名前で書いたもの。エンコーダーが画像を格子として並べるため）、`"gpu": true` です。行は M-RoPE の格子に、改行の列つきで置かれ、その前後はチャットテンプレート自身の画像の目印です。エンコーダーは画像が来たときに起動し、エンジンが貸す GPU メモリで動きます（RTX 5090 で、4,096 画像トークンのとき 2.5 GB）。NVIDIA、GPU 1 枚だけです。

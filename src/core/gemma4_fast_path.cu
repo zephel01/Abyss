@@ -19,6 +19,14 @@
 //               final logit softcap ink_softcap)
 // The caches: FP16 rows [row][n_kv][hd] a layer (K and V); the window layers' rings ride the qwen35 snapshot
 // (q35_snap_copy).  One GPU holds every layer (no split yet); prompts run token by token (no batched prompt path yet).
+// Images (set_image_rows: the gemma4v encoder's rows in place of the <|image|> embeddings, between <|image> and
+// <image|>): a row is NOT scaled by sqrt(n_embd), takes its own 1-D position, and - 26B-A4B's
+// use_bidirectional_attention "vision", llama.cpp's LLAMA_NON_CAUSAL_TYPE_SWA_ONLY - in a window layer an image's
+// token at p sees every row of [p - n_swa + 1, the image's last position]: the later tokens of its own image too.  The
+// full layers stay causal.  So an image's run of positions is read at its first one, a layer at a time over the whole
+// run (gem4_span below: the one-token kernels, a window layer's rows in a scratch in position order); the token
+// path's calls at the run's positions then only take the final residual for the head.  STRATA_GEM4_IMAGE_CAUSAL=1 (a
+// yardstick): the rows through the token path instead, causal everywhere.
 // Dumps (GLM_CB_DIR): <name>-<il>.bin a position's floats appended a call - inp_embd-0, attn_norm / attn_out /
 // attn_post / ffn_dense / ffn_moe / l_out per layer, result_norm-0 (GLM_CB_FROM=<position>: from there on).
 #include "glm_fast_state.hpp"
@@ -56,6 +64,15 @@ struct Gem4 {
     float2 *cs = nullptr, *cs_swa = nullptr;
     int first = -1, first_swa = -1;   // the token's first layer of each kind (writes its RoPE table)
     size_t att_floats = 0;
+    // an image's run [p0, p1] read as one span: its tokens' residuals R [n][E] (final after the span), their rotated
+    // queries Q [n][H * hd] of the layer at hand, a window layer's K / V rows in position order (the window before the
+    // run, then the run), the attention scratch for that many rows.  next: the position the token path takes next
+    struct Span {
+        void* base = nullptr;
+        float *R = nullptr, *Q = nullptr, *att = nullptr;
+        uint16_t *sk = nullptr, *sv = nullptr;
+        int64_t cap = 0, p0 = -1, p1 = -1, next = -1;
+    } span;
 };
 
 namespace {
@@ -235,6 +252,7 @@ bool Glm5Model::gem4_alloc(std::string& err) {
 void Glm5Model::gem4_free() {
     if (fast_ == nullptr || fast_->gem4 == nullptr) return;
     for (void* p : fast_->gem4->owned) cudaFree(p);
+    if (fast_->gem4->span.base != nullptr) cudaFree(fast_->gem4->span.base);
     if (qwen35_state_ != nullptr && !fast_->gem4->owned.empty() && qwen35_state_ == fast_->gem4->owned[0]) qwen35_state_ = nullptr;
     delete fast_->gem4;
     fast_->gem4 = nullptr;
@@ -260,10 +278,156 @@ bool Glm5Model::fast_gem4_layers(int64_t p, std::string& err) {
     if (p >= std::max<int64_t>(max_ctx_, 1)) { err = "gemma4: position " + std::to_string(p) + " is past the context"; return false; }
     gem_dump_pos = p;
     if (F->prof_on) F->mark("start");
-    gk::scale(state_, g.gem_emb_scale, E, s);
-    if (dumps) gem_dump(s, "inp_embd", 0, state_, E);
     const float inv_sqrt_e = 1.0f / std::sqrt((float) E);
-    for (int il = l0_; il < l1_; ++il) {
+    // ---- an image's run of positions, read whole at its first one (the window layers' bidirectional attention)
+    const auto gem4_span = [&](int64_t p0) -> bool {
+        Gem4::Span& S = G.span;
+        S.p0 = S.p1 = S.next = -1;
+        int64_t p1 = p0;
+        while (image_row(p1 + 1) != nullptr) ++p1;
+        const int64_t N = p1 - p0 + 1, ctx = std::max<int64_t>(max_ctx_, 1);
+        if (p1 >= ctx) { err = "gemma4: the image runs past the context"; return false; }
+        const int HDs = g.gem_hd_swa, KVs = g.gem_kv_swa, HDm = std::max(g.head_dim, g.gem_hd_swa);
+        const int64_t win = std::max<int64_t>(g.n_swa, 1);
+        const size_t rowb = (size_t) KVs * HDs * 2;                 // a window layer's K (or V) row, bytes
+        if (S.cap < N) {
+            if (S.base != nullptr) cudaFree(S.base);
+            S = Gem4::Span{};
+            const int64_t cap = std::max<int64_t>(N, 280);
+            const size_t rows = (size_t) (win - 1 + cap);
+            const size_t bytes = al((size_t) cap * E * 4) + al((size_t) cap * H * HDm * 4) + 2 * al(rows * rowb) +
+                                 al(gk::attend_floats(H, HDs, (int64_t) rows) * 4) + 256;
+            if (cudaMalloc(&S.base, bytes) != cudaSuccess) {
+                cudaGetLastError();
+                S.base = nullptr;
+                err = "gemma4: the image scratch (" + std::to_string(bytes >> 20) + " MB for " + std::to_string(cap) +
+                      " image tokens) did not allocate";
+                return false;
+            }
+            uint8_t* at = (uint8_t*) S.base;
+            const auto take = [&](size_t b) {
+                uint8_t* q = at;
+                at += al(b);
+                return q;
+            };
+            S.R = (float*) take((size_t) cap * E * 4);
+            S.Q = (float*) take((size_t) cap * H * HDm * 4);
+            S.sk = (uint16_t*) take(rows * rowb);
+            S.sv = (uint16_t*) take(rows * rowb);
+            S.att = (float*) take(gk::attend_floats(H, HDs, (int64_t) rows) * 4);
+            S.cap = cap;
+        }
+        // the rows as the encoder wrote them (no sqrt(n_embd): llama.cpp scales token rows only)
+        if (cudaStreamSynchronize(s) != cudaSuccess ||
+            cudaMemcpy(S.R, image_row(p0), (size_t) N * E * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            err = "gemma4: the image rows did not upload";
+            return false;
+        }
+        // (no prefetch / lookahead inside the span: they pair a layer with the next one of the same token)
+        const int max_pf0 = F->max_pf, n_ahead0 = F->n_ahead;
+        F->max_pf = 0;
+        F->n_ahead = 0;
+        bool ok = true;
+        for (int il = l0_; ok && il < l1_; ++il) {
+            const auto& Ly = F->L[(size_t) il];
+            const auto& L = G.l[(size_t) il];
+            const bool swa = Ly.lag_swa;
+            const int HD = L.hd, KV = L.kv;
+            const size_t rb = (size_t) KV * HD * 2;
+            const int64_t ring = Ly.lag_ring;
+            // a window layer: the rows of positions [a, p0) from the ring into the scratch, in position order
+            const int64_t a = swa ? std::max<int64_t>(0, p0 - (win - 1)) : 0, pre = p0 - a;
+            if (swa)
+                for (int64_t j = a; j < p0;) {
+                    const int64_t r = j % ring, len = std::min(p0 - j, ring - r);
+                    cudaMemcpyAsync(S.sk + (size_t) (j - a) * (rb / 2), Ly.kc + (size_t) r * (rb / 2), (size_t) len * rb, cudaMemcpyDeviceToDevice, s);
+                    cudaMemcpyAsync(S.sv + (size_t) (j - a) * (rb / 2), Ly.vc + (size_t) r * (rb / 2), (size_t) len * rb, cudaMemcpyDeviceToDevice, s);
+                    j += len;
+                }
+            uint16_t* kb = swa ? S.sk + (size_t) pre * (rb / 2) : Ly.kc + (size_t) p0 * (rb / 2);
+            uint16_t* vb = swa ? S.sv + (size_t) pre * (rb / 2) : Ly.vc + (size_t) p0 * (rb / 2);
+            float2* cs = swa ? G.cs_swa : G.cs;
+            // every token's q / k / v first: a window layer's token reads the run's later rows too
+            for (int64_t i = 0; ok && i < N; ++i) {
+                gf::rms_q8(S.R + (size_t) i * E, nullptr, Ly.attn_norm, g.norm_eps, E, F->x, F->xq, s);
+                gf::MvJob j[3];
+                int nj = 0;
+                j[nj++] = {Ly.aq.q, F->xq, F->x, G.qraw, nullptr, 1.0f, Ly.aq.type, E, H * HD};
+                j[nj++] = {Ly.ak.q, F->xq, F->x, G.kraw, nullptr, 1.0f, Ly.ak.type, E, KV * HD};
+                if (!L.v_is_k) j[nj++] = {Ly.av.q, F->xq, F->x, G.vraw, nullptr, 1.0f, Ly.av.type, E, KV * HD};
+                if (!gf::mv(j, nj, s)) { err = "gemma4: the attention projections (image)"; ok = false; break; }
+                gk::rope_table(p0 + i, swa ? G.freq_swa : G.freq, HD / 2, cs, s);
+                gk::head_prep(G.qraw, G.kraw, L.v_is_k ? G.kraw : G.vraw, Ly.q_norm, Ly.k_norm, g.norm_eps, H, KV, HD, cs,
+                              S.Q + (size_t) i * H * HD, kb + (size_t) i * (rb / 2), vb + (size_t) i * (rb / 2), s);
+            }
+            for (int64_t i = 0; ok && i < N; ++i) {
+                float* R = S.R + (size_t) i * E;
+                if (swa) {   // [p - n_swa + 1, p1]
+                    const int64_t lo = std::max<int64_t>(0, p0 + i - (win - 1));
+                    gk::attend(S.Q + (size_t) i * H * HD, S.sk + (size_t) (lo - a) * (rb / 2), S.sv + (size_t) (lo - a) * (rb / 2),
+                               p1 - lo + 1, H, KV, HD, 1.0f, S.att, G.ao, s);
+                } else {     // causal: [0, p]
+                    gk::attend(S.Q + (size_t) i * H * HD, Ly.kc, Ly.vc, p0 + i + 1, H, KV, HD, 1.0f, G.att, G.ao, s);
+                }
+                gf::quantize_q8_1(G.ao, G.aoq, H * HD, s);
+                gf::MvJob o = {Ly.out.q, G.aoq, G.ao, F->mixer, nullptr, 1.0f, Ly.out.type, H * HD, E};
+                if (!gf::mv(&o, 1, s)) { err = "gemma4: the attention output (image)"; ok = false; break; }
+                gk::add_norm(R, F->mixer, nullptr, Ly.post_norm, g.norm_eps, E, nullptr, s);
+                gf::rms_q8(R, nullptr, Ly.ffn_norm, g.norm_eps, E, F->x, F->xq, s);
+                if (!fast_dense_ffn(il, err)) { ok = false; break; }
+                gk::norm(F->ffn, L.post1, 1.0f, g.norm_eps, E, G.d1, s);
+                gk::norm(R, L.rsc, inv_sqrt_e, g.norm_eps, E, G.rx, s);
+                gf::rms_q8(R, nullptr, L.pre2, g.norm_eps, E, F->x, F->xq, s);
+                F->moe_rx = G.rx;
+                bool pfp = false;
+                ok = fast_moe(il, pfp, err);
+                F->moe_rx = nullptr;
+                if (!ok) break;
+                gk::norm(F->ffn, L.post2, 1.0f, g.norm_eps, E, G.d2, s);
+                gk::add_norm(R, G.d1, G.d2, L.postf, g.norm_eps, E, L.lsc, s);
+                // the tiers' bookkeeping between two routes of one layer, as between two tokens
+                if (!fast_boundary(err)) { ok = false; break; }
+            }
+            // the run's rows into the ring (its last `ring` positions), as the token path leaves them
+            if (ok && swa)
+                for (int64_t j = std::max(p0, p1 - ring + 1); j <= p1;) {
+                    const int64_t r = j % ring, len = std::min(p1 + 1 - j, ring - r);
+                    cudaMemcpyAsync(Ly.kc + (size_t) r * (rb / 2), kb + (size_t) (j - p0) * (rb / 2), (size_t) len * rb, cudaMemcpyDeviceToDevice, s);
+                    cudaMemcpyAsync(Ly.vc + (size_t) r * (rb / 2), vb + (size_t) (j - p0) * (rb / 2), (size_t) len * rb, cudaMemcpyDeviceToDevice, s);
+                    j += len;
+                }
+            if (F->prof_on) F->mark("gem4_image");
+        }
+        F->max_pf = max_pf0;
+        F->n_ahead = n_ahead0;
+        if (!ok) return false;
+        S.p0 = S.next = p0;
+        S.p1 = p1;
+        return true;
+    };
+    // STRATA_GEM4_IMAGE_CAUSAL=1 (a yardstick only): an image's rows through the token path, causal in every layer
+    static const bool img_causal = [] { const char* v = getenv("STRATA_GEM4_IMAGE_CAUSAL"); return v != nullptr && std::atoi(v) != 0; }();
+    const bool image_any = has_image_rows() && image_row(p) != nullptr;
+    const bool image = image_any && !img_causal;
+    if (image_any && img_causal) {
+        // (unscaled, as the span reads them)
+    } else if (image) {
+        Gem4::Span& S = G.span;
+        if (p == 0 || image_row(p - 1) == nullptr) {
+            if (!gem4_span(p)) return false;
+        } else if (S.next != p || p < S.p0 || p > S.p1) {
+            err = "gemma4: position " + std::to_string(p) + " is inside an image whose first rows this state did not read";
+            return false;
+        }
+        S.next = p + 1;
+        cudaMemcpyAsync(state_, S.R + (size_t) (p - S.p0) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, s);
+    } else {
+        G.span.next = -1;
+        gk::scale(state_, g.gem_emb_scale, E, s);
+    }
+    if (dumps) gem_dump(s, "inp_embd", 0, state_, E);
+    for (int il = l0_; !image && il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
         const auto& L = G.l[(size_t) il];
         const bool swa = Ly.lag_swa;

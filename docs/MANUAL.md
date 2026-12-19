@@ -237,7 +237,7 @@ more than $1B of yearly revenue, needs a commercial license from Mistral):
 ./setup-deepseek.sh --model nemochonk-nano-lms --download-model                  # lmstudio-community's MXFP4_MOE (2 shards, 55.2 GB)
 ```
 
-Google's Gemma 4 26B-A4B (beta, NVIDIA, one GPU, text only; [Gemma 4 26B-A4B](#gemma-4-26b-a4b-beta)): unsloth's
+Google's Gemma 4 26B-A4B (beta, NVIDIA, one GPU, images too from v1.3.278; [Gemma 4 26B-A4B](#gemma-4-26b-a4b-beta)): unsloth's
 UD-Q4_K_XL for a 12-24 GB GPU (the experts that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`: 26.9 GB),
 with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off unless a request asks for it:
 
@@ -2341,8 +2341,9 @@ levels); the reasoning (`<|channel>thought ... <channel|>`) comes back as `reaso
 `<turn|>`. **Tool calls** in the model's own notation (`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`) come
 back as OpenAI / Anthropic tool calls; results go back in the same turn as `<|tool_response>response:NAME{...}`. Speeds
 and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM), 173 held to 12 GB; prompts run
-token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). Not yet: the repo's MTP drafter, images, AMD
-(HIP).
+token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). **Images** from v1.3.278: setup asks (unsloth's
+`mmproj-BF16.gguf`, 1.19 GB, and `strata-vision`; `--no-vision` skips it), a picture is 70-280 rows
+([docs/SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)). Not yet: the repo's MTP drafter, AMD (HIP).
 
 ## Muse-Glimmer-1.5-30B (beta)
 

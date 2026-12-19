@@ -2545,9 +2545,14 @@ static void glm_image_rows(strata::core::Glm5Model& model, const std::vector<int
     // positions (no rotary: relative logits and a log-position scale on the 1-D cell) - they only replace the embeddings
     // (without token_embd_norm: HF scatters the image features after the norm; ink_image_rows_raw)
     constexpr int64_t kInkImageToken = 200054;
+    // gemma4 (Gemma 4 26B-A4B): <|image|> 258880 a row, between <|image> and <image|>; the rows take the text's own
+    // 1-D positions (no M-RoPE), unscaled, and a window layer reads an image's run both ways (gemma4_fast_path.cu)
+    constexpr int64_t kGem4ImageToken = 258880;
     const bool img_ling = model.geometry().ling;
-    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41) || model.geometry().is_hy4();
+    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4) ||
+                           model.geometry().is_hy4();
     const int64_t image_token = model.geometry().v41 ? kV41ImageToken : model.geometry().is_hy4() ? kHy4ImageToken
+                                : model.geometry().gem4 ? kGem4ImageToken
                                 : model.geometry().ink ? kInkImageToken
                                 : img_ling ? kLingImageToken : img_mrope ? kQwenImageToken : kGlmImageToken;
     const int64_t E = model.geometry().is_hy4() ? model.geometry().hy_dim : model.geometry().n_embd;
@@ -3195,6 +3200,11 @@ static int glm_pack_generate(const Options& o) {
                 reuse = back;
             }
         }
+        // gemma4: an image's run of rows is read whole at its first position (its window layers attend both ways
+        // inside it), so a state that ends inside a run cannot continue it - the prompt is read again
+        if (reuse > 0 && model.geometry().gem4 && std::binary_search(cur_img_pos.begin(), cur_img_pos.end(), (int64_t) reuse) &&
+            std::binary_search(cur_img_pos.begin(), cur_img_pos.end(), (int64_t) reuse - 1))
+            reuse = 0;
         if (reuse == 0) {
             model.reset();
             snap_tokens.clear();   // (the reset cleared the caches its snapshot reads: no restore of it from here)

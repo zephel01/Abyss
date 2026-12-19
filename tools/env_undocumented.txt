@@ -42,6 +42,7 @@ STRATA_FORCE_AVX2  # src/kernels/cpu/exl3_cpu.cpp
 STRATA_FORCE_NO_VNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_GDN_CONV_SERIAL  # src/prefill/kernels.cu
 STRATA_GDN_REC_HEADS  # src/prefill/kernels.cu
+STRATA_GEM4_IMAGE_CAUSAL  # src/core/gemma4_fast_path.cu
 STRATA_GLM_ABL  # src/core/glm_fast_path.cu
 STRATA_GLM_ABL_ON  # src/core/glm_fast_path.cu
 STRATA_GLM_AHEAD  # src/core/glm_fast_path.cu
