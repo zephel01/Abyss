@@ -460,7 +460,10 @@ iGPU レーンなし。VRAM は `STRATA_GLM_VRAM_GB` で絞る）。プロンプ
 Meta の Muse-Glimmer-1.5-30B（Apache-2.0。GGUF のアーキテクチャ `muse-glimmer`）: 密な 28B、52 層のうち 39 層が 2,048 位置の
 スライディングウィンドウ、13 層が全体 attention。ファイルは unsloth の [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)
 （コミット `29b3d2c` に固定。`./setup-deepseek.sh --model muse-glimmer`。[MANUAL](MANUAL.ja.md#muse-glimmer-15-30bベータ)）。
-NVIDIA、GPU 1 枚、テキストだけ。品質: 同じファイルの llama.cpp との KL。速度: RTX 5090、全部 VRAM。生成はドラフトなし、
+NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimmer-1.5-30B-BF16.gguf` と `strata-vision`、画像 1 枚は最大
+1,024 行。[SETTINGS](SETTINGS.ja.md#muse-glimmer-15-30b-の画像)）。同じ画像の行を与えた llama.cpp に対して、画像つきの 6 つの
+プロンプトの貪欲な回答で KL 0.0001〜0.0006（llama.cpp には名前を書き換えた mmproj のコピーを読ませました。手元のビルドは
+このファイルの変換器の名前 `muse-glimmer-1.5` を知りません）。品質: 同じファイルの llama.cpp との KL。速度: RTX 5090、全部 VRAM。生成はドラフトなし、
 プロンプトは 2K / 8K / 32K、Abyss と llama.cpp（llama-bench）。n-gram のドラフトはオン。リポジトリの DFlash-2 ドラフターは任意
 （`STRATA_MUSE_DFLASH`、VRAM 約 3.1 GB、出力は同じ）で、UD-Q4_K_XL なら 102〜178 tok/s。
 

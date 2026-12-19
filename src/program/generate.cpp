@@ -2548,11 +2548,18 @@ static void glm_image_rows(strata::core::Glm5Model& model, const std::vector<int
     // gemma4 (Gemma 4 26B-A4B): <|image|> 258880 a row, between <|image> and <image|>; the rows take the text's own
     // 1-D positions (no M-RoPE), unscaled, and a window layer reads an image's run both ways (gemma4_fast_path.cu)
     constexpr int64_t kGem4ImageToken = 258880;
+    // muse (Muse-Glimmer-1.5): <|patch|> 200092 a row (what the chat template writes for a picture), between
+    // <|image_start|> and <|image_end|>; the rows take the text's own 1-D positions (no M-RoPE: the window layers'
+    // rotary reads them as any token's), go through the embedding's RMS norm as a token's row does, and are read
+    // causally - the token path, the prompt path and the verify window see an image row as a token's
+    constexpr int64_t kMuseImageToken = 200092;
     const bool img_ling = model.geometry().ling;
-    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4) ||
+    const bool img_mrope = (model.geometry().qwen35() && !model.geometry().v41 && !model.geometry().gem4 &&
+                            !model.geometry().muse) ||
                            model.geometry().is_hy4();
     const int64_t image_token = model.geometry().v41 ? kV41ImageToken : model.geometry().is_hy4() ? kHy4ImageToken
                                 : model.geometry().gem4 ? kGem4ImageToken
+                                : model.geometry().muse ? kMuseImageToken
                                 : model.geometry().ink ? kInkImageToken
                                 : img_ling ? kLingImageToken : img_mrope ? kQwenImageToken : kGlmImageToken;
     const int64_t E = model.geometry().is_hy4() ? model.geometry().hy_dim : model.geometry().n_embd;

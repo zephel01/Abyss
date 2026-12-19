@@ -2863,8 +2863,15 @@ class MuseGlimmer(unittest.TestCase):
             with contextlib.ExitStack() as st:
                 for pt in pats:
                     st.enter_context(pt)
+                vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))
                 self.assertEqual(A.main(), 0)
             self.assertTrue((flat / quant / name).samefile(flat / name))
+            # the images step: the model's GGUF, the pack, the pinned mmproj, 1,024 rows a picture; the encoder
+            # resident only where the file, the encoder and the room for the context fit the GPU
+            self.assertEqual(vis.call_count, 1)
+            self.assertEqual(vis.call_args.args[2:4], (flat / quant / name, pack))
+            self.assertEqual(vis.call_args.args[7:], (A.MUSE_MMPROJ, "muse", "Muse-Glimmer-1.5-30B", {"max_tokens": 1024}))
+            self.resident = vis.call_args.kwargs["resident"]
             got = json.loads((d / f"abyss-muse-glimmer-{quant.lower().removeprefix('ud-')}.json")
                              .read_text(encoding="utf-8"))
         self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
@@ -2875,9 +2882,64 @@ class MuseGlimmer(unittest.TestCase):
     def test_default(self):
         got = self.setup_run([], 24.0, 64.0, "UD-Q4_K_XL")
         self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {})   # (the engine's own cap)
+        self.assertFalse(self.resident)   # (15.7 GB + the encoder + the room: a 24 GB card would push FFN rows to RAM)
 
     def test_q8(self):
         self.setup_run(["--quant", "Q8_0"], 32.0, 64.0, "Q8_0")
+        self.assertFalse(self.resident)   # (29.6 GB on a 32 GB card: the encoder on the CPU)
+
+    def test_the_encoder_goes_to_the_cpu_on_a_small_card(self):
+        self.setup_run([], 16.0, 64.0, "UD-Q4_K_XL")
+        self.assertFalse(self.resident)
+        self.setup_run([], 32.0, 64.0, "UD-Q4_K_XL")
+        self.assertTrue(self.resident)
+        self.setup_run(["--quant", "Q8_0"], 48.0, 64.0, "Q8_0")
+        self.assertTrue(self.resident)
+
+    def test_the_image_encoder_pin(self):
+        pin, m = A.MUSE_MMPROJ, A.MODELS["muse-glimmer"]
+        self.assertEqual((pin["repo"], pin["revision"]), (m["repo"], m["revision"]))   # (the commit the GGUFs are pinned to)
+        self.assertEqual(pin["file"], ("mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", 3852786720,
+                                       "96ae317bb6741636efe642451abe709c223b6d435977b0ba3134e0483ad2f057"))
+        self.assertNotIn("text_only", m)
+        # (the pinned llama.cpp does not know the file's pre-tokenizer: a stand-in vocabulary of the model's width)
+        self.assertEqual(A.VISION_VOCAB_ARCH["muse"][0], "llama")
+        self.assertEqual(A.VISION_VOCAB_ARCH["muse"][1]["embedding_length"], 6656)
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn('if a.model == "muse-glimmer":   # (strata-vision', src)
+        self.assertIn("muse-glimmer: Muse-Glimmer-1.5-30B (Meta's dense 30B; BETA, NVIDIA only, images too", src)
+        root = Path(A.__file__).parent.parent
+        self.assertIn("musev_patch.py", (root / "abyss.py").read_text(encoding="utf-8"))
+
+    def test_the_patch_is_anchored_and_idempotent(self):
+        # tools/vision/musev_patch.py on stand-in files: the edits once, a second run changes nothing, a file without
+        # the anchors is refused
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("musev_patch", Path(A.__file__).parent / "vision" / "musev_patch.py")
+        P = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(P)
+        with tempfile.TemporaryDirectory() as t:
+            mtmd = Path(t) / "tools" / "mtmd"
+            (mtmd / "models").mkdir(parents=True)
+            files = {mtmd / "clip-impl.h": P.OLD_NAME + "\n    }\n}\n", mtmd / "clip.cpp": "{\n" + P.OLD_CAP + "\n}\n",
+                     mtmd / "models" / "muse-glimmer.cpp": "{\n" + P.OLD_INP + "\n}\n"}
+            for f, body in files.items():
+                f.write_text(body, encoding="utf-8")
+            with mock.patch("builtins.print"):
+                self.assertEqual(P.main(["x", t]), 0)
+                once = {f: f.read_text(encoding="utf-8") for f in files}
+                self.assertEqual(P.main(["x", t]), 0)
+            self.assertEqual({f: f.read_text(encoding="utf-8") for f in files}, once)
+            self.assertEqual(once[mtmd / "clip-impl.h"].count('str == "muse-glimmer-1.5"'), 1)
+            self.assertEqual(once[mtmd / "clip.cpp"].count("hparams.set_limit_image_tokens(1, 1024);"), 1)
+            self.assertNotIn("set_limit_image_tokens(1, 4096)", once[mtmd / "clip.cpp"])
+            g = once[mtmd / "models" / "muse-glimmer.cpp"]
+            self.assertEqual(g.count("model.patch_embeddings_1, inp_raw"), 1)
+            self.assertEqual(g.count("ggml_interpolate(ctx0, pos_embd, n_patches_y, n_patches_x"), 1)
+            self.assertNotIn("resize_position_embeddings", g)
+            (mtmd / "clip.cpp").write_text("nothing here\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                P.main(["x", t])
 
     def test_unknown_quant(self):
         with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer", "--quant", "NVFP4"]), \
@@ -3101,7 +3163,7 @@ class TierCVision(unittest.TestCase):
                              [12, 10, 10, 0])
 
     def run_step(self, d: Path, key: str, pin: dict, which: str, extra=None, bias=True, gpus=({"index": 0},),
-                 backend="cuda"):
+                 backend="cuda", **kw):
         import abyss as M
         cfg = d / f"abyss-{key}.json"
         cfg.write_text(json.dumps({"exe": "x"}), encoding="utf-8")
@@ -3127,7 +3189,7 @@ class TierCVision(unittest.TestCase):
                 mock.patch.object(A.S, "source_hash", return_value="h"), \
                 mock.patch.object(A, "cuda_archs", return_value="120a"), \
                 mock.patch.object(M, "compile_vision") as comp:
-            A.vision_sv_step(a, d / "data", src, pack, cfg, list(gpus), backend, pin, which, "T", extra)
+            A.vision_sv_step(a, d / "data", src, pack, cfg, list(gpus), backend, pin, which, "T", extra, **kw)
         comp.assert_not_called()
         return json.loads(cfg.read_text(encoding="utf-8")).get("vision"), urls, pin
 
@@ -3140,6 +3202,18 @@ class TierCVision(unittest.TestCase):
                                                                               pin["file"][0]),
                                  "model": str(d / "pack" / "vision-vocab.gguf"), "gpu": True, "no_flash_attn": True})
             self.assertTrue((d / "pack" / "vision-vocab.gguf").exists())
+
+    def test_muse_resident_or_on_the_cpu(self):
+        # (a dense model: no expert cache to lend - the encoder resident on the GPU, or on the CPU; a stand-in vocabulary)
+        for resident, where in ((True, {"gpu": True, "resident": True}), (False, {"gpu": False})):
+            with tempfile.TemporaryDirectory() as t:
+                d = Path(t)
+                v, urls, pin = self.run_step(d, "muse-glimmer", A.MUSE_MMPROJ, "muse", {"max_tokens": 1024}, bias=False,
+                                             resident=resident)
+                self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/{pin['file'][0]}"])
+                self.assertEqual(v, {"exe": str(d / "strata-vision"),
+                                     "mmproj": str(d / "data" / "models" / pin["repo"] / pin["file"][0]),
+                                     "model": str(d / "pack" / "vision-vocab.gguf"), "max_tokens": 1024, **where})
 
     def test_dsv41_without_the_router_bias_stays_text_only(self):
         with tempfile.TemporaryDirectory() as t:

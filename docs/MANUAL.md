@@ -245,7 +245,7 @@ with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking
 ./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf (17.0 GB)
 ```
 
-Meta's Muse-Glimmer-1.5-30B (beta, NVIDIA, one GPU, text only; [Muse-Glimmer-1.5-30B](#muse-glimmer-15-30b-beta)):
+Meta's Muse-Glimmer-1.5-30B (beta, NVIDIA, one GPU, images too from v1.3.279; [Muse-Glimmer-1.5-30B](#muse-glimmer-15-30b-beta)):
 unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`:
 29.6 GB), with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64):
 
@@ -2353,7 +2353,10 @@ norms, a sigmoid output gate per channel, sandwich norms and a logit softcap. `.
 sets up unsloth's [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) at commit `29b3d2c` - `UD-Q4_K_XL`
 (15.7 GB, the default) or `--quant Q8_0` (29.6 GB) - checked against Hugging Face's SHA-256, the pack, and a config with
 the model card's sampling (temperature 1.0, top_p 0.95, top_k 64). The FFN rows that do not fit the GPU go to RAM.
-NVIDIA only, one GPU, text only (the repo's mmproj is not read).
+NVIDIA only, one GPU. **Images** from v1.3.279: setup asks (unsloth's `mmproj-Muse-Glimmer-1.5-30B-BF16.gguf`, 3.85 GB,
+and `strata-vision`; `--no-vision` skips it), a picture is up to 1,024 rows; the encoder stays on the GPU where it fits
+beside the model (a 32 GB card with UD-Q4_K_XL), else it runs on the CPU
+([docs/SETTINGS](SETTINGS.md#images-on-muse-glimmer-15-30b)).
 
 **Speed and quality.** RTX 5090, all in VRAM; decode tok/s after a short chat prompt without drafts, prompts tok/s;
 llama.cpp is llama-bench on the same file:
@@ -2373,7 +2376,7 @@ the same as without drafts.
 
 **Server.** `reasoning_effort` low / medium / high / xhigh (default xhigh, the template's own); thinking cannot be turned
 off. The model addresses each message: `self` is the reasoning (`reasoning_content`), `commentary` and `user` the answer.
-Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: images, conversation slots.
+Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: conversation slots.
 
 ## Xing4.1-Preview (beta)
 

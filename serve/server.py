@@ -140,6 +140,9 @@ INK_IMAGE_PAD = "<|unused_200054|>"
 # Gemma 4: the template writes one <|image|> for a picture; the model reads <|image>, one <|image|> a row, <image|>
 # (llama.cpp's mtmd writes the same three: no blank lines around them)
 GEMMA_IMAGE_PAD, GEMMA_IMAGE_START, GEMMA_IMAGE_END = "<|image|>", "<|image>", "<image|>"
+# Muse-Glimmer-1.5: the template writes one <|patch|> for a picture; the model reads <|image_start|>, one row a
+# <|patch|>, <|image_end|> (llama.cpp's mtmd writes the two markers around the rows the same way)
+MUSE_IMAGE_PAD, MUSE_IMAGE_START, MUSE_IMAGE_END = "<|patch|>", "<|image_start|>", "<|image_end|>"
 # the thinking budget's bridge (STRATA_GLM_THINK_BRIDGE): said inside the reasoning just before a forced </think>
 # what an empty turn after reasoning is answered with (Service.run): an agent sends an empty turn again, a line says why
 EMPTY_TURN_NOTE = ("(The model ended its turn after thinking, without an answer or a tool call. "
@@ -2820,10 +2823,13 @@ class Service:
             gemma = getattr(self.template, "gemma4", False) and not glm
             if gemma:        # Gemma 4: the template's lone <|image|> -> <|image>, the rows, <image|>
                 image_pad = GEMMA_IMAGE_PAD
+            muse = getattr(self.template, "muse", False) and not glm
+            if muse:         # Muse-Glimmer: the template's lone <|patch|> -> <|image_start|>, the rows, <|image_end|>
+                image_pad = MUSE_IMAGE_PAD
             pad = self.tok.encode(image_pad, parse_special=True)[0]
-            start = None if v41_images or gemma else self.tok.encode(image_start, parse_special=True)[0]
-            wrap = ([self.tok.encode(GEMMA_IMAGE_START, parse_special=True)[0]],
-                    [self.tok.encode(GEMMA_IMAGE_END, parse_special=True)[0]]) if gemma else ([], [])
+            start = None if v41_images or gemma or muse else self.tok.encode(image_start, parse_special=True)[0]
+            marks = (GEMMA_IMAGE_START, GEMMA_IMAGE_END) if gemma else (MUSE_IMAGE_START, MUSE_IMAGE_END) if muse else None
+            wrap = tuple([self.tok.encode(m, parse_special=True)[0]] for m in marks) if marks else ([], [])
             # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
@@ -2842,7 +2848,7 @@ class Service:
                 elif t is not None and t == pad and start is not None and j > 0 and ids[j - 1] == start and k < len(encoded):
                     out += [pad] * encoded[k][1]
                     k += 1
-                elif gemma and t == pad and k < len(encoded):   # (the template's: a typed one is text, ContentGuard)
+                elif (gemma or muse) and t == pad and k < len(encoded):   # (the template's: a typed one is text, ContentGuard)
                     out += wrap[0] + [pad] * encoded[k][1] + wrap[1]
                     k += 1
                 elif t == pad:

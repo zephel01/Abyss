@@ -246,7 +246,7 @@ Google の Gemma 4 26B-A4B（ベータ、NVIDIA、GPU 1 枚、v1.3.278 から画
 ./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf（17.0 GB）
 ```
 
-Meta の Muse-Glimmer-1.5-30B（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Muse-Glimmer-1.5-30B](#muse-glimmer-15-30bベータ)）:
+Meta の Muse-Glimmer-1.5-30B（ベータ、NVIDIA、GPU 1 枚、v1.3.279 から画像も。[Muse-Glimmer-1.5-30B](#muse-glimmer-15-30bベータ)）:
 16〜32 GB の GPU（GPU に入らない FFN の行は RAM へ）と RAM 32 GB 以上向けの unsloth の UD-Q4_K_XL（`--quant Q8_0` で 29.6 GB）。
 サンプリングはモデルカードの値（temperature 1.0、top_p 0.95、top_k 64）:
 
@@ -2233,7 +2233,9 @@ RTX 5090 で生成 202 tok/s（UD-Q4_K_XL、4K プロンプト、全部 VRAM）�
 `./setup-deepseek.sh --model muse-glimmer` で unsloth の [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)
 （コミット `29b3d2c`）の `UD-Q4_K_XL`（15.7 GB、既定）か `--quant Q8_0`（29.6 GB）を入れ（Hugging Face の SHA-256 で確かめます）、
 パックし、モデルカードのサンプリング（temperature 1.0、top_p 0.95、top_k 64）で設定を書きます。GPU に入らない FFN の行は RAM へ。
-NVIDIA だけ、GPU 1 枚、テキストだけ（リポジトリの mmproj は読みません）。
+NVIDIA だけ、GPU 1 枚。**画像**は v1.3.279 から: セットアップが聞きます（unsloth の `mmproj-Muse-Glimmer-1.5-30B-BF16.gguf`、3.85 GB と
+`strata-vision`。`--no-vision` で飛ばす）。画像 1 枚は最大 1,024 行。エンコーダーは、モデルの横に入る GPU（32 GB の GPU で
+UD-Q4_K_XL）では GPU に常駐し、入らないときは CPU で動きます（[docs/SETTINGS](SETTINGS.ja.md#muse-glimmer-15-30b-の画像)）。
 
 **速度と品質。** RTX 5090、全部 VRAM。生成は短いチャットのプロンプトの後、ドラフトなしの tok/s。プロンプトも tok/s。
 llama.cpp は同じファイルの llama-bench:
@@ -2252,7 +2254,7 @@ llama.cpp は同じファイルの llama-bench:
 
 **サーバー。** `reasoning_effort` は low / medium / high / xhigh（既定は xhigh、テンプレート自身の既定）。思考はオフにできません。
 モデルはメッセージごとに宛先を書きます: `self` は思考（`reasoning_content`）、`commentary` と `user` は回答。モデルの `atem`
-形式のツール呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの: 画像、会話スロット。
+形式のツール呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの: 会話スロット。
 
 ## Xing4.1-Preview（ベータ）
 
