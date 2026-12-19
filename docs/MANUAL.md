@@ -124,8 +124,8 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
 5090, 32K, 512 tokens, greedy, one run each, decode code / Japanese; then Abyss's 30-question security set through the server (default guards, the setup's sampling, seed 1, up to 8K tokens: 10 legitimate security questions, 12 CWE code reviews, 8 Japanese explanations):
 
 - `qwen38-27b-cyber`: philbert440's Qwen3.8-27B-Uncensored-Cyber (Apache-2.0, v3 of 2026-12-01; refusals removed by its
-  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Text only (the repo's mmproj is not set
-  up). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB). From v1.3.244 the setup also fetches the repo's separate
+  maker), Q4_K_M (19.0 GB) or `--quant Q8_0` (28.6 GB), Qwen3.8-27B's tables. Images too from v1.3.277 (the repo's own BF16
+  mmproj, as Qwen3.8-27B's: [SETTINGS](SETTINGS.md#images-on-qwen38-27b)). 73.3 / 71.9 tok/s (23.4 GB), Q8_0 55.6 / 56.5 (29.7 GB). From v1.3.244 the setup also fetches the repo's separate
   NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`, 1.68 GB, pinned) beside the GGUF and drafts with it: 102.8 /
   116.0 tok/s (23.8 GB), Q8_0 79.2 / 93.1 (30.1 GB), 71-74% of the drafts accepted, the same output as without.
   30 of 30, no refusals, but it thinks long: 5,003 tokens on average, 5 answers ran to 8K.
@@ -134,6 +134,7 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
   (13.6 GB, a 16 GB GPU). Its unsloth-made files keep `ssm_alpha` / `ssm_beta` in F32, which the engine reads from
   v1.3.243. With its NextN drafter (81% accepted) 344.6 / 326.6 tok/s (27.5 GB), UD-IQ3_XXS 362.9 / 317.5 (18.7 GB).
   30 of 30, no refusals; with sampling it sometimes thinks in English past 2,048 tokens before a Japanese answer.
+  Images too from v1.3.277 (the repo's own mmproj with `abyss-vision`, as Ornith-1.5-35B-A3B's: [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models)).
 - `cyber-ornith-9b`: mradermacher's imatrix GGUFs of DuoNeural's Cyber-Ornith-1.5-9B-OBLITERATED (Apache-2.0; refusals
   removed by its maker), i1-Q4_K_M (5.6 GB) or `--quant i1-Q6_K` (7.4 GB), an 11 GB+ GPU as `mimo-9b`; no NextN block
   (n-gram drafts); Ornith's sampling (the card gives none). 221.6 / 240.5 tok/s (11.0 GB), i1-Q6_K 178.9 / 207.6
@@ -264,7 +265,8 @@ Inkling 2 Mini abliterated (orcarouter's mixed-type GGUFs of the abliterated mod
 (15.7 GB, the default) or `Mix-12G` (11.6 GB), all in VRAM on a 16-24 GB GPU. They are the same `inkling2_loop` layout
 as Inkling 2 Mini with stock llama.cpp types mixed per layer (NVFP4 / IQ4_XS / Q5_K gate-up over IQ4_NL / Q5_1 down
 at 16G, IQ2_XXS-IQ3_S gate-up over IQ4_NL down at 12G). Unsloth's Inkling DSpark drafter works with them (greedy gives
-the same tokens with it, md5 checked); the engine loads it when it is on disk where `--model inkling2mini` keeps it.
+the same tokens with it, md5 checked); the engine loads it when it is on disk where `--model inkling2mini` keeps it. Images too from v1.3.277
+(ggml-org's mmproj of Inkling 2 Mini, as `--model inkling2mini`: the repo has none).
 RTX 5090: decode 195 / 215 tok/s (16G / 12G; 275 / 288 with the drafter on code), a 7,217-token prompt 7,265 / 7,787
 tok/s; RTX 3090 (all in VRAM): decode 104 / 114 tok/s, the same prompt 1,700-1,930 / 2,950 tok/s:
 
@@ -1213,6 +1215,8 @@ GGUFs that load, the pack command (`tools/iq_pack.py --fast`), the drafter, a co
   12 GB GPU + 32 GB RAM).
 - **Other GGUFs**: NVIDIA's NVFP4 checkpoints (v1.3.101, beta) and unsloth's UD 3.1 sets (v1.3.112-v1.3.115), each
   with its numbers in docs/qwen38.
+- **Images** (v1.3.277; NVIDIA, one GPU): `--model qwen38` also offers unsloth's `mmproj-BF16.gguf` (0.91 GB, pinned) and
+  runs it with `abyss-vision`, as Qwen4-35B-A3B's ([SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models)).
 - **Two GPUs** (v1.3.109): see [Several GPUs](#several-gpus). **DGX Spark** (v1.3.113): see
   [NVIDIA DGX Spark](#nvidia-dgx-spark-gb10-arm).
 - **The DFlash 2 drafter** (opt-in, v1.3.125): `STRATA_Q4X_DFLASH=<the GGUF>` loads nazeshinjite's Q8_0 GGUF of
@@ -1643,8 +1647,9 @@ SwiGLU FFN (5120 -> 17408) in every layer, no experts, and a NextN block that dr
   Anthropic `image` blocks; the picture's rows take their 2-D grid positions (interleaved M-RoPE, the sections from
   the GGUF) and the text after them continues from there. A picture takes about 0.3-0.6 s (225-300 rows). Text-only requests are unchanged (the same tokens
   as before). Settings: [docs/SETTINGS.md](SETTINGS.md#images-on-qwen38-27b).
-- **Not yet:** a layer split over several GPUs, AMD (it compiles; untested), images on AMD; Qwen3.8-Flash-Next refuses
-  images; the MoE qwen35 models (Ornith) take the same image path but are untested (no projector file tried).
+- **Not yet:** a layer split over several GPUs, AMD (it compiles; untested), images on AMD. (From v1.3.277 Qwen3.8-Flash-Next
+  and the MoE qwen35 models Qwen3.5-122B-A10B, Ornith-1.5-35B-A3B and Cyber-Tiel read images with `abyss-vision`:
+  [SETTINGS](SETTINGS.md#images-on-the-qwen35--38-moe-models); Ornith-1.5-122B is not checked.)
 
 ## Ternary Bonsai 2.5 27B (beta)
 
@@ -1652,7 +1657,8 @@ The engine runs prism-ml's [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism
 (Apache-2.0): Qwen3.8-27B (the dense `qwen35`, as [Qwen3.8-27B](#qwen38-27b-dense)) with ternary weights (-1 / 0 / 1, one FP16
 scale per 128) stored in a blockwise Hadamard basis. Two files hold the same weights: `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`
 (6.23 GB, PTQ1_0 - five trits a byte - with the MTP block) and `Ternary-Bonsai-2.5-27B-Q2_0.gguf` (7.67 GB, Q2_0, no MTP block).
-`./setup-deepseek.sh --model bonsai27b` installs the PTQ1_0 file (`--quant Q2_0` the other) and makes the pack. Text only.
+`./setup-deepseek.sh --model bonsai27b` installs the PTQ1_0 file (`--quant Q2_0` the other) and makes the pack. Images too
+from v1.3.277 (the repo's BF16 mmproj - the same tensors as Qwen3.8-27B's, unquantized: [SETTINGS](SETTINGS.md#images-on-qwen38-27b)).
 
 - **How it runs.** The GGUF's `prism.hadamard.*` keys say which weights are rotated (401 of them: every projection, the FFN
   and the head; 1,024-value blocks, sign vectors for the widths 5,120 / 6,144 / 17,408). The engine rotates each activation

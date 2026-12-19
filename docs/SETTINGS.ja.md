@@ -220,7 +220,11 @@ DeepSeek V4.1 の画像エンコーダーは、セットアップでは入りま
 
 ### Qwen3.8-27B の画像
 
-`./setup-deepseek.sh --model qwen38-27b` は、画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。unsloth の `mmproj-F16.gguf`（0.93 GB。大きさと SHA-256 を確かめる）をダウンロードし、`strata-vision`（llama.cpp の画像ライブラリ。初回だけ 10〜20 分）を作り、`vision` を書きます。`exe` はエンコーダー、`mmproj` は変換器のファイル、`model` はモデルの GGUF です（エンコーダーは語彙だけを読みます）。dense のモデルにはエンコーダーに貸すエキスパートのキャッシュがないため、モデルと文脈のほかに約 1.5 GB 空く GPU では `"gpu": true, "resident": true`（エンコーダーは GPU に置いたまま、約 1 GB）、空かなければ `"gpu": false`（CPU で動く。遅い）と書きます。画像は OpenAI の `image_url`、Anthropic の `image` ブロックで渡します。エンジンは画像の行をその 2 次元の格子に並べ（M-RoPE。回転の位置は GGUF の `qwen35.rope.dimension_sections` に従う）、画像のあとの文字はそこから続けます。文字だけの要求は変わりません。HIP のビルドと Qwen3.8-Flash-Next では画像は使えません。MoE の qwen35（Ornith）も同じ経路を通りますが、未検証です（変換器ファイルは試していない）。
+`./setup-deepseek.sh --model qwen38-27b` は、画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。unsloth の `mmproj-F16.gguf`（0.93 GB。大きさと SHA-256 を確かめる）をダウンロードし、`strata-vision`（llama.cpp の画像ライブラリ。初回だけ 10〜20 分）を作り、`vision` を書きます。`exe` はエンコーダー、`mmproj` は変換器のファイル、`model` はモデルの GGUF です（エンコーダーは語彙だけを読みます）。dense のモデルにはエンコーダーに貸すエキスパートのキャッシュがないため、モデルと文脈のほかに約 1.5 GB 空く GPU では `"gpu": true, "resident": true`（エンコーダーは GPU に置いたまま、約 1 GB）、空かなければ `"gpu": false`（CPU で動く。遅い）と書きます。画像は OpenAI の `image_url`、Anthropic の `image` ブロックで渡します。エンジンは画像の行をその 2 次元の格子に並べ（M-RoPE。回転の位置は GGUF の `qwen35.rope.dimension_sections` に従う）、画像のあとの文字はそこから続けます。文字だけの要求は変わりません。v1.3.277 から、派生モデル 2 つもそれぞれのリポジトリの BF16 の mmproj で同じように動きます（中身は unsloth の Qwen3.8-27B の mmproj と同じテンソル）。`qwen38-27b-cyber` と `bonsai27b` です。`bonsai27b` では、エンコーダーは GGUF のヘッダーの写し（隣に置く `<ファイル名>-vocab.gguf`）から語彙を読みます（llama.cpp は PTQ1_0 / Q2_0 の型を知らないため）。HIP のビルドでは画像は使えません。
+
+### Qwen3.5 / 3.8 の MoE モデルの画像
+
+v1.3.277 から、`./setup-deepseek.sh --model qwen38`（Qwen3.8-Flash-Next）、`--model qwen35`（Qwen3.5-122B-A10B）、`--model ornith35`、`--model cyber-tiel-35b` も、Qwen4 と同じように画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。モデルの `qwen3vl_merger` の mmproj をコミットに固定してダウンロードし（大きさと SHA-256 を確かめる。Qwen3.8-Flash-Next と Qwen3.5-122B-A10B は unsloth の `mmproj-BF16.gguf`、各 0.91 GB。ornith-ai の `mmproj-Ornith-1.5-35B-BF16.gguf` と peculiar-ragdoll の `mmproj-BF16.gguf` は各 0.90 GB）、リポジトリのフォルダーに 1 つだけ置き、`vision` を書きます。`exe` は `abyss-vision`、`"gpu": true`、`"prep": "qwen3vl_merger"` です（サーバーが Qwen の前処理と同じように画像を縮める。縦横は 32 の倍数、65,536 画素以上）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で、4096 画像トークンのとき約 2.9 GB）、その要求の画像が終わると止まります。NVIDIA、GPU 1 枚だけです。配布しているビルド済みエンジンにはまだ `abyss-vision` が入っていません。
 
 ### Ling-3.2-air の画像
 

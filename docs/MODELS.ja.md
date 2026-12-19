@@ -124,8 +124,9 @@ FP8 から作った（自前のキャリブレーションで GPTQ）。
 
 ### Qwen3.5-122B-A10B（Qwen3.5-MoE）
 
-Ornith-1.5-122B と同じ形式。こちらの量子化を `./setup-deepseek.sh --model qwen35` の 1 行で入れられます（v1.3.100 から）。下の値は
-README の表のもので、版と測った条件の記載はありません。
+Ornith-1.5-122B と同じ形式。こちらの量子化を `./setup-deepseek.sh --model qwen35` の 1 行で入れられます（v1.3.100 から）。
+v1.3.277 から画像も読みます（unsloth の mmproj-BF16 を `abyss-vision` で。NVIDIA。IQ3_XXS-B2 で新聞の見出しを読み、写真を説明できた）。
+下の値は README の表のもので、版と測った条件の記載はありません。
 
 | ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
 | --- | ---: | --- | --- | --- |
@@ -135,7 +136,9 @@ README の表のもので、版と測った条件の記載はありません。
 
 ornith-ai の公式 GGUF。Ornith-1.5-122B と同じ qwen35moe の経路で、NextN の下書きはファイルから。速さ: RTX 5090 を `STRATA_GLM_VRAM_GB`
 で 8 / 12 / 16 GB に制限、文脈 32K、4K のプロンプト + 512 トークン、greedy、3 回の中央値（v1.3.136）。llama.cpp は同じ VRAM で一番よい
-`--n-cpu-moe`、プロンプトは `-ub 4096`。同じ形の Cyber-Tiel-Coder も入れています。
+`--n-cpu-moe`、プロンプトは `-ub 4096`。同じ形の Cyber-Tiel-Coder も入れています。どちらも v1.3.277 から画像を読みます
+（それぞれのリポジトリの BF16 の mmproj。中身は同じテンソルで、`abyss-vision` で動かす。RTX 5090、Q4_K_M で、新聞の見出しを一字一句読み、
+写真を英語と日本語で説明できた）。
 
 | ファイル（入手先） | 大きさ | 品質 | 速さ | 向き |
 | --- | ---: | --- | --- | --- |
@@ -245,7 +248,8 @@ incoai の DFlash 2 ドラフトモデルを opt-in で（v1.3.225。`tools/ink_
 
 orcarouter の abliterated（検閲を外した）モデル [orcarouter/Inkling-2-Mini-abliterated-GGUF](https://huggingface.co/orcarouter/Inkling-2-Mini-abliterated-GGUF)
 （`Mix-16G` 15.7 GB、`Mix-12G` 11.6 GB。層ごとに型を混ぜたもの）は v1.3.197 から動きます（`./setup-deepseek.sh --model inkling2mini-abl`、
-小さいほうは `--quant Mix-12G`。[MANUAL](MANUAL.ja.md)）。3,071 位置のセットでの KL:
+小さいほうは `--quant Mix-12G`。[MANUAL](MANUAL.ja.md)）。v1.3.277 から画像も読みます（Inkling 2 Mini の ggml-org の mmproj。
+Mix-16G で新聞の見出しと写真を正しく読めた）。3,071 位置のセットでの KL:
 
 | | Mix-16G | Mix-12G |
 | --- | --- | --- |
@@ -495,11 +499,13 @@ FFN の行を RAM に置いて CPU が並行して計算する（RAM 32 GB）。
 | unsloth のほかのファイル（`--quant UD-IQ2_XXS` / `UD-IQ3_XXS` / `UD-Q6_K` / `Q8_0` など） | 7.21 / 10.93 / 21.98 / 29.05 GB | 同じファイルの llama.cpp との KL 0.0005〜0.0025 | 下書きあり、全部 VRAM / 12 GB / 8 GB: UD-IQ2_XXS 114 / 117 / 81、UD-IQ3_XXS 141 / 140 / 27、UD-Q6_K 110 / 19 / 13、Q8_0 108 / 12 / 11 | setup が GPU に全部載る最大のものを示す |
 | OrcaCyber-Nano-1.0 `Mix-13G` / `Mix-15.7G`（[orcarouter/OrcaCyber-Nano-1.0](https://huggingface.co/orcarouter/OrcaCyber-Nano-1.0)、gated。`--model orcacyber-nano`、`--quant Mix-15.7G`、v1.3.234。[MANUAL](MANUAL.ja.md#まとめてセットアップ)） | 13.0 / 15.7 GB | 未計測 | Mix-13G、全部 VRAM、32K、512 トークン: コード 177.3 tok/s、日本語の文章 128.9（19.4 GB）。専用の DFlash 2 下書き役ありでコード 193.2（+9%、出力は同じ。21.8 GB）（2026-12-01）。Mix-15.7G は未計測 | 防御側のセキュリティ作業。画像は専用のエンコーダー |
 | OrcaSAQ-2-Cyber-27B-Uncensored `SAQ2`（[orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF](https://huggingface.co/orcarouter/OrcaSAQ-2-Cyber-27B-Uncensored-GGUF)、gated。`--model orcasaq2-cyber-unc`、v1.3.234） | 15.7 GB | 未計測 | 同じ測り方で コード 181.4 tok/s、日本語の文章 123.8（20.9 GB、2026-12-01）。OrcaCyber-Nano の DFlash 2 では速くならない（181.4 → 179.8） | 作者が拒否を取り除いたもの。テキストのみ |
-| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0`（[philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF)。`--model qwen38-27b-cyber`、`--quant Q8_0`、v1.3.243） | 19.0 / 28.6 GB | Abyss のセキュリティ 30 問で 30 問、拒否 0。思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。KL は未計測 | 全部 VRAM、32K、512 トークン、greedy、コード / 日本語: 73.3 / 71.9、55.6 / 56.5 tok/s。v1.3.244 からリポジトリの NextN の別ファイル（1.68 GB）で下書き（採用 71〜74%、出力は同じ）: 102.8 / 116.0（23.8 GB）、79.2 / 93.1（30.1 GB） | 作者が拒否を取り除き、セキュリティ向けに学習したもの。テキストのみ |
+| Qwen3.8-27B-Uncensored-Cyber `Q4_K_M` / `Q8_0`（[philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF](https://huggingface.co/philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF)。`--model qwen38-27b-cyber`、`--quant Q8_0`、v1.3.243） | 19.0 / 28.6 GB | Abyss のセキュリティ 30 問で 30 問、拒否 0。思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。KL は未計測 | 全部 VRAM、32K、512 トークン、greedy、コード / 日本語: 73.3 / 71.9、55.6 / 56.5 tok/s。v1.3.244 からリポジトリの NextN の別ファイル（1.68 GB）で下書き（採用 71〜74%、出力は同じ）: 102.8 / 116.0（23.8 GB）、79.2 / 93.1（30.1 GB） | 作者が拒否を取り除き、セキュリティ向けに学習したもの。v1.3.277 から画像も読む（専用の mmproj） |
 
 ### Ternary Bonsai 2.5 27B（ベータ、v1.3.205）
 
 prism-ml の Ternary-Bonsai-2.5-27B。Qwen3.8-27B の重みを 3 値にして、ブロックごとの Hadamard の基底で持つモデル（[MANUAL](MANUAL.ja.md#ternary-bonsai-25-27bベータ)）。
+v1.3.277 から画像も読みます: リポジトリの BF16 の mmproj（量子化なし、Qwen3.8-27B と同じテンソル）を strata-vision で動かす。PTQ1_0 で
+新聞の見出しを一字一句読み、写真を英語と日本語で説明できた。
 品質: 英語・日本語・コードの 3,071 位置（`bench/qwen35dense/score.ids`）の SCORE、同じエンジンで Qwen3.8-27B Q8_0 に対する KL。
 速さ: RTX 5090、iGPU レーンなし、4K のプロンプト + 512 トークン、3 回の中央値（`bench/bonsai/speed.txt`）。
 
@@ -540,7 +546,8 @@ QSA の 3 つは full attention 8 層のうち 7 層を indexer で動かし、�
 
 ### Qwen3.8-Flash-Next（qwen4exp）
 
-詳細、pack、ドラフターは [docs/qwen38](qwen38/README.ja.md)。KL は特に書かない限り NVFP4 教師との比較（seq 0〜9、
+v1.3.277 から画像も読みます（unsloth の mmproj-BF16 を `abyss-vision` で。NVIDIA。16G64G で新聞の見出しを読み、写真を英語と日本語で
+説明できた）。詳細、pack、ドラフターは [docs/qwen38](qwen38/README.ja.md)。KL は特に書かない限り NVFP4 教師との比較（seq 0〜9、
 コンテキスト 2,048）。速さは 4K のプロンプトで 512 トークン、3 回の中央値、MTP ドラフターあり、RTX 5090（PCIe Gen4 x4）+
 RAM 94 GB、iGPU レーンなし。
 

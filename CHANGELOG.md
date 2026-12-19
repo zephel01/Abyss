@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.277 - unreleased (draft)
+
+**Images on seven more models, with encoders Abyss already has (NVIDIA; setup asks, `--no-vision` skips).**
+- `qwen38-27b-cyber` (philbert440's BF16 mmproj) and `bonsai27b` (prism-ml's BF16 mmproj, unquantized): Qwen3.8-27B's
+  path - `strata-vision`, resident on the GPU where ~1.5 GB is spare. Both files hold the same tensors as unsloth's
+  Qwen3.8-27B mmproj. Ternary Bonsai's vocabulary is read from a copy of the GGUF's header (`<file>-vocab.gguf`, setup
+  writes it): llama.cpp does not know the PTQ1_0 / Q2_0 types and refuses the whole file.
+- `qwen38` (Qwen3.8-Flash-Next; unsloth's mmproj-BF16), `qwen35` (Qwen3.5-122B-A10B; unsloth's), `ornith35` and
+  `cyber-tiel-35b` (each repo's BF16 mmproj, the same tensors): Qwen4-35B-A3B's path - `abyss-vision` with
+  `"prep": "qwen3vl_merger"`, in GPU memory the engine lends from its expert cache. No engine change.
+- `inkling2mini-abl`: ggml-org's Inkling 2 Mini mmproj, as the other Inkling 2 Mini keys (its repo has none).
+- Each mmproj is pinned to a commit with its size and SHA-256. Encoders against llama.cpp's mtmd (a current build) on
+  the same mmproj and pictures (a newspaper scan / a photo, sides multiples of 32), whole-output cosine: the 27B models
+  0.99975 / 0.99998 (the same output for both: the same tensors), Ornith-35B 0.99927 / 0.99995, Qwen3.8-Flash-Next
+  0.99892 / 0.99994, Qwen3.5-122B 0.99825 / 0.99997. Against the float64 reference (`tools/vision/qwen4v_ref.py`)
+  `abyss-vision` is the closer of the two on the text picture (Ornith 0.99997, Flash-Next 0.99953, 122B 0.99989; mtmd
+  0.99934 / 0.99854 / 0.99831); photos 0.999995 or more.
+- Through the server (RTX 5090, temperature 0, thinking off) each model read the newspaper's headline word for word and
+  named the paper, and described the photo in English and in Japanese. Cyber-Tiel was not run (its text model is not on
+  the test PC); its mmproj holds Ornith-35B's tensors.
+
 ## v1.3.276 - 2026-12-19
 
 **Muse-Glimmer-1.5-30B in the setup (beta): `./setup-deepseek.sh --model muse-glimmer`.**
