@@ -9,7 +9,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## v1.3.282 - unreleased (draft)
 
-**NemoChonk-Nano: a 131,072-token context from setup, 262,144 with `--context`.**
+**NemoChonk-Nano: a 131,072-token context from setup, 262,144 with `--context`; MTP drafts no longer halve decode.**
 - NemoChonk-Nano (every `nemochonk-nano*` key): setup writes `--max-context 131072` (32,768 before), `--context` takes
   up to 262,144 and a longer one is held to that (a config set up before keeps its 32,768 until `--rewrite-config`
   writes it again). Nothing in the engine held the context back -
@@ -30,6 +30,26 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   Japanese, an 8K prompt) are the same as v1.3.280's, and a short prompt decodes as fast under the longer context
   (`--max-context` 32768 / 131072 / 262144, 512 greedy tokens, median of 2: code 153.9 / 153.8 / 150.2 tok/s, English
   150.1 / 150.8 / 148.9, Japanese 151.7 / 152.4 / 151.4).
+- NemoChonk-Nano's MTP drafts (`STRATA_NC_MTP=1`, opt-in) keep the CPU lane. The verify window ran every expert of
+  its columns on the GPU, so the RAM tier's came over PCIe - 12 fetches a token - while a single token's are computed
+  on the CPU: decode halved (code 159 -> 79 tok/s). A window's columns now queue their RAM-tier experts on the CPU
+  lane as a single token does (the columns' requests go out together and are answered together), and their waits and
+  fetches run in one launch for all columns. A window of 2 columns costs 9-10 ms against a token's 6.5.
+- The drafter rests while it loses: the gate DSpark and Qwen4's DFlash use measures 16 drafter steps, and where their
+  tokens a ms stay under the plain token's the drafter is skipped for 32 steps (twice as long after each loss in a row, to 512).
+  `STRATA_NC_MTP_GATE=0` turns it off.
+- unsloth's UD-Q4_K_XL, RTX 5090 (PCIe Gen4 x4) + RAM tier 60 GB, the lane on, greedy, median of 2 processes, off ->
+  1 draft (v1.3.280's 1 draft): 128 tokens code 159.5 -> 178.9 tok/s (78.8), prose 156.9 -> 159.4 (54.6), Japanese
+  159.1 -> 181.6 (57.5); 512 tokens code 152.2 -> 156.9 (69.9), prose 150.9 -> 150.3 (63.1), Japanese 152.9 -> 150.2
+  (73.3); 128 tokens after an 8K prompt 110.8 -> 109.1 (46.4). 2 drafts a step are no better (179.4 / 158.6 / 178.8
+  and 154.5 / 148.7 / 147.6). It stays opt-in: code and short answers gain 12-14%, long prose and Japanese do not,
+  and setup does not fetch unsloth's `mtp/` file. llama.cpp's MTP drafts for this model (`--spec-type draft-mtp`, the
+  same file and `mtp/` GGUF, `-ncmoe 21`) take its decode from 82-83 tok/s to 34-40.
+- Parity: with `STRATA_DETERMINISTIC=1` the greedy tokens of four prompts (code, English, Japanese at 256 tokens, an 8K
+  prompt at 128) are the same with MTP off, 1 draft and 2 drafts, and the same as v1.3.280's; a picture's answer is the
+  same as v1.3.280's. With the CPU lane on, an expert is computed on the CPU or on the GPU by where it lives at that
+  step, so a long greedy answer can part from the MTP-off one at a near-tie, as before.
+- `STRATA_GLM_PROF=1` shows a NemoChonk verify window's phases (`vn_*`).
 
 ## v1.3.280 - 2026-12-19
 

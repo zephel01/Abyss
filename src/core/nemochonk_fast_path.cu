@@ -484,7 +484,15 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
 
 // a route: the latent's q8_1 (latq), then glm_fast's moe_route on its router logits.  vmd: a verify window column's
 // plan (dsv4_verify.cu's VerifyBuf::md - its own request, the shared tables); null: the token path's
-void Glm5Model::nc_moe_route(int il, const float* rlog, const float* lat, float* latq, const void* vmd) {
+bool Glm5Model::nc_lane(int il, bool window) const {
+    static const bool win = [] { const char* v = getenv("STRATA_NC_WIN_LANE"); return v == nullptr || std::atoi(v) != 0; }();
+    const FastState* F = fast_;
+    return (!window || win) && !F->L[(size_t) il].mtp && F->cpu_plan != 0ull && F->cpu_fmt[(size_t) il].n_ff > 0;
+}
+
+// (win_more: a window's column - that many more routes of the layer follow before any answer is awaited, so the CPU
+// lane takes the columns' experts in one call, fast_cpu_experts_multi)
+void Glm5Model::nc_moe_route(int il, const float* rlog, const float* lat, float* latq, const void* vmd, int win_more) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -504,16 +512,18 @@ void Glm5Model::nc_moe_route(int il, const float* rlog, const float* lat, float*
     }();
     // the CPU lane (fast_cpu_lane_setup; fast_moe's rule): of a route's RAM-tier experts the plan's share is computed
     // by the host from the request's x - here the LATENT (lat, X wide: the route copies X floats, the lane's formats
-    // are X wide) - and its answer, the experts' weighted sum in the latent, joins yl before the routed norm.  The token
-    // path's route only: a verify window column (vmd) and the MTP block keep their experts on the GPU
-    const bool lane = vmd == nullptr && !Ly.mtp && F->cpu_plan != 0ull && F->cpu_fmt[(size_t) il].n_ff > 0;
-    const bool dlane = lane && F->disk_lane;   // (STRATA_GLM_DISK_LANE, as fast_moe: -1 tells the route)
+    // are X wide) - and its answer, the experts' weighted sum in the latent, joins yl before the routed norm.  A verify
+    // window's columns (vmd) too: left on the GPU, a window pulled its RAM-tier experts over PCIe and promoted them
+    // (11-46 fetches a token against none on the token path) and cost 23-26 ms against a 6.3 ms token.  The MTP block
+    // keeps its experts on the GPU
+    const bool lane = nc_lane(il, vmd != nullptr);
+    const bool dlane = lane && vmd == nullptr && F->disk_lane;   // (STRATA_GLM_DISK_LANE, as fast_moe: -1 tells the route)
     // (no shared expert in the route launch, no prediction / lookahead; the iGPU lane's q8_1 x: not for nemochonk)
     gf::moe_route(rlog, Ly.router_bias, NE, g.n_exp_used, g.w_scale, g.norm_w != 0, il, lat, X, md, nullptr, nullptr,
                   g.lim_shexp(il), 0, F->sh_hq, s, nullptr, nullptr, 0, nullptr, nullptr, 0, fast_skip_from(il),
                   lane ? F->cpu_plan : 0ull, dlane ? -1 : promote_min, 0, g.gating, nullptr, fast_skip_w(il),
-                  F->tail_skip_disk ? 1 : 0, nullptr);
-    if (F->prof_on) F->mark("moe_route");
+                  F->tail_skip_disk ? 1 : 0, nullptr, lane ? win_more : 0);
+    if (F->prof_on) F->mark(vmd != nullptr ? "vn_route" : "moe_route");   // (vn_*: a verify window's)
     ++F->expected;
     if (vmd == nullptr && F->bg_moe > 0 && !F->kda_graph_on) F->bg_drain(s, F->bg_moe, F->bg_moe_mask);
 }
@@ -535,29 +545,29 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
         md.pf_n = F->pf_n_buf[il & 1];
     }
     gf::moe_wait(md, X, s);
-    if (F->prof_on) F->mark("moe_wait");
+    if (F->prof_on) F->mark(vmd != nullptr ? "vn_wait" : "moe_wait");
     gf::moe_fetch(md, g.n_exp_used, Ly.blob, s);
-    if (F->prof_on) F->mark("moe_fetch");
+    if (F->prof_on) F->mark(vmd != nullptr ? "vn_fetch" : "moe_fetch");
     if (hq == nullptr) return true;
     gf::moe_gate_up(Ly.gu_type, md, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), (const void*) latq, hq, nullptr, 0,
                     F->sh_hq, 0, F->sh_out, s, Ly.up_type);
-    if (F->prof_on) F->mark("moe_gate_up");
+    if (F->prof_on) F->mark(vmd != nullptr ? "vn_gate_up" : "moe_gate_up");
     gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
-    if (F->prof_on) F->mark("moe_down");
+    if (F->prof_on) F->mark(vmd != nullptr ? "vn_down" : "moe_down");
     // the CPU lane's experts last (the device's own rows ran while the CPU worked): yl += its sum, X rows.  Always in
     // this layer - no expert deferral (STRATA_GLM_DEFER) here: the routed norm below needs the whole sum.  (nc_moe_route's
-    // rule: the token path's route only)
-    if (vmd == nullptr && !Ly.mtp && F->cpu_plan != 0ull && F->cpu_fmt[(size_t) il].n_ff > 0) {
+    // rule)
+    if (nc_lane(il, vmd != nullptr)) {
         gf::moe_cpu_wait(md, X, yl, s, 1, g.n_exp_used);
-        if (F->prof_on) F->mark("moe_cpu_wait");
+        if (F->prof_on) F->mark(vmd != nullptr ? "vn_cpu_wait" : "moe_cpu_wait");
     }
-    if (!nc_moe_up(il, yl, sh_out, ffn, err)) return false;
+    if (!nc_moe_up(il, yl, sh_out, ffn, err, vmd != nullptr)) return false;
     if (vmd == nullptr && !F->kda_graph_on) F->bg_drain(s, F->bg_pace, F->bg_attn_mask);
     return true;
 }
 
 // back to n_embd: latent_up of the normed routed sum, plus the shared expert's output (the GEMV's bias)
-bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err) {
+bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err, bool win) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -574,7 +584,7 @@ bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* f
     }
     gf::MvJob up = {Ly.nc_lat_up.q, ylq_in, ylr, ffn, sh_out, 1.0f, Ly.nc_lat_up.type, X, E};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
-    if (F->prof_on) F->mark("nc_moe_out");
+    if (F->prof_on) F->mark(win ? "vn_moe_out" : "nc_moe_out");
     return true;
 }
 

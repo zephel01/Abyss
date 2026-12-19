@@ -3947,7 +3947,7 @@ static int glm_pack_generate(const Options& o) {
             // single tokens among the windows (a step that kept no draft) run among the windows' experts and are
             // slower: at 32K on a 24 GB pool they took 16.5 ms against the plain token's 7.9, so drafting at 97 tok/s
             // against 127 without it passed as a win
-            static const int ink_probe_every = [] {
+            static const int ink_probe_every_env = [] {
                 const char* v = std::getenv("STRATA_INK_DSPARK_PROBE");
                 return v == nullptr ? 256 : std::max(0, std::atoi(v));
             }();
@@ -3956,7 +3956,26 @@ static int glm_pack_generate(const Options& o) {
             // its early rule (a measure cut short at 4 steps) off there: on a 4K English prompt it cut drafting that wins
             // (+7.6% against +20.1% without it, median of 3); and CJK answers skip the drafter outright (q4_cjk below)
             const bool q4_gate = model.dflash_cut_width();
-            const bool ink_gate = (ink_dsp || q4_gate) && ink_gate_env;
+            // (and NemoChonk-Nano's MTP block, 2026-12-20: a window of 2 columns costs ~1.5 tokens and a draft ~0.9 ms,
+            // so text whose drafts are seldom kept decodes slower with it than without - the same gate switches the
+            // drafter off while its measured tokens a ms stay under the plain token's.  STRATA_NC_MTP_GATE=0: off)
+            static const bool nc_gate_env = [] {
+                const char* v = std::getenv("STRATA_NC_MTP_GATE");
+                return v == nullptr || std::atoi(v) != 0;
+            }();
+            const bool nc_gate = model.geometry().nc && model.q35_mtp_on() && nc_gate_env;
+            const bool ink_gate = (ink_dsp || q4_gate || nc_gate) && ink_gate_env;
+            // (nemochonk: no probes by default - STRATA_NC_MTP_PROBE=<n>, as STRATA_INK_DSPARK_PROBE.  Its windows keep
+            // the RAM tier's experts on the CPU lane and promote nothing, so the single tokens among the windows cost
+            // what the plain token does (6.6 against 6.55 ms measured) and the gate reads them from the window table;
+            // the probes' 30 plain steps took 5% off a 128-token answer whose drafts paid.  After a loss the skipped
+            // steps are the plain token's measure)
+            static const int nc_probe_every = [] {
+                const char* v = std::getenv("STRATA_NC_MTP_PROBE");
+                return v == nullptr ? 0 : std::max(0, std::atoi(v));
+            }();
+            const bool nc_only = nc_gate && !ink_dsp && !q4_gate;
+            const int ink_probe_every = nc_only ? nc_probe_every : ink_probe_every_env;
             // STRATA_Q4X_DFLASH_CJK (default 1): Qwen4's DFlash 2 rests while the answer's last 16 tokens are mostly kana /
             // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there
             static const double q4_cjk_min = [] {   // (the share; 0 off)
@@ -4010,9 +4029,10 @@ static int glm_pack_generate(const Options& o) {
                     ++ink_probes;
                 }
                 // (the plain steps' median once 4 are measured, else the single tokens among the windows)
-                const double one = ink_probe_every > 0 && ink_base_n >= 4 ? ink_base : cw_n[1] > 0 ? cw[1] : 0.0;
+                const double one = (ink_probe_every > 0 || nc_only) && ink_base_n >= 4 ? ink_base : cw_n[1] > 0 ? cw[1] : 0.0;
                 if (one <= 0.0) return;
-                const bool early = ink_early > 0 && !q4_gate && ink_n >= ink_early && ink_n < 16 && ink_tok / ink_ms < 0.85 / one;
+                // (nemochonk: no early end either - 4 steps without a kept draft are common inside prose that pays)
+                const bool early = ink_early > 0 && !q4_gate && !nc_only && ink_n >= ink_early && ink_n < 16 && ink_tok / ink_ms < 0.85 / one;
                 if (ink_n < 16 && !early) return;
                 static const bool ink_glog = std::getenv("STRATA_INK_DSPARK_GATE_LOG") != nullptr;   // (a measure's end)
                 if (ink_glog)

@@ -1588,7 +1588,8 @@ MODELS = {
     # The engine in this version (2026-12-19): a batched prompt path (chunked gated delta product, the DSA indexer, the
     # lend shadow), decode with the CPU lane on by default (the RAM tier's experts computed on the CPU; off:
     # STRATA_NC_CPU_LANE=0), context NEMOCHONK_CONTEXT, MTP drafts opt-in only (STRATA_NC_MTP=1, unsloth's mtp/ folder
-    # read when beside the quant's; with the CPU lane on they make decode slower), images on every key with unsloth's
+    # read when beside the quant's; from v1.3.282 their window keeps the CPU lane: code and short answers +12-14%, long
+    # prose and Japanese within 2% of plain decode - no default), images on every key with unsloth's
     # mmproj (NEMOCHONK_MMPROJ), one NVIDIA GPU.  The tested file is
     # nemochonk-nano-ud (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60): llama.cpp PPL 11.7226; against llama.cpp
     # on the same file KL 0.00134, same top-1 98.0%; decode 156-159 tok/s (llama.cpp 90.9, -ncmoe 19); ~65 s to the
@@ -3679,7 +3680,7 @@ def main() -> int:
              "fit the GPU go to RAM)")
         S.say(f"  {model['title']} is new in this version (BETA): a context of {NEMOCHONK_CONTEXT:,} tokens, "
               "images too (unsloth's mmproj), "
-              "the RAM tier's experts computed on the CPU lane; MTP drafts opt-in only (STRATA_NC_MTP=1, slower with the lane on)")
+              "the RAM tier's experts computed on the CPU lane; MTP drafts opt-in (STRATA_NC_MTP=1: faster on code and short answers, even on long prose)")
         S.say("  Measured on an RTX 5090 + RAM tier 60 GB: unsloth's UD-Q4_K_XL (--model nemochonk-nano-ud, the tested "
               "file) decodes 156-159 tok/s, lmstudio's MXFP4_MOE 157-160, ggml-org's MXFP4 116-117; the other files load but "
               "are not fully measured (their sizes are computed)")
@@ -3899,7 +3900,7 @@ def main() -> int:
              else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - STRATA_MUSE_DFLASH=<its GGUF> in the config's "
                    "env; the n-gram drafts are on)") if a.model == "muse-glimmer"
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
-                   " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1, and slower with the CPU lane on - docs/MANUAL.md)")
+                   " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1 - faster on code, even on long prose: docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")

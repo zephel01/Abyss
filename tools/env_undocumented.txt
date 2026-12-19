@@ -234,10 +234,13 @@ STRATA_NC_EMB_HEAP  # src/core/glm_model.cu
 STRATA_NC_FORCE  # src/core/nemochonk_fast_path.cu
 STRATA_NC_GDP_CHUNK  # src/core/nemochonk_prefill.cu
 STRATA_NC_GDP_GROUP  # src/core/nemochonk_prefill.cu
+STRATA_NC_MTP_PROBE  # src/program/generate.cpp
 STRATA_NC_MTP_TRACE  # src/core/nemochonk_fast_path.cu
 STRATA_NC_PREFILL  # src/core/glm_prefill.cu
 STRATA_NC_PREFILL_CPU  # src/core/glm_prefill.cu
 STRATA_NC_WIN_COLS  # src/core/dsv4_verify.cu
+STRATA_NC_WIN_LANE  # src/core/nemochonk_fast_path.cu
+STRATA_NC_WIN_MERGE  # src/core/dsv4_verify.cu
 STRATA_NC_WIN_ROUTES  # src/core/dsv4_verify.cu
 STRATA_NO_AVXVNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_NO_IQ256  # src/kernels/cpu/lane_q81.cpp

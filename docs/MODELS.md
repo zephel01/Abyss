@@ -435,7 +435,7 @@ tier's experts on the CPU lane (on by default), a 131,072-token context (v1.3.28
 at 30K / 62K / 125K; `--context` up to 262,144, needles at 251K pass), NVIDIA, one GPU; images from v1.3.279, every file (unsloth's `mmproj-BF16.gguf` with
 `strata-vision`, up to 2,116 image tokens a picture; [SETTINGS](SETTINGS.md#images-on-nemochonk-nano); against
 llama.cpp with the same image rows, KL 0.0005-0.0014 over its greedy continuations of six picture prompts; the
-other files checked through the server); MTP drafts opt-in only (`STRATA_NC_MTP=1`: slower with the CPU lane on, leave it off).
+other files checked through the server); MTP drafts opt-in (`STRATA_NC_MTP=1`; from v1.3.282 code and short answers +12-14%, long prose and Japanese within 2% of plain decode).
 unsloth's UD-Q4_K_XL is the recommended file and the one measured: RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
 Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the
 same file: KL 0.00059 a position (4,590 positions), the same top token at 98.9%. The other files load but are not

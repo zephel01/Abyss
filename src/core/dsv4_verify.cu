@@ -2246,7 +2246,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     static const bool own_env = [] { const char* v = getenv("STRATA_NC_WIN_ROUTES"); return v == nullptr || std::atoi(v) != 0; }();
     for (int t = 0; t < T; ++t) V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
     const bool own = own_env && T > 1 && T <= 1 + V->n_scr;
-    const bool cols = own && cols_env && V->cols_d != nullptr && !F->prof_on;
+    const bool cols = own && cols_env && V->cols_d != nullptr;   // (STRATA_GLM_PROF: the window's phases as vn_*)
     void* dgq = (void*) (nc_mt_ + mc.dgq);
     float* kraw = nc_mt_ + mc.kraw;
     static const bool dsa = [] { const char* v = getenv("STRATA_NC_DSA"); return v == nullptr || std::atoi(v) != 0; }();
@@ -2265,6 +2265,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         cudaMemcpyAsync(V->q35_csnap + (size_t) li * conv_n, Ly.gdn_conv, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         ++li;
     }
+    if (F->prof_on) F->mark("vn_start");
     li = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -2276,6 +2277,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         if (mq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
         // the MoE's shortcut reads, before the mixer's write
         if (Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
+        if (F->prof_on) F->mark("vn_read");
         if (Ly.recr) {
             float* proj = V->q35_qkv + (size_t) li * TM * C;   // a column's q | k x steps | v x steps
             float* ba = V->q35_rows + (size_t) li * TM * C;    // ... its beta logits (heads x steps) | alpha logits (heads)
@@ -2289,16 +2291,19 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             for (int i = 0; i < 6; ++i)
                 if (i != 3) j[i].ys = C;
             if (!glm_mvn(j, 6, T, s)) { err = "nemochonk verify: the GDP projections"; return false; }
+            if (F->prof_on) F->mark("vn_gdp_mv");
             for (int t = 0; t < T; ++t) {
                 q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
                 nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                              g.nc_decay_min, V->q35_z + (size_t) t * DI, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state,
                              V->q35_y + (size_t) t * DI, s);
             }
+            if (F->prof_on) F->mark("vn_gdp_rec");
             const bool oq = quant(Ly.out.type);
             if (oq) gf::quantize_q8_1(V->q35_y, V->q35_yq, T * DI, s);
             gf::MvJob o = {Ly.out.q, oq ? V->q35_yq : nullptr, V->q35_y, V->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
             if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: the GDP output"; return false; }
+            if (F->prof_on) F->mark("vn_gdp_out");
             ++li;
         } else {
             gf::MvJob j[4];
@@ -2307,6 +2312,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             j[2] = {Ly.av.q, V->xq, V->x, V->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
             j[3] = {Ly.nc_ik.q, V->xq, V->x, kraw, nullptr, 1.0f, Ly.nc_ik.type, E, IK};
             if (!glm_mvn(j, 4, T, s)) { err = "nemochonk verify: the MQA projections"; return false; }
+            if (F->prof_on) F->mark("vn_mqa_mv");
             for (int t = 0; t < T; ++t) {
                 const int64_t p = p0 + t;
                 nk::kv_store(V->q35_k + (size_t) t * KV, V->q35_v + (size_t) t * KV, KV, Ly.kc + (size_t) p * KV,
@@ -2322,16 +2328,20 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                      1.0f / std::sqrt((float) g.head_dim), F->q35_part, V->q35_ao + (size_t) t * HD, s);
                 }
             }
+            if (F->prof_on) F->mark("vn_mqa_attend");
             const bool oq = quant(Ly.out.type);
             if (oq) gf::quantize_q8_1(V->q35_ao, V->q35_aoq, T * HD, s);
             gf::MvJob o = {Ly.out.q, oq ? V->q35_aoq : nullptr, V->q35_ao, V->mixer, nullptr, 1.0f, Ly.out.type, HD, E};
             if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: the MQA output"; return false; }
+            if (F->prof_on) F->mark("vn_mqa_out");
         }
         nk::hc_write_rows(V->R, ldr, Ly.nc_mix[0], Ly.nc_wr[0], V->mixer, E, hc, E, T, s);
+        if (F->prof_on) F->mark("vn_write");
         if (Ly.nc_ffn == 0) continue;
         const bool fq = Ly.nc_ffn == 1 ? quant(Ly.ffn_up.type) : quant(Ly.nc_sh_up.type);
         nk::hc_read_rows(V->R, ldr, Ly.nc_rd[1], Ly.post_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
         if (fq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        if (F->prof_on) F->mark("vn_read");
         if (Ly.nc_ffn == 1) {   // the dense ReLU^2 FFN
             gf::MvJob up = {Ly.ffn_up.q, V->xq, V->x, dg, nullptr, 1.0f, Ly.ffn_up.type, E, FD};
             if (!glm_mvn(&up, 1, T, s)) { err = "nemochonk verify: the dense FFN's up"; return false; }
@@ -2340,6 +2350,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             if (hq) gf::quantize_q8_1(dg, dgq, T * FD, s);
             gf::MvJob dn = {Ly.ffn_down.q, hq ? dgq : nullptr, dg, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
             if (!glm_mvn(&dn, 1, T, s)) { err = "nemochonk verify: the dense FFN's down"; return false; }
+            if (F->prof_on) F->mark("vn_dense");
         } else {                // the latent MoE: the projections over the columns, the routes and experts a column
             const bool sq = quant(Ly.nc_lat_down.type) || quant(Ly.router_type);
             if (sq) gf::quantize_q8_1(sc, scq, T * E, s);
@@ -2348,6 +2359,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
             j[2] = {Ly.nc_sh_up.q, V->xq, V->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
             if (!glm_mvn(j, 3, T, s)) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
+            if (F->prof_on) F->mark("vn_moe_mv");
             nk::relu2(sh, sh, T * FS, s);
             const bool dq = quant(Ly.nc_sh_down.type);
             if (dq) gf::quantize_q8_1(sh, shq, T * FS, s);
@@ -2356,10 +2368,21 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             // queued before any wait), the shared expert's down meanwhile, then the experts - a launch for all the
             // columns (moe_gate_up_cols / moe_down_cols: a column's blocks as its own launch's), or a column at a time
             // when the columns share a scratch set (a fetch would land on another column's experts)
+            // (the CPU lane's share of the columns: queued by the routes - win_more - and answered together)
             for (int t = 0; t < T && own; ++t)
-                nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t]);
+                nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
+                             T - 1 - t);
             if (!glm_mvn(&sd, 1, T, s)) { err = "nemochonk verify: the shared expert's down"; return false; }
-            for (int t = 0; t < T; ++t) {
+            if (F->prof_on) F->mark("vn_shexp");
+            // (STRATA_NC_WIN_MERGE, default 1: the columns' waits and fetches in one launch and the CPU lane's answers
+            // in one - moe_wait_fetch_cols / moe_cpu_wait_cols, the same copies and adds; 0: a launch a column each)
+            static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
+            const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
+            if (merge) {
+                gf::moe_wait_fetch_cols(V->md_d, T, X, g.n_exp_used, Ly.blob, s);
+                if (F->prof_on) F->mark("vn_fetch");
+            }
+            for (int t = 0; t < T && !merge; ++t) {
                 const gf::MoeDev* md = &V->md[(size_t) t];
                 void* hq = (uint8_t*) V->hq + (size_t) t * V->hq_n;
                 if (!own) nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, md);
@@ -2370,13 +2393,31 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                 gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), latq,
                                      q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
                                      s, Ly.nv_scale, Ly.up_type);
+                if (F->prof_on) F->mark("vn_gate_up");
                 gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
                                   nullptr, yl, (size_t) X, s, Ly.nv_scale);
+                if (F->prof_on) F->mark("vn_down");
+                // ... and the CPU lane's answers, in request order: yl += its sum (as nc_moe_experts')
+                if (nc_lane(il, true) && merge && V->md[0].cpu_seq != nullptr) {
+                    gf::CpuWaitCols cw;
+                    cw.n = T;
+                    cw.k = g.n_exp_used;
+                    for (int t = 0; t < T; ++t) {
+                        cw.seq[t] = V->md[(size_t) t].cpu_seq;
+                        cw.out[t] = yl + (size_t) t * X;
+                        cw.xpart[t] = V->md[(size_t) t].xpart;
+                    }
+                    gf::moe_cpu_wait_cols(cw, V->md[0].cpu_ans, X, s);
+                } else if (nc_lane(il, true)) {
+                    for (int t = 0; t < T; ++t) gf::moe_cpu_wait(V->md[(size_t) t], X, yl + (size_t) t * X, s, 1, g.n_exp_used);
+                }
+                if (F->prof_on) F->mark("vn_cpu_wait");
                 for (int t = 0; t < T; ++t)
-                    if (!nc_moe_up(il, yl + (size_t) t * X, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err)) return false;
+                    if (!nc_moe_up(il, yl + (size_t) t * X, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err, true)) return false;
             }
         }
         nk::hc_write_rows(V->R, ldr, Ly.nc_mix[1], Ly.nc_wr[1], V->ffn, E, hc, E, T, s);
+        if (F->prof_on) F->mark("vn_write");
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk verify: output_norm.weight / hc_head_read.weight"; return false; }
@@ -2392,6 +2433,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok + t, s);
         cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
     }
+    if (F->prof_on) F->mark("vn_head");
     if (nk::launch_errors() != 0) { err = "nemochonk verify: a kernel launch failed"; return false; }
     cudaEventRecord(V->done, s);
     return true;
