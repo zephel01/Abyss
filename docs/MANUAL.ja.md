@@ -219,8 +219,8 @@ top_p 0.95）。プロンプトは約 90 tok/s（4K のプロンプトに約 45 
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf（82.84 GB）
 ```
 
-Mistral の NemoChonk-Nano-95B-A7B-Preview（「Mistral 5 Nano」。ベータ、NVIDIA、GPU 1 枚、テキストだけ、このバージョンでは
-コンテキスト 32,768 トークン。[NemoChonk-Nano](#nemochonk-nanoベータ)）: 24〜32 GB の GPU 向けに、各作者が量子化した GGUF を
+Mistral の NemoChonk-Nano-95B-A7B-Preview（「Mistral 5 Nano」。ベータ、NVIDIA、GPU 1 枚、このバージョンでは
+コンテキスト 32,768 トークン。v1.3.279 から画像も（どのファイルも unsloth の画像エンコーダー）。[NemoChonk-Nano](#nemochonk-nanoベータ)）: 24〜32 GB の GPU 向けに、各作者が量子化した GGUF を
 そのまま使います。サンプリングはモデルカードの値（temperature 1.0、top_p 1.0、min_p 0.005）。推奨は unsloth の
 UD-Q4_K_XL（`nemochonk-nano-ud`）で、これと `nemochonk-nano-lms`、`nemochonk-nano-ggml --quant MXFP4` は測ってあります。
 ほかのファイルは読み込めますが、十分には測っていません。**ライセンスは Mistral 5 Ecosystem
@@ -2194,7 +2194,10 @@ CPU で計算します（CPU レーン。既定でオン。`STRATA_NC_CPU_LANE=0
 コンテキストは **32,768 トークン**です。エンジンには DSA インデクサがあり、サーバーでは 32K で測りました（セットアップは
 `--max-context 32768` を書き、それより長い `--context` も 32,768 にします）。エンジン単体では 64K までのプロンプトを確かめています。
 MTP のドラフトブロックはオプトインの実験的な機能で、CPU レーンがオンのときはデコードが遅くなります（約半分の速さ）。オフのままにしてください（`STRATA_NC_MTP=1`。unsloth の `mtp/` フォルダは
-量子化のフォルダの隣にあれば読みます）。まだないもの: 画像、会話のスロット、複数 GPU への層の分割、AMD（HIP）。
+量子化のフォルダの隣にあれば読みます）。**画像**は v1.3.279 から、どのキーでも使えます:
+セットアップが聞きます（unsloth の `mmproj-BF16.gguf` 3.38 GB と `strata-vision`。`--no-vision` で飛ばす）。画像 1 枚は
+28 x 28 ピクセルごとに 1 行で、既定では画像トークン 2,116 個までです（[docs/SETTINGS](SETTINGS.ja.md#nemochonk-nano-の画像)）。
+画像の塔は元のモデルのものなので、ほかの作者のファイルも unsloth のものを読みます。まだないもの: 会話のスロット、複数 GPU への層の分割、AMD（HIP）。
 
 **チャットテンプレート。** ggml-org と lmstudio-community のファイルには Mistral のテンプレートが入っています（ツール、`[THINK]` と
 `[/THINK]` の間の思考、`[MODEL_SETTINGS]` の `reasoning_effort` low / high / max。指定がなければ high）。AtomicChat のファイルに

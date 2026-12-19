@@ -140,6 +140,9 @@ INK_IMAGE_PAD = "<|unused_200054|>"
 # Gemma 4: the template writes one <|image|> for a picture; the model reads <|image>, one <|image|> a row, <image|>
 # (llama.cpp's mtmd writes the same three: no blank lines around them)
 GEMMA_IMAGE_PAD, GEMMA_IMAGE_START, GEMMA_IMAGE_END = "<|image|>", "<|image>", "<image|>"
+# NemoChonk (Mistral 5 Nano): the template writes one [IMG] for a picture; the model reads one [IMG] a row (the encoder's
+# rows, its [IMG_BREAK] rows among them) and then [IMG_END] (llama.cpp's mtmd writes the same: nothing before the rows)
+MISTRAL_IMAGE_PAD, MISTRAL_IMAGE_END = "[IMG]", "[IMG_END]"
 # the thinking budget's bridge (STRATA_GLM_THINK_BRIDGE): said inside the reasoning just before a forced </think>
 # what an empty turn after reasoning is answered with (Service.run): an agent sends an empty turn again, a line says why
 EMPTY_TURN_NOTE = ("(The model ended its turn after thinking, without an answer or a tool call. "
@@ -2820,10 +2823,15 @@ class Service:
             gemma = getattr(self.template, "gemma4", False) and not glm
             if gemma:        # Gemma 4: the template's lone <|image|> -> <|image>, the rows, <image|>
                 image_pad = GEMMA_IMAGE_PAD
+            mistral = getattr(self.template, "mistral", False) and not glm and not gemma
+            if mistral:      # NemoChonk: the template's lone [IMG] -> the rows, [IMG_END]
+                image_pad = MISTRAL_IMAGE_PAD
             pad = self.tok.encode(image_pad, parse_special=True)[0]
-            start = None if v41_images or gemma else self.tok.encode(image_start, parse_special=True)[0]
+            start = None if v41_images or gemma or mistral else self.tok.encode(image_start, parse_special=True)[0]
             wrap = ([self.tok.encode(GEMMA_IMAGE_START, parse_special=True)[0]],
                     [self.tok.encode(GEMMA_IMAGE_END, parse_special=True)[0]]) if gemma else ([], [])
+            if mistral:
+                wrap = ([], [self.tok.encode(MISTRAL_IMAGE_END, parse_special=True)[0]])
             # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
@@ -2842,7 +2850,7 @@ class Service:
                 elif t is not None and t == pad and start is not None and j > 0 and ids[j - 1] == start and k < len(encoded):
                     out += [pad] * encoded[k][1]
                     k += 1
-                elif gemma and t == pad and k < len(encoded):   # (the template's: a typed one is text, ContentGuard)
+                elif (gemma or mistral) and t == pad and k < len(encoded):   # (the template's: a typed one is text, ContentGuard)
                     out += wrap[0] + [pad] * encoded[k][1] + wrap[1]
                     k += 1
                 elif t == pad:

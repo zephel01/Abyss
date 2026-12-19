@@ -7,6 +7,47 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.279 - unreleased (draft)
+
+**Images on NemoChonk-Nano (every key, with unsloth's image encoder; NVIDIA, one GPU; setup asks, `--no-vision`
+skips).**
+- The encoder is `strata-vision` with unsloth's `mmproj-BF16.gguf` (3.38 GB, pinned to the commit of the GGUFs, size
+  and SHA-256 checked): a 30-block vision tower of width 2,048 with 2-D rotary positions, a 2x2 patch merger and a
+  two-layer projection (llama.cpp's `pixtral` projector, already in the pinned llama.cpp).
+  `tools/vision/nemochonkv_patch.py` adds the model's preprocessing as llama.cpp later wrote it: a picture whose
+  longer edge is above 1,540 pixels is scaled down to it, both edges go up to a multiple of 28 without a pad, and the
+  resize is OpenCV's bicubic. A picture is a row for every 28 x 28 pixels plus one `[IMG_BREAK]` row a grid row
+  (640 x 488: 431 rows; 1920 x 1464: 2,119), up to 2,116 image tokens by default (llama.cpp's default cap;
+  `"max_tokens": 3025` in the config's `vision` is the model's own limit). The encoder reads the vocabulary from the
+  pack's `vision-vocab.gguf`, starts when a picture arrives and runs in GPU memory the engine lends it from its expert
+  pool (RTX 5090: 4.9 GB measured, 5.8 GB lent, while the pool's tail waits in the RAM tier).
+- The engine: a picture is one `[IMG]` a row, then `[IMG_END]` (as llama.cpp's mtmd writes it). The rows stand in for
+  the embeddings as they are - not scaled, at the text's own positions, read causally like text - and go into each of
+  the three residual streams, on the token path and on the prompt path, with the RAM tier and the CPU lane as for
+  text. Text-only requests run the same code as before (a 583-position log-softmax dump and a greedy continuation
+  with `STRATA_DETERMINISTIC=1`: the same bits).
+- Checked against llama.cpp (a current build, the same UD-Q4_K_XL and mmproj, RTX 5090, RAM tier 60 GB, the CPU lane
+  on). Encoder, on PNG pictures: the median row cosine is 0.99998 on every picture; row mean 0.9993-0.9994 on the
+  photo and the big scan, 0.995-0.998 on the newspaper page, where a handful of rows move with the arithmetic alone
+  (llama.cpp's own encoder with flash attention on against off: 0.993-0.999, the same rows); the `[IMG_BREAK]` rows
+  are equal. Engine, with the same image rows: KL to llama-server's top-20 log-probs over its greedy continuations
+  (reasoning included) 0.0005-0.0014 on six prompts - the newspaper, the photo, English and Japanese, two pictures
+  in one message, a 2,119-row scan (a 2,157-token prompt: the indexer on) - on the token path and through the prompt
+  path, the same top token at 482 of 488 positions on each (text alone against llama.cpp: KL 0.0013). With
+  strata-vision's own rows: KL 0.0005-0.0037, the same top token at 479 of 488.
+- Through the server (temperature 0, the lowest reasoning effort): the newspaper's headline word for word, the paper
+  and the date (OpenAI and Anthropic API), the photo in English and in Japanese, the big scan's three sub-headlines
+  word for word, two pictures in one message; the prompts' token counts equal llama-server's. A second turn continues
+  from the conversation's saved state; the same prompt with another picture does not.
+- Every NemoChonk-Nano key (`nemochonk-nano`, `-unc`, `-ggml`, `-lms`, `-ud`) gets unsloth's mmproj: the tower is the
+  base model's and the text quantizers do not touch it (ggml-org's and lmstudio-community's repos carry mmproj files
+  of their own, not used; AtomicChat's carry none). Checked through the server on the seven other files (AtomicChat's
+  IQ2_XXS and Q4_K_M, plain and Uncensored, with Mistral's chat template as setup installs it; ggml-org's IQ2_M and
+  MXFP4; lmstudio-community's MXFP4_MOE): the headline, the paper and the date right on every one, the photo
+  described in English and in Japanese (the IQ2 files in less detail). lmstudio-community's MXFP4_MOE against
+  llama-server with that file and unsloth's mmproj, the headline prompt: KL 0.0003 on both paths (0.0006 with
+  strata-vision's own rows).
+
 ## v1.3.278 - 2026-12-19
 
 **Images on Gemma 4 26B-A4B (`--model gemma4`; NVIDIA, one GPU; setup asks, `--no-vision` skips).**
