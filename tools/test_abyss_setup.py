@@ -635,6 +635,76 @@ class InkDSparkStep(unittest.TestCase):
         self.assertIn("the older layout", ok.call_args[0][0])
 
 
+class MuseDflashStep(unittest.TestCase):
+    """muse_dflash_step (Muse-Glimmer-1.5-30B's DFlash 2 drafter) against a config in a temporary folder, the drafter
+    'downloaded' from a local file: opt-in with --dflash (size and SHA-256 checked), --no-dflash takes it out."""
+
+    PINNED = dict(A.MUSE_DFLASH)   # (read before setUp patches it)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.data = d / "Abyss-data"
+        self.cfg = d / "abyss-muse-glimmer-test.json"
+        self.cfg.write_text(json.dumps({"exe": "abyss", "env": {"STRATA_LANG": "ja-en"}}), encoding="utf-8")
+        src = d / "src" / "dflash" / "drafter.gguf"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(b"GGUF dflash" * 100)
+        self.sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        self.size = src.stat().st_size
+        self.patches = [mock.patch.object(A, "DSPARK_URL", str(d / "src") + "/{file}"),
+                        mock.patch.dict(A.MUSE_DFLASH, {"file": ("drafter.gguf", self.size, self.sha)})]
+        for pt in self.patches:
+            pt.start()
+        self.gpu = [{"index": 0, "vram_gb": 32.0}]
+        self.dst = self.data / "models" / A.MUSE_DFLASH["repo"] / "dflash" / "drafter.gguf"
+
+    def tearDown(self):
+        for pt in self.patches:
+            pt.stop()
+        self.tmp.cleanup()
+
+    def run_step(self, fits=True, gpus=None, **kw):
+        a = Namespace(dflash=kw.get("dflash", False), no_dflash=kw.get("no_dflash", False), yes=True)
+        A.muse_dflash_step(a, self.data, self.cfg, gpus or self.gpu, fits)
+        return json.loads(self.cfg.read_text(encoding="utf-8"))["env"]
+
+    def test_opt_in(self):
+        self.assertNotIn("STRATA_MUSE_DFLASH", self.run_step())
+        self.assertFalse(self.dst.exists())
+        env = self.run_step(dflash=True)
+        self.assertEqual(env["STRATA_MUSE_DFLASH"], str(self.dst))
+        self.assertEqual(env["STRATA_LANG"], "ja-en")   # the rest of the env stays
+        self.assertEqual(self.run_step()["STRATA_MUSE_DFLASH"], str(self.dst))   # setup again keeps it
+
+    def test_where_it_does_not_fit_it_warns(self):
+        with mock.patch.object(A.S, "warn") as warn:
+            self.assertEqual(self.run_step(fits=False, dflash=True)["STRATA_MUSE_DFLASH"], str(self.dst))
+        self.assertEqual(warn.call_count, 1)
+
+    def test_no_dflash_takes_it_out(self):
+        self.run_step(dflash=True)
+        self.assertNotIn("STRATA_MUSE_DFLASH", self.run_step(no_dflash=True))
+        self.assertTrue(self.dst.exists())   # the file stays
+
+    def test_not_with_two_gpus(self):
+        self.assertNotIn("STRATA_MUSE_DFLASH", self.run_step(gpus=self.gpu * 2, dflash=True))
+        self.assertFalse(self.dst.exists())
+
+    def test_a_wrong_file_stops(self):
+        for bad in (("drafter.gguf", self.size, "0" * 64), ("drafter.gguf", self.size + 1, self.sha)):
+            with mock.patch.dict(A.MUSE_DFLASH, {"file": bad}):
+                with self.assertRaises(SystemExit):
+                    self.run_step(dflash=True)
+
+    def test_the_pin(self):
+        name, size, sha = self.PINNED["file"]
+        self.assertEqual((name, self.PINNED["folder"]), ("dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf", "dflash"))
+        self.assertEqual(self.PINNED["repo"], A.MODELS["muse-glimmer"]["repo"])
+        self.assertEqual(self.PINNED["rev"], A.MUSE_MMPROJ["revision"])   # (the commit the GGUFs are pinned to)
+        self.assertTrue(2.9e9 < size < 3.0e9 and len(sha) == 64 and int(sha, 16) >= 0)
+
+
 class DFlash27Step(unittest.TestCase):
     """dflash27_step (Qwen3.8-27B's DFlash 2 drafter) against a config in a temporary folder, the drafter 'downloaded'
     from a local file: on by default where it fits, --no-dflash takes it out, --dflash sets it up where it does not."""
