@@ -2733,8 +2733,13 @@ class Gemma4(unittest.TestCase):
             with contextlib.ExitStack() as st:
                 for pt in pats:
                     st.enter_context(pt)
+                vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))
                 self.assertEqual(A.main(), 0)
             self.assertTrue((flat / quant / name).samefile(flat / name))
+            # the images step: the model's own GGUF, the pack, the pinned mmproj, 280 rows a picture
+            self.assertEqual(vis.call_count, 1)
+            self.assertEqual(vis.call_args.args[2:4], (flat / quant / name, pack))
+            self.assertEqual(vis.call_args.args[7:], (A.GEMMA4_MMPROJ, "gemma4", "Gemma 4 26B-A4B", {"max_tokens": 280}))
             got = json.loads((d / f"abyss-gemma4-{quant.lower().removeprefix('ud-')}.json").read_text(encoding="utf-8"))
         self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
         self.assertEqual((got["model_name"], got["sampling"]),
@@ -2763,6 +2768,46 @@ class Gemma4(unittest.TestCase):
                 mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
             A.main()
         self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+    def test_the_image_encoder_pin(self):
+        pin, m = A.GEMMA4_MMPROJ, A.MODELS["gemma4"]
+        self.assertEqual((pin["repo"], pin["revision"]), (m["repo"], self.REV))   # (the commit the GGUFs are pinned to)
+        self.assertEqual(pin["file"], ("mmproj-BF16.gguf", 1194828256,
+                                       "41926ed5f1403cf5add23b0684992805ea6f97253096132e769e65646b8cef9d"))
+        self.assertNotIn("text_only", m)
+        self.assertNotIn("gemma4", A.VISION_VOCAB_ARCH)   # (the pinned llama.cpp knows gemma4: no stand-in vocabulary)
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn('if a.model == "gemma4":   # (strata-vision', src)
+        self.assertIn("gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, images too", src)
+        root = Path(A.__file__).parent.parent
+        self.assertIn("gemma4v_patch.py", (root / "abyss.py").read_text(encoding="utf-8"))
+
+    def test_the_patch_is_anchored_and_idempotent(self):
+        # tools/vision/gemma4v_patch.py on a stand-in clip.cpp: the three edits once, a second run changes nothing,
+        # a file without the anchors is refused
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gemma4v_patch", Path(A.__file__).parent / "vision" / "gemma4v_patch.py")
+        P = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(P)
+        with tempfile.TemporaryDirectory() as t:
+            clip = Path(t) / "tools" / "mtmd" / "clip.cpp"
+            clip.parent.mkdir(parents=True)
+            # (the case's lines as the pinned clip.cpp has them: OLD3 ends with the line OLD starts with)
+            body = "case PROJECTOR_TYPE_GEMMA4V:\n{\n" + P.OLD3.rsplit("\n", 1)[0] + "\n" + P.OLD + "\n}\n" + P.OLD2 + "\n"
+            self.assertEqual(body.count("RESIZE_ALGO_BICUBIC"), 1)
+            clip.write_text(body, encoding="utf-8")
+            with mock.patch("builtins.print"):
+                self.assertEqual(P.main(["x", t]), 0)
+                once = clip.read_text(encoding="utf-8")
+                self.assertEqual(P.main(["x", t]), 0)
+            self.assertEqual(clip.read_text(encoding="utf-8"), once)
+            for line in ("hparams.ffn_op = FFN_GELU;", "hparams.image_resize_pad  = PAD_NONE;",
+                         "hparams.set_limit_image_tokens(70, 280);"):
+                self.assertEqual(once.count(line), 1, line)
+            self.assertNotIn("set_limit_image_tokens(70, 1120)", once)
+            clip.write_text("nothing here\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                P.main(["x", t])
 
 
 class MuseGlimmer(unittest.TestCase):
@@ -3109,6 +3154,20 @@ class TierCVision(unittest.TestCase):
         for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
             with tempfile.TemporaryDirectory() as t:
                 self.assertIsNone(self.run_step(Path(t), "hy4", A.HY4_MMPROJ, "hy4", **kw)[0])
+
+    def test_gemma4_reads_the_vocabulary_from_the_model(self):
+        # (the pinned llama.cpp knows gemma4: the model's own GGUF, no vision-vocab.gguf; 280 rows a picture)
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            v, urls, pin = self.run_step(d, "gemma4", A.GEMMA4_MMPROJ, "gemma4", {"max_tokens": 280}, bias=False)
+            self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/mmproj-BF16.gguf"])
+            self.assertEqual(v, {"exe": str(d / "strata-vision"), "mmproj": str(d / "data" / "models" / pin["repo"] /
+                                                                              "mmproj-BF16.gguf"),
+                                 "model": str(d / "m.gguf"), "gpu": True, "max_tokens": 280})
+            self.assertFalse((d / "pack" / "vision-vocab.gguf").exists())
+        for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
+            with tempfile.TemporaryDirectory() as t:
+                self.assertIsNone(self.run_step(Path(t), "gemma4", A.GEMMA4_MMPROJ, "gemma4", bias=False, **kw)[0])
 
     def test_the_setup_asks_for_images(self):
         src = Path(A.__file__).read_text(encoding="utf-8")

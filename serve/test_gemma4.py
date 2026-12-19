@@ -217,5 +217,57 @@ class GemmaServer(unittest.TestCase):
         self.assertTrue(tok.decode(ids).endswith("<|channel>thought\n<channel|><|tool_call>call:get_weather{"))
 
 
+class GemmaImages(unittest.TestCase):
+    """Images: the template writes one <|image|> for a picture; the prompt carries <|image>, one <|image|> a row of the
+    encoder's, <image|> (llama.cpp's mtmd layout).  An <|image|> typed in a message stays text."""
+
+    class Tok(GemmaTok):
+        SPECIALS = GemmaTok.SPECIALS + ["<|image>", "<|image|>", "<image|>"]
+
+    def setUp(self):
+        import tempfile
+        import serve.test_server as ts
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.tok = self.Tok()
+        self.svc = Service(MockEngine(self.tok, "ok", max_context=8192), self.tok,
+                           ChatTemplate(TEMPLATE, bos_token="<bos>"), vision=ts.ImageMarkers.FakeVision(self.d.name))
+        self.boi, self.pad, self.eoi = (self.tok.encode(t, parse_special=True)[0]
+                                        for t in ("<|image>", "<|image|>", "<image|>"))
+
+    def ids(self, content):
+        return self.svc.prepare([{"role": "user", "content": content}], None, {})[0]
+
+    def test_rows_between_the_markers(self):
+        ids = self.ids([{"type": "image", "source": "x.png"}, {"type": "text", "text": "What is this?"}])
+        self.assertEqual((ids.count(self.boi), ids.count(self.pad), ids.count(self.eoi)), (1, 3, 1))   # FakeVision: 3 rows
+        at = ids.index(self.boi)
+        self.assertEqual(ids[at:at + 5], [self.boi] + [self.pad] * 3 + [self.eoi])
+        self.assertEqual(self.tok.decode(ids), "<bos><|turn>user\n<|image>" + "<|image|>" * 3 + "<image|>What is this?"
+                         "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>")
+        self.assertEqual(self.svc.embeddings.path.read_bytes(), b"rows")
+
+    def test_two_images(self):
+        ids = self.ids([{"type": "image", "source": "a.png"}, {"type": "image", "source": "b.png"},
+                        {"type": "text", "text": "Compare."}])
+        self.assertEqual((ids.count(self.boi), ids.count(self.pad), ids.count(self.eoi)), (2, 6, 2))
+        at = ids.index(self.boi)
+        self.assertEqual(ids[at:at + 10], ([self.boi] + [self.pad] * 3 + [self.eoi]) * 2)
+        self.assertEqual(self.svc.embeddings.path.read_bytes(), b"rowsrows")
+
+    def test_a_typed_marker_is_text(self):
+        typed = "the docs say <|image|> marks a picture, between <|image> and <image|>"
+        ids = self.ids([{"type": "text", "text": typed}, {"type": "image", "source": "x.png"}])
+        self.assertEqual((ids.count(self.boi), ids.count(self.pad), ids.count(self.eoi)), (1, 3, 1))
+        self.assertIn(typed, self.tok.decode(ids))
+        ids = self.ids(typed)   # (no picture at all: nothing to expand, the text as typed)
+        self.assertEqual((ids.count(self.boi), ids.count(self.pad), ids.count(self.eoi)), (0, 0, 0))
+
+    def test_no_encoder(self):
+        svc = Service(MockEngine(self.tok, "ok", max_context=8192), self.tok, ChatTemplate(TEMPLATE, bos_token="<bos>"))
+        with self.assertRaises(ValueError):
+            svc.prepare([{"role": "user", "content": [{"type": "image", "source": "x.png"}]}], None, {})
+
+
 if __name__ == "__main__":
     unittest.main()

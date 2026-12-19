@@ -457,7 +457,9 @@ pinned to commit `c099eb4` (`./setup-deepseek.sh --model gemma4`, UD-Q4_K_XL by 
 quant; [MANUAL](MANUAL.md#gemma-4-26b-a4b-beta)); license Apache 2.0. Quality: KL to a float64 reference on the same weights (512 positions of English,
 Japanese and code as the model's turn). Speeds: decode / prompt tok/s, median of 3 runs of a prompt then 512 tokens
 (RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off; VRAM held with `STRATA_GLM_VRAM_GB`). Prompts run token by token for
-now (no batched prompt path), so a 32K prompt takes ~3 minutes.
+now (no batched prompt path), so a 32K prompt takes ~3 minutes. Images from v1.3.278 (unsloth's `mmproj-BF16.gguf`
+with `strata-vision`, 70-280 rows a picture; [SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)): against llama.cpp
+with the same image rows, KL 0.000006-0.0045 over its greedy answers to seven picture prompts.
 
 | UD-Q4_K_XL | 4K prompt | 8K prompt | 32K prompt |
 | --- | ---: | ---: | ---: |

@@ -7,6 +7,44 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.278 - unreleased (draft)
+
+**Images on Gemma 4 26B-A4B (`--model gemma4`; NVIDIA, one GPU; setup asks, `--no-vision` skips).**
+- The encoder is `strata-vision` with unsloth's `mmproj-BF16.gguf` (1.19 GB, pinned to the commit of the GGUFs, size
+  and SHA-256 checked). The pinned llama.cpp already has the `gemma4v` projector; `tools/vision/gemma4v_patch.py` sets
+  three things as llama.cpp later did: the FFN activation (GELU - the pinned commit fell back to quick GELU), the
+  resize (no pad, as the HF processor) and 280 rows a picture by default (the HF `max_soft_tokens`; `"max_tokens"` in
+  the config's `vision` raises it, up to 1,120). The encoder reads the vocabulary from the model's own GGUF, starts
+  when a picture arrives and runs in GPU memory the engine lends it (RTX 5090: 2.2 GB at 280 rows, 2.8 GB at 1,120).
+- The engine: a picture is `<|image>`, one row a `<|image|>`, `<image|>` (no blank lines around them, as llama.cpp's
+  mtmd writes it). The rows are not scaled by sqrt(n_embd) and take the text's own positions. In the 25 sliding-window
+  layers an image's token also reads the later tokens of its own image (the model's `use_bidirectional_attention:
+  "vision"`; the 5 full layers stay causal), so an image's run of positions is read whole at its first one, a layer at
+  a time (`src/core/gemma4_fast_path.cu`). Text-only requests compute exactly as before (a 684-position log-softmax
+  dump and a greedy answer: the same bits).
+- Checked against llama.cpp (a current build, the same UD-Q4_K_XL and mmproj, RTX 5090). Encoder, pictures decoded the
+  same way (PNG), row cosine min / mean: the photo 0.9997 / 0.99995 (resized) and 0.9965 / 0.99985 (no resize), the
+  newspaper scan 0.942 / 0.9984 and 0.989 / 0.9997 - a few rows of the page of text move with the arithmetic alone
+  (llama.cpp's own encoder with flash attention on against off: 0.982 / 0.9993). Engine, with the same image rows:
+  KL to llama-server's top-20 log-probs over its greedy answers 0.000006-0.0045 (seven prompts: the newspaper, the
+  photo, English and Japanese, a picture after 1,850 tokens of text - past the window - and two pictures in one
+  message), the same top token at 199 of 203 positions. With the rows read causally instead the KL is 10-25 times
+  higher on the photo prompts.
+- Through the server (temperature 0, thinking off): the newspaper's headline word for word, the paper and the date
+  (OpenAI and Anthropic API), the photo in English and in Japanese; the prompts' token counts equal llama-server's. A
+  second turn continues from the conversation's saved state; the same prompt with another picture does not.
+- JPEG files are decoded by the pinned llama.cpp's stb_image; a current llama.cpp's decoder gives libjpeg's pixels.
+  The two differ by at most 3 levels a channel (mean 0.07), and that alone moves this encoder's rows: the photo as a
+  JPEG 0.939 / 0.9957 between the two builds, the newspaper 0.446 / 0.984 - the same as llama.cpp's own encoder moves
+  between the two decodes (0.939 / 0.9957, 0.435 / 0.981), and with stb_image's pixels given to both as a PNG they
+  agree again (photo 0.9996 / 0.99997). Through the server the JPEGs were read correctly.
+
+**Fixes.**
+- **#77** With several GPUs the server now passes `--layer-split 0` when the config's `env` turns the expert helper on
+  (`STRATA_GLM_EXPERT_HELPER`) or sets `STRATA_GLM_SPLIT=0` - an env-only `STRATA_GLM_SPLIT=0` used to lose to the
+  server's own `--layer-split auto` - and the startup line reports the split the engine really gets (`no layer split
+  (the expert helper on GPU N)` instead of `layer split across GPUs`).
+
 ## v1.3.277 - 2026-12-19
 
 **Images on seven more models, with encoders Abyss already has (NVIDIA; setup asks, `--no-vision` skips).**
