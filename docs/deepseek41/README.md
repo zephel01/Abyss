@@ -51,7 +51,8 @@ original FP4 weights with the 1017 files' types, our own imatrix, the Engram tab
 ./setup-deepseek.sh --model v41-1214 --quant 139G --download-model --dspark   # 139G: quality (283 GB, 148 GB + the table)
 ```
 
-- KL (below): 139G **0.182**, 132G **0.196** - the best of the 1214 GGUFs measured, as for 1017. Shards 7 (the 135.2 GB
+- KL (below): 139G **0.182**, 132G **0.196** - the best of the 1214 GGUFs at their size; unsloth's larger UD-IQ2_XXS
+  (165 GB without the table) measures 0.136 (#80). Shards 7 (the 135.2 GB
   Engram table) and 8 are the same in both: the second quant links them.
 - Checked (RTX 5090 + 121 GB RAM, the drafter on): Japanese, code, two parallel tool calls, the 8K needle on both;
   decode 41-60 tok/s (132G) / 35-58 tok/s (139G), a 9K prompt at 1,076 / 826 tok/s.
@@ -99,7 +100,9 @@ Other people's 1214 GGUFs:
   Japanese answer had a garbled word (第三セジタ for 第三セクター) - as its card says, the 1.6-bit experts show.
 - **KL on 1214** (2026-12-15, Abyss engine, 8 held-out sequences x 1,023 tokens, against the base of zephel01's 1214
   build: DeepSeek's MXFP4 experts unchanged, Q8_0 / Q6_K dense, Q5_K Engram table): unsloth UD-IQ1_M **0.197** (same top
-  token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%). The reference is not unsloth's (BF16 dense), so compare the ranking.
+  token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%); unsloth UD-IQ2_XXS (300 GB: 165 GB + the table; added
+  2026-12-20 for #80, same reference and texts) **0.136** (83.4%, nll 2.253 against the base's 2.174) - the lowest KL of
+  the 1214 files measured, at 17 GB more than 139G to hold in memory (#80's RX 9070 XT box: 7-10% slower decode). The reference is not unsloth's (BF16 dense), so compare the ranking.
 
 **Benchmark of the 1214 GGUFs (v1.3.269, 2026-12-16 - 12-17)** - RTX 5090 32 GB on PCIe Gen4 x4 + 121 GB RAM (Strix
 Halo), CPU lane (no iGPU lane), RAM tier 60 GB unless noted, Lucebox's 1214 drafter, greedy, thinking off. Decode: two
