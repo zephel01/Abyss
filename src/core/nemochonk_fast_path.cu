@@ -75,7 +75,12 @@ void nc_force(cudaStream_t s, const char* dir, int il, int64_t p, float* state, 
     FILE* f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) return;
     std::vector<float> r((size_t) hc * E), h((size_t) hc * E);
-    const bool ok = fseeko(f, (off_t) p * hc * E * 4, SEEK_SET) == 0 && std::fread(r.data(), 4, r.size(), f) == r.size();
+#ifdef _WIN32
+    const bool seek = _fseeki64(f, (long long) p * hc * E * 4, SEEK_SET) == 0;
+#else
+    const bool seek = fseeko(f, (off_t) p * hc * E * 4, SEEK_SET) == 0;
+#endif
+    const bool ok = seek && std::fread(r.data(), 4, r.size(), f) == r.size();
     std::fclose(f);
     if (!ok) return;   // (past the reference's positions: the engine's own state)
     for (int i = 0; i < E; ++i)
