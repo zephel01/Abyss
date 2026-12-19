@@ -366,6 +366,37 @@ struct Glm5Geometry {
     static constexpr float kGeluLimit = -2.0f;   // (glm_fast.cu's gelu_on: the expert / dense kernels' GELU GLU)
     static bool from_gguf_gemma4(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
 
+    // ---- nc (Mistral NemoChonk-Nano / Mistral 5 Nano, GGUF arch nemochonk; src/core/nemochonk_fast_path.cu,
+    // kernels/nemochonk_fast.hpp; llama.cpp src/models/nemochonk.cpp): arch stays 2 (the qwen35moe path's MoE, pool and
+    // tiers) with nc set.  The residual is hc (3) streams with STATIC weights: a sublayer reads rms(sum_s w[s] R[s]) *
+    // norm (hc_*_read), its output u goes back as R'[i] = sum_k M[i][k] R[k] + w[i] u (hc_*_mix, hc_*_write).  GDP
+    // layers (n_head_kv 0): nc_gdp_heads heads of q / k ssm_state (128) and v nc_gdp_v (64), nc_gdp_steps (3)
+    // Householder updates a token (one conv of d_conv taps + SiLU over [q | k x steps | v x steps], q / k L2-normed,
+    // beta = sigmoid per step, the log decay softplus(alpha + dt) * a on the first step, the read on the last, x SiLU
+    // gate, a per-head RMS norm); MQA layers: n_head q heads of head_dim over ONE KV head, no RoPE, scale
+    // 1 / sqrt(head_dim) (past idx_top_k positions the DSA indexer picks the rows).  The FFN by layer (nc_ffn): none,
+    // a dense ReLU^2 (n_ff_dense), or the latent MoE - routed on sc = the hc_moe_read read (ffn_pre_exp_norm): a
+    // sigmoid router with exp_probs_b (score space), top n_exp_used normalised x w_scale; latent_down (n_embd -> x_exp),
+    // the experts up (x_exp -> n_ff_exp) / down in the latent with ReLU^2 and NO gate role (the blob is [up | down],
+    // swiglu_exp = kRelu2Limit), an RMS norm (ffn_routed_norm), latent_up; plus the shared expert (ReLU^2, n_ff_shexp)
+    // on the FFN read.  ReLU^2: relu(16 tanh(x / 16))^2.  n_shared is 0 for the engine (fast_moe's shared-expert
+    // slots are not used: nemochonk_fast_path.cu runs it).  The qwen35 fields size qwen35_alloc's rows: the delta-net
+    // state (ssm_state x ssm_v_heads x ssm_state floats >= heads x v x 128) and conv rows (ssm_conv_dim() = the conv's
+    // channels), the KV rows head_dim FP16 with one KV head.  The NextN (MTP) block is not served
+    bool nc = false;
+    std::vector<char> nc_ffn;          // per layer: 0 no FFN, 1 dense, 2 MoE
+    int nc_gdp_heads = 24, nc_gdp_v = 64, nc_gdp_steps = 3;
+    float nc_decay_min = 0.0f;         // (ssm.decay_min < 0: the log decay clamped to [it, 0])
+    float nc_ln_eps = 1e-6f;           // (attention.layer_norm_epsilon: the indexer's two LayerNorms)
+    int nc_conv_ch() const { return nc_gdp_heads * (ssm_state + nc_gdp_steps * (ssm_state + nc_gdp_v)); }
+    static constexpr float kRelu2Limit = -3.0f;   // (glm_fast.cu's relu2_clamp: the expert / dense kernels' ReLU^2)
+    static bool from_gguf_nemochonk(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+    /// whether layer il's FFN is the MoE (nemochonk: by layer; every other model: past the leading dense layers)
+    bool is_moe(int il) const {
+        if (nc) return il >= 0 && il < (int) nc_ffn.size() && nc_ffn[(size_t) il] == 2;
+        return il >= dense_lead;
+    }
+
     int d_inner() const { return kda_head_dim * n_head; }
     int top_pools_max() const { return idx_top_k / idx_kpool; }
     int n_sel_max() const { return idx_top_k + (idx_select_tail ? idx_kpool - 1 : 0); }
@@ -1021,6 +1052,61 @@ public:
     int raon_pc_rows_ = 0;
     bool raon_prompt_coef(int T, std::string& err);
     void raon_prompt_read(int il, int site, int T, float* R, float* x, uint16_t* x16, cudaStream_t s);
+    // ---- nc (nemochonk_fast_path.cu): a layer's GDP / MQA / hyper-connection / FFN weights (from qwen35_bind), its
+    // scratch (from qwen35_alloc), the token path's layers (state_ = the hc streams [stream][n_embd] -> head_x /
+    // head_xq): a read of the streams (x / xq), the GDP and MQA mixers (-> mixer), the dense ReLU^2 FFN and the latent
+    // MoE (-> ffn), a write back into the streams
+    void nc_bind(int il, std::string& missing);
+    bool nc_alloc(std::string& err);
+    bool fast_nc_layers(int64_t p, std::string& err);
+    bool fast_nc_gdp(int il, std::string& err);
+    bool fast_nc_mqa(int il, int64_t p, std::string& err);
+    bool fast_nc_dense(int il, std::string& err);
+    bool fast_nc_moe(int il, std::string& err);
+    void nc_free();
+    // the prompt path (nemochonk_prefill.cu; prefill_half's nc branches): nc_prompt_ok - every projection has an FP16
+    // decode; nc_prompt_read - a site's stream write / read over the chunk's rows (0: the attention's read and a MoE
+    // layer's shortcut read into R's 4th stream, 1: the mixer's write and the FFN's read, 2: the FFN's write);
+    // nc_prompt_mixer - a GDP / MQA layer over a sub-batch's rows (the indexer's choice past idx_top_k positions);
+    // nc_prompt_dense - a dense ReLU^2 FFN; nc_prompt_moe_pre - a MoE layer's latent rows (into x, packed at the
+    // latent's width) and its shared expert (into sh); nc_prompt_moe_post - the routed sum's norm, latent_up + sh ->
+    // ffn; nc_prompt_head - a row's head read into head_x / head_xq
+    bool nc_prompt_ok(std::string& why);
+    void nc_prompt_read(int il, int site, int T, float* R, const float* u, float* x, uint16_t* x16, cudaStream_t s);
+    bool nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, const uint16_t* x16, float* mixer,
+                         bool skip_output, const Hy4PromptIo& io, std::string& err);
+    bool nc_prompt_dense(int il, int tn, const uint16_t* x16, float* ffn, const Hy4PromptIo& io, std::string& err);
+    bool nc_prompt_moe_pre(int il, int T, int sub, const float* R, float* sh, const Hy4PromptIo& io, std::string& err);
+    bool nc_prompt_moe_post(int il, int T, const float* sh, const Hy4PromptIo& io, std::string& err);
+    void nc_prompt_head(const float* R_row, cudaStream_t s);
+    // (x / xq: the query's input - the attention read; null: the token path's F->x / F->xq)
+    bool nc_dsa_select(int il, int64_t p, std::string& err, const float* x = nullptr, const void* xq = nullptr);
+    // the latent MoE's two halves (fast_nc_moe and the verify window run them a column): the route of a column's router
+    // logits and latent, then the wait / fetch / experts / routed norm / latent_up + the shared expert's out -> ffn
+    void nc_moe_route(int il, const float* rlog, const float* lat, float* latq, const void* vmd);
+    bool nc_moe_experts(int il, const void* vmd, const float* latq, void* hq, float* yl, const float* sh_out, float* ffn,
+                        std::string& err);
+    bool nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err);
+    // the MTP block (blk.<n_layers>, load_mtp) as the drafter behind qwen35_fast_path.cu's q35_mtp_* hooks:
+    // nc_mtp_rows - the block's K / V and indexer-key rows of positions p0 .. p0 + n - 1 from their head inputs
+    // (read(hc_head_read, output_norm), h_stride floats apart) and next tokens; nc_mtp_step - the block whole at p
+    // (its row written on the way), the head, the argmax and its probability, F->head_x its normed output
+    bool nc_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_stride, const int32_t* next, std::string& err);
+    bool nc_mtp_step(int64_t p, const int* tok_dev, const float* h, float* conf_out, int* tok_out, std::string& err);
+    // the verify window (dsv4_verify.cu's verify): the columns through the token path's kernels, the GEMVs over the
+    // columns at once (glm_mvn: mv()'s sums); verify_rewind_nc - the GDP states back to after the kept columns
+    bool verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    void verify_rewind_nc(int kept);
+    float* nc_mt_ = nullptr;       // the drafter's rows / the window's scratch (nc_alloc carves it; null: no MTP block)
+    float* nc_buf_ = nullptr;      // the scratch (nc_alloc carves it)
+    void* nc_idx_ = nullptr;       // the MQA layers' indexer key caches and the token path's selection scratch
+    float* nc_score_ = nullptr;    // ... a position's scores [ctx]
+    int* nc_sel_ = nullptr;        // ... the chosen positions [idx_top_k]
+    uint16_t *nc_ck_ = nullptr, *nc_cv_ = nullptr;   // ... the chosen K / V rows side by side
+    float* nc_psc_ = nullptr;      // the prompt path's score rows (allocated at the first prompt past idx_top_k)
+    size_t nc_psc_floats_ = 0;
+    int* nc_psteps_ = nullptr;     // ... its step records [rows][4]
+    const float* nc_head_read_ = nullptr;   // hc_head_read [hc]
     // ---- giga (GigaChat4): giga_bind.cu binds a layer's weights (from qwen35_bind) and the head's GatedNorm;
     // giga_fast_path.cu runs the token path (giga_alloc from qwen35_alloc, fast_giga_layers from fast_qwen35_layers)
     // ---- gem4 (Gemma 4): gemma4_fast_path.cu binds a layer's weights (from qwen35_bind), allocates the caches and
@@ -1724,6 +1810,7 @@ size_t glm_prefill_lend_bytes(const Glm5Geometry& g, size_t T, bool has_kda, boo
                               bool has_moe, bool mtp, int64_t max_ctx, size_t gstride);
 /// gigachat4: the scratch its mixers take for a sub-batch of T rows (src/core/giga_prefill.cu; the chunk's union).
 size_t giga_prompt_bytes(const Glm5Geometry& g, size_t T);
+size_t nc_prompt_bytes(const Glm5Geometry& g, size_t T);
 /// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
 size_t ds32_prompt_bytes(const Glm5Geometry& g, size_t T);
 

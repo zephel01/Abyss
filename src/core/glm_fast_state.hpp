@@ -548,6 +548,25 @@ struct Glm5Model::FastState {
         // q_lora), q_a_norm, q_b (q_lora -> heads x 192), the gate per channel (n_embd -> heads x 128) in lg_gate, kv_a /
         // kv_a_norm / k_b / v_b in lg_kva / lg_kvn / lg_kb / lg_vb; the two mHC sites' selectors (BF16 [17][4 n_embd]),
         // bases [17] and scales [4]; the effort steering vector (n_embd, nullptr where the layer has none)
+        // ---- nc (nemochonk_fast_path.cu).  GDP: q / k / v / out (the qwen35 slots above: attn_q n_embd -> heads x 128,
+        // attn_k -> x steps, attn_v -> heads x 64 x steps, attn_output inner -> n_embd), conv[0] (ssm_conv1d
+        // [channels][d_conv]), dt_bias, ssm_a, ssm_norm, nc_beta (n_embd -> heads x steps), nc_alpha (n_embd -> heads),
+        // nc_gate (attn_gate: n_embd -> inner).  MQA: aq / ak / av / out.  The hyper-connections: nc_rd[0..2] the
+        // attention / FFN / MoE-shortcut read weights [hc] (null: no such read), nc_mix[0..1] / nc_wr[0..1] the
+        // attention and FFN writes ([hc][hc] row-major, [hc]).  The FFN (nc_ffn: 0 none, 1 dense, 2 MoE): ffn_up /
+        // ffn_down (dense), nc_lat_down / nc_lat_up / nc_sh_up / nc_sh_down, nc_pre_norm (ffn_pre_exp_norm),
+        // nc_routed_norm; nc_q8: a quantized weight reads the read's q8_1
+        // the DSA indexer of an MQA layer: nc_ik (indexer.attn_k: n_embd -> idx_key), nc_iqb (indexer.attn_q_b: n_embd ->
+        // idx_heads x idx_key), nc_iproj (indexer.proj: n_embd -> idx_heads), the two LayerNorms' weight / bias
+        // (k_norm over idx_key, q_norm over n_embd), nc_keys the layer's key cache [ctx][idx_key] FP16
+        WSlot nc_beta, nc_alpha, nc_gate, nc_lat_down, nc_lat_up, nc_sh_up, nc_sh_down, nc_ik, nc_iqb, nc_iproj;
+        const float *nc_ikn_w = nullptr, *nc_ikn_b = nullptr, *nc_iqn_w = nullptr, *nc_iqn_b = nullptr;
+        uint16_t* nc_keys = nullptr;
+        const float* nc_rd[3] = {nullptr, nullptr, nullptr};
+        const float* nc_mix[2] = {nullptr, nullptr};
+        const float* nc_wr[2] = {nullptr, nullptr};
+        const float *nc_pre_norm = nullptr, *nc_routed_norm = nullptr;
+        int nc_ffn = 0;
         WSlot rn_fa, rn_fb, rn_rda, rn_qa, rn_qb;
         const float *rn_apos = nullptr, *rn_qan = nullptr, *rn_steer = nullptr;
         const uint16_t* rn_hc_fn[2] = {nullptr, nullptr};
@@ -747,6 +766,28 @@ struct Glm5Model::FastState {
     std::vector<RamClass> rc;
     std::vector<int> layer_rc;   // layer -> RAM class
     std::vector<int> ram_of;     // key -> slot in its class, -1
+    // THE SHADOWS (STRATA_GLM_LEND_SHADOW; nemochonk's default, off elsewhere): a FREE RAM slot that still holds an
+    // expert's bytes - the slot a promotion released, or one the warm-up also wrote for an expert of the pool's
+    // lendable tail.  The tiers stay exclusive: the slot is kRFree for every rule (any of them may take it), rtab and
+    // ram_of do not name it; only its key says whose bytes lie there, as -(key + 2), and shadow_of[key] names the
+    // slot.  Whoever takes a free slot writes its own key (>= 0) there, and whoever frees one writes -1, so a mark
+    // that is still there means nobody wrote the slot since.  The prompt path's lending (lend_slots' park) then puts
+    // an expert that leaves VRAM into the RAM tier by a table edit, not a D2H copy (the weights never change).
+    bool shadow_on = false;
+    std::vector<int> shadow_of;  // key -> the free RAM slot holding its bytes, -1 (checked against the slot's mark)
+    uint64_t shadow_used = 0, shadow_copied = 0, shadow_bad = 0;
+    static int shadow_mark(int key) { return -(key + 2); }
+    bool shadow_ok(const RamClass& R, int key) const {
+        if (!shadow_on) return false;
+        const int rs = shadow_of[(size_t) key];
+        return rs >= 0 && rs < R.n && R.st[(size_t) rs] == kRFree && R.key[(size_t) rs] == shadow_mark(key);
+    }
+    // a slot that goes free with `key`'s whole bytes in it (the caller frees it: st = kRFree)
+    void shadow_keep(RamClass& R, int rs, int key) {
+        if (!shadow_on || key < 0) return;
+        R.key[(size_t) rs] = shadow_mark(key);
+        shadow_of[(size_t) key] = rs;
+    }
     // STRATA_GLM_TIER_DIAG=1 (debug): how each expert last left the tiers (0 never held, 1 dropped from VRAM, 2 evicted
     // from RAM, 3 dropped by the prompt path's lending), and the disk reads by that cause
     std::vector<uint8_t> left;
@@ -940,6 +981,9 @@ struct Glm5Model::FastState {
     std::vector<strata::kernels::cpu::NativeFmt> cpu_fmt;   // per layer; n_ff == 0: the lane skips that layer
     std::vector<uint8_t> cpu_exact;                          // per layer: the lane in the device's arithmetic (lane_q81)
     std::vector<uint8_t> cpu_act, cpu_hq;                    // x's activation quant; 8 h quants
+    // an h quant's bytes in cpu_hq / cpu_hq_m (fast_cpu_lane_setup: kNativeHBytes, or the widest lane layer's own when
+    // that is larger - nemochonk's n_ff 4096: 4352 B as Q8_0, 4672 as Q8_K, 5376 as lane_q81's)
+    size_t cpu_hb = strata::kernels::cpu::kNativeHBytes;
     std::vector<float> cpu_ff, cpu_dn;                       // 8 x n_ff; 8 x n_embd
     // fast_cpu_experts_multi's: a window's columns' activations, and its (expert, column) pairs' h, h quants and downs
     std::vector<uint8_t> cpu_act_m, cpu_hq_m;

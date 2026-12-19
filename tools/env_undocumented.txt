@@ -97,6 +97,8 @@ STRATA_GLM_KV_INT8  # src/core/glm_model.cu
 STRATA_GLM_KV_Q35  # src/core/glm_model.cu
 STRATA_GLM_LANE_PROF  # src/core/glm_fast_path.cu
 STRATA_GLM_LEND_DROP  # src/core/glm_prefill.cu
+STRATA_GLM_LEND_SHADOW  # src/core/glm_fast_path.cu
+STRATA_GLM_LEND_SHADOW_CHECK  # src/core/glm_prefill.cu
 STRATA_GLM_LOOP_ANSWER  # src/program/generate.cpp
 STRATA_GLM_LOOP_THINK  # src/program/generate.cpp
 STRATA_GLM_MLA1  # src/kernels/cuda/glm_fast.cu
@@ -223,6 +225,17 @@ STRATA_MOCK_RELOAD_S  # serve/server.py
 STRATA_MTP_BATCH  # src/prefill/prefill.cpp
 STRATA_MTP_BATCH_F16  # src/prefill/prefill.cpp
 STRATA_MTP_PREFILL_SYNC  # src/core/mtp.cpp
+STRATA_NC_DSA  # src/core/nemochonk_fast_path.cu
+STRATA_NC_DSA_GEMM  # src/core/nemochonk_prefill.cu
+STRATA_NC_EMB_HEAP  # src/core/glm_model.cu
+STRATA_NC_FORCE  # src/core/nemochonk_fast_path.cu
+STRATA_NC_GDP_CHUNK  # src/core/nemochonk_prefill.cu
+STRATA_NC_GDP_GROUP  # src/core/nemochonk_prefill.cu
+STRATA_NC_MTP_TRACE  # src/core/nemochonk_fast_path.cu
+STRATA_NC_PREFILL  # src/core/glm_prefill.cu
+STRATA_NC_PREFILL_CPU  # src/core/glm_prefill.cu
+STRATA_NC_WIN_COLS  # src/core/dsv4_verify.cu
+STRATA_NC_WIN_ROUTES  # src/core/dsv4_verify.cu
 STRATA_NO_AVXVNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_NO_IQ256  # src/kernels/cpu/lane_q81.cpp
 STRATA_NO_IQ4NL  # src/kernels/cpu/native_expert.cpp

@@ -871,9 +871,16 @@ void lane_q81_gu_rows(int gate_type, int up_type, const uint8_t* gate_base, size
         uo[(size_t) t] = buf.data() + (size_t) (nt + t) * nr;
     }
     lane_q81_rows(gate_type, gate_base + (size_t) r0 * gate_row, gate_row, n, act, nt, go.data(), 0, nr);
-    lane_q81_rows(up_type, up_base + (size_t) r0 * up_row, up_row, n, act, nt, uo.data(), 0, nr);
+    // (NemoChonk's ReLU^2, limit -3 - glm_fast.cu's relu2_clamp: no up role, the gate rows' dot alone)
+    const bool relu2 = limit == -3.0f;
+    if (!relu2) lane_q81_rows(up_type, up_base + (size_t) r0 * up_row, up_row, n, act, nt, uo.data(), 0, nr);
     for (int t = 0; t < nt; ++t)
         for (int r = 0; r < nr; ++r) {
+            if (relu2) {
+                const float v = std::fmax(16.0f * std::tanh(scale * go[(size_t) t][r] * 0.0625f), 0.0f);
+                ff[t][r0 + r] = v * v;
+                continue;
+            }
             if (limit <= -1048576.0f) {   // (Ling's llama.cpp form: glm_fast.cu's llama_swiglu, the device's exp)
                 const float l = -limit - 1048576.0f, g = scale * go[(size_t) t][r];
                 const float u = std::fmin(std::fmax(scale * uo[(size_t) t][r], -l), l);

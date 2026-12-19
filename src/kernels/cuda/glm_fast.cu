@@ -128,8 +128,16 @@ constexpr float kGeluLimit = -2.0f;
 __device__ __forceinline__ float gelu_glu(float g, float u) {
     return 0.5f * g * (1.0f + tanhf(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
 }
+// NemoChonk's ReLU^2 (Mistral 5: every FFN, no gate role), selected by the negative limit kRelu2Limit (-3;
+// Glm5Geometry::kRelu2Limit): relu(16 tanh(g / 16))^2 of the GATE rows' dot alone (the blob's first rows are the
+// model's "up" rows) - the up operand is not part of it, and the expert kernels skip the up rows' dot under it
+constexpr float kRelu2Limit = -3.0f;
+__device__ __forceinline__ float relu2_clamp(float g) {
+    const float t = fmaxf(16.0f * tanhf(g * 0.0625f), 0.0f);
+    return t * t;
+}
 __device__ __forceinline__ float neg_act(float limit, float g, float u) {
-    return limit == kGeluLimit ? gelu_glu(g, u) : situ_act(g, u);
+    return limit == kGeluLimit ? gelu_glu(g, u) : limit == kRelu2Limit ? relu2_clamp(g) : situ_act(g, u);
 }
 // Ling's clamped SwiGLU (llama.cpp's bailingmoe3 form, the model's own): min(silu(g), l) * clamp(u, -l, l), selected
 // by a limit of -(kLlamaClamp + l) (Glm5Geometry::lim_at; below SITU's negative limits)
@@ -4521,6 +4529,11 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
         rows_dot_rdna<TG, 2 * RPW>(rows, xq, n_embd, lane, tab, s_sign, s, DIRECT, WIDE);
     } else
 #endif
+    if (limit == kRelu2Limit) {   // (nemochonk: no up role in the blob [up-as-gate | down] - the gate rows alone)
+        rows_dot<TG, RPW>(rows, xq, n_embd, lane, tab, s);
+#pragma unroll
+        for (int j = 0; j < RPW; ++j) s[RPW + j] = 0.0f;
+    } else
     rows_dot<TG, 2 * RPW>(rows, xq, n_embd, lane, tab, s);
     }
     if (lane == 0) {
@@ -6744,7 +6757,7 @@ __global__ void __launch_bounds__(GU_WARPS * 32) xrows_gate_up_kernel(const uint
 #pragma unroll
         for (int t = 0; t < XT; ++t) xs[t] = xq + (size_t) row_tok[R0 + t0 + min(t, nt - 1)] * nblk;
         float acc[4][XT];
-        xrows_dot<TG>(rows, 2 * RPW, xs, nt, n_embd, lane, s_tab, acc);
+        xrows_dot<TG>(rows, limit == kRelu2Limit ? RPW : 2 * RPW, xs, nt, n_embd, lane, s_tab, acc);   // (relu2: no up rows)
         if (lane == 0)
 #pragma unroll
             for (int j = 0; j < RPW; ++j)

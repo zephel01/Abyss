@@ -18,7 +18,7 @@ namespace strata::kernels::cpu {
 /// Q8_K (10 x 292 = 2604); glm5-next: 4096 values as Q8_K (16 x 260 = 4164).
 inline constexpr size_t kNativeActBytes = 8192;
 /// Bytes of the largest quantized down activation.  qwen4exp: 640 values as Q8_0/Q8_K (1024);
-/// glm5-next: 2048 values as Q8_K (8 x 260 = 2084).
+/// glm5-next: 2048 values as Q8_K (8 x 260 = 2084).  (NemoChonk's 4096 values do not fit: native_fmt's device_only)
 inline constexpr size_t kNativeHBytes = 4096;
 
 /// One layer's native expert geometry.
@@ -47,8 +47,17 @@ bool native_experts_available() noexcept;
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err);
 /// ... with up at its own type (up_type == gu_type: the same as above).  Gate and up must share the activation
 /// format (vec_dot_type), so one quantized activation serves both.
-bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err);
+/// device_only: the layout alone - the pool's buffer limits (kNativeActBytes / kNativeHBytes) are not checked.  For a
+/// layer whose caller holds the activations in buffers of its own size (NemoChonk: n_ff 4096's down activation is
+/// past kNativeHBytes in every format - Q8_0 4352 B, Q8_K 4672; the decode's CPU lane sizes its h buffers from
+/// h_bytes, FastState::cpu_hb) or that the CPU never computes.
+bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                bool device_only = false);
 
+/// A layer with NO up role (NemoChonk: ReLU^2 experts, the blob is [gate rows | down rows] - the "gate" rows are the
+/// model's up rows): up_row 0, down right after the gate rows.  The gate/up kernels read no up row under the ReLU^2
+/// limit (-3), so nothing lies between the two parts.
+void native_fmt_no_up(NativeFmt& f);
 /// x (n_embd floats) -> the gate/up activation (act_bytes).
 void native_quant_act(const NativeFmt& f, const float* x, void* dst);
 /// The gate/up activation's blocks (n_embd / its block size), and blocks [b0, b1) of it alone - the same bytes

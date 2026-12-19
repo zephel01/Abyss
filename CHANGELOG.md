@@ -7,10 +7,33 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.274 - 2026-12-19
 
-**The Decode expert helper on AMD (HIP, #77: not yet run on two Radeons, testers wanted), the CPU lane's one-token
-IQ2 / IQ3 rows on CPUs without AVX-512 (#79), and the own dots' IQ4_NL / Q2_0 last-bit fix.**
+**NemoChonk-Nano (Mistral 5 Nano) in the setup (beta): `./setup-deepseek.sh --model nemochonk-nano-ud`. The Decode
+expert helper on AMD (HIP, #77: not yet run on two Radeons, testers wanted), the CPU lane's one-token IQ2 / IQ3 rows on
+CPUs without AVX-512 (#79), any quant of a model's repo (`--quant list`), a Windows crash at load fixed (#81), the
+server names the chat template it loaded (#78), and the own dots' IQ4_NL / Q2_0 last-bit fix.**
+- **NemoChonk-Nano-95B-A7B-Preview** (Mistral 5 Nano, GGUF arch `nemochonk`; beta, NVIDIA only, one GPU, text only;
+  Mistral 5 Ecosystem Open-Weight License). The engine runs it with a batched prompt path (the gated delta product in
+  chunks, the DSA indexer, the lend shadow), the CPU lane on by default (the RAM tier's experts computed on the CPU
+  during decode; `STRATA_NC_CPU_LANE=0` turns it off) and a 32,768-token context (`--max-context 32768`, the setup's
+  default and most). MTP drafts are opt-in only and make decode slower with the CPU lane on (`STRATA_NC_MTP=1`; unsloth's `mtp/`
+  folder is read).
+- The recommended, measured file is unsloth's UD-Q4_K_XL (`--model nemochonk-nano-ud`, 53.4 GB, 2 shards: MXFP4
+  experts, the rest Q8_0). RTX 5090 at PCIe Gen4 x4 + 121 GB RAM, RAM tier 60 GB: decode 156-159 tok/s (llama.cpp on
+  the same file 90.9, `-ncmoe 19`); prompts 2K 1,292 tok/s, 8K 3,187, 32K 5,682, 64K 5,875 (llama.cpp pp2048 229); KL 0.00134 against llama.cpp on the same
+  file, the same top token at 98.0% (llama.cpp perplexity 11.7226); ~65 s to the server ready. Through the server:
+  Japanese, `reasoning_effort` low / high, a tool round trip, a JSON schema, and needles at 14K and 21.8K tokens in a
+  32K context pass; the engine's own needles pass at 64K.
+- The other files load but are not fully measured: AtomicChat's IQ2_XXS / Q4_K_M (`--model nemochonk-nano`) and
+  Uncensored (`nemochonk-nano-unc`), ggml-org's IQ2_M / MXFP4 (`nemochonk-nano-ggml`), lmstudio-community's MXFP4_MOE
+  (`nemochonk-nano-lms`). Each is pinned to a commit and checked against its SHA-256; AtomicChat's packs get Mistral's
+  chat template ([MANUAL](docs/MANUAL.md#nemochonk-nano-beta), [MODELS](docs/MODELS.md#nemochonk-nano-beta)).
+- **#78** The server prints the chat template file it loaded at startup (`[abyss] chat template: <path>`, with "(the
+  pack has none: the built-in fallback)" when it falls back to `serve/chat_template.jinja`). The manual's DeepSeek V4.1
+  section now says that V4.1 packs carry their own template (DeepSeek's, "Reasoning Effort" by default, thinking on),
+  and that with short thinking the 1214 finds fewer errors in review work than the 1017 (the weights, not the
+  quantization): use `--model v41` for review, or give the 1214 a larger `max_tokens` / `reasoning_effort` max.
 - **#77** The expert helper (`STRATA_GLM_EXPERT_HELPER`: a second GPU as a resident Decode-expert pool for DeepSeek
   V4.1) runs in the HIP build; before, a HIP engine refused it as untested. It never needed peer access - everything
   crosses through pinned host memory. On HIP a call's plan, weights and inputs go over in one pinned copy, the

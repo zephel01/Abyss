@@ -247,9 +247,34 @@ ERNIE5_NATIVE_OK = ("attn_q_a.weight", "attn_q_b.weight", "attn_kv.weight", "att
 # bytes (the engine's GGUF reader aliases the name for gemma4)
 GEMMA4_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                     "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "token_embd.weight", "output.weight")
+# nemochonk (Mistral 5 NemoChonk-Nano; ours is BF16 + MXFP4, the third-party GGUFs quantize the matrices): every
+# quantized matrix served as stored (the GDP / MQA projections, the output gate, the small ssm_alpha / ssm_beta and
+# indexer projections, the dense FFN of layers 0 / 1 / 38 / 39, the shared expert, the latent MoE's latent_down /
+# latent_up, the embedding, the head, the MTP block's eh_proj); a BF16 one goes into dense.bin as BF16.  The MTP block
+# (blk.{trunk}) is not packed: the engine reads it from the GGUF (glm_model.cu's load_mtp), so a pack made before the
+# drafter serves it too
+NEMOCHONK_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_gate.weight",
+                       "ssm_alpha.weight", "ssm_beta.weight", "indexer.attn_k.weight", "indexer.attn_q_b.weight",
+                       "ffn_up.weight", "ffn_down.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
+                       "ffn_latent_down.weight", "ffn_latent_up.weight",
+                       "token_embd.weight", "output.weight", "nextn.eh_proj.weight")
+# the small tensors the nemochonk layers read as F32 rows (norms, the hyper-connection read / mix / write weights, the
+# GDP decay / bias / conv taps, the router and its bias, the indexer's head projection and norms): F32 as stored, any
+# other type written into dense.bin as F32 - F16 (the hc_*_mix of every third-party file), BF16 and Q8_0 exactly, a
+# K-quant as the values its blocks hold (indexer.proj [3072, 4] is Q4_K in AtomicChat's Q4_K_M).  Nothing else is
+# converted: an F16 matrix, or a quantized tensor on neither list, is refused
+NEMOCHONK_F32 = ("attn_norm.weight", "ffn_norm.weight", "ffn_pre_exp_norm.weight", "ffn_routed_norm.weight",
+                 "output_norm.weight", "ssm_norm.weight", "ssm_a.weight", "ssm_dt.bias", "ssm_conv1d.weight",
+                 "exp_probs_b.bias", "ffn_gate_inp.weight",
+                 "hc_attn_read.weight", "hc_attn_mix.weight", "hc_attn_write.weight",
+                 "hc_ffn_read.weight", "hc_ffn_mix.weight", "hc_ffn_write.weight",
+                 "hc_moe_read.weight", "hc_head_read.weight",
+                 "indexer.proj.weight", "indexer.k_norm.weight", "indexer.k_norm.bias",
+                 "indexer.q_norm.weight", "indexer.q_norm.bias",
+                 "nextn.enorm.weight", "nextn.hnorm.weight", "nextn.shared_head_norm.weight")
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
-                 "gigachat4", "ernie5_5", "gemma4", "deepseek32")   # unsloth spells glm5-next without the hyphen
+                 "gigachat4", "ernie5_5", "gemma4", "deepseek32", "nemochonk")   # unsloth spells glm5-next without the hyphen
 
 
 def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
@@ -266,7 +291,7 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32"):
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk"):
         return False
     if name in BF16_OUTPUT:
         return True
@@ -428,6 +453,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             # a trailing ne3 of 1 adds no bytes: some converters write glm5-next's conv weights as
             # [4, 1, 8192, 1] instead of [4, 1, 8192], and index_shape packs both as (4, 8192)
             dims = len(t.shape) - (len(t.shape) == 4 and int(t.shape[3]) == 1)
+            if arch == "nemochonk":
+                # (the third-party files - llama-quantize's output - write every re-typed tensor with 4 dimensions,
+                # [3, 1, 1, 1] for a [3]: the trailing 1s add no bytes and the row records the shape without them)
+                while len(t.shape) > 1 and int(t.shape[-1]) == 1:
+                    t.shape = list(t.shape)[:-1]
+                dims = len(t.shape)
             if dims == 3 and arch == "deepseek41" and "exps" not in name:
                 # (ISTA-DASLab's GSQ-RCO builds keep the grouped output LoRA as [4096, 1024, 8], unsloth's as
                 # [4096, 8192]: the same bytes - rows of ne0 - so it packs as the 2-D view (ne0, ne1 * ne2))
@@ -449,6 +480,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                        and name.endswith(DEEPSEEK41_ANY_TO_F32))
             widen_q = widen_q or (arch in ("inkling2_loop", "inkling2") and t.type_name == "Q8_0"
                                   and name.startswith("blk.") and name.endswith(INKLING_Q8_TO_F32))
+            # nemochonk: the rows read as F32 (NEMOCHONK_F32) written as F32 whatever the file stores them in
+            widen_q = widen_q or (arch == "nemochonk" and t.type_name != "F32" and name.endswith(NEMOCHONK_F32))
+            if arch == "nemochonk" and t.type_name == "F16" and not widen_q:
+                print("%s is F16: not one of the tensors the nemochonk layers read as F32 (NEMOCHONK_F32), and the "
+                      "matrices are served as BF16 or quantized; refusing to pack it silently" % t.name)
+                return 1
             if t.type_name in FLOAT or convert or widen_q:
                 raw = tensor_bytes(mm, g, t).tobytes()
                 if widen_q:
@@ -523,6 +560,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 print("%s is %s: not on the deepseek32 native set (DS32_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
                 return 1
+            elif arch == "nemochonk" and not name.endswith(NEMOCHONK_NATIVE_OK):
+                print("%s is %s: not on the nemochonk native set (NEMOCHONK_NATIVE_OK) nor read as F32 "
+                      "(NEMOCHONK_F32); refusing to pack it silently" % (t.name, t.type_name))
+                return 1
             elif arch == "gemma4" and not name.endswith(GEMMA4_NATIVE_OK):
                 print("%s is %s: not on the gemma4 native set (GEMMA4_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
@@ -544,10 +585,27 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
         served += 1
         rows.append(["output.weight", "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
         print("gemma4: output.weight tied to token_embd.weight (served from its bytes)")
-    if dropped:
+    if dropped and arch == "nemochonk":
+        # (nothing to re-pack for the drafter: the engine's load_mtp reads blk.{trunk} from the GGUF the index names)
+        print("MTP: blk.%d+ (%d tensors) is not packed - the engine reads the draft block from the GGUF itself "
+              "(opt-in: STRATA_NC_MTP=1)" % (block_count, dropped))
+    elif dropped:
         print("NextN/MTP: dropped %d tensors of blk.%d+ (the runner skips MTP; re-pack when a "
               "GLM5-Next draft graph exists)" % (dropped, block_count))
     write_index(out, rows, src, served, 0)
+    if arch == "nemochonk":
+        # what dense.bin holds that the GGUF stores otherwise (none for a file whose F32 rows are F32: no file then)
+        note = out / "converted.json"
+        if converted:
+            note.write_text(json.dumps({"source": str(src), "tensors": converted}, indent=2) + "\n", encoding="utf-8")
+            by = {}
+            for c in converted:
+                k = (c["name"].split(".", 2)[2] if c["name"].startswith("blk.") else c["name"], c["source_type"])
+                by[k] = by.get(k, 0) + 1
+            print("nemochonk: %d tensors written as F32 (%s)" % (len(converted), ", ".join(
+                "%d x %s %s" % (n, k[0], k[1]) for k, n in sorted(by.items()))))
+        elif note.exists():
+            note.unlink()
     if compat_bf16:
         (out / "compat-bf16.json").write_text(json.dumps({
             "source": str(src), "rounding": "nearest-even", "tensors": converted,
@@ -1060,6 +1118,11 @@ def main() -> int:
         prefix = "hy_v4_flash."
         print("hy_v4_flash: packing for the Glm5Model runner's hy4 path (every dense tensor served as stored; the "
               "Engram table stays in shard 2)")
+    if arch == "nemochonk":
+        prefix = "nemochonk."
+        print("nemochonk: packing for the Glm5Model runner's qwen35moe path, nemochonk layers (every matrix served as "
+              "stored, the F32 rows written as F32; the up/down experts read in place, no gate role; the MTP block "
+              "dropped)")
     if arch == "qwen4exp":
         prefix = "qwen4exp."
     if arch in ("qwen35moe", "qwen35"):
@@ -1069,7 +1132,7 @@ def main() -> int:
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
                 "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
-                "deepseek32", "qwen4exp"):
+                "deepseek32", "qwen4exp", "nemochonk"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None and arch == "qwen4exp":   # (no NextN block to tell apart: the whole file is the trunk)
             pass
@@ -1162,7 +1225,9 @@ def main() -> int:
             pt.write_text(os.path.relpath(tp.resolve(), out.resolve()) + "\n", encoding="utf-8")
             print("qwen4exp: ple_table.txt -> %s (the PLE table's rows are read from there)" % tp)
     if not (out / "tokenizer" / "vocab.json").exists() or not (out / "tokenizer" / "chat_template.jinja").exists():
-        subprocess.run([sys.executable, str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
+        # (-I passed on: a pack of a downloaded GGUF is run isolated, and so is the exporter that reads the same file)
+        subprocess.run([sys.executable] + (["-I"] if sys.flags.isolated else []) +
+                       [str(HERE / "strata_tokenizer.py"), "--gguf", str(src), "--out", str(out)],
                        check=True)   # writes <out>/tokenizer/
     if arch == "ernie5_5" and not (out / "tokenizer" / "chat_template.jinja").exists():
         # (Xylolabs' GGUFs carry no template - theirs is a separate file whose BOS the runtime adds): ours, which writes
@@ -1195,6 +1260,8 @@ def main() -> int:
                   % (arch, dropped_experts, trunk, trunk - 1))
     else:
         n_layers = 1 + max(int(n.split(".")[1]) for n in T if n.startswith("blk.") and n.endswith("_exps.weight"))
+    if arch == "nemochonk":
+        return nemochonk_experts(out, src, model, T, n_layers)
     # the MoE layers only: the leading dense blocks ship no router and no experts
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "laguna", "hy_v4_flash", "inkling2_loop",
                 "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4", "deepseek32"):
@@ -1295,6 +1362,76 @@ def main() -> int:
                                                                     ts[2].type_name, blob,
                                                                         off / 2**30), flush=True)
     print("experts.bin: %d layers, %.2f GiB" % (n_layers, offset / 2**30))
+    return 0
+
+
+def nemochonk_experts(out, src, model: Model, T, n_layers: int) -> int:
+    """NemoChonk (Mistral 5): the routed experts are up / down only (relu(16 tanh(x / 16))^2, no gate), in the latent
+    width, and the MoE layers sit between GDP / attention layers with no FFN or a dense one - so the rows name each MoE
+    layer and the gate role is EMPTY: gate_off = up_off and no gate bytes in the blob [up | down].
+
+    The row's gu_type is the UP type and d_type the down type, each role at its own size in the blob - up and down
+    differ in the third-party files (AtomicChat's IQ2_XXS up + Q2_K down, Q4_K up + Q6_K down; ggml-org's IQ2_S up +
+    IQ3_S down).  A layer in another shard names it (v3); a layer whose up and down sit in different shards
+    (lmstudio-community's MXFP4_MOE cuts between blk.28's down and up) names a shard a role (v4: gate_shard up_shard
+    down_shard, the empty gate role under the up role's shard), each offset absolute in its own shard."""
+    moe = [l for l in range(n_layers) if "blk.%d.ffn_up_exps.weight" % l in T]
+    if not moe:
+        print("nemochonk: no routed experts in the trunk")
+        return 1
+    n_expert = int(T["blk.%d.ffn_gate_inp.weight" % moe[0]].shape[1])
+    rows, offset, straddle, types = [], 0, [], {}
+    for l in moe:
+        if "blk.%d.ffn_gate_exps.weight" % l in T:
+            print("nemochonk: blk.%d has a gate expert tensor; this layout has none" % l)
+            return 1
+        if "blk.%d.ffn_down_exps.weight" % l not in T:
+            print("nemochonk: blk.%d has up experts and no down experts" % l)
+            return 1
+        ts = [T["blk.%d.ffn_up_exps.weight" % l], T["blk.%d.ffn_down_exps.weight" % l]]
+        if int(T["blk.%d.ffn_gate_inp.weight" % l].shape[1]) != n_expert:
+            print("nemochonk: blk.%d's router disagrees on the expert count" % l)
+            return 1
+        if any(len(t.shape) < 3 or int(t.shape[2]) != n_expert or any(int(x) != 1 for x in t.shape[3:]) for t in ts):
+            print("nemochonk: blk.%d's experts are %s / %s, not [rows, cols, %d experts]"
+                  % (l, list(ts[0].shape), list(ts[1].shape), n_expert))
+            return 1
+        if any(t.type_name in FLOAT for t in ts):
+            print("nemochonk: blk.%d's experts are %s / %s; the expert kernels read quantized rows"
+                  % (l, ts[0].type_name, ts[1].type_name))
+            return 1
+        per = [t.expected_bytes() // n_expert for t in ts]
+        if any(p * n_expert != t.expected_bytes() for p, t in zip(per, ts)):
+            print("nemochonk: blk.%d's experts do not split evenly" % l)
+            return 1
+        ws = [model.where[t.name] for t in ts]
+        shards = [w[3] for w in ws]
+        # each role's offset is absolute in ITS OWN shard (the data_start of the file that holds the tensor)
+        uo, do = (w[0].data_start + t.offset for w, t in zip(ws, ts))
+        blob = per[0] + per[1]
+        line = "%d %d %d %d %d %d %d %d" % (l, ts[0].type_id, ts[1].type_id, offset, blob, uo, uo, do)
+        if shards[0] != shards[1]:
+            straddle.append(l)
+            line += " %s %s %s" % (shards[0].name, shards[0].name, shards[1].name)
+        elif shards[0] != src:
+            line += " " + shards[0].name
+        rows.append(line)
+        offset += blob * n_expert
+        types.setdefault((ts[0].type_name, ts[1].type_name), []).append(l)
+    with open(out / "native_experts.txt", "w", encoding="utf-8", newline="\n") as fo:
+        fo.write("# strata native experts %s: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
+                 "[shard | gate_shard up_shard down_shard] "
+                 "(n_expert %d, total %d; absolute offsets in %s, or in the named shard(s) beside it)\n"
+                 % ("v4" if straddle else "v3", n_expert, offset, src.name))
+        fo.write("# nemochonk: no gate role - gate_off = up_off, the blob is [up | down]\n")
+        fo.write("\n".join(rows) + "\n")
+    print("nemochonk: %d MoE layers (%s), %d experts, %.2f GiB of experts read in place"
+          % (len(moe), ",".join(map(str, moe)), n_expert, offset / 2**30))
+    if len(types) > 1 or any(u != d for u, d in types):
+        print("nemochonk: expert types up / down: " + "; ".join(
+            "%s / %s in %s" % (u, d, ",".join(map(str, ls))) for (u, d), ls in types.items()))
+    if straddle:
+        print("nemochonk: up and down in different shards in layer(s) %s (v4 rows)" % ",".join(map(str, straddle)))
     return 0
 
 

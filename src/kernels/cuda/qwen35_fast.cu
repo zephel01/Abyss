@@ -2675,14 +2675,14 @@ static int rows_hpw(int G, int rows, int n_chunks) {
 }
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
-                      float* part, float* out, cudaStream_t s, int hpw, int kv) {
+                      float* part, float* out, cudaStream_t s, int hpw, int kv, bool any_group) {
     if (rows <= 0) return true;
     if (head_dim != kD || max_ids <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;
     // attn_decode's own kernel for this shape: attn_split takes G % 8 == 0 (G <= 64) unless STRATA_Q35_ATTN=1, and
     // the rows here must match attn_decode bit for bit, so those shapes stay on the caller's per-row path
     static const int mode = [] { const char* v = getenv("STRATA_Q35_ATTN"); return v ? std::atoi(v) : 0; }();
     const int G = n_head / n_head_kv;
-    if (mode != 1 && G % 8 == 0 && G <= 64) return false;
+    if (!any_group && mode != 1 && G % 8 == 0 && G <= 64) return false;
     const int n_chunks = (max_ids + kChunk - 1) / kChunk;
     // heads a block: more share a K / V row load, fewer give more blocks (a token's single row: 1 = attn_part's grid)
     if (hpw <= 0 || G % hpw != 0 || hpw == 5 || hpw > 6) hpw = rows_hpw(G, rows, n_chunks);

@@ -2338,6 +2338,211 @@ class Ernie55(unittest.TestCase):
         self.assertIn("ERNIE-5.5-Flash-Preview runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class NemoChonk(unittest.TestCase):
+    """--model nemochonk-nano / -unc / -ggml / -lms / -ud (Mistral's NemoChonk-Nano-95B-A7B-Preview, third-party GGUFs,
+    BETA): the five entries and their pinned files, the context setup writes (one constant), the RAM tier, a plain mirror
+    of a repo linked (a folder of two shards; one file at the top level), the config, Mistral's chat template in place
+    of AtomicChat's simplified one, --context held to the constant, NVIDIA only."""
+    P = "NemoChonk-Nano-95B-A7B-Preview-"
+    GPU = {"index": 0, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 1}
+
+    def test_the_entries(self):
+        self.assertEqual(A.NEMOCHONK_KEYS, ("nemochonk-nano", "nemochonk-nano-unc", "nemochonk-nano-ggml",
+                                            "nemochonk-nano-lms", "nemochonk-nano-ud"))
+        want = {"nemochonk-nano": ("AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "IQ2_XXS", ("IQ2_XXS", "Q4_K_M")),
+                "nemochonk-nano-unc": ("AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF", "IQ2_XXS",
+                                       ("IQ2_XXS", "Q4_K_M")),
+                "nemochonk-nano-ggml": ("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF", "IQ2_M", ("IQ2_M", "MXFP4")),
+                "nemochonk-nano-lms": ("lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF", "MXFP4_MOE",
+                                       ("MXFP4_MOE",)),
+                "nemochonk-nano-ud": ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "UD-Q4_K_XL", ("UD-Q4_K_XL",))}
+        for key, (repo, quant, quants) in want.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quant"], m["quants"], m["prefix"]), (repo, quant, quants, key), key)
+            self.assertRegex(m["revision"], r"^[0-9a-f]{40}$", key)
+            self.assertEqual(A.REVISIONS[repo], m["revision"], key)
+            self.assertEqual((m["context"], m["pack_args"], m["env"]), (A.NEMOCHONK_CONTEXT, [], {}), key)
+            self.assertEqual(m["sampling"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}, key)
+            self.assertTrue(m["nvidia_only"] and m["one_gpu_why"], key)
+            self.assertEqual(set(m["files_by_quant"]), set(quants), key)
+            for q, files in m["files_by_quant"].items():
+                names = [Path(f[0]).name for f in files]
+                self.assertTrue(all(n.startswith(self.P) and n.endswith(".gguf") for n in names), (key, q))
+                self.assertEqual(names, sorted(names), (key, q))          # (shard 1 first: the pack is made from it)
+                self.assertTrue(all(len(f[2]) == 64 and f[1] > 10**9 for f in files), (key, q))   # (unsloth's 2nd shard: 3.9 GB)
+                self.assertEqual(m["gb_by_quant"][q], -(-sum(f[1] for f in files) // 10**9), (key, q))
+                self.assertIn(q, A.NEMOCHONK_EXPERTS_GB, (key, q))
+                self.assertLess(A.NEMOCHONK_EXPERTS_GB[q], sum(f[1] for f in files) / 1e9, (key, q))
+        self.assertEqual(A.MODELS["nemochonk-nano"]["model_name"], "nemochonk-nano-95b-a7b")
+        self.assertEqual(A.MODELS["nemochonk-nano-unc"]["model_name"], "nemochonk-nano-95b-a7b-uncensored")
+        # the file sizes (bytes): AtomicChat's IQ2_XXS 28.9 GB and Q4_K_M 59.1 GB, ggml-org's 37.0, lmstudio's 55.2
+        size = {(k, q): sum(f[1] for f in fs) for k in want for q, fs in A.MODELS[k]["files_by_quant"].items()}
+        self.assertEqual(size, {("nemochonk-nano", "IQ2_XXS"): 28946523744, ("nemochonk-nano", "Q4_K_M"): 59052890624,
+                                ("nemochonk-nano-unc", "IQ2_XXS"): 28946523744,
+                                ("nemochonk-nano-unc", "Q4_K_M"): 59052890656,
+                                ("nemochonk-nano-ggml", "IQ2_M"): 37037981248,
+                                ("nemochonk-nano-ggml", "MXFP4"): 59897383776,
+                                ("nemochonk-nano-lms", "MXFP4_MOE"): 55182539680,
+                                ("nemochonk-nano-ud", "UD-Q4_K_XL"): 53382844864})
+        # AtomicChat's files: Mistral's template goes into the pack; the two others carry it
+        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True, False, False, False])
+
+    def test_the_download_urls_are_pinned(self):
+        m = A.MODELS["nemochonk-nano"]
+        path = m["files_by_quant"]["Q4_K_M"][0][0]
+        self.assertEqual(path, self.P + "Q4_K_M/" + self.P + "Q4_K_M-00001-of-00002.gguf")
+        self.assertEqual(A.hf_file(m["repo"], path), "https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF/"
+                         "resolve/00da9f5e09de51131679705f0e655ecf7e0412be/" + path)
+
+    def test_the_context_is_one_constant(self):
+        self.assertEqual(A.NEMOCHONK_CONTEXT, 32768)   # (the context the server was measured at: change it there)
+        self.assertEqual({A.MODELS[k]["context"] for k in A.NEMOCHONK_KEYS}, {A.NEMOCHONK_CONTEXT})
+        # (the places that spell the number out, which a new value must reach too: the help text, the manuals)
+        self.assertIn(f"a {A.NEMOCHONK_CONTEXT:,}-token context in this version", " ".join(A.__doc__.split()))
+        for page in ("MANUAL.md", "MANUAL.ja.md"):
+            text = (A.ROOT / "docs" / page).read_text(encoding="utf-8")
+            self.assertIn(f"`--max-context {A.NEMOCHONK_CONTEXT}`", text, page)
+
+    def test_the_ram_tier(self):
+        self.assertEqual([A.nemochonk_ram_tier(r) for r in (32, 48, 64, 94, 96, 121, 128, 256)],
+                         [20, 30, 46, 60, 60, 60, 60, 60])
+        self.assertGreaterEqual(60, max(A.NEMOCHONK_EXPERTS_GB.values()))   # (the cap holds every expert of any file)
+
+    def test_the_mistral_template_is_shipped(self):
+        src = A.NEMOCHONK_TEMPLATE.read_text(encoding="utf-8")
+        for mark in ("[SYSTEM_PROMPT]", "[TOOL_CALLS]", "[ARGS]", "[INST]", "[MODEL_SETTINGS]", "[THINK]"):
+            self.assertIn(mark, src)
+
+    def test_template_step(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            pack = Path(d) / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            tpl = pack / "tokenizer" / "chat_template.jinja"
+            tpl.write_text("simplified")
+            self.assertTrue(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))
+            self.assertEqual(tpl.read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "simplified")
+            self.assertFalse(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))   # (again: nothing to do)
+            tpl.write_text("edited by hand")
+            self.assertTrue(A.template_step(pack, A.NEMOCHONK_TEMPLATE, "NemoChonk-Nano"))
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "simplified")  # (the GGUF's stays)
+            warn.assert_not_called()
+            self.assertFalse(A.template_step(pack, Path(d) / "none.jinja", "NemoChonk-Nano"))   # (no source: left alone)
+            self.assertEqual(tpl.read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            warn.assert_called_once()
+
+    def run_setup(self, d: Path, key: str, quant: str | None, ram: float, extra=(), gpu=None):
+        """main() for a nemochonk model with a plain mirror of its repo under <d>/data and its pack made: no build, no
+        network.  -> (the mirror, the quant's setup folder, the pack, the config, the warnings)"""
+        m = A.MODELS[key]
+        q = quant or m["quant"]
+        data = d / "data"
+        flat = data / "models" / m["repo"]
+        for f in m["files_by_quant"][q]:
+            (flat / f[0]).parent.mkdir(parents=True, exist_ok=True)
+            (flat / f[0]).write_bytes(Path(f[0]).name.encode())
+        pack = flat / q / "pack"
+        (pack / "tokenizer").mkdir(parents=True)
+        (pack / "native_experts.txt").write_text("x")
+        (pack / "tokenizer" / "chat_template.jinja").write_text("the GGUF's")
+        tune = Namespace(gpu_tune=mock.Mock())
+        argv = ["abyss_setup.py", "--model", key, "--data-dir", str(data), *(["--quant", quant] if quant else []), *extra]
+        pats = [mock.patch.object(sys, "argv", argv), mock.patch.object(A, "ROOT", d),
+                mock.patch.dict(sys.modules, {"abyss": tune}),
+                mock.patch.object(A.S, "gpu_info", return_value=gpu or self.GPU),
+                mock.patch.object(A.S, "ram_gb", return_value=ram),
+                mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                mock.patch.object(A.S, "ok")]
+        with contextlib.ExitStack() as st:
+            for pt in pats:
+                st.enter_context(pt)
+            warn = st.enter_context(mock.patch.object(A.S, "warn"))
+            say = A.S.say
+            self.assertEqual(A.main(), 0)
+            said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
+        name = f"abyss-{key}-{q.lower()}.json"
+        return flat, flat / q, pack, json.loads((d / name).read_text(encoding="utf-8")), \
+            [c.args[0] for c in warn.call_args_list], said
+
+    def test_two_shards_in_a_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            flat, mdir, pack, got, warns, said = self.run_setup(d, "nemochonk-nano", "Q4_K_M", 121.0)
+            for f in A.MODELS["nemochonk-nano"]["files_by_quant"]["Q4_K_M"]:
+                # (beside the pack's folder under its own name: the engine opens <pack>/../<shard 1>)
+                self.assertTrue((mdir / Path(f[0]).name).samefile(flat / f[0]))
+            self.assertEqual((pack / "tokenizer" / "chat_template.jinja").read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            self.assertEqual((pack / "tokenizer" / "chat_template.gguf.jinja").read_text(), "the GGUF's")
+            self.assertTrue((d / "run-abyss-nemochonk-nano-q4_k_m.sh").exists())
+        self.assertEqual(got["args"], ["--glm-pack", str(pack), "--max-context", str(A.NEMOCHONK_CONTEXT),
+                                       "--prefill", "auto"])
+        self.assertEqual((got["model_name"], got["port"]), ("nemochonk-nano-95b-a7b", 8082))
+        self.assertEqual(got["sampling"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "60"})   # (a 121 GB box: 60, never the generic 87)
+        self.assertEqual(warns, [])
+        self.assertIn("Mistral 5 Ecosystem Open-Weight License", said)
+        self.assertIn("simplified chat template", said)
+
+    def test_one_file_at_the_top_level_keeps_its_template(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            flat, mdir, pack, got, warns, said = self.run_setup(d, "nemochonk-nano-ggml", None, 64.0)
+            name = self.P + "IQ2_M.gguf"
+            self.assertTrue((mdir / name).samefile(flat / name))
+            self.assertEqual((pack / "tokenizer" / "chat_template.jinja").read_text(), "the GGUF's")
+            self.assertFalse((pack / "tokenizer" / "chat_template.gguf.jinja").exists())
+        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT)])
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "46"})
+        self.assertEqual(warns, [])
+        self.assertIn("Mistral 5 Ecosystem Open-Weight License", said)
+        self.assertNotIn("simplified chat template", said)
+
+    def test_the_default_quant_and_the_uncensored_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, _, _ = self.run_setup(Path(d), "nemochonk-nano-unc", None, 96.0)
+        self.assertEqual(got["model_name"], "nemochonk-nano-95b-a7b-uncensored")   # (abyss-nemochonk-nano-unc-iq2_xxs.json)
+
+    def test_a_longer_context_is_held_to_the_engines(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano-lms", None, 96.0, ("--context", "65536"))
+        self.assertEqual(got["args"][2:4], ["--max-context", str(A.NEMOCHONK_CONTEXT)])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("the context the server was measured at", warns[0])
+        self.assertNotIn("DSA indexer", warns[0])
+
+    def test_small_pcs_are_warned(self):
+        gpu = dict(self.GPU, name="RTX 4080", vram_gb=16.0, arch="89")
+        with tempfile.TemporaryDirectory() as d:
+            _, _, _, got, warns, _ = self.run_setup(Path(d), "nemochonk-nano", "Q4_K_M", 32.0, gpu=gpu)
+        self.assertEqual(got["env"], {"STRATA_GLM_RAM_GB": "20"})
+        self.assertTrue(any("32 GB GPU only" in w for w in warns), warns)
+        self.assertTrue(any("read from the SSD" in w and "--quant IQ2_XXS" in w for w in warns), warns)
+
+    def test_nvidia_only(self):
+        for key in A.NEMOCHONK_KEYS:
+            argv = ["abyss_setup.py", "--model", key, "--backend", "hip"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                    mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+                A.main()
+            self.assertIn("NemoChonk-Nano runs on NVIDIA GPUs only", fail.call_args.args[0])
+            self.assertNotIn("without the memory", fail.call_args.args[1])
+
+    def test_only_its_own_quants(self):
+        argv = ["abyss_setup.py", "--model", "nemochonk-nano-ggml", "--quant", "Q4_K_M"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit), \
+                mock.patch.object(A.argparse.ArgumentParser, "error", side_effect=SystemExit) as err:
+            A.main()
+        self.assertIn("IQ2_M", err.call_args.args[0])
+
+
 class Inkling2Small(unittest.TestCase):
     """--model inkling2small (peasantsmith's Inkling-2-Small IQ2_XXS-mix, 4 shards at the repo's top level, pinned to a
     commit): the entry, the pinned files (no file list asked for; the downloads at the commit), a plain mirror linked,

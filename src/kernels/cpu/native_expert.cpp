@@ -227,7 +227,8 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return native_fmt(gu_type, gu_type, d_type, n_embd, n_ff, f, err);
 }
 
-bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
+bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
+                bool device_only) {
     if (gu_type < 0 || gu_type >= qt::COUNT || d_type < 0 || d_type >= qt::COUNT || up_type < 0 ||
         up_type >= qt::COUNT) {
         err = "native experts: type " + std::to_string(gu_type) + "/" + std::to_string(d_type) + " is not a GGUF type";
@@ -268,11 +269,19 @@ bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_
     f.bytes = f.down_off + f.d_row * (size_t) n_embd;
     f.act_bytes = qt::row_size(ag, n_embd);
     f.h_bytes = qt::row_size(ad, n_ff);
-    if (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes) {
+    if (!device_only && (f.act_bytes > kNativeActBytes || f.h_bytes > kNativeHBytes)) {
         err = "native experts: activation larger than the pool's buffers";
         return false;
     }
     return true;
+}
+
+void native_fmt_no_up(NativeFmt& f) {
+    f.up_type = f.gu_type;
+    f.up_row = 0;
+    f.up_off = f.gu_row * (size_t) f.n_ff;
+    f.down_off = f.up_off;
+    f.bytes = f.down_off + f.d_row * (size_t) f.n_embd;
 }
 
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
@@ -346,7 +355,14 @@ void native_gu_rows_split(const NativeFmt& f, const uint8_t* gate_base, const ui
     const bool situ = !llama && swiglu_limit < 0.0f;   // (Inkling's SITU: glm_fast.cu's situ_act)
     const bool clamp = !situ && !llama && swiglu_limit != std::numeric_limits<float>::infinity();
     const bool gelu = swiglu_limit == -2.0f;   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
-    const auto situ_act = [gelu](float g, float u) {
+    // NemoChonk's ReLU^2 (limit -3, glm_fast.cu's relu2_clamp): relu(16 tanh(g / 16))^2 of the gate rows' dot alone -
+    // the blob has no up role, so the up rows are never read under it
+    const bool relu2 = swiglu_limit == -3.0f;
+    const auto situ_act = [gelu, relu2](float g, float u) {
+        if (relu2) {
+            const float v = std::fmax(16.0f * std::tanh(g * 0.0625f), 0.0f);
+            return v * v;
+        }
         if (gelu) return 0.5f * g * (1.0f + std::tanh(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;
         return (4.0f * std::tanh(g * 0.25f)) * (1.0f / (1.0f + std::exp(-g))) * (25.0f * std::tanh(u * 0.04f));
     };
@@ -368,7 +384,8 @@ void native_gu_rows_split(const NativeFmt& f, const uint8_t* gate_base, const ui
                 uo[(size_t) t] = buf.data() + (size_t) (nt + t) * nr;
             }
             fn(f.gu_type, gate_base + (size_t) r0 * f.gu_row, f.gu_row, n, act, nt, go.data(), 0, nr);
-            ufn(f.up_type, up_base + (size_t) r0 * f.up_row, f.up_row, n, act, nt, uo.data(), 0, nr);
+            if (relu2) std::fill(buf.begin() + (size_t) nt * nr, buf.end(), 0.0f);
+            else ufn(f.up_type, up_base + (size_t) r0 * f.up_row, f.up_row, n, act, nt, uo.data(), 0, nr);
             for (int t = 0; t < nt; ++t) {
                 for (int r = 0; r < nr; ++r) {
                     float g = scale * go[(size_t) t][r], u = scale * uo[(size_t) t][r];
@@ -387,7 +404,7 @@ void native_gu_rows_split(const NativeFmt& f, const uint8_t* gate_base, const ui
         const uint8_t* gr = gate_base + (size_t) r * f.gu_row;
         const uint8_t* ur = up_base + (size_t) r * f.up_row;
         for (int t = 0; t < nt; ++t) {
-            float g = dot1(f.gu_type, n, gr, act[t]), u = dot1(f.up_type, n, ur, act[t]);
+            float g = dot1(f.gu_type, n, gr, act[t]), u = relu2 ? 0.0f : dot1(f.up_type, n, ur, act[t]);
             g *= scale;
             u *= scale;
             if (clamp) {   // GLM's clamped swiglu (glm_ffn's semantics), matching the device path

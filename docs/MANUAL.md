@@ -217,6 +217,24 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
+Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, text only, a 32,768-token context
+in this version; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
+GPU, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005). unsloth's UD-Q4_K_XL
+(`nemochonk-nano-ud`) is the recommended file and the one measured; the others load but are not fully measured.
+**License: Mistral 5 Ecosystem Open-Weight License** (offering the model as a service, or use by an organisation with
+more than $1B of yearly revenue, needs a commercial license from Mistral):
+
+```sh
+./setup-deepseek.sh --model nemochonk-nano-ud --download-model                   # unsloth's UD-Q4_K_XL (2 shards, 53.4 GB; recommended)
+./setup-deepseek.sh --model nemochonk-nano --download-model                      # AtomicChat's IQ2_XXS (28.9 GB)
+./setup-deepseek.sh --model nemochonk-nano --quant Q4_K_M --download-model       # AtomicChat's Q4_K_M (2 shards, 59.1 GB)
+./setup-deepseek.sh --model nemochonk-nano-unc --download-model                  # AtomicChat's Uncensored IQ2_XXS (28.9 GB)
+./setup-deepseek.sh --model nemochonk-nano-unc --quant Q4_K_M --download-model   # AtomicChat's Uncensored Q4_K_M (59.1 GB)
+./setup-deepseek.sh --model nemochonk-nano-ggml --download-model                 # ggml-org's IQ2_M (37.0 GB)
+./setup-deepseek.sh --model nemochonk-nano-ggml --quant MXFP4 --download-model   # ggml-org's MXFP4 (BF16 + MXFP4 experts, 59.9 GB)
+./setup-deepseek.sh --model nemochonk-nano-lms --download-model                  # lmstudio-community's MXFP4_MOE (2 shards, 55.2 GB)
+```
+
 Google's Gemma 4 26B-A4B (beta, NVIDIA, one GPU, text only; [Gemma 4 26B-A4B](#gemma-4-26b-a4b-beta)): unsloth's
 UD-Q4_K_XL for a 12-24 GB GPU (the experts that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`: 26.9 GB),
 with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off unless a request asks for it:
@@ -1136,6 +1154,13 @@ measurements, and [docs/deepseek41/SPEC.md](deepseek41/SPEC.md) what the model c
   repository is no longer on Hugging Face, v1.3.100), with the n-gram window; the model's own MTP layers are in no GGUF.
 - **Images** (v1.3.93, PR #28; ISTA-DASLab's new-format templates from v1.3.105): with ISTA-DASLab's V4.1 mmproj and
   the image router bias, set up by hand: [docs/SETTINGS.md](SETTINGS.md#images-on-deepseek-v41).
+- **1214 or 1017 for review work.** With short thinking the 1214 (`--model v41-1214*`) finds fewer errors than the 1017
+  in review / error-finding tasks: on public ProcessBench / BIG-Bench Mistake subsets, across 10 GGUFs of the 1214. It
+  is in the weights, not the quantization. For review work use the 1017 (`--model v41`); with the 1214, give it a larger
+  `max_tokens` or `reasoning_effort` max.
+- **The chat template.** V4.1 packs carry their own template (DeepSeek's, thinking on),
+  and the server uses it; `serve/chat_template.jinja` is only the fallback for a pack that has none. The server prints
+  the file it loaded at startup (`[abyss] chat template: <path>`).
 - **Not yet:** a layer split, conversation slots on disk.
 
 ### Every quant of the repo (`--quant list`, trial)
@@ -2215,6 +2240,65 @@ found.
 files have no DSpark head), tool calls as OpenAI / Anthropic calls (the model's `<ernie:tool_call>` blocks come back as
 text), conversation slots, AMD (HIP).
 
+## NemoChonk-Nano (beta)
+
+The engine runs Mistral's [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) ("Mistral 5 Nano"; GGUF architecture `nemochonk`: 40
+blocks over 3 residual streams, 32 of them gated-delta-product mixers and 8 attention blocks with one KV head, and a
+latent MoE of 512 experts, top 10, in 28 blocks) from third-party GGUFs, as their makers quantized them. Each is its own
+`--model`, with `--quant` where a repo has two files set up; every file is pinned to a commit and checked against its
+SHA-256. **unsloth's UD-Q4_K_XL (`--model nemochonk-nano-ud`) is the recommended file and the one measured**; the others
+load, but are not fully measured:
+
+| `--model` | file | size | experts | for |
+| --- | --- | ---: | --- | --- |
+| `nemochonk-nano-ud` | [unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `UD-Q4_K_XL` (2 shards; **recommended, measured**) | 53.4 GB | 47.9 GB, Mistral's own MXFP4; the rest Q8_0 | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano` | [AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)'s `IQ2_XXS` (the default) | 28.9 GB | 23.5 GB, IQ2_XXS (Q2_K down in 2 layers) | a 32 GB GPU: all in VRAM |
+| `nemochonk-nano --quant Q4_K_M` | AtomicChat's `Q4_K_M` (2 shards) | 59.1 GB | 55.7 GB, Q4_K / Q6_K | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-unc` | [AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF) `IQ2_XXS` (refusals edited out by its maker) | 28.9 GB | as above | a 32 GB GPU |
+| `nemochonk-nano-unc --quant Q4_K_M` | its `Q4_K_M` (2 shards) | 59.1 GB | as above | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-ggml` | [ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `IQ2_M` (llama.cpp's own conversion) | 37.0 GB | 29.8 GB, IQ2_S / IQ3_S | a 32 GB GPU + 32 GB RAM |
+| `nemochonk-nano-ggml --quant MXFP4` | ggml-org's `MXFP4` (every other matrix BF16) | 59.9 GB | 47.9 GB, Mistral's own MXFP4 | a 32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `MXFP4_MOE` (2 shards) | 55.2 GB | 47.9 GB, Mistral's own MXFP4 | a 24-32 GB GPU + 64 GB RAM |
+
+The configs are `abyss-nemochonk-nano-ud-q4_k_xl.json`, `abyss-nemochonk-nano-iq2_xxs.json`,
+`abyss-nemochonk-nano-q4_k_m.json`, `abyss-nemochonk-nano-unc-iq2_xxs.json`, `abyss-nemochonk-nano-unc-q4_k_m.json`,
+`abyss-nemochonk-nano-ggml-iq2_m.json`, `abyss-nemochonk-nano-ggml-mxfp4.json` and
+`abyss-nemochonk-nano-lms-mxfp4_moe.json`, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005).
+The experts that do not fit the GPU go to the RAM tier: setup sets `STRATA_GLM_RAM_GB` by the PC's RAM (32 GB -> 20,
+64 -> 46, 96 GB and up -> 60, which holds every expert of the largest file). During decode the RAM tier's experts are
+computed on the CPU (the CPU lane, on by default; `STRATA_NC_CPU_LANE=0` sends them over PCIe instead). The "for" column
+of the files other than UD-Q4_K_XL is computed from the files' sizes, not measured.
+
+**Measured** (unsloth's UD-Q4_K_XL, RTX 5090 at PCIe Gen4 x4 + 121 GB RAM, RAM tier 60 GB):
+
+| | |
+| --- | --- |
+| quality | llama.cpp perplexity 11.7226; Abyss against llama.cpp on the same file KL 0.00134, the same top token at 98.0% |
+| decode | 156-159 tok/s (the CPU lane on); llama.cpp on the same file 90.9 tok/s (`-ncmoe 19`) |
+| prompt | 2K 1,292 tok/s, 8K 3,187, 16K 4,458, 32K 5,682, 64K 5,875 (llama.cpp pp2048: 229) |
+| load | ~65 s to the server ready |
+| server checks | Japanese, `reasoning_effort` low / high, a tool call round trip, a JSON schema, a needle at 14K and 21.8K tokens with a 32K context - all pass; the engine's own needles pass at 64K |
+
+**License:** the Mistral 5 Ecosystem Open-Weight License (`LICENSE.md` in each repo): open for use and self-hosting;
+offering the model as a service to others, or use by an organisation with more than $1B of yearly revenue, needs a
+commercial license from Mistral.
+
+**In this version** prompts go through a batched prompt path (the gated delta product in chunks, the DSA indexer, the
+lend shadow), and the context is **32,768 tokens**: the engine has the DSA indexer, the server was measured at 32K (setup
+writes `--max-context 32768` and holds a longer `--context` to it) and the engine was checked with prompts to 64K. The
+MTP draft block is opt-in and experimental: with the CPU lane on it makes decode slower (about half the speed), so leave it off (`STRATA_NC_MTP=1`; unsloth's `mtp/` folder
+is read when it is beside the quant's). Not yet: images, conversation slots, a layer split across GPUs, AMD (HIP).
+
+**The chat template.** ggml-org's and lmstudio-community's files carry Mistral's template (tools, reasoning between
+`[THINK]` and `[/THINK]`, `reasoning_effort` low / high / max in `[MODEL_SETTINGS]`, high when absent). AtomicChat's
+files carry a simplified one - system / user / assistant text only: no tools, no `[THINK]`, `reasoning_effort` low by
+default - which the server does not read as the model's template. Setup therefore puts Mistral's template into those
+packs (`tokenizer/chat_template.jinja`) and keeps AtomicChat's beside it as `chat_template.gguf.jinja`.
+
+**Thinking.** The model has no thinking off: the server's `"none"` (and `enable_thinking: false`) is the template's
+`low`, medium / high are `high`, xhigh / max are `max`. The model opens its reasoning itself with `[THINK]`, or answers
+at once; a turn ends at `</s>`. Tool calls (`[TOOL_CALLS]name[ARGS]{...}`) come back as OpenAI / Anthropic calls.
+
 ## Gemma 4 26B-A4B (beta)
 
 The engine runs Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`: 25 sliding-window layers of 1,024 positions
@@ -2749,7 +2833,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DSPARK_DEFER` | 1 | the drafter's context rows of single tokens wait in its accumulators (up to 64) and go in one pass before the next draft, verify window or prompt chunk, instead of a commit (~12 small launches) behind every token; the same rows, the same drafts. Where the gate rests the drafter (prose / Japanese) the commits mostly go: RTX 5090, deterministic prose 175.1 -> 176.3 tok/s. `0`: a commit after every token |
 | `STRATA_INK_DSPARK_GATE` | 1 | the drafter's gate: every 16 drafted steps, their tokens over their time (the drafting + the token or window) are set against the single token's; when drafting lost, the drafter rests for 32, 64 .. 512 steps (a token at a time; prompt-lookup repeats still tried), then measures again. The single token's rate is measured on plain steps (`STRATA_INK_DSPARK_PROBE`). Inkling's token is one CUDA graph (~5.4 ms on an RTX 5090), so a draft's ~1.1 ms does not pay on prose / Japanese. The kept tokens are the target's either way. Also Qwen4-35B-A3B's DFlash 2 drafter (v1.3.246; without the early rule, `STRATA_INK_DSPARK_GATE_EARLY`). `0`: draft every step |
 | `STRATA_Q4X_DFLASH_NGRAM` | 1 | Qwen4-35B-A3B's DFlash 2: while the gate or the CJK rule rests the drafter, a prompt-lookup repeat's window is sized by the window cost table, as without a drafter (v1.3.248). `0`: only repeats whose first draft's share right is >= `STRATA_DS4_DSPARK_NGRAM_P`, as v1.3.246 |
-| `STRATA_Q35_MTP_K` | 4 for Qwen4-35B-A3B / Qwen3.8-Flash-Next (`qwen4exp`), 2 for Qwen4 on HIP (v1.3.255), 1 for Ling, else 3 | the MTP / NextN block's drafts a window at most (1-5); the chain stops earlier at the first draft below `STRATA_Q35_MTP_MIN` (Qwen4: 0.75). HIP: an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts do not pay - Qwen4-35B-A3B UD-Q4_K_XL, 512 tokens, median of 3 interleaved rounds: code 101.4 -> 103.5 tok/s, English 94.3 -> 96.1, Japanese 92.0 -> 92.3 (2 against 4; the same md5). Qwen3.8-Flash-Next (told apart by n_embd 2560 / hyper-connection rank 320) keeps 4 on HIP; CUDA is unchanged |
+| `STRATA_Q35_MTP_K` | 4 for Qwen4-35B-A3B / Qwen3.8-Flash-Next (`qwen4exp`), 2 for Qwen4 on HIP (v1.3.255), 1 for Ling and NemoChonk, else 3 | the MTP / NextN block's drafts a window at most (1-5); the chain stops earlier at the first draft below `STRATA_Q35_MTP_MIN` (Qwen4: 0.75). HIP: an AI PRO R9700's verify window costs 5-7 ms a column, so deeper drafts do not pay - Qwen4-35B-A3B UD-Q4_K_XL, 512 tokens, median of 3 interleaved rounds: code 101.4 -> 103.5 tok/s, English 94.3 -> 96.1, Japanese 92.0 -> 92.3 (2 against 4; the same md5). Qwen3.8-Flash-Next (told apart by n_embd 2560 / hyper-connection rank 320) keeps 4 on HIP; CUDA is unchanged |
 | `STRATA_Q4X_DFLASH_FALLBACK` | 1 | Qwen4-35B-A3B: a DFlash 2 (`STRATA_Q4X_DFLASH`) the engine refuses at load hands the drafting to the MTP block (`STRATA_Q4X_MTP`'s value, else the model file's own block; a file without one runs without a drafter) (v1.3.256, issue #71). `0`: no drafter then, as before |
 | `STRATA_Q4X_DFLASH_N` | the drafter's block size - 1 (7 for Qwen4-35B-A3B's DFlash 2); 3 for Qwen4 on HIP (v1.3.255) | DFlash 2's drafts a step at most (1-7); the decode cuts the width further by the drafts' confidences against the measured window times. HIP, AI PRO R9700, Qwen4-35B-A3B UD-Q4_K_XL, median of 3 interleaved rounds: code 109.2 -> 113.2 tok/s, English 91.2 -> 94.2, Japanese 95.5 -> 95.5 (3 against 7; the same md5). Qwen3.8-Flash-Next keeps its own on HIP; CUDA is unchanged |
 | `STRATA_Q4X_DFLASH_FAST` | 1 | with a DFlash 2 drafter on `qwen4exp` (Qwen4-35B-A3B, Qwen3.8-Flash-Next), the token keeps `STRATA_Q4X_EARLY_BOUNDARY` and `STRATA_Q4X_PLE_SPEC` (a verify window right after skips the boundary the token already ran). Timing only (v1.3.248). `0`: both off with the drafter, as v1.3.246 |
@@ -2772,6 +2856,8 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DECODE_ATTN` | 1 | Inkling 2 Mini decode (CUDA, sm_80 and newer): the global layers' attention of a token, a verify window's rows and `--parallel`'s batched rows past `STRATA_INK_DECODE_ATTN_FROM` keys runs on a tensor-core split-K kernel. A block takes a KV head's split of keys for all the rows (a window's K / V tiles read once, not once a row), q and the probabilities each enter the MMAs as an FP16 pair (the value and its remainder, about F32), F32 sums, the bias in F32: only the sum order changes. A window row and a batch row give the decode token's bits at their position (drafting keeps the same tokens). RTX 5090, UD-Q4_K_XL, no drafter: after a 64K prompt 147.3 -> 150.9 tok/s, 128K 105.5 -> 113.6, 165K 95.5 -> 106.3 (with the DSpark drafter 165K 107.8 -> 120.8; median of 3, 512 tokens); one kernel call at 165K 574 -> 417 us, a 8-row window 1,388 -> 447 us. `0`: the old kernel at every length (the old bits). AMD keeps the old kernel |
 | `STRATA_INK_DECODE_ATTN_FROM` | 65536 | the keys a row has past which `STRATA_INK_DECODE_ATTN`'s kernel takes it; at and below it the old kernel and the old bits (RTX 5090: 32K 170.5 -> 166.1 tok/s with the new kernel, so it starts above 64K) |
 | `STRATA_LING_MTP` | off | Ling-3.2-air: the GGUF's NextN block (blk.42) drafts tokens that the verify window checks against the model, so the kept tokens are the model's (greedy md5 equal to off; the KDA layers' states are snapshotted before a window and replayed for the kept columns). `1`: `<pack>/nextn.gguf` (2.11 GB; bartowski's Q4_0 experts repacked to Q5_0 with the same values, no ggml needed), which setup writes beside the pack from v1.3.215 (`./setup-deepseek.sh --model ling32air` again for an existing pack; by hand: `.venv/bin/python tools/nextn_pack.py --gguf <first shard> --out <pack>/nextn.gguf --experts q5_0`); `<path>`: that file. `STRATA_Q35_MTP_K` drafts a window (1 for Ling: RTX 5090 + RAM, bartowski Q4_K_M, code / prose / ja / edit after 4K and 16K, 3 runs each: decode +3 to +16% against off with 1, -5 to +15% with 2 or 3). Prompts 6-8% slower (the block's rows). Off by default: measured on one box only (the 5090 held 66% of the expert reads), and the file is an extra step |
+| `STRATA_NC_CPU_LANE` | on | NemoChonk-Nano decode: the RAM tier's experts computed on the CPU (the CPU lane). `0`: off - they go over PCIe to the GPU, as before the lane (the measured decode, 156-159 tok/s on unsloth's UD-Q4_K_XL, is with it on) |
+| `STRATA_NC_MTP` | off | NemoChonk-Nano, `1`: the MTP block (blk.40) drafts the next token and a verify window checks it against the model, so the tokens kept are the model's (greedy output the same on and off with `STRATA_DETERMINISTIC=1`, which turns the CPU lane off: unsloth's UD-Q4_K_XL, ggml-org's MXFP4, a BF16 + MXFP4 conversion; with the lane on, the window's columns run their experts on the GPU and the single tokens on the CPU, so a near-tie can round the other way and a long greedy answer part from the MTP-off one). The engine reads the block from a GGUF, the pack stays as it is: the model's own file when it has the block (ggml-org, lmstudio-community), else a separate one - unsloth's `mtp/mtp-…-BF16.gguf` is found by itself beside the quant's folder, `STRATA_GLM_MTP_GGUF=<file>` names one (also for AtomicChat's files, which have none). It drafts 1 token a step (`STRATA_Q35_MTP_K`). **Opt-in because it makes decode slower**: the CPU lane computes a single token's RAM-tier experts on the CPU, but a window's columns fetch theirs over PCIe. unsloth's UD-Q4_K_XL, RTX 5090 (PCIe Gen4 x4) + RAM tier 60 GB, the lane on, 128 greedy tokens, off -> 1 draft: code 158.2 -> 70.2 tok/s, prose 157.8 -> 62.7, Japanese 152.3 -> 88.6, after an 8K prompt 110.0 -> 48.5 (68-78% of the drafts kept; 2 drafts no better). The block takes a layer's share of the expert pool. (Runs that share the pack's usage profile are not comparable one after another: the profile learns the prompt, and the later run wins - that order gave 72.9 -> 99.4 here.) |
 | `STRATA_RAON_EFFORT` | auto | Raon-1 (raon1): the reasoning-effort steering vector added to layers 12/14/16/18/20's MoE output, times alpha. `auto`: the model code's rule - a prompt whose last `<think>` is closed at once (thinking off) 0.1, else the GGUF's default effort (high: 0.05). A name from the GGUF (`low` 0.3, `medium` 0.1, `high` 0.05, `xhigh` 0.02, `max` 0), `none` (0.1) or a number sets it for every prompt. The server sends each request's `reasoning_effort` as its own value (it comes before this variable); a conversation steered with another alpha is read again, not reused |
 | `STRATA_RAON_PROMPT_ATTN` | 1 | Raon-1: the prompt's MLA attention on tensor cores (40 heads, sm_80+). `0`: a row at a time through the token path's kernels (slower; a check) |
 | `STRATA_LING_PROMPT_ATTN` | 1 | Ling-3.2-air prompts (CUDA, sm_80 and newer): the MLA layers' prompt attention on a tensor-core flash kernel (FP16 products, F32 sums, an online softmax, the per-head gate applied on the way); its accumulator layout is checked once and a mismatch falls back. `0`: one row at a time (the decode kernel per row) |

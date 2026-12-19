@@ -350,6 +350,19 @@ static void mtp_names(int kind, std::vector<const char*>& raw, std::vector<const
     }
 }
 
+// nemochonk's MTP block (STRATA_NC_MTP=1, opt-in): loaded, it drafts for the verify window; off, every token goes the
+// token path.  Off by default: on our file (BF16 + MXFP4, 47.9 GB of experts on an RTX 5090 + the RAM tier) the windows
+// cost more than they save - 256 greedy tokens, the same text on and off: code 41.6 -> 29.3 tok/s, prose 41.3 -> 33.5,
+// Japanese 52.5 -> 43.9 (57-61% of the drafts kept; a window's columns each pull their own RAM-tier experts, the
+// dropped columns' too: 28 -> 52 fetches a token on code, and a column costs what a token does)
+static bool nc_mtp_env() {
+    static const bool on = [] {
+        const char* v = getenv("STRATA_NC_MTP");
+        return v != nullptr && std::atoi(v) != 0;
+    }();
+    return on;
+}
+
 // ... and the VRAM they take
 static bool mtp_dense_vram(const std::function<const strata::TensorInfo*(const std::string&)>& find, int il,
                            int kind, uint64_t& bytes, std::string& err) {
@@ -617,6 +630,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
     if (g.get("gigachat4.block_count")) return from_gguf_giga(g, out, err) && eog_from_gguf(g, out);
     if (g.get("deepseek32.block_count")) return from_gguf_ds32(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gemma4.block_count")) return from_gguf_gemma4(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("nemochonk.block_count")) return from_gguf_nemochonk(g, out, err) && eog_from_gguf(g, out);
     // two spellings in the wild: llama.cpp's canonical "glm5-next" and unsloth's "glm5next" -
     // the KV PREFIX follows the file's own arch string, so it is detected once here
     const std::string p = g.get("glm5next.block_count") ? "glm5next." : "glm5-next.";
@@ -1819,6 +1833,141 @@ bool Glm5Geometry::from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, 
     return true;
 }
 
+// nemochonk (Mistral NemoChonk-Nano / Mistral 5 Nano): the hparams llama.cpp's loader reads (src/models/nemochonk.cpp
+// load_arch_hparams), NemoChonk-Nano's values as defaults; the qwen35moe path (arch 2) with nc set.  The layer kinds:
+// attention.head_count_kv (0 = a GDP layer), feed_forward_length / expert_feed_forward_length per layer (0 / 0 = no
+// FFN).  The NextN (MTP) block counts in block_count and is not served (the pack drops it)
+bool Glm5Geometry::from_gguf_nemochonk(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "nemochonk.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        if (!v) return def;
+        if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
+        return v->is_num() ? v->num() : def;
+    };
+    // a per-layer array (or one number for every layer)
+    const auto per_layer = [&](const std::string& key, int n, std::vector<int>& dst, int def) {
+        dst.assign((size_t) n, def);
+        const auto* v = g.get(p + key);
+        if (v == nullptr) return true;
+        if (v->type != strata::MetaType::ARRAY) {
+            if (v->is_num()) dst.assign((size_t) n, (int) v->num());
+            return true;
+        }
+        if (v->items.size() < (size_t) n) return false;
+        for (int i = 0; i < n; ++i) dst[(size_t) i] = (int) v->items[(size_t) i].num();
+        return true;
+    };
+    const int block_count = (int) num("block_count", 41);
+    const int nextn = (int) num("nextn_predict_layers", 0);
+    out.arch = 2;
+    out.nc = true;
+    out.hc = (int) num("hyper_connection.count", 3);
+    out.n_embd = (int) num("embedding_length", 3072);
+    out.n_layers = block_count - nextn;
+    // the MTP block (blk.<n_layers>: eh_proj, an MQA layer, the latent MoE, shared_head_norm) drafts for the verify
+    // window - load_mtp reads it from the GGUF (the pack carries the trunk only); a file without it: nextn 0
+    out.nextn = nextn == 1 ? 1 : 0;
+    out.n_head = (int) num("attention.head_count", 16);
+    out.head_dim = (int) num("attention.key_length", 256);
+    const int v_len = (int) num("attention.value_length", out.head_dim);
+    out.attn_head_kv = 1;
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-5);
+    out.n_rot = 0;   // (no RoPE)
+    out.idx_heads = (int) num("attention.indexer.head_count", 4);
+    out.idx_key = (int) num("attention.indexer.key_length", 128);
+    out.idx_top_k = (int) num("attention.indexer.top_k", 2048);
+    out.d_conv = (int) num("ssm.conv_kernel", 4);
+    out.nc_gdp_heads = (int) num("ssm.group_count", 24);
+    const int dt_rank = (int) num("ssm.time_step_rank", out.nc_gdp_heads);
+    const int inner = (int) num("ssm.inner_size", 1536);
+    out.ssm_state = (int) num("ssm.state_size", 128);
+    out.nc_gdp_steps = 3;   // (llama.cpp: hparams.ssm_householder_count = 3, not a key)
+    out.nc_gdp_v = out.nc_gdp_heads > 0 ? inner / out.nc_gdp_heads : 0;
+    out.nc_decay_min = (float) num("ssm.decay_min", 0.0);
+    out.nc_ln_eps = (float) num("attention.layer_norm_epsilon", 1e-6);
+    out.n_expert = (int) num("expert_count", 512);
+    out.n_exp_used = (int) num("expert_used_count", 10);
+    out.x_exp = (int) num("moe_latent_size", 768);
+    out.gating = (int) num("expert_gating_func", 2) == 2 ? 0 : -1;   // (llama.cpp's 2 = sigmoid = Abyss's gating 0)
+    out.w_scale = (float) num("expert_weights_scale", 1.0);
+    out.norm_w = (int) num("expert_weights_norm", 1) != 0 ? 1 : 0;
+    const int n_shared_file = (int) num("expert_shared_count", 1);
+    std::string bias_space = "score";
+    if (const auto* v = g.get(p + "router_bias_space"); v && v->type == strata::MetaType::STRING) bias_space = v->s;
+    std::vector<int> ff, ffe, hkv;
+    if (!per_layer("feed_forward_length", block_count, ff, 0) ||
+        !per_layer("expert_feed_forward_length", block_count, ffe, 0) ||
+        !per_layer("attention.head_count_kv", block_count, hkv, 0) || out.n_layers < 1) {
+        err = "nemochonk: feed_forward_length / expert_feed_forward_length / attention.head_count_kv list fewer entries "
+              "than layers";
+        return false;
+    }
+    out.n_head_kv.assign((size_t) out.n_layers, 0);
+    out.nc_ffn.assign((size_t) out.n_layers, 0);
+    out.n_ff_dense = 0;
+    out.n_ff_exp = 0;
+    out.dense_lead = out.n_layers;   // (the first MoE layer: the layers before it hold no experts)
+    bool same = true;
+    for (int il = 0; il < out.n_layers; ++il) {
+        out.n_head_kv[(size_t) il] = hkv[(size_t) il];
+        if (hkv[(size_t) il] != 0 && hkv[(size_t) il] != 1) same = false;
+        if (ffe[(size_t) il] > 0) {
+            out.nc_ffn[(size_t) il] = 2;
+            if (out.n_ff_exp != 0 && out.n_ff_exp != ffe[(size_t) il]) same = false;
+            out.n_ff_exp = ffe[(size_t) il];
+            out.dense_lead = std::min(out.dense_lead, il);
+            if (ff[(size_t) il] > 0) same = false;   // (a dense FFN beside the MoE: not this arch)
+        } else if (ff[(size_t) il] > 0) {
+            out.nc_ffn[(size_t) il] = 1;
+            if (out.n_ff_dense != 0 && out.n_ff_dense != ff[(size_t) il]) same = false;
+            out.n_ff_dense = ff[(size_t) il];
+        }
+    }
+    // the MTP block's slot: an attention layer with the MoE of the trunk's width, or no drafter
+    if (out.nextn == 1) {
+        const size_t m = (size_t) out.n_layers;
+        if (hkv[m] == 1 && ffe[m] > 0 && ffe[m] == out.n_ff_exp && ff[m] == 0) out.nc_ffn.push_back(2);
+        else out.nextn = 0;
+    }
+    if (out.n_ff_dense == 0) out.n_ff_dense = 32;   // (no dense layer: the scratch at its smallest)
+    out.n_ff_shexp = out.n_ff_exp;
+    // (the shared expert is nemochonk_fast_path.cu's: fast_moe's shared-expert slots - a gate / up / down trio of
+    // n_shared x n_ff_exp - are not used)
+    out.n_shared = 0;
+    out.swiglu_exp = out.swiglu_shexp = kRelu2Limit;   // (ReLU^2 everywhere: glm_fast's negative limit)
+    // the qwen35 path's shared state (qwen35_alloc): the delta-net state rows hold heads x v x 128 floats (ssm_state x
+    // ssm_v_heads x ssm_state: twice that), the conv rows the conv's channels - ssm_conv_dim() = 2 ssm_k_heads
+    // ssm_state + ssm_inner = heads (128 + steps (128 + v)) with ssm_inner the GDP's inner width
+    out.ssm_v_heads = out.nc_gdp_heads;
+    out.ssm_inner = inner;
+    out.ssm_k_heads = out.ssm_state > 0 ? (out.nc_conv_ch() - inner) / (2 * out.ssm_state) : 0;
+    out.kda_head_dim = out.ssm_state;
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY)
+        out.n_vocab = (int) v->count;
+    else
+        out.n_vocab = (int) num("vocab_size", 262144);
+    if (out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_expert <= 0 || out.n_expert > 512 || out.n_exp_used < 1 ||
+        out.n_exp_used > strata::kernels::glmf::kMaxK || out.gating != 0 || out.hc != 3 || n_shared_file != 1 || !same ||
+        out.n_ff_exp <= 0 || out.n_ff_exp % 256 != 0 || out.n_ff_dense % 32 != 0 || out.x_exp <= 0 ||
+        out.x_exp % 256 != 0 || out.x_exp > out.n_embd || bias_space != "score") {
+        err = "nemochonk: embedding_length / expert_* / moe_latent_size / expert_gating_func / router_bias_space / "
+              "hyper_connection.count are off (3 streams, a sigmoid router with a score-space bias, one shared expert, "
+              "one expert width, one KV head)";
+        return false;
+    }
+    if (out.ssm_state != 128 || out.d_conv != 4 || dt_rank != out.nc_gdp_heads || out.nc_gdp_heads <= 0 ||
+        out.nc_gdp_heads > 64 || inner != 64 * out.nc_gdp_heads || out.head_dim != 256 || v_len != out.head_dim ||
+        out.n_head <= 0 || out.n_head > 16 || 2 * out.ssm_k_heads * out.ssm_state + inner != out.nc_conv_ch()) {
+        err = "nemochonk: the kernels take ssm state 128, conv 4, 64-wide GDP values, <= 64 GDP heads, <= 16 attention "
+              "heads of 256 (k = v)";
+        return false;
+    }
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
 // gemma4 (Google Gemma 4 26B-A4B): the GGUF's gemma4.* keys (llama.cpp's convert names; the meaning checked against
 // the HF config / modeling_gemma4.py), Gemma-4-26B-A4B's values as defaults; the qwen35moe path (arch 2) with gem4 set.
 // Every layer is attention: n_head_kv per layer (head_count_kv: an array), the window layers by
@@ -2495,6 +2644,7 @@ Glm5Model::~Glm5Model() {
     fast_destroy();
     ling_free();      // (ling: the k_b / v_b rows and the attention scratch it allocated)
     raon_free();      // (raon: the same, its scratch)
+    nc_free();        // (nemochonk: the same)
     giga_free();      // (giga: its device copies and scratch)
     ds32_free();      // (ds32: its device copies and scratch)
     memt_free();      // (memt: the memory states and scratch)
@@ -3350,7 +3500,7 @@ static std::vector<int> glm_search_bounds(const std::string& pack_dir, int64_t m
     const double fixed = 8.0 * max_stride + (double) (256u << 20);   // the scratch slots and the activations
     constexpr int kSparesHere = 3;   // gf::kSpares: slots that hold no resident expert
     const int64_t keep = g.n_exp_used + kSparesHere + 2;
-    const auto moe_layer = [&](int l) { return l >= g.dense_lead && blob[(size_t) l] > 0; };
+    const auto moe_layer = [&](int l) { return g.is_moe(l) && blob[(size_t) l] > 0; };
     struct Eval {
         double ms = 0, routes = 0, hits = 0;
         int64_t per = 0;
@@ -3556,6 +3706,7 @@ static void mtp_auto(const std::string& pack_dir) {
         std::vector<std::unique_ptr<strata::GgufFile>> gfs;
         for (const auto& n : names) gfs.push_back(std::make_unique<strata::GgufFile>(pack_dir + "/../" + n));
         if (!Glm5Geometry::from_gguf(*gfs[0], g, err) || !g.qwen35()) return;
+        if (g.nc && !nc_mtp_env()) return;   // (nemochonk: the drafter is opt-in)
         const std::string key = "blk." + std::to_string(g.n_layers) + ".nextn.eh_proj.weight";
         for (const auto& f : gfs)
             if (f->find(key) != nullptr) return;   // (the model's own block)
@@ -3564,7 +3715,10 @@ static void mtp_auto(const std::string& pack_dir) {
         const fs::path named = fs::path(pack_dir + "/../" + names[0]);
         std::error_code ec;
         std::vector<fs::path> cand;
-        for (const fs::path& dir : {named.parent_path() / "MTP", fs::weakly_canonical(named, ec).parent_path() / "MTP"}) {
+        // (unsloth's folder: MTP for Qwen3.8; mtp for NemoChonk, beside the quant's own folder in the repo's layout)
+        const fs::path real = fs::weakly_canonical(named, ec).parent_path();
+        for (const fs::path& dir : {named.parent_path() / "MTP", real / "MTP", named.parent_path() / "mtp", real / "mtp",
+                                    real.parent_path() / "mtp"}) {
             if (!fs::is_directory(dir, ec)) continue;
             for (const auto& e : fs::directory_iterator(dir, ec))
                 if (e.path().extension() == ".gguf") cand.push_back(e.path());
@@ -3576,7 +3730,7 @@ static void mtp_auto(const std::string& pack_dir) {
             Glm5Geometry mg;
             std::string e2;
             if (m.find(key) == nullptr || !Glm5Geometry::from_gguf(m, mg, e2) || mg.n_embd != g.n_embd ||
-                mg.n_layers != g.n_layers || mg.n_vocab != g.n_vocab)
+                mg.n_layers != g.n_layers || (mg.n_vocab != g.n_vocab && !g.nc))
                 continue;
 #if defined(_WIN32)
             _putenv_s("STRATA_GLM_MTP_GGUF", c.string().c_str());
@@ -4523,7 +4677,24 @@ void strata::core::Glm5Model::pack_release_views() {
     for (const Shard& s : pack_shards_)
         if (s.base != nullptr && s.h_direct == nullptr) return;
 #else
-    if (!((g_.dsv4() && !g_.ernie) || g_.is_hy4()) || g_.memt || dt_mode() != 0) return;
+    if (!((g_.dsv4() && !g_.ernie) || g_.is_hy4()) || g_.memt || dt_mode() != 0) {
+        // nemochonk keeps its views, but token_embd goes to the heap all the same (BF16 rows, n_vocab x 6144 bytes):
+        // a prompt's rows read through the mapping were page faults on the pack's drive - the page cache does not keep
+        // a table no one has read, and loses it again under the load's own reads - 1.5-1.6 s of an 8K and of a 32K
+        // prompt alike (USB NVMe, the GPU idle).  STRATA_NC_EMB_HEAP=0: the mapping
+        static const bool nc_heap = [] { const char* v = getenv("STRATA_NC_EMB_HEAP"); return v == nullptr || std::atoi(v) != 0; }();
+        if (g_.nc && nc_heap && pack_emb_src_ != nullptr && pack_emb_copy_.empty())
+            for (const Shard& s : pack_shards_)
+                if (s.base != nullptr && pack_emb_src_ >= s.base && pack_emb_src_ < s.base + s.size) {
+                    size_t bytes = pack_emb_bytes_ > 0 ? pack_emb_bytes_
+                                                       : (size_t) g_.n_vocab * strata::qt::row_size((strata::qt::Type) pack_emb_type_, g_.n_embd);
+                    bytes = std::min(bytes, (size_t) (s.base + s.size - pack_emb_src_));
+                    pack_emb_copy_.assign(pack_emb_src_, pack_emb_src_ + bytes);
+                    pack_emb_src_ = pack_emb_copy_.data();
+                    break;
+                }
+        return;
+    }
     for (const Shard& s : pack_shards_)
         if (s.base != nullptr && s.fd < 0) return;
 #endif
@@ -4649,7 +4820,16 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             }
             NativeLayer nl;
             nl.layer = layer;
-            if (!strata::kernels::cpu::native_fmt(gu, ut, dty, g_.exp_dim(), g_.n_ff_exp, nl.fmt, err)) return false;
+            if (!strata::kernels::cpu::native_fmt(gu, ut, dty, g_.exp_dim(), g_.n_ff_exp, nl.fmt, err, g_.nc)) return false;
+            // nemochonk: the experts are up / down only (ReLU^2, no gate) - the row's gate role IS ffn_up_exps (gate_off
+            // = up_off) and the blob [up | down] has no second gate/up part
+            if (g_.nc) {
+                if (go != uo) {
+                    err = "pack: native_experts row " + std::to_string(layer) + ": a nemochonk row has gate_off = up_off";
+                    return false;
+                }
+                strata::kernels::cpu::native_fmt_no_up(nl.fmt);
+            }
             (void) blob;
             nl.gate_off = go;
             nl.up_off = uo;
@@ -4680,6 +4860,10 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             // v4 packer once computed down_off with the gate role's data_start; the 7616-byte
             // drift dequanted layer 25's experts into NaN - silent at load, fatal at run.)
             const char* role_tn[3] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
+            if (g_.nc) {   // (the gate role's rows are ffn_up_exps; no up role)
+                role_tn[0] = "ffn_up_exps.weight";
+                role_tn[1] = nullptr;
+            }
             const int role_sh[3] = {nl.gate_shard, nl.up_shard, nl.down_shard};
             const uint64_t role_of[3] = {nl.gate_off, nl.up_off, nl.down_off};
             const int role_ty[3] = {gu, ut, dty};   // (ut == gu unless the layer is mixed)
@@ -5059,7 +5243,8 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             // comes as a BF16 row (iq_pack.py --compat-bf16) and runs on the BF16 GEMV
             // hy4: a projection a GGUF keeps in BF16 (the llama.cpp-fork conversions) runs on the BF16 GEMV too
             // hy_v3: the BF16 shared expert, dense lead FFN and (Q8_0 file) attn_k / attn_v too
-            if (g_.dsv4() || g_.is_hy4() || g_.hyv3)
+            // nemochonk: every projection of the BF16-MXFP4 file (the head's output.weight too)
+            if (g_.dsv4() || g_.is_hy4() || g_.hyv3 || g_.nc)
                 ws_map_[r.name] = strata::core::WSlot{nullptr, strata::kernels::glmf::kTypeBF16, (const void*) ((uint8_t*) w_arena_ + at),
                                                       (int64_t) t->shape[0], (int64_t) (t->shape.size() > 1 ? t->shape[1] : 1)};
             at += (r.bytes + 255u) & ~(uint64_t) 255u;
@@ -5272,6 +5457,27 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
         gfs.push_back(std::move(extra));   // after the model's own shards: only the draft block is looked up in it
         pack_shards_.push_back(s);
         mtp_extra = true;
+        if (g_.nc && g_.nextn == 0) {
+            // nemochonk without its own block (block_count = the trunk's): the slot from_gguf_nemochonk gives a file
+            // with one - an MQA layer with the trunk's latent MoE - checked on the other file's tensors
+            const std::string B = "blk." + std::to_string(g_.n_layers) + ".";
+            const strata::GgufFile& x = *gfs.back();
+            const strata::TensorInfo* tk = x.find(B + "attn_k.weight");
+            const strata::TensorInfo* tu = x.find(B + "ffn_up_exps.weight");
+            const strata::TensorInfo* td = x.find(B + "ffn_down_exps.weight");
+            const strata::TensorInfo* te = x.find(B + "nextn.eh_proj.weight");
+            const bool fits = tk != nullptr && tu != nullptr && td != nullptr && tu->shape.size() == 3 && te->shape.size() == 2 &&
+                              (int64_t) tu->shape[0] == g_.exp_dim() && (int64_t) tu->shape[1] == g_.n_ff_exp &&
+                              (int64_t) tu->shape[2] == g_.n_expert && (int64_t) te->shape[0] == 2 * g_.n_embd &&
+                              (int64_t) te->shape[1] == g_.n_embd;
+            if (!fits) {
+                err = std::string("STRATA_GLM_MTP_GGUF: ") + mtp_gguf + ": its draft block is not this model's (eh_proj / "
+                      "the experts' sizes)";
+                return false;
+            }
+            g_.nextn = 1;
+            if ((int) g_.nc_ffn.size() == g_.n_layers) g_.nc_ffn.push_back(2);
+        }
         std::fprintf(stderr, "glm mtp: CUDA%d the draft block from %s%s\n", dev_, mtp_gguf,
                      own ? " (instead of the model's own)" : "");
     }
@@ -5279,8 +5485,10 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
     // (qwen35moe on a split: no reader - its drafts verify in the one-part window and decode_spec is glm5's - #55)
     const bool q35_split = g_.qwen35() && !g_.q4x && n_parts_ > 1;
     // (MemT: no draft block - the verify windows have no memory read)
+    // (nemochonk: the block is opt-in, STRATA_NC_MTP=1; one part)
+    const bool nc_off = g_.nc && (!nc_mtp_env() || l0_ != 0);
     if (fast_mode_ && l1_ == g_.n_layers && (g_.nextn > 0 || mtp_extra) && !strata::core::env_on("STRATA_GLM_NO_MTP") && !q35_split &&
-        !g_.memt &&
+        !g_.memt && !nc_off &&
         (l0_ > 0 || g_.qwen35() || strata::core::env_on("STRATA_GLM_MTP") || (g_.arch == 0 && l0_ == 0 && glm_window_nextn_env()))) {
         // (glm5-next on one part with STRATA_GLM_WINDOW=1: the block drafts for the verify window, dsv4_verify.cu)   // any split: the speculative decode runs on 2+ parts; qwen35moe: its drafter
         if (!load_mtp(gfs, err)) return false;
@@ -5581,6 +5789,116 @@ bool strata::core::Glm5Model::load_mtp(const std::vector<std::unique_ptr<strata:
         return true;   // a GGUF without the draft block
     }
     const auto x3 = [&](const std::string& n) { return exl3_ && xt.mats.count(n) != 0; };
+    if (g_.nc) {
+        // nemochonk's MTP block: an MQA layer (its DSA indexer), the latent MoE and eh_proj - every matrix as the file
+        // stores it (BF16 rows, a type the GEMVs serve, or F32), the norms / router / biases as F32 (nc_bind reads
+        // them under the trunk's names); the routed experts up / down only, through the tiers like a trunk layer's
+        static const char* const mats[] = {"attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+                                           "indexer.attn_k.weight", "indexer.attn_q_b.weight", "indexer.proj.weight",
+                                           "ffn_latent_down.weight", "ffn_latent_up.weight", "ffn_up_shexp.weight",
+                                           "ffn_down_shexp.weight", "nextn.eh_proj.weight"};
+        static const char* const rows[] = {"attn_norm.weight", "ffn_norm.weight", "ffn_pre_exp_norm.weight",
+                                           "ffn_routed_norm.weight", "ffn_gate_inp.weight", "exp_probs_b.bias",
+                                           "indexer.k_norm.weight", "indexer.k_norm.bias", "indexer.q_norm.weight",
+                                           "indexer.q_norm.bias", "nextn.enorm.weight", "nextn.hnorm.weight",
+                                           "nextn.shared_head_norm.weight"};
+        const auto raw_bytes = [](const strata::TensorInfo* t) -> uint64_t {
+            if (t->type == strata::kernels::glmf::kTypeBF16) return (uint64_t) t->elements() * 2;
+            if (t->type == 0 || t->type == 1) return (uint64_t) t->elements() * 4;   // (F16: widened)
+            return strata::kernels::native_mmvq_weight_bytes(t->type, (int) t->shape[0], native_rows(t));
+        };
+        uint64_t nb_all = 0;
+        for (const char* n : mats) {
+            const strata::TensorInfo* t = find(P + n, si);
+            if (t == nullptr) { err = "mtp: " + P + n + " missing"; return false; }
+            if (t->type != strata::kernels::glmf::kTypeBF16 && t->type > 1 && !strata::kernels::glmf::mv_supported((int) t->type)) {
+                std::fprintf(stderr, "nemochonk mtp: CUDA%d %s%s is %s, which the GEMVs do not serve - no drafts\n", dev_,
+                             P.c_str(), n, strata::qt::type_name((strata::qt::Type) t->type));
+                return true;
+            }
+            nb_all += (raw_bytes(t) + 255u) & ~(uint64_t) 255u;
+        }
+        for (const char* n : rows) {
+            const strata::TensorInfo* t = find(P + n, si);
+            if (t == nullptr) { err = "mtp: " + P + n + " missing"; return false; }
+            nb_all += ((uint64_t) t->elements() * 4 + 255u) & ~(uint64_t) 255u;
+        }
+        int su = -1, sd = -1;
+        const strata::TensorInfo* tu = find(P + "ffn_up_exps.weight", su);
+        const strata::TensorInfo* td = find(P + "ffn_down_exps.weight", sd);
+        if (tu == nullptr || td == nullptr) { err = "mtp: the draft block's routed experts are missing"; return false; }
+        if (!strata::kernels::glmf::moe_supported((int) tu->type) || !strata::kernels::glmf::moe_supported((int) td->type)) {
+            std::fprintf(stderr, "nemochonk mtp: CUDA%d the block's experts are %s / %s, which the expert kernels do not "
+                                 "serve - no drafts\n", dev_, strata::qt::type_name((strata::qt::Type) tu->type),
+                         strata::qt::type_name((strata::qt::Type) td->type));
+            return true;
+        }
+        NativeLayer nl;
+        nl.layer = il;
+        if (!strata::kernels::cpu::native_fmt((int) tu->type, (int) tu->type, (int) td->type, g_.exp_dim(), g_.n_ff_exp,
+                                              nl.fmt, err, true)) return false;
+        strata::kernels::cpu::native_fmt_no_up(nl.fmt);
+        nl.gate_shard = nl.up_shard = su;
+        nl.down_shard = sd;
+        nl.gate_off = nl.up_off = gfs[(size_t) su]->data_start() + tu->offset;
+        nl.down_off = gfs[(size_t) sd]->data_start() + td->offset;
+        if (cudaMalloc(&mtp_arena_, nb_all) != cudaSuccess) {
+            cudaGetLastError();
+            mtp_arena_ = nullptr;
+            err = "mtp: the draft block's weights (" + std::to_string(nb_all >> 20) + " MB) did not allocate";
+            return false;
+        }
+        uint64_t at = 0;
+        uint8_t* base = (uint8_t*) mtp_arena_;
+        std::vector<float> host;
+        const auto src_of = [&](const strata::TensorInfo* t, int s) {
+            return pack_shards_[(size_t) s].base + gfs[(size_t) s]->data_start() + t->offset;
+        };
+        const auto f32_up = [&](const std::string& name, const strata::TensorInfo* t, int s) -> bool {
+            if (t->type == 0) {
+                host.resize((size_t) t->elements());
+                std::memcpy(host.data(), src_of(t, s), (size_t) t->elements() * 4);
+            } else if (!pack_dequant_tensor(*t, src_of(t, s), host, err)) {
+                return false;
+            }
+            if (cudaMemcpy(base + at, host.data(), host.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "mtp: upload"; return false; }
+            w_[name] = (const float*) (base + at);
+            ws_map_[name] = strata::core::WSlot{(const float*) (base + at), 0, nullptr, 0, 0};
+            at += ((uint64_t) host.size() * 4 + 255u) & ~(uint64_t) 255u;
+            return true;
+        };
+        for (const char* n : mats) {
+            const strata::TensorInfo* t = find(P + n, si);
+            if (t->type == 0 || t->type == 1) {
+                if (!f32_up(P + n, t, si)) return false;
+                continue;
+            }
+            const uint64_t nb = raw_bytes(t);
+            if (cudaMemcpy(base + at, src_of(t, si), nb, cudaMemcpyHostToDevice) != cudaSuccess) { err = "mtp: upload"; return false; }
+            if (t->type == strata::kernels::glmf::kTypeBF16) w16_[P + n] = (const uint16_t*) (base + at);
+            ws_map_[P + n] = strata::core::WSlot{nullptr, (int) t->type, (const void*) (base + at), (int64_t) t->shape[0],
+                                                 (int64_t) native_rows(t)};
+            at += (nb + 255u) & ~(uint64_t) 255u;
+        }
+        for (const char* n : rows) {
+            const strata::TensorInfo* t = find(P + n, si);
+            if (!f32_up(P + n, t, si)) return false;
+        }
+        if (pack_layers_.size() < (size_t) il + 1) pack_layers_.resize((size_t) il + 1);
+        pack_layers_[(size_t) il] = nl;
+        if (pack_emb_src_ == nullptr) {
+            int se = -1;
+            const strata::TensorInfo* te = find("token_embd.weight", se);
+            if (te == nullptr) { err = "mtp: token_embd not found"; return false; }
+            pack_emb_src_ = src_of(te, se);
+            pack_emb_type_ = (int) te->type;
+        }
+        mtp_il_ = il;
+        std::fprintf(stderr, "nemochonk mtp: CUDA%d the MTP block (blk.%d) loaded: %.0f MB dense, experts %s/%s\n", dev_,
+                     il, (double) nb_all / 1048576.0, strata::qt::type_name((strata::qt::Type) tu->type),
+                     strata::qt::type_name((strata::qt::Type) td->type));
+        return true;
+    }
     const int mkind = g_.ling ? 3 : g_.q35_dense() ? 2 : g_.qwen35() ? 1 : 0;
     std::vector<const char*> raw_names, b16_names, f32_names;
     mtp_names(mkind, raw_names, b16_names, f32_names);

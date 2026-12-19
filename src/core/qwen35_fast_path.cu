@@ -61,6 +61,10 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         raon_bind(il, missing);
         return;
     }
+    if (g.nc) {   // (nemochonk: GDP / MQA / static hyper-connections / the latent MoE - nemochonk_fast_path.cu)
+        nc_bind(il, missing);
+        return;
+    }
     if (g.giga) {   // (giga: GDN / MLA + DSA / GatedNorms - giga_bind.cu)
         giga_bind(il, missing);
         return;
@@ -449,6 +453,7 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
                  q35_kv_ == 1 ? ", q4_0" : q35_kv_ == 2 ? ", int8" : q35_kv_ == 3 ? ", k8v4" : "");
     if (g.ling && !ling_alloc(err)) return false;
     if (g.raon && !raon_alloc(err)) return false;
+    if (g.nc && !nc_alloc(err)) return false;
     if (g.giga && !giga_alloc(err)) return false;
     if (g.ds32 && !ds32_alloc(err)) return false;
     if (g.memt && !memt_alloc(err)) return false;
@@ -1119,6 +1124,10 @@ bool Glm5Model::q35_slot_supported(std::string& why) const {
         why = g_.hyv3 ? "hy_v3's slots take the FP16 KV cache only" : "laguna's window rings are not covered yet";
         return false;
     }
+    if (g_.nc) {   // (its hc streams are not in the snapshot)
+        why = "nemochonk's slots are not covered yet";
+        return false;
+    }
     if (g_.raon) {   // (its 4 mHC streams are not in the snapshot, and a kept prefix holds its prompt's effort alpha)
         why = "raon's slots are not covered yet";
         return false;
@@ -1369,6 +1378,7 @@ bool Glm5Model::q35_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
     if (g.q4x) return q4x_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.arch == 0) return glm_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.ling) return ling_mtp_rows(p0, n, h_rows, h_stride, next, err);
+    if (g.nc) return nc_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (n > kVerifyMax) { err = "qwen35 mtp: " + std::to_string(n) + " rows (at most " + std::to_string(kVerifyMax) + ")"; return false; }
     const int il = mtp_il_, E = g.n_embd, D = g.head_dim, KV = g.attn_head_kv * D;
     const size_t q8e = (size_t) (E / 32) * 36, cat_b = (size_t) (2 * E / 32) * 36;
@@ -1404,6 +1414,7 @@ bool Glm5Model::q35_mtp_step(int64_t p, const int* tok_dev, const float* h, floa
     if (g.q4x) return q4x_mtp_forward(p, 1, h, 0, tok_dev, true, conf_out, tok_out, err);
     if (g.arch == 0) return glm_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
     if (g.ling) return ling_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
+    if (g.nc) return nc_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
     const int il = mtp_il_, E = g.n_embd;
     const auto& Ly = F->L[(size_t) il];
     if (!gf::embed_rows_q(F->emb_tab_d ? pack_emb_type_ : 8 /* Q8_0 */, F->emb_tab_d ? F->emb_tab_d : F->emb_q8_d, tok_dev, 1, E, F->emb, s)) { err = "qwen35 mtp: the embedding"; return false; }
@@ -1505,7 +1516,7 @@ bool Glm5Model::window_dist(int i, const int*& ids, const float*& p, int& n) con
     return n > 0 && n <= strata::kernels::kDistMax;
 }
 
-// the drafts after y (the token at position(), pending): up to STRATA_Q35_MTP_K (1..5, default 3; ling 1) chained steps from
+// the drafts after y (the token at position(), pending): up to STRATA_Q35_MTP_K (1..5, default 3; ling and nemochonk 1) chained steps from
 // the pending position, each the block over the previous step's argmax and normed output; a draft's confidence is
 // its softmax probability, read after every step (host-mapped) - the chain stops at the first below
 // STRATA_Q35_MTP_MIN (default STRATA_DS4_DSPARK_THR, else the decode's 0.5 for this drafter: it drops the rest anyway)
@@ -1529,7 +1540,9 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
         // verify window costs 5-7 ms a column - UD-Q4_K_XL code 101.4 -> 103.5 tok/s, en 94.3 -> 96.1, ja 92.0 -> 92.3)
         if (v == nullptr && g_.q4x && !(g_.n_embd == 2560 && g_.hc_lr == 320)) return 2;
 #endif
-        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x ? 4 : g_.ling ? 1 : 3;
+        // (nemochonk: 1 - unsloth's UD-Q4_K_XL, RTX 5090, code, 128 greedy tokens, every run from the same usage
+        // profile: off 86.7 tok/s, 1: 83.6, 2: 80.1, 3: 76.8 - a 2-column window costs 21.8 ms beside a 12.2 ms token)
+        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x ? 4 : g_.ling || g_.nc ? 1 : 3;
     }();
     // every step writes the KV row at its position: the chain stops where the context ends (the caller's `room` bounds
     // the accepted drafts, not the rows tried; the server's CTX_SLACK of 8 hid the overrun, the CLI had none)
@@ -2203,6 +2216,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     if (g.loop) return fast_loop_layers(p, err);
     if (g.ink) return fast_ink_layers(p, err);
     if (g.raon) return fast_raon_layers(p, err);
+    if (g.nc) return fast_nc_layers(p, err);
     if (g.giga) return fast_giga_layers(p, err);
     if (g.gem4) return fast_gem4_layers(p, err);
     if (F->prof_on) F->mark("start");

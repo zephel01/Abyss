@@ -216,7 +216,8 @@ bool parse_gu_field(const std::string& field, int& gate_type, int& up_type) {
 // Without ggml-cpu no native pack loads (expert_layout_load refuses), so these are never reached.
 bool native_experts_available() noexcept { return false; }
 bool native_fmt(int, int, int64_t, int64_t, NativeFmt&, std::string& err) { err = "built without native experts"; return false; }
-bool native_fmt(int, int, int, int64_t, int64_t, NativeFmt&, std::string& err) { err = "built without native experts"; return false; }
+bool native_fmt(int, int, int, int64_t, int64_t, NativeFmt&, std::string& err, bool) { err = "built without native experts"; return false; }
+void native_fmt_no_up(NativeFmt&) {}
 void native_quant_act(const NativeFmt&, const float*, void*) { std::abort(); }
 int64_t native_act_blocks(const NativeFmt&) { return 0; }
 int64_t native_h_blocks(const NativeFmt&) { return 0; }

@@ -320,6 +320,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/inkling_fast.cu
                           src/kernels/cuda/ling_fast.cu
                           src/kernels/cuda/raon_fast.cu
+                          src/kernels/cuda/nemochonk_fast.cu
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
                           src/kernels/cuda/gemma4_fast.cu
@@ -455,7 +456,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # about arithmetic, and this one knows the ORDER the arithmetic happens in.
   add_library(strata_engine STATIC src/core/layer.cpp src/core/session.cpp src/core/expert_source.cpp src/core/remote_experts.cpp
     src/core/expert_cache.cpp src/core/native_head.cpp src/core/native_dense.cpp src/core/verify.cpp src/core/mtp.cpp
-    src/core/glm_model.cu src/core/glm_fast_path.cu src/core/glm_prefill.cu src/core/dsv4_fast_path.cu src/core/dsv41_fast_path.cu src/core/qwen35_fast_path.cu src/core/qwen35_dense_ram.cu src/core/glm_elastic.cu src/core/hy4_fast_path.cu src/core/inkling_fast_path.cu src/core/ling_fast_path.cu src/core/raon_fast_path.cu src/core/giga_bind.cu src/core/giga_fast_path.cu src/core/ds32_fast_path.cu
+    src/core/glm_model.cu src/core/glm_fast_path.cu src/core/glm_prefill.cu src/core/dsv4_fast_path.cu src/core/dsv41_fast_path.cu src/core/qwen35_fast_path.cu src/core/qwen35_dense_ram.cu src/core/glm_elastic.cu src/core/hy4_fast_path.cu src/core/inkling_fast_path.cu src/core/ling_fast_path.cu src/core/raon_fast_path.cu src/core/nemochonk_fast_path.cu src/core/nemochonk_prefill.cu src/core/giga_bind.cu src/core/giga_fast_path.cu src/core/ds32_fast_path.cu
     src/core/ds32_prefill.cu src/core/giga_prefill.cu src/core/gemma4_fast_path.cu src/core/memt_path.cu src/core/ernie_fast_path.cu src/core/prism_path.cu
     src/core/dsv4_verify.cu src/core/dspark.cu src/core/dflash2.cu src/core/ink_dspark.cu src/core/ink_dflash2.cu src/core/glm_abl.cu src/core/q4x_drafter.cu src/core/hop_link.cu src/core/part_port.cu src/core/shard_io.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -1168,6 +1169,12 @@ if(STRATA_NATIVE_EXPERTS)
     target_link_libraries(lane_q81_test PRIVATE strata_kernels_cpu)
     target_include_directories(lane_q81_test PRIVATE third_party/ggml)
     add_test(NAME lane_q81_test COMMAND lane_q81_test)
+    # the CPU lane's rows on NemoChonk-shaped experts (768 latent, 4096 hidden, ReLU^2, no gate role), its seven up /
+    # down type pairs against a scalar reference; `nc_lane_test --bench [threads]`: an expert's time
+    add_executable(nc_lane_test src/kernels/cpu/nc_lane_test.cpp)
+    target_link_libraries(nc_lane_test PRIVATE strata_kernels_cpu)
+    add_test(NAME nc_lane_test COMMAND nc_lane_test)
+    set_tests_properties(nc_lane_test PROPERTIES TIMEOUT 900)
   endif()
   if(STRATA_ENABLE_CUDA AND NOT STRATA_MMQ)
     # no MMQ: the wrapper's ggml-free helpers and a stub (mmq::built() is false)

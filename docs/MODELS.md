@@ -421,6 +421,30 @@ text (across the indexer's 2,176) and the answer part of an English and a Japane
 | --- | ---: | --- | --- | --- |
 | `IQ2_XXS` (Xylolabs'; IQ2_XXS gate / up, IQ2_XS down, the rest Q8_0 / BF16 / F32) | 82.84 GB | KL mean (median) 0.210 (0.056) / 0.165 (0.064; 0.130 past 2,176) / 0.395 (0.023) / 1.01 (0.0004) (raw / text / en answer / ja answer), the same top token at 87.5 / 86.6 / 81.8 / 83.5%; nll on the text 1.756 (MX 1.662). Xylolabs' own (llama.cpp against the original): chat 0.252 / 84.0%. Greedy English and Japanese answers right; a needle in a 4.6K chat found | decode 21.7 tok/s (24 GB: 14.3); after the batched 4K prompt 22.1, after 16K 17.3 (v1.3.224); prompts ~90 tok/s (4K and 16K; a 4K prompt ~45 seconds; a token at a time ~20.7, 24 GB ~13.8); the 4.6K needle chat decoded at 14.4 | a 24-32 GB NVIDIA GPU + 64 GB RAM or more; not measured: smaller GPUs, a 64 GB-RAM PC, AMD |
 
+### NemoChonk-Nano (beta)
+
+Mistral's [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) ("Mistral 5 Nano", GGUF architecture `nemochonk`): 40 blocks over 3
+residual streams - 32 gated-delta-product mixers, 8 attention blocks with one KV head and a DSA indexer (past 2,048
+positions) - and a latent MoE of 512 experts (top 10, ReLU^2) in 28 of them. Third-party GGUFs as their makers
+quantized them ([MANUAL](MANUAL.md#nemochonk-nano-beta)); license: Mistral 5 Ecosystem Open-Weight License. In this
+version: a batched prompt path (chunked gated delta product, the DSA indexer, the lend shadow), decode with the RAM
+tier's experts on the CPU lane (on by default), a 32,768-token context (measured through the server; the engine's
+needles pass at 64K), text only, NVIDIA, one GPU; MTP drafts opt-in only (`STRATA_NC_MTP=1`: slower with the CPU lane on, leave it off).
+unsloth's UD-Q4_K_XL is the recommended file and the one measured: RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
+Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the
+same file: KL 0.00059 a position (4,590 positions), the same top token at 98.9%. The other files load but are not
+fully measured.
+
+| file (source) | size | experts | state | use |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL` ([unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards; **recommended**) | 53.4 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured: llama.cpp perplexity 11.7226; KL 0.00134 against llama.cpp on the same file, the same top token at 98.0%; decode 156-159 tok/s with the CPU lane (llama.cpp 90.9, `-ncmoe 19`); prompts 2K 1,292 tok/s, 8K 3,187, 32K 5,682, 64K 5,875 (llama.cpp pp2048 229); ~65 s to the server ready; through the server Japanese, effort low / high, a tool round trip, a JSON schema and needles at 14K / 21.8K in a 32K context pass | `--model nemochonk-nano-ud` |
+| `IQ2_XXS` ([AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)) | 28.9 GB | 23.5 GB: IQ2_XXS, Q2_K down in 2 layers; the rest Q8_0 | loads and runs on an RTX 5090, every expert in VRAM (a 22.0 GB pool); not fully measured | `--model nemochonk-nano` |
+| `Q4_K_M` (AtomicChat, 2 shards) | 59.1 GB | 55.7 GB: Q4_K / Q6_K; the rest Q4_K / Q6_K | loads; not fully measured | `--model nemochonk-nano --quant Q4_K_M` |
+| `IQ2_XXS` / `Q4_K_M` ([AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)) | 28.9 / 59.1 GB | as AtomicChat's | loads; not fully measured | `--model nemochonk-nano-unc` (`--quant Q4_K_M`) |
+| `IQ2_M` ([ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)) | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S; the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-ggml` |
+| `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | loads; not fully measured | `--model nemochonk-nano-ggml --quant MXFP4` |
+| `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-lms` |
+
 ### Gemma 4 26B-A4B (beta)
 
 Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1,024-position sliding window and 5 with

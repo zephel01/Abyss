@@ -404,6 +404,29 @@ MXFP4 + BF16 の変換と値で比べました（`recipes/ernie55/xylo/cmp_tenso
 | --- | ---: | --- | --- | --- |
 | `IQ2_XXS`（Xylolabs。gate / up は IQ2_XXS、down は IQ2_XS、残りは Q8_0 / BF16 / F32） | 82.84 GB | KL 平均（中央値）0.210（0.056）/ 0.165（0.064。2,176 以降は 0.130）/ 0.395（0.023）/ 1.01（0.0004）（地の文 / 2,338 トークン / 英語の答え / 日本語の答え）、1 位のトークンが同じ位置は 87.5 / 86.6 / 81.8 / 83.5%。地の文の nll 1.756（MX 1.662）。Xylolabs 自身の値（llama.cpp と元のモデル）: チャット 0.252 / 84.0%。英語と日本語の greedy の答えは正しく、4.6K のチャットの needle も見つける | デコード 21.7 tok/s（24 GB: 14.3）。一括で読んだ 4K のプロンプトの後は 22.1、16K の後は 17.3（v1.3.224）。プロンプトは約 90 tok/s（4K でも 16K でも。4K のプロンプトで約 45 秒。1 トークンずつなら約 20.7、24 GB で約 13.8）。4.6K の needle のチャットのデコードは 14.4 | 24〜32 GB の NVIDIA の GPU と 64 GB 以上の RAM。未測定: もっと小さい GPU、RAM 64 GB の PC、AMD |
 
+### NemoChonk-Nano（ベータ）
+
+Mistral の [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)（「Mistral 5 Nano」、GGUF のアーキテクチャ `nemochonk`）: 3 本の残差ストリームの
+上に 40 ブロック。32 が gated delta product のミキサー、8 が KV ヘッド 1 本のアテンション（2,048 位置を超えると DSA インデクサ）で、
+28 ブロックに 512 エキスパート（上位 10、ReLU^2）の latent MoE。各作者が量子化した GGUF をそのまま使います
+（[MANUAL](MANUAL.ja.md#nemochonk-nanoベータ)）。ライセンスは Mistral 5 Ecosystem Open-Weight License。このバージョンでは
+プロンプトをまとめて読む経路（gated delta product のチャンク処理、DSA インデクサ、lend shadow）、デコードでは RAM 層のエキスパートを
+CPU レーンで計算（既定でオン）、コンテキスト 32,768 トークン（サーバー経由で測定。エンジン単体の needle は 64K で合格）、テキストだけ、
+NVIDIA、GPU 1 枚です。MTP のドラフトはオプトインのみ（`STRATA_NC_MTP=1`。CPU レーンがオンだと遅くなるので、オフのまま）。推奨で、測ってあるのは unsloth の
+UD-Q4_K_XL です: RTX 5090（PCIe Gen4 x4）+ RAM 121 GB、RAM 層 60 GB。以前の確認として、Mistral の重みから我々が作った
+BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じファイルの llama.cpp と比べて、位置ごとの KL 0.00059（4,590 位置）、
+1 位のトークンの一致 98.9%。ほかのファイルは読み込めますが、十分には測っていません。
+
+| ファイル（出どころ） | サイズ | エキスパート | 状態 | 使い方 |
+| --- | ---: | --- | --- | --- |
+| `UD-Q4_K_XL`（[unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割。**推奨**） | 53.4 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み: llama.cpp の perplexity 11.7226。同じファイルの llama.cpp と比べて KL 0.00134、1 位のトークンの一致 98.0%。デコード 156〜159 tok/s（CPU レーンあり。llama.cpp は 90.9、`-ncmoe 19`）。プロンプト 2K 1,292 tok/s、8K 3,187、32K 5,682、64K 5,875（llama.cpp の pp2048 は 229）。サーバーの準備完了まで約 65 秒。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマ、コンテキスト 32K で 14K / 21.8K の needle に合格 | `--model nemochonk-nano-ud` |
+| `IQ2_XXS`（[AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)） | 28.9 GB | 23.5 GB: IQ2_XXS、2 層の down は Q2_K。残りは Q8_0 | RTX 5090 で読み込み、動作する。エキスパートは全部 VRAM（プール 22.0 GB）。十分には測っていない | `--model nemochonk-nano` |
+| `Q4_K_M`（AtomicChat、2 分割） | 59.1 GB | 55.7 GB: Q4_K / Q6_K。残りも Q4_K / Q6_K | 読み込める。十分には測っていない | `--model nemochonk-nano --quant Q4_K_M` |
+| `IQ2_XXS` / `Q4_K_M`（[AtomicChat の Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)） | 28.9 / 59.1 GB | AtomicChat と同じ | 読み込める。十分には測っていない | `--model nemochonk-nano-unc`（`--quant Q4_K_M`） |
+| `IQ2_M`（[ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)） | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S。残りは Q8_0 | 読み込める。十分には測っていない | `--model nemochonk-nano-ggml` |
+| `MXFP4`（ggml-org） | 59.9 GB | 47.9 GB: MXFP4。残りは BF16 | 読み込める。十分には測っていない | `--model nemochonk-nano-ggml --quant MXFP4` |
+| `MXFP4_MOE`（[lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割） | 55.2 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 読み込める。十分には測っていない | `--model nemochonk-nano-lms` |
+
 ### Gemma 4 26B-A4B（ベータ）
 
 Google の Gemma 4 26B-A4B-it（GGUF のアーキテクチャ `gemma4`）: 30 層のうち 25 層が 1,024 位置のスライディングウィンドウ、5 層が
