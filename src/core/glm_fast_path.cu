@@ -2746,14 +2746,83 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
             for (const auto& slot : H.slots[(size_t) il]) n += slot.key >= 0;
             if (n > best) { best = n; il_t = il; }
         }
-        double rt1 = 0.0, rtn = 0.0, la1 = 0.0, lan = 0.0;
+        // SEVERAL PASSES (#77: one start-up timing of the link moved 0.282 -> 0.315 ms between two boots of one box, and
+        // the price with it): the CPU lane (4 of the layer's RAM-held experts a call, the start-up's way), the link (zero
+        // copy, the decode's way) and the helper's round trip (1 and n experts) timed kPasses times; the medians price
+        // it and the spread is printed
+        constexpr int kPasses = 5;
         const int nmax = (int) std::min<size_t>(best, (size_t) std::max(2, std::min(g_.n_exp_used, GlmExpertHelper::kPer)));
         bool timed = il_t >= 0 && nmax >= 2;
+        std::vector<double> v_c, v_p, v_rt0, v_rt1, v_la;
         if (timed) {
             const auto& L = F->L[(size_t) il_t];
+            std::vector<const uint8_t*> blobs_t;   // (the layer's RAM-held experts, up to 64: DRAM, not the L3)
+            for (int key : ranked[(size_t) il_t])
+                if (const uint8_t* b = source(key); b != nullptr && blobs_t.size() < 64) blobs_t.push_back(b);
+            const int n_cpu = (int) std::min<size_t>(4, blobs_t.size());
+            std::vector<float> xs((size_t) g_.n_embd), outs((size_t) g_.n_embd);
+            for (int i = 0; i < g_.n_embd; ++i) xs[(size_t) i] = 0.01f * (float) ((i * 37) % 101 - 50);
+            const float w4[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            const bool cpu_ok = n_cpu > 0 && F->cpu_fmt[(size_t) il_t].n_ff > 0;
+            cudaEvent_t e0 = nullptr, e1 = nullptr;
+            cudaEventCreate(&e0);
+            cudaEventCreate(&e1);
+            int set = 0;
             std::string terr;
-            timed = H.time_route(il_t, 1, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 8, rt1, la1, terr) &&
-                    H.time_route(il_t, nmax, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 8, rtn, lan, terr);
+            for (int pass = 0; pass < kPasses && timed; ++pass) {
+                if (cpu_ok) {   // the CPU lane: 12 calls after 2 warm-ups, the median an expert's share
+                    std::vector<const uint8_t*> cb((size_t) n_cpu);
+                    std::vector<double> runs;
+                    for (int r = 0; r < 14; ++r) {
+                        for (int i = 0; i < n_cpu; ++i) cb[(size_t) i] = blobs_t[(size_t) ((set * n_cpu + i) % blobs_t.size())];
+                        ++set;
+                        const auto t0 = std::chrono::steady_clock::now();
+                        fast_cpu_experts(il_t, n_cpu, cb.data(), w4, xs.data(), outs.data());
+                        if (r >= 2)
+                            runs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / n_cpu);
+                    }
+                    std::sort(runs.begin(), runs.end());
+                    v_c.push_back(runs[runs.size() / 2]);
+                }
+                if (!blobs_t.empty()) {   // the link: 8 zero copies, the median
+                    std::vector<float> runs;
+                    for (int r = 0; r < 8; ++r) {
+                        cudaEventRecord(e0, F->cs);
+                        gf::zero_copy(blobs_t[(size_t) r % blobs_t.size()], F->scratch, L.blob, F->cs);
+                        cudaEventRecord(e1, F->cs);
+                        float ms = 0.0f;
+                        if (cudaEventSynchronize(e1) == cudaSuccess && cudaEventElapsedTime(&ms, e0, e1) == cudaSuccess && ms > 0.0f)
+                            runs.push_back(ms);
+                    }
+                    if (runs.size() >= 3) {
+                        std::sort(runs.begin(), runs.end());
+                        v_p.push_back(runs[runs.size() / 2]);
+                    }
+                }
+                double rt1 = 0.0, rtn = 0.0, la1 = 0.0, lan = 0.0;
+                timed = H.time_route(il_t, 1, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 4, rt1, la1, terr) &&
+                        H.time_route(il_t, nmax, L.gu_type, L.d_type, L.down_off, g_.lim_exp(il_t), 4, rtn, lan, terr);
+                if (timed) {
+                    const double per = std::max(0.0, (rtn - rt1) / (double) (nmax - 1));
+                    v_rt1.push_back(per);
+                    v_rt0.push_back(std::max(0.0, rt1 - per));
+                    v_la.push_back(std::min(la1, lan));
+                }
+            }
+            cudaEventDestroy(e0);
+            cudaEventDestroy(e1);
+            cudaGetLastError();
+            if (getenv("STRATA_GLM_CPU_CAL_VERBOSE") != nullptr) {   // (each pass's timings)
+                std::string t;
+                char b[96];
+                for (size_t i = 0; i < std::max({v_c.size(), v_p.size(), v_rt0.size()}); ++i) {
+                    std::snprintf(b, sizeof b, " | CPU %.3f PCIe %.3f helper %.3f + %.3f",
+                                  i < v_c.size() ? v_c[i] : -1.0, i < v_p.size() ? v_p[i] : -1.0,
+                                  i < v_rt0.size() ? v_rt0[i] : -1.0, i < v_rt1.size() ? v_rt1[i] : -1.0);
+                    t += b;
+                }
+                std::fprintf(stderr, "expert helper price passes (ms):%s\n", t.c_str());
+            }
             if (!timed) {
                 H.disable();
                 std::fprintf(stderr, "%s; using the CPU lane\n", terr.c_str());
@@ -2780,31 +2849,47 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
             q = 1.0 - (double) in_vram / (double) std::max<size_t>(1, F->slot_of.size());
         }
         strata::core::HelperCosts C;
-        C.c_ms = F->cpu_c_ms;
+        const auto med = [](std::vector<double> v, double dflt) {
+            if (v.empty()) return dflt;
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        const auto spread = [](const std::vector<double>& v) {   // (max - min) / median, in %
+            if (v.size() < 2) return 0.0;
+            const auto mm = std::minmax_element(v.begin(), v.end());
+            std::vector<double> w = v;
+            std::sort(w.begin(), w.end());
+            return w[w.size() / 2] > 0.0 ? 100.0 * (*mm.second - *mm.first) / w[w.size() / 2] : 0.0;
+        };
+        C.c_ms = med(v_c, F->cpu_c_ms);
         C.over_ms = F->cpu_over_ms;
-        C.p_ms = F->cpu_pd_ms;
+        C.p_ms = med(v_p, F->cpu_pd_ms);
         C.plan = F->lean_armed ? F->cpu_plan_late : F->cpu_plan_start;   // (the lean: every RAM-tier expert on the CPU)
         C.k_routed = g_.n_exp_used;
         C.q_ram = q;
         C.cover = all > 0.0 ? held / all : 0.0;
         if (timed) {
-            C.rt1_ms = std::max(0.0, (rtn - rt1) / (double) (nmax - 1));
-            C.rt0_ms = std::max(0.0, rt1 - C.rt1_ms);
-            C.launch_ms = std::min(la1, lan);
+            C.rt1_ms = med(v_rt1, 0.0);
+            C.rt0_ms = med(v_rt0, 0.0);
+            C.launch_ms = med(v_la, 0.0);
         }
         const strata::core::HelperPrice pr = strata::core::price_expert_helper(C);
         const char* fv = getenv("STRATA_GLM_EXPERT_HELPER_FORCE");
         const bool force = fv != nullptr && std::atoi(fv) != 0;
-        char why[512];
+        char why[768];
         std::snprintf(why, sizeof why, "a route's RAM-tier experts %.3f ms with the CPU lane and PCIe, %.3f ms with the "
                                        "helper (%+.1f%%); an expert %.3f ms on the CPU, %.3f ms over PCIe, the helper's "
-                                       "round trip %.3f ms + %.3f an expert (send %.3f), it holds %.0f%% of the RAM-tier "
-                                       "experts' routes, %.0f%% of a route's experts in RAM",
-                      pr.lane_ms, pr.helper_ms, 0.0 - 100.0 * pr.saving + 0.0, C.c_ms, C.p_ms, C.rt0_ms, C.rt1_ms, C.launch_ms,
-                      100.0 * C.cover, 100.0 * C.q_ram);
+                                       "round trip %.3f ms + %.3f an expert (send %.3f) - medians of %d passes, spread "
+                                       "CPU %.0f%% PCIe %.0f%% helper %.0f%%; it holds %.0f%% of the RAM-tier experts' "
+                                       "routes, %.0f%% of a route's experts in RAM",
+                      pr.lane_ms, pr.helper_ms, 0.0 - 100.0 * pr.saving + 0.0, C.c_ms, C.p_ms, C.rt0_ms, C.rt1_ms,
+                      C.launch_ms, (int) std::max({v_c.size(), v_p.size(), v_rt0.size()}), spread(v_c), spread(v_p),
+                      spread(v_rt0), 100.0 * C.cover, 100.0 * C.q_ram);
+        // declined here only when the helper prices CLEARLY SLOWER (saving below -2%: #77, a margin of -1.4% vs -6.3%
+        // flipped between two boots of one box); anything above goes to the decode trial, which decides
         if (pr.decline && !force) {
-            std::fprintf(stderr, "expert helper declined: the CPU lane is cheaper (%s); running without the helper "
-                                 "(STRATA_GLM_EXPERT_HELPER_FORCE=1 keeps it)\n", why);
+            std::fprintf(stderr, "expert helper declined: the CPU lane is cheaper (%s; the helper prices clearly slower, "
+                                 "no trial); running without the helper (STRATA_GLM_EXPERT_HELPER_FORCE=1 keeps it)\n", why);
             H.disable();
             F->expert_helper.reset();   // (no route has read its ownership table yet; the pool is freed)
             return;
@@ -2812,11 +2897,14 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
         // THE TRIAL (#77): a helper the price keeps is tried in the decode itself, on and off in alternating windows
         // (fast_boundary -> expert_helper_trial_step); STRATA_GLM_EXPERT_HELPER_TRIAL=0 skips it, =N sets the steps a
         // window (default 16); FORCE=1 skips it too
+        // (FORCE=1 skips it unless STRATA_GLM_EXPERT_HELPER_TRIAL is set too: then the trial still decides; =1 is the
+        // default window)
         const char* tv = getenv("STRATA_GLM_EXPERT_HELPER_TRIAL");
-        const int tw = tv != nullptr && tv[0] != '\0' ? std::atoi(tv) : 16;
-        const bool trial = !force && tw > 0;
+        const bool tset = tv != nullptr && tv[0] != '\0';
+        const int tw = tset ? std::atoi(tv) : 16;
+        const bool trial = tw > 0 && (!force || tset);
         if (trial) {
-            F->ht_win = std::max(4, tw);
+            F->ht_win = tw == 1 ? 16 : std::max(4, tw);
             F->ht_i = 0;
             F->ht_n = 0;
             F->ht_dt.clear();
@@ -2824,8 +2912,9 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
             F->ht_cnt[0] = F->ht_cnt[1] = 0;
         }
         std::fprintf(stderr, "expert helper priced: %s -> %s\n", why,
-                     force ? "kept (STRATA_GLM_EXPERT_HELPER_FORCE=1)"
-                     : trial ? "on, tried in the decode next (STRATA_GLM_EXPERT_HELPER_TRIAL=0 skips the trial)"
+                     trial ? "to the decode trial (the helper on and off in alternating windows of the first decode "
+                             "steps; kept only when at least 3% faster - STRATA_GLM_EXPERT_HELPER_TRIAL=0 skips it)"
+                     : force ? "kept (STRATA_GLM_EXPERT_HELPER_FORCE=1: no trial)"
                      : "on (STRATA_GLM_EXPERT_HELPER_TRIAL=0: no trial)");
     }
     // a trial running: this request's steps start a fresh timing, and the window in force says on or off

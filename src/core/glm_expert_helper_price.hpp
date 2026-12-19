@@ -13,7 +13,8 @@
 // plan gives it most of a route (an EPYC with 8-channel DDR4 in #77: 0.136 ms on the CPU vs 0.381 over PCIe, the CPU
 // taking up to 6 of 8) and the CPU lane is already the slower side: the helper adds its launch to that side and saves
 // little.  Both are averaged over f (binomial: each of the K routed experts is a RAM-tier one with probability q, one
-// minus the VRAM hit rate).  The helper is declined when it does not save at least `margin` of that time.
+// minus the VRAM hit rate).  The helper is declined here only when it prices clearly slower (saving below `margin`,
+// -2%: the start-up timings move a few % between boots, #77); anything above goes to the decode trial below.
 // Host only, no CUDA: tests/expert_helper_price_test.cpp.
 #include <algorithm>
 #include <cmath>
@@ -53,7 +54,7 @@ struct HelperPrice {
     double lane_ms = 0.0;     // the RAM-tier experts' expected time a route without the helper
     double helper_ms = 0.0;   // ... with it
     double saving = 0.0;      // 1 - helper_ms / lane_ms (negative: the helper is slower)
-    bool decline = false;     // saving < margin
+    bool decline = false;     // saving < margin (default -2%: a clear loss)
 };
 
 struct HelperCosts {
@@ -66,7 +67,7 @@ struct HelperCosts {
     double cover = 1.0;       // the share of the PCIe side's experts the helper holds
     double rt0_ms = 0.0, rt1_ms = 0.0;   // the helper's round trip: rt0 + rt1 a expert
     double launch_ms = 0.0;   // the lane thread's own time to send a call (before it computes the CPU's share)
-    double margin = 0.02;
+    double margin = -0.02;   // (decline only when the helper prices clearly slower - #77; the decode trial decides the rest)
 };
 
 inline HelperPrice price_expert_helper(const HelperCosts& C) {

@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.281 - unreleased (draft)
+
+**The expert helper: the decode trial decides, the start-up price only stops a clear loss (#77).**
+- On v1.3.280 a two-R9700 box saw the start-up price flip between two boots: declined at -1.4% (the helper priced
+  1.4% faster, under the 2% it had to save), kept at -6.3% with `FORCE=1`, as the link's start-up timing moved from
+  0.282 to 0.315 ms - and the decode trial, the part that measures the real decode, never ran. Now the price declines
+  only when the helper prices clearly slower (more than 2%); anything else goes to the trial, and the line says so:
+  `expert helper priced: ... -> to the decode trial (...)`. Thanks to the reporter for the suggestion.
+- The price re-times its inputs over 5 passes at that moment - the CPU lane (4 of a layer's RAM-held experts a call),
+  the link (zero copy, the decode's path) and the helper's round trip - takes the medians, and prints their spread
+  (`medians of 5 passes, spread CPU a% PCIe b% helper c%`; each pass with `STRATA_GLM_CPU_CAL_VERBOSE=1`).
+- `STRATA_GLM_EXPERT_HELPER_FORCE=1` still skips both price and trial (the docs now say so plainly); with
+  `STRATA_GLM_EXPERT_HELPER_TRIAL` set as well (`=1`: the default window) the trial runs anyway and decides.
+- Checked on one RTX 5090, DeepSeek V4.1 1214, the helper on the model's own card (same-GPU test mode): a split set by
+  hand priced -12.4% goes to the trial, which measures on 5.01 / off 7.09 steps/s and declines it (the pool freed at
+  the request's end); this PC's own split (the CPU takes a route's experts) prices +0.0%, goes to the trial too, and
+  is declined there (on 10.42 / off 10.51). Pass spreads 0-5%. Without the helper the deterministic output is the
+  same as v1.3.280's (md5).
+
 ## v1.3.280 - 2026-12-19
 
 **The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for
