@@ -8,7 +8,7 @@
 |---|---|
 | 0（既定・未設定） | 何も足さない。stdout・stderr とも、この仕組みを入れる前と 1 バイトも変わらない |
 | 1 | system・model・engine・memory（起動時に 1 回ずつ）、req（リクエストごと）、error、exit |
-| 2 | 1 に加えて ub（prefill の ubatch ごと）、mtp（MTP の反復ごと） |
+| 2 | 1 に加えて ub（prefill の ubatch ごと）、mtp（MTP の反復ごと）、pso（その場で作ったパイプラインごと。0.2.7 から） |
 
 範囲外の値は 0〜2 に丸める。値は起動時に 1 回だけ読む。
 
@@ -68,11 +68,15 @@ weights_mb, engram_mb, kv_mb（K・V・ik・pooled）, state_mb（conv・ssm の
 
 ### warm（0.2.7 から。モデルを読んだあと、make_resident の前）
 
-pipelines（バックグラウンドで作り始めた NC カーネルのパイプラインの数。この重みでは 102）。ABYSS_PSO_WARM=0 のときは出ません。終わりの様子は stderr の `abyss-metal: pipelines: N made on use (W ms waited), background D of T in B ms` の 1 行に出ます（--gen は nc-check の行のあと、serve は最初のリクエストの nc-check のあと）。
+pipelines（バックグラウンドで作り始めたパイプラインの数）、run（そのうち prefill と decode の kernel の分）、nc（nc-check の複数列の kernel の分）、ms（作り始める呼び出しにかかった時間。作るのは別のスレッド）。IQ2_XXS の 16 GB の設定で 174 = 68 + 106。ABYSS_PSO_WARM=0 のときは出ません。終わりの様子は stderr の `abyss-metal: pipelines: N made on use (W ms waited), background D of T in B ms` の 1 行に出ます（--gen は nc-check の行のあと、serve は最初のリクエストの nc-check のあと）。N はその場で作った本数、W はその場で作った時間とバックグラウンドの完成を待った時間の合計。
 
 ### ncc（0.2.7 から。nc-check の 1 本ごと）
 
 key（重みの型と列数）、ok、ms（その 1 本にかかった時間、小数 2 桁）、pso_ms（パイプラインを作った、またはバックグラウンドの完成を待った時間）、pso_new（その 1 本で新しく作ったパイプラインの数）、gpu_wait_ms（コマンドバッファの完了を待った時間。GPU のほかの仕事の後ろに並んだ分も入る）、gpu_ms（GPU の上での時間、小数 3 桁）。
+
+### pso（0.2.7 から。ABYSS_LOG=2 のときだけ）
+
+name（kernel の名前）、ms（作るのにかかった時間、小数 2 桁）。前倒しに入っておらず、使うときにその場で作ったパイプラインを 1 本ずつ出します。
 
 ### req（serve のリクエストが終わるごと。DONE の直前）
 

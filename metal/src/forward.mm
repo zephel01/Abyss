@@ -513,10 +513,50 @@ std::vector<std::string> Engine::nc_kernel_names() const {
     }
     toks.push_back("a4");   // hc_up8_a4 (the others are not names)
     std::vector<std::string> v;
-    for (const char *suf : {"_c8", "_c4", "_c3", "_c2", ""})
+    for (const char *suf : {"_c8", "_c4", "_c3", "_c2", ""}) {
         for (const std::string &tok : toks)
             for (const char *f : fam) v.push_back(f + tok + suf);
-    v.push_back("gemv_q8w_r1s1");
+        v.push_back(std::string("gemv_q8w_r1s1") + suf);   // mix's hyper-connection GEMV (MTP's columns too)
+    }
+    return v;
+}
+
+static const char *mm_kernel(uint32_t type, int tile);   // below
+
+std::vector<std::string> Engine::run_kernel_names() const {
+    // 0.2.7 (#75): the prefill's and decode's own kernels (not the NC set), for Mtl::warm.  In a request's order: the
+    // gemm prefill's (when ub), then a column's (decode, and a short prompt's prefill), then MTP's.  Where a choice
+    // hangs on a value known only at run time (the indexer's rank kernel by the context, the gdn path) both are in;
+    // a name missed here is still made on first use (correct, only slower), and a name not in the metallib is dropped
+    const Hparams &h = md_->hp;
+    const bool mlx = md_->mlx;
+    const char *ple_s = stage_ ? "ple_gather_staged" : mlx ? "ple_gather_mlx" : "ple_gather";
+    const std::string emb = md_->token_embd.type == T_A8G64 ? "embed_a8g64" : "embed_iq4nl";
+    std::vector<std::string> v;
+    if (ub > 0) {
+        static const char *const sfx[3] = {"", "_xf", "_xf32"};
+        v.insert(v.end(), {emb + "_t", "hc_pre2_t", "hc_lo_t", "hc_combine_t", "gdn_seq", "gdn_conv_save",
+                           "attn_prep_t", "pool_ub", "moe_topk4_t", "moe_topk", "moe_map", "swiglu_t", "moe_combine_t",
+                           std::string(ple_s) + "_t", "ple_mix"});
+        for (uint32_t t : wtypes_) {
+            const char *k = mm_kernel(t, mm_tile_);
+            if (!k) continue;
+            v.push_back(k);
+            v.push_back(std::string("mm_id_") + (mm_kernel(t, 0) + 3) + sfx[mm_tile_]);
+            if (mm_tile_ != 2) v.push_back(mm_kernel(t, 2));   // the float-W tile (mm_f32_xf32 and the like)
+        }
+    }
+    const bool w2 = wide_hcpre && h.E <= 4096, t4 = wide_topk && h.n_exp <= 256;
+    v.insert(v.end(), {emb, w2 ? "hc_pre2" : "hc_pre", "rms_rows", "hc_lo", "hc_combine",
+                       gdn_nc == 8 ? "gdn_t8" : "gdn_t4", "gdn_conv_step", "gdn_conv", "gdn_step", "attn_prep",
+                       "qsa_score", attn_v0 ? "qsa_rank" : "qsa_rank_sg", "qsa_select", "qsa_list",
+                       attn_v0 ? "attn_decode" : "attn_split", "attn_merge", t4 ? "moe_topk4" : "moe_topk",
+                       "moe_union", "swiglu", "moe_combine", ple_s, "ple_mix", "argmax_part", "argmax_final"});
+    if (wtypes_.count(T_Q5_K)) {
+        if (wide_down) v.push_back("gemv_q5w_r2s4");
+        if (wide_gu) v.push_back("gemv_guq5w_r2s4");
+    }
+    if (md_->has_mtp) v.insert(v.end(), {"copy_f32", "mtp_cat"});
     return v;
 }
 

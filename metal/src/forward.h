@@ -245,6 +245,7 @@ public:
     // 0.2.7: the pipelines the NC-column dispatches and their fallbacks may make (by the weights' types; those in the
     // metallib), for Mtl::warm at load
     std::vector<std::string> nc_kernel_names() const;
+    std::vector<std::string> run_kernel_names() const;   // the prefill's and decode's (Mtl::warm)
     // the most the check's buffers (ncc_scr: freed after the encode, not in tracked_bytes) can hold at once, for the
     // memory check: 7 buffers (mix's check, the most) of NCOL columns of the largest vector a check has
     uint64_t ncc_bytes_max() const;

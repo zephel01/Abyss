@@ -1515,12 +1515,16 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "abyss-metal: going on anyway; if loading fails or generation stalls, see the advice above\n");
             }
         }
-        // 0.2.7 (#75): the NC-column kernels' pipelines (and their fallbacks') built in the background from here, so
-        // that the first request's nc-check does not wait for the compiler (a cold shader cache: after an install or
-        // a macOS update). ABYSS_PSO_WARM=0: made on first use, as before
+        // 0.2.7 (#75): the pipelines the first request uses - the prefill's and decode's, then the NC-column kernels'
+        // (and their fallbacks') - built in the background from here, so that the request does not wait for the
+        // compiler (a cold shader cache: after an install or a macOS update); one not done yet when the request needs
+        // it is waited for (Mtl::pso). ABYSS_PSO_WARM=0: made on first use, as before
         if (!(getenv("ABYSS_PSO_WARM") && atoi(getenv("ABYSS_PSO_WARM")) == 0) && mode != "--tensors") {
-            const int n = m.warm(e.nc_kernel_names());
-            if (LOG) LogLine("warm").kv("pipelines", n).emit();
+            const double tw = now_ms();
+            const int nr = m.warm(e.run_kernel_names());
+            const int nn = m.warm(e.nc_kernel_names());
+            // ms: the time warm() itself took on this thread (the load's share; the pipelines are built elsewhere)
+            if (LOG) LogLine("warm").kv("pipelines", nr + nn).kv("run", nr).kv("nc", nn).kv("ms", now_ms() - tw, 2).emit();
         }
         if (!m.make_resident(err)) {
             fprintf(stderr, "abyss-metal: cannot make the buffers resident: %s\n", err.c_str());

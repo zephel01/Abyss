@@ -1,5 +1,6 @@
 // mtl.mm - see mtl.h.
 #include "mtl.h"
+#include "log.h"
 
 #include <algorithm>
 #include <chrono>
@@ -163,8 +164,11 @@ id<MTLComputePipelineState> Mtl::pso(const std::string &name) {
         std::lock_guard<std::mutex> lk(psmu_);
         psos_[name] = p;
     }
-    pso_ms += mono_ms() - t0;
+    const double ms = mono_ms() - t0;
+    pso_ms += ms;
     ++pso_n;
+    // level 2: each pipeline made on the caller's thread (not warmed ahead), to see which ones a cold start waits for
+    if (log_level() >= 2) LogLine("pso").kv("name", name).kv("ms", ms, 2).emit();
     return p;
 }
 

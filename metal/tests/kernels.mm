@@ -302,6 +302,35 @@ static const char *gemv_name(uint32_t t) {
 // ---------------------------------------------------------------- GEMV
 // nmat stacked matrices [M, K]; batch b uses ids[b] (or b); x at b * x_bs, y at b * y_bs
 // 0.2.7 (#75): the memory check on a 16 GB Mac (mem_fit: the limit's source, fits with MEM_MARGIN_MB, the suggestion)
+// 0.2.7 (#75): Mtl::warm builds pipelines in the background; a pso() that comes before they are done waits for them
+// (not made again), one not warmed is made on use, a name not in the metallib is left out.  Its own Mtl: the
+// pipelines are new to it
+static void test_psowarm() {
+    Mtl W;
+    std::string err;
+    if (!W.init(err)) { report("psowarm init", false, 0, err.c_str()); return; }
+    const std::vector<std::string> names = {"argmax_part", "argmax_final", "moe_combine", "hc_lo", "copy_f32",
+                                            "gemv_q8_0_c8", "gemv_q8_0", "no_such_kernel"};
+    const int n = W.warm(names);
+    report("psowarm skips a missing name", n == (int) names.size() - 1, n, "started");
+    report("psowarm counts", W.warm_n == n, W.warm_n, "warm_n");
+    // at once, in reverse: the last started are the least likely done
+    bool all = true, same = true;
+    for (int i = (int) names.size() - 2; i >= 0; --i) {
+        id<MTLComputePipelineState> a = W.pso(names[i]), b = W.pso(names[i]);
+        all &= a != nil && a.maxTotalThreadsPerThreadgroup > 0;
+        same &= a == b;
+    }
+    report("psowarm pipelines usable before warm-up ends", all, 0, "");
+    report("psowarm one pipeline a name", same, 0, "");
+    report("psowarm none made again on use", W.pso_n == 0, W.pso_n, "pso_n");
+    report("psowarm all done", W.warm_done.load() == n, W.warm_done.load(), "warm_done");
+    W.pso("rms_rows");   // not warmed: made on use
+    report("psowarm a name not warmed is made", W.pso_n == 1, W.pso_n, "pso_n");
+    // a second warm() of done names starts nothing
+    report("psowarm again starts nothing", W.warm(names) == 0, 0, "");
+}
+
 static void test_memfit() {
     const uint64_t MB = 1048576, mem = 16384;
     struct Case {
@@ -2247,6 +2276,7 @@ int main(int argc, char **argv) {
     auto want = [&](const char *g) { return !only || strstr(g, only); };
 
     if (want("memfit")) test_memfit();
+    if (want("psowarm")) test_psowarm();
     if (want("nccheck")) {
         for (int nc : {2, 8}) {
             test_nccheck(QT[3], 2048, 1003, nc);   // Q8_0, a ragged M
