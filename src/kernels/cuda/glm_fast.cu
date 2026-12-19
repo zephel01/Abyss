@@ -6961,12 +6961,11 @@ void rms_q8(float* h, const float* add, const float* w, float eps, int n, float*
     launch_check("rms_q8");
 }
 
-void rms_q8_post(float* h, const float* add, const float* pw, float peps, const float* w, float eps, int n, float* x,
-                 void* xq, int rows, int64_t ld, cudaStream_t s) {
+void rms_q8_post(float* h, int64_t hs, const float* add, int64_t as, const float* pw, float peps, const float* w, float eps,
+                 int n, float* x, int64_t xs, void* xq, int64_t qs, int rows, cudaStream_t s) {
     if (rows < 1) return;
-    const int64_t qs = ld / 32;   // (block_q8_1 rows of ld values)
-    if (n <= 4096) rms_q8_kernel<4><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, ld, ld, ld, qs, pw, peps);
-    else rms_q8_kernel<8><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, ld, ld, ld, qs, pw, peps);
+    if (n <= 4096) rms_q8_kernel<4><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, hs, as, xs, qs, pw, peps);
+    else rms_q8_kernel<8><<<rows, 1024, 0, s>>>(h, add, w, eps, n, x, (block_q8_1*) xq, hs, as, xs, qs, pw, peps);
     launch_check("rms_q8_post");
 }
 

@@ -503,7 +503,13 @@ bool attn_rows(const float* q, const uint16_t* kc, const uint16_t* vc, int ring,
     const int pairs = T * n_head;
     const int64_t keys = window > 0 ? std::min<int64_t>(window, p0 + T) : p0 + T;
     const int ms = std::max(1, std::min<int>(max_splits, (int) ((keys + kRowSplitKeys - 1) / kRowSplitKeys)));
-    const int64_t len = ((keys + ms - 1) / ms + 31) / 32 * 32;   // (the longest split of any row)
+    // (the longest split of any row: a row with fewer keys may take fewer splits, each longer than the last row's)
+    int64_t len = 0;
+    for (int t = 0; t < T; ++t) {
+        const int64_t p = p0 + t, lo = window > 0 && p - window + 1 > 0 ? p - window + 1 : 0, n = p - lo + 1;
+        const int64_t sp = std::max<int64_t>(1, std::min<int64_t>(ms, (n + kRowSplitKeys - 1) / kRowSplitKeys));
+        len = std::max(len, ((n + sp - 1) / sp + 31) / 32 * 32);
+    }
     if (part == nullptr || pairs >= 1024 || len > 11776) return false;
     (kv == 2 ? attn_rows_kernel<2> : attn_rows_kernel<0>)<<<dim3((unsigned) pairs, (unsigned) ms), kWarps * 32,
                                                              (size_t) len * sizeof(float), s>>>(

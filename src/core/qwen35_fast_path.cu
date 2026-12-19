@@ -2247,8 +2247,8 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
         const auto& Ly = F->L[(size_t) il];
         // the residual R (state_) takes the last FFN's output, then x = rms(R) * attn_norm (and its q8_1)
         if (mfuse && il > l0_)
-            gf::rms_q8_post(state_, F->ffn, F->L[(size_t) il - 1].mu_post_f, g.muse_post_eps, Ly.attn_norm, g.norm_eps,
-                            g.n_embd, F->x, F->xq, 1, g.n_embd, s);
+            gf::rms_q8_post(state_, 0, F->ffn, 0, F->L[(size_t) il - 1].mu_post_f, g.muse_post_eps, Ly.attn_norm,
+                            g.norm_eps, g.n_embd, F->x, 0, F->xq, 0, 1, s);
         else
         gf::rms_q8(state_, il == l0_ ? nullptr : F->ffn, Ly.attn_norm, g.norm_eps, g.n_embd, F->x, F->xq, s);
         if (prism_l(il) && !prism_in(F->x, g.n_embd, 1, g.n_embd, F->xq, nullptr, 0, s)) { err = "prism: the mixer's input"; return false; }
@@ -2272,8 +2272,8 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
             if (!fast_qwen35_attn(il, p, err)) return false;
         }
         if (mfuse) {
-            gf::rms_q8_post(state_, F->mixer, Ly.mu_post_a, g.muse_post_eps, Ly.post_norm, g.norm_eps, g.n_embd, F->x,
-                            F->xq, 1, g.n_embd, s);
+            gf::rms_q8_post(state_, 0, F->mixer, 0, Ly.mu_post_a, g.muse_post_eps, Ly.post_norm, g.norm_eps, g.n_embd,
+                            F->x, 0, F->xq, 0, 1, s);
         } else {
         if (g.muse) strata::kernels::muse::norm_rows(F->mixer, Ly.mu_post_a, g.muse_post_eps, 1, g.n_embd, s);   // (its post norm)
         abl_out(il, 0, F->mixer, 1, g.n_embd, s);
@@ -2311,8 +2311,8 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end()) { err = "qwen35moe: output_norm.weight"; return false; }
     if (mfuse)
-        gf::rms_q8_post(state_, F->ffn, F->L[(size_t) l1_ - 1].mu_post_f, g.muse_post_eps, nw->second, g.norm_eps,
-                        g.n_embd, F->head_x, F->head_xq, 1, g.n_embd, s);
+        gf::rms_q8_post(state_, 0, F->ffn, 0, F->L[(size_t) l1_ - 1].mu_post_f, g.muse_post_eps, nw->second,
+                        g.norm_eps, g.n_embd, F->head_x, 0, F->head_xq, 0, 1, s);
     else
     gf::rms_q8(state_, F->ffn, nw->second, g.norm_eps, g.n_embd, F->head_x, F->head_xq, s);
     if (prism_on() && !prism_q8(F->head_x, g.n_embd, 1, F->head_xq, s)) { err = "prism: the head's input"; return false; }
