@@ -424,8 +424,8 @@ BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じフ�
 | `Q4_K_M`（AtomicChat、2 分割） | 59.1 GB | 55.7 GB: Q4_K / Q6_K。残りも Q4_K / Q6_K | 読み込める。十分には測っていない | `--model nemochonk-nano --quant Q4_K_M` |
 | `IQ2_XXS` / `Q4_K_M`（[AtomicChat の Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)） | 28.9 / 59.1 GB | AtomicChat と同じ | 読み込める。十分には測っていない | `--model nemochonk-nano-unc`（`--quant Q4_K_M`） |
 | `IQ2_M`（[ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)） | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S。残りは Q8_0 | 読み込める。十分には測っていない | `--model nemochonk-nano-ggml` |
-| `MXFP4`（ggml-org） | 59.9 GB | 47.9 GB: MXFP4。残りは BF16 | 読み込める。十分には測っていない | `--model nemochonk-nano-ggml --quant MXFP4` |
-| `MXFP4_MOE`（[lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割） | 55.2 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 読み込める。十分には測っていない | `--model nemochonk-nano-lms` |
+| `MXFP4`（ggml-org） | 59.9 GB | 47.9 GB: MXFP4。残りは BF16 | 測定済み: llama.cpp の perplexity 11.7124。同じファイルの llama.cpp と比べて KL 0.00055、1 位のトークンの一致 99.0%。デコード 116〜117 tok/s（llama.cpp は 69.8、`-ncmoe 23`）。プロンプト 8K 2,826 tok/s、32K 5,498（llama.cpp の pp2048 は 213）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-ggml --quant MXFP4` |
+| `MXFP4_MOE`（[lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割） | 55.2 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み（unsloth のものと同じ構成）: llama.cpp の perplexity 11.7216。同じファイルの llama.cpp と比べて KL 0.00141、1 位のトークンの一致 97.6%。デコード 157〜160 tok/s（llama.cpp は 90.5、`-ncmoe 19`）。プロンプト 8K 3,171 tok/s、32K 5,670（llama.cpp の pp2048 は 230）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-lms` |
 
 ### Gemma 4 26B-A4B（ベータ）
 

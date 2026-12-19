@@ -220,7 +220,8 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, text only, a 32,768-token context
 in this version; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
 GPU, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005). unsloth's UD-Q4_K_XL
-(`nemochonk-nano-ud`) is the recommended file and the one measured; the others load but are not fully measured.
+(`nemochonk-nano-ud`) is the recommended file; it, `nemochonk-nano-lms` and `nemochonk-nano-ggml --quant MXFP4` are
+measured; the others load but are not fully measured.
 **License: Mistral 5 Ecosystem Open-Weight License** (offering the model as a service, or use by an organisation with
 more than $1B of yearly revenue, needs a commercial license from Mistral):
 
@@ -2254,8 +2255,9 @@ The engine runs Mistral's [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.c
 blocks over 3 residual streams, 32 of them gated-delta-product mixers and 8 attention blocks with one KV head, and a
 latent MoE of 512 experts, top 10, in 28 blocks) from third-party GGUFs, as their makers quantized them. Each is its own
 `--model`, with `--quant` where a repo has two files set up; every file is pinned to a commit and checked against its
-SHA-256. **unsloth's UD-Q4_K_XL (`--model nemochonk-nano-ud`) is the recommended file and the one measured**; the others
-load, but are not fully measured:
+SHA-256. **unsloth's UD-Q4_K_XL (`--model nemochonk-nano-ud`) is the recommended file**; it, lmstudio-community's MXFP4_MOE
+(as fast) and ggml-org's MXFP4 (BF16, closest to llama.cpp, ~117 tok/s decode) are measured; the others load, but are
+not fully measured:
 
 | `--model` | file | size | experts | for |
 | --- | --- | ---: | --- | --- |

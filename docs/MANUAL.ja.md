@@ -218,8 +218,9 @@ top_p 0.95）。プロンプトは約 90 tok/s（4K のプロンプトに約 45 
 
 Mistral の NemoChonk-Nano-95B-A7B-Preview（「Mistral 5 Nano」。ベータ、NVIDIA、GPU 1 枚、テキストだけ、このバージョンでは
 コンテキスト 32,768 トークン。[NemoChonk-Nano](#nemochonk-nanoベータ)）: 24〜32 GB の GPU 向けに、各作者が量子化した GGUF を
-そのまま使います。サンプリングはモデルカードの値（temperature 1.0、top_p 1.0、min_p 0.005）。推奨で、測ってあるのは unsloth の
-UD-Q4_K_XL（`nemochonk-nano-ud`）です。ほかのファイルは読み込めますが、十分には測っていません。**ライセンスは Mistral 5 Ecosystem
+そのまま使います。サンプリングはモデルカードの値（temperature 1.0、top_p 1.0、min_p 0.005）。推奨は unsloth の
+UD-Q4_K_XL（`nemochonk-nano-ud`）で、これと `nemochonk-nano-lms`、`nemochonk-nano-ggml --quant MXFP4` は測ってあります。
+ほかのファイルは読み込めますが、十分には測っていません。**ライセンスは Mistral 5 Ecosystem
 Open-Weight License**（モデルをサービスとして他者に提供する場合と、年間売上が 10 億ドルを超える組織が使う場合は、Mistral の
 商用ライセンスが必要です）:
 
@@ -2139,7 +2140,8 @@ DSpark のヘッドがありません）、OpenAI / Anthropic のツール呼び
 残差ストリームの上に 40 ブロック。うち 32 が gated delta product のミキサー、8 が KV ヘッド 1 本のアテンションで、28 ブロックに
 512 エキスパート（上位 10）の latent MoE）を、各作者が量子化した GGUF のまま動かします。ファイルごとに `--model` があり、
 1 つのリポジトリに 2 つあるものは `--quant` で選びます。どのファイルもコミットを固定し、SHA-256 で確かめます。
-**推奨で、測ってあるのは unsloth の UD-Q4_K_XL（`--model nemochonk-nano-ud`）です**。ほかのファイルは読み込めますが、
+**推奨は unsloth の UD-Q4_K_XL（`--model nemochonk-nano-ud`）です**。これと lmstudio-community の MXFP4_MOE（同じ速さ）、
+ggml-org の MXFP4（BF16。llama.cpp に最も近く、デコード約 117 tok/s）は測ってあります。ほかのファイルは読み込めますが、
 十分には測っていません:
 
 | `--model` | ファイル | サイズ | エキスパート | 向き |

@@ -96,16 +96,18 @@
     ./setup-deepseek.sh --model hydra        Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash), zephel01's IQ2_XXS 32G96G (beta)
     ./setup-deepseek.sh --model nemochonk-nano  NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, text
                                              only, a 32,768-token context in this version; Mistral 5 Ecosystem Open-Weight
-                                             License; the tested file is --model nemochonk-nano-ud below, the others
-                                             load but are not fully measured): AtomicChat's IQ2_XXS (28.9 GB, all in
-                                             VRAM on a 32 GB GPU; --quant Q4_K_M: 59.1 GB, a 24-32 GB GPU + 64 GB RAM)
+                                             License; tested: --model nemochonk-nano-ud below, -lms and -ggml --quant
+                                             MXFP4; the others load but are not fully measured): AtomicChat's
+                                             IQ2_XXS (28.9 GB, all in VRAM on a 32 GB GPU; --quant Q4_K_M: 59.1 GB,
+                                             a 24-32 GB GPU + 64 GB RAM)
     ./setup-deepseek.sh --model nemochonk-nano-unc  the same uncensored by AtomicChat (refusals edited out by its maker):
                                              its IQ2_XXS (28.9 GB; --quant Q4_K_M: 59.1 GB)
     ./setup-deepseek.sh --model nemochonk-nano-ggml  the same, ggml-org's IQ2_M (37.0 GB, a 32 GB GPU + 32 GB RAM;
                                              --quant MXFP4: 59.9 GB, BF16 + Mistral's own MXFP4 experts, the
-                                             reference file; a 32 GB GPU + 64 GB RAM)
+                                             reference file; a 32 GB GPU + 64 GB RAM; measured, decode ~117 tok/s)
     ./setup-deepseek.sh --model nemochonk-nano-lms  the same, lmstudio-community's MXFP4_MOE (55.2 GB, the experts in
-                                             Mistral's own MXFP4; a 24-32 GB GPU + 64 GB RAM)
+                                             Mistral's own MXFP4, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM;
+                                             measured, as fast as -ud)
     ./setup-deepseek.sh --model nemochonk-nano-ud  the same, unsloth's UD-Q4_K_XL (53.4 GB, 2 shards: the experts in
                                              Mistral's own MXFP4, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM) - the
                                              recommended, measured file
@@ -1546,7 +1548,12 @@ MODELS = {
     # on the same file KL 0.00134, same top-1 98.0%; decode 156-159 tok/s (llama.cpp 90.9, -ncmoe 19); ~65 s to the
     # server ready; the server's checks (Japanese, effort low / high, a tool round trip, a JSON schema, needles at 14K
     # and 21.8K in a 32K context) pass.  Earlier: our BF16 + MXFP4 conversion (not on Hugging Face) against llama.cpp,
-    # KL 0.00059, same top-1 98.9%.  The other files load (AtomicChat's IQ2_XXS all in VRAM, a 22.0 GB pool) but are
+    # KL 0.00059, same top-1 98.9%.  Also measured (2026-12-19, same machine and method, each against llama.cpp on
+    # its own file; the server's checks Japanese / effort / tool round trip / JSON schema pass): lmstudio's MXFP4_MOE
+    # (the same layout as unsloth's) PPL 11.7216, KL 0.00141 decode / 0.00114 prompt, same top-1 97.6-97.8%, decode
+    # 157-160 tok/s (llama.cpp 90.5, -ncmoe 19), prompts 8K 3,171 / 32K 5,670 tok/s; ggml-org's MXFP4 (BF16) PPL
+    # 11.7124, KL 0.00055 / 0.00054, same top-1 99.0%, decode 116-117 tok/s (llama.cpp 69.8, -ncmoe 23), prompts 8K
+    # 2,826 / 32K 5,498 tok/s.  The other files load (AtomicChat's IQ2_XXS all in VRAM, a 22.0 GB pool) but are
     # not fully measured - the VRAM / RAM sizes named for them are computed from the files' sizes
     "nemochonk-nano": nemochonk_entry(
         "nemochonk-nano", "AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "00da9f5e09de51131679705f0e655ecf7e0412be",
@@ -3151,8 +3158,9 @@ def main() -> int:
                     "qwen38: Qwen3.8-Flash-Next, glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size), "
                     "hydra: Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash; zephel01's IQ2_XXS 32G96G), "
                     "nemochonk-nano: NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, text only, a "
-                    f"{NEMOCHONK_CONTEXT}-token context; Mistral 5 Ecosystem Open-Weight License; the tested file is "
-                    "nemochonk-nano-ud, the others load but are not fully measured: AtomicChat's IQ2_XXS, all in VRAM "
+                    f"{NEMOCHONK_CONTEXT}-token context; Mistral 5 Ecosystem Open-Weight License; tested: "
+                    "nemochonk-nano-ud, nemochonk-nano-lms and nemochonk-nano-ggml's MXFP4, the others load but are not "
+                    "fully measured: AtomicChat's IQ2_XXS, all in VRAM "
                     "on a 32 GB GPU, or Q4_K_M, a 24-32 GB GPU + 64 GB RAM), nemochonk-nano-unc: the same uncensored "
                     "(AtomicChat's, refusals edited out by its maker: IQ2_XXS or Q4_K_M), nemochonk-nano-ggml: the same, "
                     "ggml-org's IQ2_M (a 32 GB GPU + 32 GB RAM; or MXFP4), nemochonk-nano-lms: the same, lmstudio-community's "
@@ -3400,7 +3408,8 @@ def main() -> int:
         S.say(f"  {model['title']} is new in this version (BETA): a context of {NEMOCHONK_CONTEXT:,} tokens, text only, "
               "the RAM tier's experts computed on the CPU lane; MTP drafts opt-in only (STRATA_NC_MTP=1, slower with the lane on)")
         S.say("  Measured on an RTX 5090 + RAM tier 60 GB: unsloth's UD-Q4_K_XL (--model nemochonk-nano-ud, the tested "
-              "file) decodes 156-159 tok/s; the other files load but are not fully measured (their sizes are computed)")
+              "file) decodes 156-159 tok/s, lmstudio's MXFP4_MOE 157-160, ggml-org's MXFP4 116-117; the other files load but "
+              "are not fully measured (their sizes are computed)")
         S.say("  " + NEMOCHONK_LICENSE)
         if model.get("chat_template"):
             S.say("  AtomicChat's files carry a simplified chat template (text only: no tools, no [THINK] reasoning, "
