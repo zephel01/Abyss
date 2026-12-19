@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.276 - unreleased (draft)
+
+**Muse-Glimmer-1.5-30B in the setup (beta): `./setup-deepseek.sh --model muse-glimmer`.**
+- **Muse-Glimmer-1.5-30B** (Meta, GGUF arch `muse-glimmer`; beta, NVIDIA only, one GPU, text only; Apache-2.0): dense
+  28B, 52 layers - 39 with a 2,048-position sliding window and 13 with global attention. unsloth's UD-Q4_K_XL (15.7 GB,
+  the default) or `--quant Q8_0` (29.6 GB), pinned to a commit and checked against its SHA-256; the FFN rows that do not
+  fit the GPU go to RAM. RTX 5090, all in VRAM, Abyss / llama.cpp on the same file: UD-Q4_K_XL decode 87 / 85 tok/s,
+  prompts 2K / 8K / 32K 4,427 / 4,283 / 3,920 against 4,223 / 4,006 / 3,738; Q8_0 decode 53 / 53, prompts 4,229 /
+  4,053 / 3,812 against 4,104 / 3,918 / 3,665. KL against llama.cpp 0.00037 (UD-Q4_K_XL).
+- Drafts: the n-gram drafts are on. The repo's DFlash-2 drafter is opt-in (`STRATA_MUSE_DFLASH=<its GGUF>`, ~3.1 GB of
+  VRAM, dropped when the FFN would not fit beside it - Q8_0 on a 32 GB GPU): UD-Q4_K_XL 102-178 tok/s, the output the
+  same as without drafts.
+- Server: `reasoning_effort` low / medium / high / xhigh (default xhigh; thinking cannot be turned off); the model's
+  recipients `self` (reasoning), `commentary` and `user` (the answer); tool calls in its `atem` form. Not yet: images,
+  conversation slots.
+- The verify window's exact GEMVs (`glm_mvn`, every model with drafts on CUDA) compute two rows a warp at 3+ columns for
+  Q4_K / Q5_K / Q6_K: the same bits as before (all four types, 224 synthetic shapes, and Muse-Glimmer, Qwen3.8-Flash-Next
+  and DeepSeek V4.1 logits compared byte for byte), 10-32% faster at 3-7 columns on an RTX 5090. Q8_0 keeps one row a
+  warp: two were up to 86% slower there.
+
 ## v1.3.274 - 2026-12-19
 
 **NemoChonk-Nano (Mistral 5 Nano) in the setup (beta): `./setup-deepseek.sh --model nemochonk-nano-ud`. The Decode

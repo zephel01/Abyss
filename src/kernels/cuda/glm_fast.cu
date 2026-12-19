@@ -5570,9 +5570,11 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             const int split = sforce > 0 ? sforce
                             : split_env >= 0 ? (split_env == 2 || split_env == 4 ? split_env : 1)
                             : (acc < 256 || (q6k_split && T == 14 && acc <= 4096)) ? 4 : 1;
-            // (3+ columns: two rows a warp, mvn_kernel_t2 - the same bits; STRATA_GLM_MVN_2ROW=0: one)
-            static const bool two_env = [] { const char* v = getenv("STRATA_GLM_MVN_2ROW"); return v == nullptr || std::atoi(v) != 0; }();
-            const bool two = two_env && nc >= 3 && (T == 12 || T == 8 || T == 14 || T == 13);
+            // (3+ columns: two rows a warp, mvn_kernel_t2 - the same bits; STRATA_GLM_MVN_2ROW=0: one.  Q4_K / Q5_K / Q6_K
+            // only by default: Q8_0 measured slower two rows a warp - RTX 5090, synthetic rows, 7 columns: 6656 x 19968
+            // 145 -> 270 us, 19968 x 6656 gate+up 227 -> 284, while Q4_K / Q5_K / Q6_K gained 15-32%.  =2: Q8_0 too)
+            static const int two_env = [] { const char* v = getenv("STRATA_GLM_MVN_2ROW"); return v == nullptr ? 1 : std::atoi(v); }();
+            const bool two = two_env != 0 && nc >= 3 && (T == 12 || T == 14 || T == 13 || (T == 8 && two_env == 2));
             static const int rows_w = [] { const char* v = getenv("STRATA_GLM_MVN_ROWS"); return v && std::atoi(v) == 4 ? 4 : 2; }();
             if (split > 1 || two) {
                 const int rpb = (two ? rows_w : 1) * (MV_ROWS / split);

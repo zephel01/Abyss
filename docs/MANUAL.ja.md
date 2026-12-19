@@ -242,6 +242,14 @@ Google の Gemma 4 26B-A4B（ベータ、NVIDIA、GPU 1 枚、テキストだけ
 ./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf（17.0 GB）
 ```
 
+Meta の Muse-Glimmer-1.5-30B（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Muse-Glimmer-1.5-30B](#muse-glimmer-15-30bベータ)）:
+16〜32 GB の GPU（GPU に入らない FFN の行は RAM へ）と RAM 32 GB 以上向けの unsloth の UD-Q4_K_XL（`--quant Q8_0` で 29.6 GB）。
+サンプリングはモデルカードの値（temperature 1.0、top_p 0.95、top_k 64）:
+
+```sh
+./setup-deepseek.sh --model muse-glimmer --download-model   # Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf（15.7 GB）
+```
+
 Inkling 2 Small（Thinking Machines、594B の MoE。ベータ、NVIDIA、GPU 1 枚、テキストだけ。[docs/inkling](inkling/README.ja.md)）:
 peasantsmith の IQ2_XXS-mix（4 分割、150.0 GB、llama.cpp PR #32187 のレイアウト）を GPU 32 GB + RAM 96〜128 GB 向けに。
 入らない専門家は SSD から読みます。RTX 5090 + RAM 123 GB（RAM 層 89 GB）、文脈 64K: decode は 4K のプロンプトの後 31.2 tok/s、
@@ -2201,6 +2209,35 @@ Gemma に思考の段階はありません）。思考（`<|channel>thought ... 
 Anthropic のツール呼び出しとして返ります。結果は同じターンの `<|tool_response>response:NAME{...}` として戻します。速度と確認:
 RTX 5090 で生成 202 tok/s（UD-Q4_K_XL、4K プロンプト、全部 VRAM）、12 GB に絞って 173。プロンプトはいまは 1 トークンずつです（[docs/MODELS](MODELS.ja.md#gemma-4-26b-a4bベータ)）。まだのもの: リポジトリの MTP ドラフター、画像、AMD（HIP）。
 
+## Muse-Glimmer-1.5-30B（ベータ）
+
+エンジンは Meta の Muse-Glimmer-1.5-30B（Apache-2.0。GGUF のアーキテクチャ `muse-glimmer`）を動かします。密な 28B のモデルで
+52 層。39 層が 2,048 位置のスライディングウィンドウ（RoPE あり）、13 層が全体 attention（RoPE なし）。GQA 32 / 2 で q / k に
+ノルム、チャンネルごとのシグモイドの出力ゲート、サンドイッチ型のノルム、ロジットのソフトキャップがあります。
+`./setup-deepseek.sh --model muse-glimmer` で unsloth の [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)
+（コミット `29b3d2c`）の `UD-Q4_K_XL`（15.7 GB、既定）か `--quant Q8_0`（29.6 GB）を入れ（Hugging Face の SHA-256 で確かめます）、
+パックし、モデルカードのサンプリング（temperature 1.0、top_p 0.95、top_k 64）で設定を書きます。GPU に入らない FFN の行は RAM へ。
+NVIDIA だけ、GPU 1 枚、テキストだけ（リポジトリの mmproj は読みません）。
+
+**速度と品質。** RTX 5090、全部 VRAM。生成は短いチャットのプロンプトの後、ドラフトなしの tok/s。プロンプトも tok/s。
+llama.cpp は同じファイルの llama-bench:
+
+| ファイル | 生成 Abyss / llama.cpp | プロンプト 2K / 8K / 32K（Abyss） | llama.cpp |
+| --- | ---: | ---: | ---: |
+| `UD-Q4_K_XL` | 87 / 85 | 4,427 / 4,283 / 3,920 | 4,223 / 4,006 / 3,738 |
+| `Q8_0` | 53 / 53 | 4,229 / 4,053 / 3,812 | 4,104 / 3,918 / 3,665 |
+
+同じファイルの llama.cpp との KL（UD-Q4_K_XL、4,599 位置）は 0.00037、最上位のトークンの一致は 99.3%。
+
+**ドラフト。** n-gram のドラフトは既定でオン。リポジトリの DFlash-2 ドラフターは任意です。同じリポジトリから
+`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` を落とし、設定の env に `STRATA_MUSE_DFLASH=<そのファイル>` を書きます。VRAM を約 3.1 GB
+使い、横に FFN が入らないとき（32 GB の GPU で Q8_0）はドラフターを外してそのまま動きます。UD-Q4_K_XL、貪欲 128〜512 トークンで
+102〜178 tok/s（コードが速く、日本語が遅い）。出力はドラフトなしと同じです。
+
+**サーバー。** `reasoning_effort` は low / medium / high / xhigh（既定は xhigh、テンプレート自身の既定）。思考はオフにできません。
+モデルはメッセージごとに宛先を書きます: `self` は思考（`reasoning_content`）、`commentary` と `user` は回答。モデルの `atem`
+形式のツール呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの: 画像、会話スロット。
+
 ## Xing4.1-Preview（ベータ）
 
 エンジンは XingChen-AGI の [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview)（Apache-2.0、全体 285B・動くのは
@@ -2725,6 +2762,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_INK_DECODE_ATTN` | 1 | Inkling 2 Mini の生成（CUDA、sm_80 以降）: global 層の attention を、1 トークン、verify の窓の行、`--parallel` の束ねた行のどれも、`STRATA_INK_DECODE_ATTN_FROM` 個を超えるキーの行はテンソルコアの split-K の kernel で。1 ブロックが KV head 1 つのキーの区間をすべての行の分まとめて持つ（窓の K / V のタイルは行ごとではなく 1 回読む）。q と確率はそれぞれ FP16 の 2 つ組（値と FP16 が落とした残り、ほぼ F32）で MMA に入り、和は F32、バイアスは F32: 変わるのは足し算の順番だけ。窓の行と束ねた行は、その位置の 1 トークンの生成と同じビット（下書きありでも同じトークン）。RTX 5090、UD-Q4_K_XL、下書きなし: 64K のプロンプトの後 147.3 -> 150.9 tok/s、128K 105.5 -> 113.6、165K 95.5 -> 106.3（DSpark の下書きありで 165K 107.8 -> 120.8。512 トークン、3 回の中央値）。kernel 1 回は 165K で 574 -> 417 us、8 行の窓で 1,388 -> 447 us。`0`: どの長さでも前の kernel（前のビット）。AMD は前の kernel |
 | `STRATA_INK_DECODE_ATTN_FROM` | 65536 | `STRATA_INK_DECODE_ATTN` の kernel に回す行のキーの数の下限（これを超えた行）。これ以下は前の kernel と前のビット（RTX 5090 の 32K は新しい kernel で 170.5 -> 166.1 tok/s と遅いので、64K を超えてから） |
 | `STRATA_LING_MTP` | オフ | Ling-3.2-air: GGUF の NextN ブロック（blk.42）が下書きし、verify window がモデルと突き合わせる。残るトークンはモデルのもの（greedy の md5 はオフと同じ。KDA 層の状態は window の前に写しを取り、残った列だけやり直す）。`1`: `<pack>/nextn.gguf`（2.11 GB。bartowski の Q4_0 のエキスパートを同じ値のまま Q5_0 に詰め直す。ggml は不要）。v1.3.215 から setup が pack の横に作る（すでに pack がある場合は `./setup-deepseek.sh --model ling32air` をもう一度。手で作るなら `.venv/bin/python tools/nextn_pack.py --gguf <1 本目のシャード> --out <pack>/nextn.gguf --experts q5_0`）。`<path>`: そのファイル。window あたりの下書き数は `STRATA_Q35_MTP_K`（Ling は 1。RTX 5090 + RAM、bartowski の Q4_K_M、4K と 16K の後の code / prose / ja / edit を 3 回ずつ: decode はオフに対して 1 で +3〜+16%、2 や 3 では -5〜+15%）。プロンプトは 6〜8% 遅くなる（ブロックの行の分）。既定はオフ: 測ったのは 1 台だけ（エキスパートの読み出しの 66% が 5090 の上）で、ファイルを作る手間もある |
+| `STRATA_MUSE_DFLASH` | オフ | Muse-Glimmer-1.5-30B: リポジトリの DFlash-2 ドラフター（`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`）のパス。1 ステップで最大 7 トークンを下書きし、検証ウィンドウが確かめるので出力は変わりません。VRAM 約 3.1 GB。横に FFN が入らないとき（32 GB の GPU で Q8_0）は外します。RTX 5090 で UD-Q4_K_XL: ドラフトなし 87 に対して 102〜178 tok/s |
 | `STRATA_NC_CPU_LANE` | オン | NemoChonk-Nano のデコード: RAM 層のエキスパートを CPU で計算する（CPU レーン）。`0`: オフ。レーン以前と同じく PCIe 越しに GPU へ送る（測ったデコード、unsloth の UD-Q4_K_XL で 156〜159 tok/s はオンのとき） |
 | `STRATA_NC_MTP` | オフ | NemoChonk-Nano、`1`: MTP ブロック（blk.40）が次のトークンを下書きし、verify window がモデルと突き合わせるので、残るトークンはモデルのもの（`STRATA_DETERMINISTIC=1` では greedy の出力はオンとオフで同じ。このモードは CPU レーンをオフにする: unsloth の UD-Q4_K_XL、ggml-org の MXFP4、BF16 + MXFP4 の変換。CPU レーンがオンのときは、window の列のエキスパートは GPU、1 トークンずつのものは CPU で計算するので、僅差の候補が丸めで入れ替わり、長い greedy の回答が MTP オフのものと途中から分かれることがある）。ブロックはエンジンが GGUF から読むので、pack は作り直さなくてよい。モデルのファイルにブロックがあればそれを（ggml-org、lmstudio-community）、なければ別ファイルを使う。unsloth の `mtp/mtp-…-BF16.gguf` は量子化のフォルダの隣から自動で見つかり、`STRATA_GLM_MTP_GGUF=<ファイル>` で指定もできる（ブロックのない AtomicChat のファイルにも）。下書きは 1 ステップに 1 トークン（`STRATA_Q35_MTP_K`）。**オプトインなのは、デコードが遅くなるため**: CPU レーンは 1 トークンの RAM 層のエキスパートを CPU で計算するが、window の列は自分の分を PCIe 越しに取りに行く。unsloth の UD-Q4_K_XL、RTX 5090（PCIe Gen4 x4）+ RAM 層 60 GB、CPU レーンあり、greedy 128 トークン、オフ → 下書き 1 個: コード 158.2 → 70.2 tok/s、散文 157.8 → 62.7、日本語 152.3 → 88.6、8K のプロンプトの後 110.0 → 48.5（下書きの 68〜78% は残る。下書き 2 個でも良くならない）。ブロックはエキスパートのプールを 1 層分使う。（pack の使用プロファイルを共有する実行を続けて比べてはいけない: プロファイルがプロンプトを覚えるので、後の実行が勝つ。その順ではここで 72.9 → 99.4 になった。） |
 | `STRATA_RAON_EFFORT` | auto | Raon-1（raon1）: 12/14/16/18/20 層の MoE 出力に足す推論量（reasoning effort）のベクトルの係数 alpha。`auto`: モデルのコードの決まりどおり、最後の `<think>` がすぐ閉じているプロンプト（思考オフ）は 0.1、それ以外は GGUF の既定の effort（high: 0.05）。GGUF の名前（`low` 0.3、`medium` 0.1、`high` 0.05、`xhigh` 0.02、`max` 0）、`none`（0.1）、数値を渡すと全プロンプトでその値。サーバーはリクエストごとの `reasoning_effort` をそのまま渡す（この変数より優先）。別の alpha で計算した会話は再利用せず読み直す |
