@@ -347,7 +347,7 @@ class InkDSparkStep(unittest.TestCase):
             self.assertEqual(A.ink_dspark_found(models / repo / quant), self.dst)
             self.assertEqual(A.hf_file(repo, path), f"https://huggingface.co/{repo}/resolve/{m['revision']}/{path}")
         self.assertEqual(len({A.MODELS[k]["model_name"] for k in A.INK2M_KEYS}), len(A.INK2M_KEYS))
-        self.assertNotIn("inkling2mini-abl", A.INK2M_IMAGES)   # (orcarouter's repo has no image encoder)
+        self.assertIn("inkling2mini-abl", A.INK2M_IMAGES)   # (v1.3.277: its repo has none; the original's reads its pictures)
         m = A.MODELS["inkling2mini-unbound"]   # (v1.3.256: its Q4_K_M too, 17.8 GB)
         self.assertEqual(m["quants"], ("Q5_K_M", "Q4_K_M"))
         (path, size, sha), = m["files_by_quant"]["Q4_K_M"]
@@ -399,7 +399,8 @@ class InkDSparkStep(unittest.TestCase):
                     self.assertAlmostEqual(m["quant_gb"][quant][0], size / 1e9, delta=0.01)
                     self.assertTrue(m["quant_gb"][quant][1])
         self.assertIn("qwen38-27b-cyber", A.ORCA27)
-        self.assertTrue(A.MODELS["qwen38-27b-cyber"]["text_only"])
+        self.assertFalse(A.MODELS["qwen38-27b-cyber"].get("text_only"))   # (v1.3.277: its own mmproj)
+        self.assertIs(A.MODELS["qwen38-27b-cyber"]["mmproj"], A.Q27CYBER_MMPROJ)
         self.assertAlmostEqual(A.dense_shift("qwen38-27b-cyber", "Q8_0")[0], 9.63, delta=0.01)
         path, size, sha = A.MODELS["qwen38-27b-cyber"]["mtp_file"]
         self.assertEqual((path, size, len(sha)), ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000, 64))
@@ -1909,7 +1910,8 @@ class Hy4(unittest.TestCase):
                 mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")), \
                 mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")), \
                 mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"), \
-                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn, \
+                mock.patch.object(A, "vision_sv_step") as self.vis:
             self.assertEqual(A.main(), 0)
         return flat, warn
 
@@ -1931,6 +1933,10 @@ class Hy4(unittest.TestCase):
         self.assertNotIn("gpu", got)
         self.assertIn("Hy4-flash", run)
         self.assertIn("--engine strata", run)
+        # (images, v1.3.277: AngelSlim's mmproj through strata-vision, the vocabulary under qwen2vl)
+        self.vis.assert_called_once()
+        self.assertEqual(self.vis.call_args.args[7:10], (A.HY4_MMPROJ, "hy4", "Hy4-flash"))
+        self.assertEqual(self.vis.call_args.args[3], flat / "32G96G" / "pack")
 
     def test_a_small_pc_is_warned_and_a_big_one_has_no_tier(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2878,6 +2884,239 @@ class Qwen4Vision(unittest.TestCase):
                                     "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c/mmproj-BF16.gguf"])
             self.assertEqual(v["prep"], "qwen3vl_merger")
             self.assertEqual(v["mmproj"], str(d / "data" / "models" / "unsloth" / "Qwen4-35B-A3B-GGUF" / "mmproj-BF16.gguf"))
+
+
+class TierAVision(unittest.TestCase):
+    """v1.3.277: images on models that reuse an encoder Abyss has.  Qwen3.8-27B-Uncensored-Cyber and Ternary Bonsai
+    take their repos' BF16 mmproj with strata-vision (Bonsai's vocabulary from a header copy: llama.cpp does not know
+    PTQ1_0 / Q2_0); Qwen3.8-Flash-Next, Qwen3.5-122B, Ornith-1.5-35B and Cyber-Tiel take a pinned qwen3vl_merger
+    mmproj with abyss-vision, as Qwen4 does; the abliterated Inkling 2 Mini the original's."""
+
+    def test_the_27b_files(self):
+        self.assertEqual(A.Q27CYBER_MMPROJ, ("mmproj-Qwen3.8-27B-Uncensored-Cyber-BF16.gguf", 931146272,
+                                             "560b365631576403a0a8be887ddeb0109309148cbc60785355da07d6dd17b4cb"))
+        self.assertEqual(A.REVISIONS["philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF"],
+                         "52bdd5ab4e9ba97ca8238436919764c093c51299")
+        b = A.MODELS["bonsai27b"]
+        self.assertEqual(b["mmproj"], ("Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf", 931145856,
+                                       "e287342d92332fa3577ed1d42e921dac9370c08da58ba9337fa450f6cc76cfd7"))
+        self.assertEqual(b["mmproj_rev"], "28a7093cc25bc151cc2b284c5570f12ce343fdcf")
+        self.assertTrue(b["vision_vocab"] and not b.get("text_only"))
+        self.assertNotIn(b["repo"], A.REVISIONS)   # (the model's own files still from main)
+
+    def test_the_moe_files(self):
+        want = {"qwen38": ("unsloth/Qwen3.8-Flash-Next-GGUF", "f5d175de2cf7f720d45d6064019a81fcf056e986",
+                           "mmproj-BF16.gguf", 907542944),
+                "qwen35": ("unsloth/Qwen3.5-122B-A10B-GGUF", "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
+                           "mmproj-BF16.gguf", 912263904),
+                "ornith35": ("ornith-ai/Ornith-1.5-35B-A3B-GGUF", "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",
+                             "mmproj-Ornith-1.5-35B-BF16.gguf", 902822240),
+                "cyber-tiel-35b": ("peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP",
+                                   "04b28a94b55965c0124c87c4096e141017116338", "mmproj-BF16.gguf", 902822016),
+                "sensenova-loop-9b": ("sensenova/SenseNova-Loop-9B-GGUF", "921744aac9f0f2d4b55908b2e06def8056236867",
+                                      "mmproj-SenseNova-Loop-9B-F16.gguf", 918165984)}
+        self.assertEqual(set(A.QWEN35_MMPROJ), set(want))
+        for key, (repo, rev, fname, size) in want.items():
+            m = A.QWEN35_MMPROJ[key]
+            self.assertIn(key, A.MODELS)
+            self.assertNotIn(key, A.QWEN4_KEYS)
+            self.assertEqual((m["repo"], m["revision"], m["file"][0], m["file"][1]), (repo, rev, fname, size))
+            self.assertEqual(len(m["file"][2]), 64)
+        self.assertEqual(A.QWEN35_MMPROJ["cyber-tiel-35b"]["revision"], A.MODELS["cyber-tiel-35b"]["revision"])
+
+    def test_a_moe_model_names_abyss_vision_with_its_pin(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            exe = d / "build" / "abyss"
+            exe.parent.mkdir()
+            exe.write_text("")
+            exe.with_name("abyss-vision").write_text("")
+            for key in A.QWEN35_MMPROJ:
+                cfg = d / f"abyss-{key}.json"
+                cfg.write_text(json.dumps({"exe": str(exe)}), encoding="utf-8")
+                urls = []
+
+                def fetch(url, dst, name):
+                    urls.append(url)
+                    Path(dst).write_bytes(b"\0" * 16)
+                pin = A.QWEN35_MMPROJ[key]
+                pin = {**pin, "file": (pin["file"][0], 16, "0" * 64)}
+                a = Namespace(no_vision=False, yes=True, download_model=True)
+                with mock.patch.object(A.S, "download", side_effect=fetch), \
+                        mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "step"), \
+                        mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                        mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                    A.vision_ink_step(a, d / "data", d / "q.gguf", cfg, [{"index": 0}], "cuda", pin, "qwen3vl_merger")
+                v = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+                self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/{pin['file'][0]}"])
+                self.assertEqual((v["exe"], v["prep"], v["gpu"]), (str(exe.with_name("abyss-vision")), "qwen3vl_merger", True))
+                self.assertEqual(v["mmproj"], str(d / "data" / "models" / pin["repo"] / pin["file"][0]))
+
+    def test_the_setup_asks_for_images(self):
+        # (the images step runs for every tier-A key: the main flow's branches)
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn("if a.model in QWEN35_MMPROJ:", src)
+        self.assertIn('if a.model == "bonsai27b":', src)
+        for key in ("qwen38-27b-cyber", "bonsai27b"):
+            self.assertIn("mmproj", A.MODELS[key])
+        self.assertIn("qwen38-27b-cyber", A.ORCA27)
+
+    def test_bonsai_mmproj_is_fetched_at_its_commit(self):
+        body = b"m" * 100
+        known = ("mmproj-b.gguf", 100, hashlib.sha256(body).hexdigest())
+        a = Namespace(download_model=True, yes=True)
+
+        def fetch(url, dst, what=None):
+            Path(dst).write_bytes(body)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
+                mock.patch.object(A.S, "download", side_effect=fetch) as dl:
+            mdir = Path(d) / "prism-ml" / "Ternary-Bonsai-2.5-27B-GGUF" / "PTQ1_0"
+            mdir.mkdir(parents=True)
+            A.side_file(a, "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", known[0], mdir, "encoder", known,
+                        A.BONSAI27_MMPROJ_REV)
+        self.assertEqual(dl.call_args[0][0], "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/"
+                                             f"{A.BONSAI27_MMPROJ_REV}/mmproj-b.gguf")
+
+    def test_vocab_gguf_keeps_the_header_without_tensors(self):
+        import gguf_reader
+        import gguf_writer
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            w = gguf_writer.GGUFWriter()
+            w.add("general.architecture", "qwen35")
+            w.add("tokenizer.ggml.tokens", ["a", "b", "<|image_pad|>"])
+            w.add("tokenizer.ggml.token_type", [1, 1, 3])
+            w.add("qwen35.block_count", 64)
+            w.add("qwen35.rope.dimension_sections", [11, 11, 10, 0])
+            w.add_f32("token_embd.weight", np.ones((3, 4), np.float32))
+            src = w.write(Path(d) / "m.gguf")
+            dst = A.vocab_gguf(Path(src))
+            self.assertEqual(dst, Path(d) / "m-vocab.gguf")
+            g, h = gguf_reader.GGUFFile(src), gguf_reader.GGUFFile(dst)
+            self.assertEqual(h.metadata, g.metadata)
+            self.assertEqual((len(g.tensors), len(h.tensors)), (1, 0))
+            self.assertLess(dst.stat().st_size, Path(src).stat().st_size)
+            t = dst.stat().st_mtime_ns
+            self.assertEqual(A.vocab_gguf(Path(src)), dst)   # (not written again while the source is older)
+            self.assertEqual(dst.stat().st_mtime_ns, t)
+
+
+class TierCVision(unittest.TestCase):
+    """v1.3.277: images on DeepSeek V4.1 (every V4.1 key) and Hy4-flash through strata-vision, SenseNova-Loop-9B through
+    abyss-vision."""
+
+    @staticmethod
+    def gguf(path: Path, kv: list) -> None:
+        def s_(v):
+            b = v.encode()
+            return len(b).to_bytes(8, "little") + b
+        out = []
+        for k, v in kv:
+            if isinstance(v, str):
+                out.append(s_(k) + (8).to_bytes(4, "little") + s_(v))
+            elif isinstance(v, list):
+                out.append(s_(k) + (9).to_bytes(4, "little") + (8).to_bytes(4, "little") +
+                           len(v).to_bytes(8, "little") + b"".join(s_(x) for x in v))
+            else:
+                out.append(s_(k) + (4).to_bytes(4, "little") + int(v).to_bytes(4, "little"))
+        hdr = (0x46554747).to_bytes(4, "little") + (3).to_bytes(4, "little") + (7).to_bytes(8, "little") + \
+            len(out).to_bytes(8, "little")
+        path.write_bytes(hdr + b"".join(out) + b"\0" * 64)   # (tensor infos / data: not read)
+
+    def test_the_pins(self):
+        self.assertEqual(A.DS41_MMPROJ["1017"]["repo"], "unsloth/DeepSeek-V4.1-Flash-1017-GGUF")
+        self.assertEqual(A.DS41_MMPROJ["1214"]["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        # (1214's at the commit its GGUFs are pinned to; a retrained tower: not 1017's file)
+        self.assertEqual(A.DS41_MMPROJ["1214"]["revision"], A.MODELS["v41-1214-ud"]["revision"])
+        self.assertNotEqual(A.DS41_MMPROJ["1017"]["file"][2], A.DS41_MMPROJ["1214"]["file"][2])
+        self.assertEqual(A.HY4_MMPROJ["file"][:2], ("mmproj-Hy4-flash-bf16.gguf", 1044397440))
+        for pin in (*A.DS41_MMPROJ.values(), A.HY4_MMPROJ):
+            self.assertEqual(len(pin["revision"]), 40)
+            self.assertEqual(len(pin["file"][2]), 64)
+
+    def test_vision_vocab_keeps_the_tokenizer_under_a_known_arch(self):
+        import gguf_reader
+        with tempfile.TemporaryDirectory() as t:
+            src = Path(t) / "m-00001-of-00002.gguf"
+            self.gguf(src, [("general.architecture", "deepseek41"), ("deepseek41.block_count", 43),
+                            ("tokenizer.ggml.model", "gpt2"), ("tokenizer.ggml.pre", "joyai-llm"),
+                            ("tokenizer.ggml.tokens", ["a", "b", "<|x|>"]), ("tokenizer.ggml.bos_token_id", 0)])
+            for which, arch, width in (("dsv41", "llama", 5120), ("hy4", "qwen2vl", 3072)):
+                dst = A.vision_vocab_gguf(src, which, Path(t) / f"{which}.gguf")
+                g = gguf_reader.GGUFFile(str(dst))
+                md = g.metadata
+                self.assertEqual(md["general.architecture"], arch)
+                self.assertEqual(md[f"{arch}.embedding_length"], width)
+                self.assertEqual(md["tokenizer.ggml.pre"], "default")
+                self.assertEqual(md["tokenizer.ggml.tokens"], ["a", "b", "<|x|>"])
+                self.assertEqual(md["tokenizer.ggml.bos_token_id"], 0)
+                self.assertNotIn("deepseek41.block_count", md)
+                self.assertEqual(len(g.tensors), 0)
+            self.assertEqual(gguf_reader.GGUFFile(str(Path(t) / "hy4.gguf")).metadata["qwen2vl.rope.dimension_sections"],
+                             [12, 10, 10, 0])
+
+    def run_step(self, d: Path, key: str, pin: dict, which: str, extra=None, bias=True, gpus=({"index": 0},),
+                 backend="cuda"):
+        import abyss as M
+        cfg = d / f"abyss-{key}.json"
+        cfg.write_text(json.dumps({"exe": "x"}), encoding="utf-8")
+        pack = d / "pack"
+        pack.mkdir(exist_ok=True)
+        if bias:
+            (pack / "exp_probs_b_vl.f32").write_bytes(b"\0" * 4)
+        src = d / "m.gguf"
+        self.gguf(src, [("general.architecture", "deepseek41"), ("tokenizer.ggml.model", "gpt2")])
+        vexe = d / "strata-vision"
+        vexe.write_text("")
+        urls = []
+
+        def fetch(url, dst, name):
+            urls.append(url)
+            Path(dst).write_bytes(b"\0" * 16)
+        pin = {**pin, "file": (pin["file"][0], 16, "0" * 64)}
+        a = Namespace(no_vision=False, yes=True, download_model=True, nvcc=None, arch=None, _prebuilt=False)
+        with mock.patch.object(A.S, "download", side_effect=fetch), mock.patch.object(A, "verified", return_value=True), \
+                mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit), mock.patch.object(M, "VEXE", vexe), \
+                mock.patch.object(M, "read_json", return_value={"src": "h", "archs": ["120a"]}), \
+                mock.patch.object(A.S, "source_hash", return_value="h"), \
+                mock.patch.object(A, "cuda_archs", return_value="120a"), \
+                mock.patch.object(M, "compile_vision") as comp:
+            A.vision_sv_step(a, d / "data", src, pack, cfg, list(gpus), backend, pin, which, "T", extra)
+        comp.assert_not_called()
+        return json.loads(cfg.read_text(encoding="utf-8")).get("vision"), urls, pin
+
+    def test_dsv41_names_strata_vision_its_pin_and_a_vocab(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            v, urls, pin = self.run_step(d, "v41-1214", A.DS41_MMPROJ["1214"], "dsv41", {"no_flash_attn": True})
+            self.assertEqual(urls, [f"https://huggingface.co/{pin['repo']}/resolve/{pin['revision']}/{pin['file'][0]}"])
+            self.assertEqual(v, {"exe": str(d / "strata-vision"), "mmproj": str(d / "data" / "models" / pin["repo"] /
+                                                                              pin["file"][0]),
+                                 "model": str(d / "pack" / "vision-vocab.gguf"), "gpu": True, "no_flash_attn": True})
+            self.assertTrue((d / "pack" / "vision-vocab.gguf").exists())
+
+    def test_dsv41_without_the_router_bias_stays_text_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            v, urls, _ = self.run_step(Path(t), "v41", A.DS41_MMPROJ["1017"], "dsv41", bias=False)
+            self.assertIsNone(v)
+            self.assertEqual(urls, [])
+
+    def test_hy4_and_the_skips(self):
+        with tempfile.TemporaryDirectory() as t:
+            v, _, _ = self.run_step(Path(t), "hy4", A.HY4_MMPROJ, "hy4")
+            self.assertEqual((v["gpu"], "no_flash_attn" in v), (True, False))
+        for kw in ({"backend": "hip"}, {"gpus": ({"index": 0}, {"index": 1})}):
+            with tempfile.TemporaryDirectory() as t:
+                self.assertIsNone(self.run_step(Path(t), "hy4", A.HY4_MMPROJ, "hy4", **kw)[0])
+
+    def test_the_setup_asks_for_images(self):
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        self.assertIn("if a.model in V41_KEYS:   # (strata-vision", src)
+        self.assertIn('DS41_MMPROJ["1017" if a.model == "v41" else "1214"]', src)
+        self.assertIn('if a.model == "hy4":   # (strata-vision', src)
+        self.assertIn("sensenova-loop-9b", A.QWEN35_MMPROJ)
+        self.assertIn("dsv41v_patch.py", (Path(A.__file__).parent.parent / "abyss.py").read_text(encoding="utf-8"))
 
 
 class InklingMiniVision(unittest.TestCase):
