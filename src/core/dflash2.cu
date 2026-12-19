@@ -626,14 +626,17 @@ void rms_rows(const float* x, int ldx, const float* w, float eps, int E, int row
 bool dmm(DflState* D, const WSlot& w, int n_in, int n_out, const float* x, const void* xq, float* y, int rows,
          cudaStream_t s) {
     namespace mmq = strata::prefill::mmq;
-    if (D->mq && mmq::supported(w.type) && n_in % 512 == 0 && n_out % 128 == 0) {
+    // (rows past a multiple of 128 - Muse-Glimmer's head, 202,048 = 1,578 x 128 + 64: MMQ up to it, mvn the rest.
+    // The whole head on mvn was 1.0 ms of the drafter's 3.75)
+    const int na = n_out & ~127, tail = n_out - na;
+    if (D->mq && mmq::supported(w.type) && n_in % 512 == 0 && na > 0 && (tail == 0 || gf::mvn_supported(w.type))) {
         mmq::quantize(x, nullptr, D->mq_x, w.type, n_in, n_in, rows, s);
         mmq::Product p;
         p.w = w.q;
         p.type = w.type;
-        p.w_rows = n_out;
+        p.w_rows = na;
         p.w_cols = n_in;
-        p.expert_bytes = mmq::matrix_bytes(w.type, n_out, n_in);
+        p.expert_bytes = mmq::matrix_bytes(w.type, na, n_in);
         p.n = 1;
         p.xq = D->mq_x;
         p.bounds = D->mq_bounds + 2 * rows;
@@ -643,7 +646,10 @@ bool dmm(DflState* D, const WSlot& w, int n_in, int n_out, const float* x, const
         p.dst = y;
         p.ld_dst = n_out;
         D->mq->run(p, s);
-        return true;
+        if (tail == 0) return true;
+        gf::MvJob t = {(const uint8_t*) w.q + (size_t) na * gf::row_bytes(w.type, n_in), xq, x, y + na, nullptr, 1.0f, w.type, n_in, tail};
+        t.ys = n_out;
+        return gf::mvn(&t, 1, rows, s);
     }
     gf::MvJob j = {w.q, xq, x, y, nullptr, 1.0f, w.type, n_in, n_out};
     return gf::mvn(&j, 1, rows, s);
@@ -1511,10 +1517,12 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
         drafts[i] = D->res_h[1 + i];
         conf[i] = D->res_conf_h[i];
     }
-    // STRATA_Q4X_DFLASH_DUMP=<file> (debug): a line a draft - the position (y's), y, the context rows | the drafts
+    // STRATA_Q4X_DFLASH_DUMP=<file> (debug): a line a draft - the position (y's), y, the context rows | the drafts | their confidences
     if (D->dump != nullptr) {
         std::fprintf(D->dump, "%lld %d %d |", (long long) pos, y, n_ctx);
         for (int i = 0; i < n; ++i) std::fprintf(D->dump, " %d", drafts[i]);
+        std::fprintf(D->dump, " |");   // (the walk's confidences)
+        for (int i = 0; i < n; ++i) std::fprintf(D->dump, " %.4f", conf[i]);
         std::fprintf(D->dump, "\n");
         std::fflush(D->dump);
     }

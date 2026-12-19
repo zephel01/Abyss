@@ -4222,6 +4222,10 @@ static int glm_pack_generate(const Options& o) {
                                     if (cw_n[c2] < 3) { bk = c2 - 1; break; }
                             k = bk;
                         }
+                        // STRATA_Q35_DFLASH_NOVERIFY=1 (debug): the drafts made and dumped (STRATA_Q4X_DFLASH_DUMP), none
+                        // verified - a draft at every position, for the offline study of the step's policy
+                        static const bool dfl_noverify = std::getenv("STRATA_Q35_DFLASH_NOVERIFY") != nullptr;
+                        if (dfl_noverify) k = 0;
                         ++dfl_n;
                     } else {
                         // (a draft the drafter did not make: -1, the ones after it too - every drafter: the NextN

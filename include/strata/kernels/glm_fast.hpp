@@ -63,6 +63,12 @@ bool mvn_supported(int type);
 /// window (STRATA_GLM_WINDOW), where the token path's bits are the reference.  Types mvn has no kernel for, and HIP:
 /// a mv() a column.
 bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s);
+/// mvn_mv's Q4_K jobs with the activations packed a dot call (mvn_kernel_q4p: mv()'s bits, 2 loads and 15 operations a
+/// dot and column instead of 6 and ~26): the scratch the calls that follow may pack into - mvn_pack_bytes(n_in, nc)
+/// for each of a call's distinct activations - or nullptr: off.  One stream's calls
+/// at a time (the scratch is shared).  STRATA_GLM_MVN_PACK=0: never
+void mvn_pack_scratch(void* buf, size_t bytes);
+size_t mvn_pack_bytes(int n_in, int nc);
 /// Whether mv() serves this weight type.
 bool mv_supported(int type);
 /// Whether moe_gate_up() / moe_down() serve routed experts of this type.
