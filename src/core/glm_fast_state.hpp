@@ -928,6 +928,17 @@ struct Glm5Model::FastState {
     //      weighted sum (cpu_ans_h) before its down combine.  cpu_plan: how many of f RAM-tier experts go to the host.
     //      A split of 3+ GPUs shares one pool across its parts (fast_cpu_lane_setup).
     std::unique_ptr<GlmExpertHelper> expert_helper;
+    // the expert helper's decode TRIAL (#77, STRATA_GLM_EXPERT_HELPER_TRIAL): window ht_i of kHtWindows + 1 (0: a
+    // warm-up; -1: none running) of ht_win decode steps, the helper on or off by helper_trial_on; the windows' median
+    // step times summed by side.  ht_declined: the trial declined it - the helper stops at once, its pool is freed at the
+    // request's end (expert_helper_decode_end, after the routes drain)
+    static constexpr int kHtWindows = 8;
+    int ht_win = 16, ht_i = -1, ht_n = 0;
+    std::vector<float> ht_dt;
+    double ht_sum[2] = {0.0, 0.0};
+    int ht_cnt[2] = {0, 0};
+    std::chrono::steady_clock::time_point ht_last{};
+    bool ht_decoding = false, ht_declined = false;
     std::shared_ptr<glmfast::Workers> cpu_pool;
     // the CPU lane's decode width and the pool's whole size (> 0: the spare-core rule left lane_wide - lane_narrow
     // cores to the service, main and disk threads in a decode; a prompt's CPU share takes them all - LaneWide)

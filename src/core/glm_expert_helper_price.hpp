@@ -96,4 +96,26 @@ inline HelperPrice price_expert_helper(const HelperCosts& C) {
     return r;
 }
 
+// THE TRIAL (#77): the start-up price above cannot see what only the decode shows (the CPU lane under load, a decode
+// bound elsewhere, the VRAM tier that stops following the conversation), so a helper it keeps is tried: the decode
+// steps alternate in windows with the helper on and off (on off off on on off off on, after a warm-up window), each
+// window's median step time is taken, and the helper stays only when it is at least `margin` faster in steps a second
+// (on_ms <= off_ms / (1 + margin)) with at least `need` windows on each side.  Anything less: declined.
+struct HelperTrial {
+    double on_ms = 0.0, off_ms = 0.0;   // the mean of the windows' median step times
+    double on_rate = 0.0, off_rate = 0.0;   // steps a second (1000 / ms)
+    bool keep = false;
+};
+// window i of the trial (0: the warm-up, the helper on) runs with the helper on?
+inline bool helper_trial_on(int i) { return i <= 0 || (i / 2) % 2 == 0; }   // (1..8: on off off on on off off on)
+inline HelperTrial helper_trial_decide(const double sum_ms[2], const int cnt[2], int need, double margin = 0.03) {
+    HelperTrial r;
+    r.on_ms = cnt[0] > 0 ? sum_ms[0] / cnt[0] : 0.0;
+    r.off_ms = cnt[1] > 0 ? sum_ms[1] / cnt[1] : 0.0;
+    r.on_rate = r.on_ms > 0.0 ? 1000.0 / r.on_ms : 0.0;
+    r.off_rate = r.off_ms > 0.0 ? 1000.0 / r.off_ms : 0.0;
+    r.keep = cnt[0] >= need && cnt[1] >= need && r.on_ms > 0.0 && r.off_ms > 0.0 && r.on_ms * (1.0 + margin) <= r.off_ms;
+    return r;
+}
+
 }   // namespace strata::core

@@ -86,6 +86,39 @@ int main() {
         const auto r0 = price_expert_helper(C);
         expect(r0.lane_ms == 0.0 && r0.decline, "K = 0", r0);
     }
+    // THE TRIAL's decision: kept only when the helper is at least 3% faster in steps a second, with enough windows
+    {
+        using strata::core::helper_trial_decide;
+        using strata::core::helper_trial_on;
+        const char* want = "on on off off on on off off on";   // (window 0: the warm-up)
+        std::string got;
+        for (int i = 0; i <= 8; ++i) got += std::string(i ? " " : "") + (helper_trial_on(i) ? "on" : "off");
+        if (got != want) { std::printf("trial windows: %s, not %s   <-- WRONG\n", got.c_str(), want); ++bad; }
+        const auto trial = [](double on, double off, int n_on, int n_off) {
+            const double sum[2] = {on * n_on, off * n_off};
+            const int cnt[2] = {n_on, n_off};
+            return helper_trial_decide(sum, cnt, 2);
+        };
+        const auto check = [&](bool ok, const char* what, const strata::core::HelperTrial& t) {
+            std::printf("%-58s on %.2f tok/s, off %.2f tok/s -> %s%s\n", what, t.on_rate, t.off_rate,
+                        t.keep ? "kept" : "declined", ok ? "" : "   <-- WRONG");
+            bad += ok ? 0 : 1;
+        };
+        const auto a = trial(90.0, 100.0, 4, 4);   // the helper 11% faster
+        check(a.keep && a.on_rate > a.off_rate, "trial: helper 11% faster", a);
+        const auto b = trial(98.0, 100.0, 4, 4);   // 2% faster: inside the margin
+        check(!b.keep, "trial: helper 2% faster (inside the 3% margin)", b);
+        const auto c = trial(100.0, 100.0, 4, 4);
+        check(!c.keep, "trial: a tie", c);
+        const auto d = trial(110.0, 100.0, 4, 4);   // #77's EPYC: no gain or a loss
+        check(!d.keep, "trial: helper slower", d);
+        const auto e = trial(90.0, 100.0, 4, 1);    // too few off windows
+        check(!e.keep, "trial: too few windows", e);
+        const auto f = trial(0.0, 0.0, 0, 0);
+        check(!f.keep && f.on_rate == 0.0, "trial: no data", f);
+        const auto g = trial(97.0, 100.0, 4, 4);    // exactly ~3%: 97 * 1.03 = 99.91 <= 100
+        check(g.keep, "trial: helper 3.1% faster", g);
+    }
     std::puts(bad ? "expert_helper_price_test: FAILED" : "expert_helper_price_test: ok");
     return bad ? 1 : 0;
 }

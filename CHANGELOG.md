@@ -11,20 +11,28 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 **The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for
 Hy4 (#82 follow-ups).**
-- The expert helper (`STRATA_GLM_EXPERT_HELPER`, DeepSeek V4.1) is priced once after its first placement: the CPU
-  lane's start-up timings and split, the helper's own round trip (timed on its placed experts), the share of the
-  RAM-tier experts' routes it holds and the VRAM hit rate give a route's RAM-tier time with and without it. When the
-  helper does not save at least 2% on paper - the CPU lane already takes a route's RAM-tier experts (a CPU much faster
-  than the link, the lean of #23), the helper holds few of the experts that go over PCIe, or its round trip is slow -
-  the engine prints `expert helper declined: the CPU lane is cheaper (...)`, frees the helper and runs without it, as
-  `--layer-split auto` declines a slower split; otherwise `expert helper priced: ... -> on`.
-  `STRATA_GLM_EXPERT_HELPER_FORCE=1` keeps it, to measure. An estimate from start-up numbers, conservative: #77's two
-  boxes had about the same start-up timings, and the helper gained +10% Decode on one and nothing on the other - the
-  price keeps it on both; an A/B run is still the measure (docs/EXPERT_HELPER.md). Checked on one RTX 5090 in the
-  same-GPU test mode (DeepSeek V4.1 1214 IQ2_XXS): with this PC's split (a route's 6 experts all on the CPU) it is
-  declined (+0.0%, the helper's round trip 0.028 ms + 0.004 an expert); with a split set by hand that leaves half
-  of them on PCIe it is kept (-12.4%) and serves 731 experts, 0 fallbacks; without the helper the start-up split and
-  the output are as before. `tests/expert_helper_price_test.cpp` checks the price on synthetic numbers.
+- The expert helper (`STRATA_GLM_EXPERT_HELPER`, DeepSeek V4.1) is priced against the CPU lane, then tried in the
+  decode (#77). Once after its first placement the engine prices it: the CPU lane's start-up timings and split, the
+  helper's own round trip (timed on its placed experts), the share of the RAM-tier experts' routes it holds and the
+  VRAM hit rate give a route's RAM-tier time with and without it. When the helper does not save at least 2% on paper
+  (the CPU lane already takes a route's RAM-tier experts, the helper holds few of the PCIe side's, or its round trip is
+  slow) the engine prints `expert helper declined: the CPU lane is cheaper (...)`, frees it and runs without it, as
+  `--layer-split auto` declines a slower split. The start-up numbers cannot see everything - #77's two boxes had about
+  the same ones, and the helper gained +10% on one and nothing on the other - so a helper the price keeps is then
+  tried during the first decode steps: windows of 16 steps with the helper on and off in turn (a warm-up, then on off
+  off on on off off on), each window's median step time, and the helper stays only when it is at least 3% faster:
+  `expert helper trial: on X tok/s, off Y tok/s (...) -> kept | declined (the CPU lane is cheaper)`. Declined, it stops
+  at once and its pool is freed at the end of that request. The windows switch only between decode steps, where the
+  routes have drained; a step with the helper off runs as without it. `STRATA_GLM_EXPERT_HELPER_TRIAL=0` skips the
+  trial (`=N`: steps a window), `STRATA_GLM_EXPERT_HELPER_FORCE=1` skips price and trial, to measure.
+  Checked on one RTX 5090 in the same-GPU test mode (DeepSeek V4.1 1214 IQ2_XXS, the helper on the model's own card,
+  which it can only slow down): this PC's own split (a route's 6 experts all on the CPU) is declined by the price
+  (+0.0%); a split set by hand that leaves half of them on PCIe is priced -12.4% and kept, then the trial measures it
+  on 5.47 vs off 8.08 steps/s and declines it, freeing the pool at the request's end; with FORCE=1 no trial, 2,585
+  experts served, 0 fallbacks. Without the helper the start-up split and the outputs are as before (deterministic
+  md5, and the 64-token greedy output with the CPU lane on). `STRATA_DETERMINISTIC=1` turns the CPU lane off, so the
+  helper is off in that mode (its output equals the same run without it). `tests/expert_helper_price_test.cpp`
+  checks the price and the trial's decision on synthetic numbers.
 - Engram rows with O_DIRECT (`STRATA_DS41_ENGRAM_DIRECT=1`, #82): a read that fails or comes back short still falls
   back to the buffered pread, and now says so - once a process
   (`deepseek41: Engram table <k>: an O_DIRECT read at byte <n> failed (<errno or short count>) - falling back to the

@@ -2645,6 +2645,12 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
     auto* F = fast_;
     if (!F || !F->expert_helper || F->expert_helper->failed) return;
     auto& H = *F->expert_helper;
+    if (F->ht_declined) {   // (declined by the trial and not freed at the last request's end: freed now, before routes)
+        H.disable();
+        F->expert_helper.reset();
+        F->ht_declined = false;
+        return;
+    }
     H.active = false;
     F->resync_due = false;   // (a resync not run before this decode is dropped)
     // speculative decoding (DSpark / NextN): the verify windows' columns go to the helper too (lane_flush, #24)
@@ -2803,15 +2809,49 @@ void Glm5Model::expert_helper_decode_begin(bool speculative) {
             F->expert_helper.reset();   // (no route has read its ownership table yet; the pool is freed)
             return;
         }
+        // THE TRIAL (#77): a helper the price keeps is tried in the decode itself, on and off in alternating windows
+        // (fast_boundary -> expert_helper_trial_step); STRATA_GLM_EXPERT_HELPER_TRIAL=0 skips it, =N sets the steps a
+        // window (default 16); FORCE=1 skips it too
+        const char* tv = getenv("STRATA_GLM_EXPERT_HELPER_TRIAL");
+        const int tw = tv != nullptr && tv[0] != '\0' ? std::atoi(tv) : 16;
+        const bool trial = !force && tw > 0;
+        if (trial) {
+            F->ht_win = std::max(4, tw);
+            F->ht_i = 0;
+            F->ht_n = 0;
+            F->ht_dt.clear();
+            F->ht_sum[0] = F->ht_sum[1] = 0.0;
+            F->ht_cnt[0] = F->ht_cnt[1] = 0;
+        }
         std::fprintf(stderr, "expert helper priced: %s -> %s\n", why,
-                     pr.decline ? "kept (STRATA_GLM_EXPERT_HELPER_FORCE=1)" : "on");
+                     force ? "kept (STRATA_GLM_EXPERT_HELPER_FORCE=1)"
+                     : trial ? "on, tried in the decode next (STRATA_GLM_EXPERT_HELPER_TRIAL=0 skips the trial)"
+                     : "on (STRATA_GLM_EXPERT_HELPER_TRIAL=0: no trial)");
     }
+    // a trial running: this request's steps start a fresh timing, and the window in force says on or off
+    F->ht_decoding = true;
+    F->ht_last = {};
+    if (F->ht_i >= 0) H.active = strata::core::helper_trial_on(F->ht_i);
 }
+
 
 void Glm5Model::expert_helper_decode_end() {
     auto* F = fast_;
     if (!F || !F->expert_helper) return;
     auto& H = *F->expert_helper;
+    F->ht_decoding = false;   // (the drain's boundary below is not a decode step)
+    if (F->ht_declined) {   // (the trial declined it: freed once the routes have drained - none reads it after)
+        std::string err;
+        const bool drained = fast_boundary(err);
+        H.report("request_end");
+        H.disable();
+        if (drained) {
+            F->expert_helper.reset();
+            F->ht_declined = false;
+            std::fprintf(stderr, "expert helper: its pool freed (declined by the trial); the CPU lane as without it\n");
+        }
+        return;
+    }
     if (!H.active && !H.failed) return;
     // Drain published routes before changing ownership or freeing a failed helper's buffers.
     std::string err;
@@ -7119,6 +7159,48 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
         F->ad_last = tb0;
         if (++F->adapt_n >= F->adapt_win) fast_replan();
     }
+    // THE TRIAL's step (fast_boundary, every decode step while one runs; the routes have drained, so the helper can be
+    // switched on or off here): the step's time into the window; at a window's end its median goes to its side and the
+    // next window starts with the helper on or off; after kHtWindows the helper is kept only when it is clearly faster
+    // (helper_trial_decide).  Declined: it stops at once and is freed at the request's end
+    const auto expert_helper_trial_step = [](FastState* F, int dev, std::chrono::steady_clock::time_point tb0) {
+        GlmExpertHelper* H = F->expert_helper.get();
+        if (H == nullptr || H->failed || F->ht_i < 0) return;
+        if (F->ht_last.time_since_epoch().count() != 0)
+            F->ht_dt.push_back((float) std::chrono::duration<double, std::milli>(tb0 - F->ht_last).count());
+        F->ht_last = tb0;
+        if (++F->ht_n < F->ht_win) return;
+        if (F->ht_i > 0 && F->ht_dt.size() >= 4) {   // (window 0: the warm-up, not counted)
+            auto mid = F->ht_dt.begin() + (std::ptrdiff_t) (F->ht_dt.size() / 2);
+            std::nth_element(F->ht_dt.begin(), mid, F->ht_dt.end());
+            const int side = strata::core::helper_trial_on(F->ht_i) ? 0 : 1;
+            F->ht_sum[side] += *mid;
+            ++F->ht_cnt[side];
+        }
+        F->ht_dt.clear();
+        F->ht_n = 0;
+        if (++F->ht_i <= FastState::kHtWindows) {
+            H->active = strata::core::helper_trial_on(F->ht_i);
+            return;
+        }
+        F->ht_i = -1;
+        const strata::core::HelperTrial tr = strata::core::helper_trial_decide(F->ht_sum, F->ht_cnt, FastState::kHtWindows / 4);
+        if (tr.keep) {
+            H->active = true;
+            std::fprintf(stderr, "expert helper trial: on %.2f tok/s, off %.2f tok/s (a decode step's median: %.2f / %.2f ms, "
+                                 "%d + %d windows of %d) -> kept\n", tr.on_rate, tr.off_rate, tr.on_ms, tr.off_ms,
+                         F->ht_cnt[0], F->ht_cnt[1], F->ht_win);
+        } else {
+            H->active = false;
+            F->ht_declined = true;
+            std::fprintf(stderr, "expert helper trial: on %.2f tok/s, off %.2f tok/s (a decode step's median: %.2f / %.2f ms, "
+                                 "%d + %d windows of %d) -> declined (the CPU lane is cheaper): the helper stops now, its pool "
+                                 "is freed at the request's end (STRATA_GLM_EXPERT_HELPER_FORCE=1 keeps it)\n",
+                         tr.on_rate, tr.off_rate, tr.on_ms, tr.off_ms, F->ht_cnt[0], F->ht_cnt[1], F->ht_win);
+        }
+        (void) dev;
+    };
+    if (F->ht_i >= 0 && F->ht_decoding) expert_helper_trial_step(F, dev_, tb0);   // (the expert helper's trial, #77)
     struct GapScan {   // the table scan's time, whichever way the function leaves
         FastState* F;
         std::chrono::steady_clock::time_point t;
