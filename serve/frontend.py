@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import time
 import uuid
 import zlib
 from dataclasses import dataclass, field
@@ -232,6 +233,8 @@ class ChatTemplate:
                                           "xhigh" if level == "max" else level if level in ok else None)
             off = False   # (no think block to close: the effort says it)
             kwargs.setdefault("bos_token", self.bos_token or "<|begin_of_text|>")   # (the template opens with it)
+            # (the template's "Current date" line: strftime_now is not in this environment)
+            kwargs.setdefault("current_date", time.strftime("%Y-%m-%d"))
             messages = ink_tool_names(messages)   # (a result is headed with its call's name: <|start|>tool NAME)
             if tools:   # (the template reads either form; OpenAI's, as the others get it)
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}

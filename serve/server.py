@@ -3345,7 +3345,8 @@ class Service:
 
                 runs = 0
                 quiet_at = time.monotonic()             # when this loop last yielded something (a keep-alive's clock)
-                run_ids, run_max, run_sampling = ids, max_new, engine_sampling(0, True if mis is None else mis_expect)
+                run_ids, run_max, run_sampling = ids, max_new, engine_sampling(
+                    0, mis_expect if mis is not None else parser.state == "reasoning" if muse is not None else True)
                 # Mistral: the turn's first token decides - [THINK] opens the reasoning, anything else is the answer.
                 # When that is not what the engine was told (it guards an open reasoning block: the budget's close, the
                 # end guard - or was told of none), the run is started again from that token with the right keys
@@ -3425,8 +3426,12 @@ class Service:
                                 mu_was = parser.state
                                 evs = ink_calls.push(t)
                                 if muse is not None and mu_was == "reasoning" and parser.state == "content":
-                                    # (a text / call message: the reasoning, if any, closed with its <|eom|>)
-                                    closed_by, in_think = ("model" if reasoning_tokens else None), False
+                                    # (the turn's first message is text or a call, not to=self: no reasoning.  The
+                                    # engine was told of an open reasoning block - its budget and end guard would close
+                                    # it inside the answer - so the run starts again from here without those keys)
+                                    in_think, closed_by = False, None
+                                    if thinking_on and max_new > 1 and n < max_new:
+                                        replan = True
                                 if mis is not None and mis_was != parser.state:
                                     if mis_was == "reasoning":   # a call started inside the reasoning: it ends there
                                         closed_by, in_think = "tool_call", False
@@ -3590,7 +3595,8 @@ class Service:
                     if first_last is None:
                         fl = getattr(self.engine, "last", None)
                         first_last = dict(fl) if fl is not None and fl is not engine_last0 else {}
-                    if replan:                          # (Mistral: the first token was not what the engine was told)
+                    if replan:                          # (Mistral: the first token was not what the engine was told;
+                        #                                     Muse-Glimmer: the first message was not the reasoning)
                         replan = False
                         if cancel.is_set():
                             finish = "cancel"

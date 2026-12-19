@@ -128,10 +128,17 @@ class MuseService(unittest.TestCase):
         self.assertEqual(eng.runs[0]["sampling"].get("_think_end"), svc.tok.special_tokens["<|eom|>"])
 
     def test_answer_without_reasoning(self):
-        svc, _ = service(" to=user<|message|>Paris.")
+        svc, eng = service(" to=user<|message|>Paris.")
         reasoning, content, calls, done = run(svc)
         self.assertEqual((reasoning, content, calls), ("", "Paris.", []))
         self.assertNotIn("reasoning_closed_by", done)
+        # the engine was told of an open reasoning block; the first message was the answer: started again from its
+        # header without the block's keys (no budget close or end guard inside the answer)
+        k = len(svc.tok.encode(" to=user<|message|>", parse_special=True))
+        self.assertEqual([r["done"] for r in eng.runs], [0, k])
+        self.assertIn("_think_end", eng.runs[0]["sampling"])
+        self.assertNotIn("_think_end", eng.runs[1]["sampling"])
+        self.assertEqual(eng.runs[1]["ids"], eng.prompt + eng.script[:k])
 
     def test_commentary_then_call(self):
         svc, _ = service(' to=self<|message|>Need the weather.<|eom|><|start|>assistant to=commentary<|message|>'
@@ -158,6 +165,8 @@ class MuseService(unittest.TestCase):
         self.assertEqual(kw["_prefill"], " to=get_weather<|message|>")
         _, content, calls, _ = run(svc, {"_force_tool": "get_weather"}, tools=TOOLS)
         self.assertEqual((content, calls), ("", [("get_weather", {"city": "Kyoto"})]))
+        self.assertEqual(len(eng.runs), 1)
+        self.assertNotIn("_think_end", eng.runs[0]["sampling"])
 
 
 if __name__ == "__main__":
