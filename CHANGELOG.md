@@ -55,6 +55,17 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   word for word and named the paper, and described the photo in English and in Japanese; the date (Anthropic API) right
   on all but SenseNova (July 20 for July 21).
 
+**NemoChonk-Nano: the two other MXFP4 files measured.** lmstudio-community's MXFP4_MOE (`nemochonk-nano-lms`, Q8_0 dense +
+MXFP4 experts, 55.2 GB): KL against llama.cpp 0.0014 / 0.0011 (token / prompt path), decode 157-160 tok/s, prompts 8K /
+32K 3,171 / 5,670 tok/s - unsloth's UD-Q4_K_XL's numbers. ggml-org's MXFP4 (`nemochonk-nano-ggml --quant MXFP4`, BF16
+dense, 59.9 GB): KL 0.0005, same top-1 99.0%, decode 116-117 tok/s. Both pass the server checks; unsloth's UD-Q4_K_XL
+stays the recommended file.
+
+**DeepSeek V4.1: the Engram rows can be read with O_DIRECT (`STRATA_DS41_ENGRAM_DIRECT=1`, off by default; #82, from
+#80).** The 100+ GB tables then skip the page cache and no longer push out the dense tier's rows on a PC whose RAM is
+mostly the RAM tier: a 200K prompt 1,389 -> 1,694 tok/s (RX 9070 XT 16 GB, 62 GB RAM, the reporter's measurement), the
+same answers. A refused open or a failed read falls back to the buffered read.
+
 ## v1.3.276 - 2026-12-19
 
 **Muse-Glimmer-1.5-30B in the setup (beta): `./setup-deepseek.sh --model muse-glimmer`.**

@@ -445,8 +445,8 @@ fully measured.
 | `Q4_K_M` (AtomicChat, 2 shards) | 59.1 GB | 55.7 GB: Q4_K / Q6_K; the rest Q4_K / Q6_K | loads; not fully measured | `--model nemochonk-nano --quant Q4_K_M` |
 | `IQ2_XXS` / `Q4_K_M` ([AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)) | 28.9 / 59.1 GB | as AtomicChat's | loads; not fully measured | `--model nemochonk-nano-unc` (`--quant Q4_K_M`) |
 | `IQ2_M` ([ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)) | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S; the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-ggml` |
-| `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | loads; not fully measured | `--model nemochonk-nano-ggml --quant MXFP4` |
-| `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-lms` |
+| `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | measured: llama.cpp perplexity 11.7124; KL 0.00055 against llama.cpp on the same file, the same top token at 99.0%; decode 116-117 tok/s (llama.cpp 69.8, `-ncmoe 23`); prompts 8K 2,826 tok/s, 32K 5,498 (llama.cpp pp2048 213); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-ggml --quant MXFP4` |
+| `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured (the same layout as unsloth's): llama.cpp perplexity 11.7216; KL 0.00141 against llama.cpp on the same file, the same top token at 97.6%; decode 157-160 tok/s (llama.cpp 90.5, `-ncmoe 19`); prompts 8K 3,171 tok/s, 32K 5,670 (llama.cpp pp2048 230); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-lms` |
 
 ### Gemma 4 26B-A4B (beta)
 
