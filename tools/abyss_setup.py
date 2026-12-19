@@ -1458,7 +1458,8 @@ MODELS = {
     # channel, sandwich norms, a normed embedding, a logit scale and softcap (the engine's laguna layers, dense).
     # unsloth's GGUFs pinned to commit 29b3d2c (MUSE_FILES): UD-Q4_K_XL (default, 15.7 GB) or Q8_0 (29.6 GB).  The FFN
     # rows that do not fit the GPU go to RAM.  NVIDIA only (the path is CUDA's; never run on an AMD GPU); one GPU; text
-    # only (the repo's mmproj is not read); the repo's DFlash-2 drafter not used yet.  The card's sampling (temperature
+    # only (the repo's mmproj is not read); the repo's DFlash-2 drafter opt-in (STRATA_MUSE_DFLASH, not downloaded
+    # here).  The card's sampling (temperature
     # 1.0, top_p 0.95, top_k 64); reasoning_effort xhigh unless the request asks for another (its template's default)
     "muse-glimmer": {"repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF", "quant": "UD-Q4_K_XL", "quants": tuple(MUSE_FILES),
                      "revision": "29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
@@ -3385,8 +3386,9 @@ def main() -> int:
         gb = model["gb_by_quant"].get(quant, model["gb"])
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB: the FFN rows that do not fit the GPU go to RAM)")
         S.say("  Muse-Glimmer-1.5-30B is new in this version (BETA): text only, one NVIDIA GPU; reasoning_effort xhigh")
-        S.say("  unless the request sets low / medium / high.  RTX 5090, all in VRAM: UD-Q4_K_XL decodes ~79 tok/s, Q8_0")
-        S.say("  ~50; prompts ~2,700 tok/s at 2K, ~3,500 at 8K-32K")
+        S.say("  unless the request sets low / medium / high.  RTX 5090, all in VRAM: UD-Q4_K_XL decodes ~87 tok/s (more")
+        S.say("  where the n-gram drafts hit; 120-180 with the opt-in DFlash-2 drafter), Q8_0 ~53; prompts ~4,400 tok/s")
+        S.say("  at 2K, ~4,300 at 8K, ~3,900 at 32K (Q8_0 ~4,200 / 4,050 / 3,800)")
         if S.ram_gb() < 30:
             S.warn("Muse-Glimmer keeps the FFN rows that do not fit the GPU in RAM: with under 32 GB of RAM it is not "
                    "measured")
@@ -3612,7 +3614,8 @@ def main() -> int:
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
              else " (Gemma 4: the repo's MTP drafter is not used yet)" if a.model == "gemma4"
-             else " (Muse-Glimmer: the repo's DFlash-2 drafter is not used yet)" if a.model == "muse-glimmer"
+             else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - STRATA_MUSE_DFLASH=<its GGUF> in the config's "
+                   "env; the n-gram drafts are on)") if a.model == "muse-glimmer"
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
                    " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1, and slower with the CPU lane on - docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
