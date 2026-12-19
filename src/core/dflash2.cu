@@ -760,16 +760,17 @@ bool Glm5Model::dflash_load(std::string& err) {
     (void) err;
     const Glm5Geometry& g = g_;
     // Flash-Next's (STRATA_Q4X_DFLASH) or the dense qwen35's (STRATA_Q35_DFLASH: Qwen3.8-27B's z-lab DFlash 2)
-    const char* path = getenv(g.q35_dense() ? "STRATA_Q35_DFLASH" : "STRATA_Q4X_DFLASH");
+    // (Muse-Glimmer: STRATA_MUSE_DFLASH=<its DFlash 2 GGUF>, opt-in - the dense mode: one residual, raw embedding rows)
+    const char* path = getenv(g.muse ? "STRATA_MUSE_DFLASH" : g.q35_dense() ? "STRATA_Q35_DFLASH" : "STRATA_Q4X_DFLASH");
     if (path == nullptr || !path[0]) return true;
     const auto refuse = [&](const std::string& why) {
         std::fprintf(stderr, "dflash: not loaded - %s\n", why.c_str());
         dflash_destroy();
         return true;   // the target runs on without the drafter
     };
-    const bool dense = g.q35_dense() && !g.loop && !g.laguna;
+    const bool dense = g.q35_dense() && !g.loop && (!g.laguna || g.muse);
     if (!(g.q4x && g.hc == 4) && !dense)
-        return refuse("Qwen3.8-Flash-Next (qwen4exp) or a dense qwen35 (Qwen3.8-27B) only");
+        return refuse("Qwen3.8-Flash-Next (qwen4exp), a dense qwen35 (Qwen3.8-27B) or Muse-Glimmer only");
     if (n_parts_ != 1 || l0_ != 0 || l1_ != g.n_layers) return refuse("one device only (no split)");
     auto* D = new DflState();
     dfl_ = D;
@@ -879,10 +880,17 @@ bool Glm5Model::dflash_load(std::string& err) {
     const auto find = [&](const std::string& n, int type, std::initializer_list<uint64_t> shape) -> const strata::TensorInfo* {
         const strata::TensorInfo* t = G.find(n);
         if (t == nullptr) { if (why.empty()) why = n + " missing"; return nullptr; }
-        bool ok = (int) t->type == type && t->shape.size() == shape.size();
+        // (trailing 1s aside: Muse-Glimmer's drafter GGUF writes every shape with 4 dims)
+        size_t nd = t->shape.size();
+        while (nd > shape.size() && t->shape[nd - 1] == 1) --nd;
+        bool ok = (int) t->type == type && nd == shape.size();
         size_t i = 0;
         for (uint64_t d : shape) ok = ok && t->shape[i++] == d;
-        if (!ok && why.empty()) why = n + " has another type or shape";
+        if (!ok && why.empty()) {
+            why = n + " has another type or shape (" + std::to_string(t->type) + ":";
+            for (uint64_t d : t->shape) why += " " + std::to_string(d);
+            why += ")";
+        }
         return ok ? t : nullptr;
     };
     bool ok = true;

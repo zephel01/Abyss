@@ -467,6 +467,20 @@ now (no batched prompt path), so a 32K prompt takes ~3 minutes.
 | `UD-Q4_K_XL` (unsloth's) | 17.0 GB | KL 0.0058, top-1 97.7% (KL 0.0142 to Q8_0) | 202 tok/s (4K, all in VRAM); 173 at 12 GB | a 12-24 GB NVIDIA GPU + 32 GB RAM or more (8 GB not measured) |
 | `Q8_0` (unsloth's) | 26.9 GB | KL 0.0040, top-1 98.4% | 185 tok/s (4K, all in VRAM); 139 at 16 GB | a 32 GB NVIDIA GPU, or 16-24 GB + 32 GB RAM or more |
 
+### Muse-Glimmer-1.5-30B (beta)
+
+Meta's Muse-Glimmer-1.5-30B (Apache-2.0; GGUF architecture `muse-glimmer`): dense 28B, 52 layers - 39 with a 2,048-position
+sliding window and 13 with global attention. The files are unsloth's [GGUFs](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF),
+pinned to commit `29b3d2c` (`./setup-deepseek.sh --model muse-glimmer`; [MANUAL](MANUAL.md#muse-glimmer-15-30b-beta)). NVIDIA,
+one GPU, text only. Quality: KL against llama.cpp on the same file. Speeds: RTX 5090, all in VRAM, decode without drafts
+and prompts at 2K / 8K / 32K, Abyss against llama.cpp (llama-bench). The n-gram drafts are on; the repo's DFlash-2
+drafter is opt-in (`STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, the same output): UD-Q4_K_XL 102-178 tok/s.
+
+| file | size | quality | decode | prompt 2K / 8K / 32K | use |
+| --- | ---: | --- | ---: | ---: | --- |
+| `UD-Q4_K_XL` (unsloth's; the default) | 15.7 GB | KL 0.00037, top-1 99.3% | 87 (llama.cpp 85) | 4,427 / 4,283 / 3,920 (llama.cpp 4,223 / 4,006 / 3,738) | a 16-32 GB NVIDIA GPU + 32 GB RAM |
+| `Q8_0` (unsloth's) | 29.6 GB | KL 0.00046, top-1 98.6% | 53 (llama.cpp 53) | 4,229 / 4,053 / 3,812 (llama.cpp 4,104 / 3,918 / 3,665) | a 32 GB NVIDIA GPU (no room for the DFlash-2 drafter) |
+
 ### Xing4.1-Preview (beta)
 
 XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`): DeepSeek V3.2's

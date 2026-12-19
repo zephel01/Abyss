@@ -29,11 +29,12 @@ void rope_freqs(int n_rot, double base, double freq_scale, int orig_ctx, double 
 /// T rows at positions p0 + t: q [T][n_head][128] -> rms(q) * q_norm, RoPE -> q_out; k [T][n_head_kv][128] ->
 /// rms(k) * k_norm, RoPE, and v as they are, into the FP16 caches' rows (p0 + t) % ring ([ring][n_head_kv][128]).
 /// freq: device, n_rot / 2 doubles (rope_freqs).  cs: rope_table's rows for these positions and this freq / mscale
-/// (null: computed here - the same values).
+/// (null: computed here - the same values).  norm_pairs (Muse-Glimmer): NORM RoPE - the pairs (2i, 2i + 1) turn by
+/// freq[i] - in place of NEOX's (i, i + n_rot / 2).  n_rot 0: no RoPE at all.
 void attn_prep_rows(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm,
                     float eps, int n_head, int n_head_kv, int n_rot, const double* freq, float mscale, int64_t p0,
                     int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s,
-                    const float2* cs = nullptr, int kv = 0);
+                    const float2* cs = nullptr, int kv = 0, bool norm_pairs = false);
 
 /// The (cos, sin) x mscale attn_prep_rows uses for rows p0 .. p0 + T - 1: cs [T][n_rot / 2] (a token's layers of one
 /// kind share them: one table a token instead of a sincos a layer)
@@ -48,6 +49,13 @@ size_t attn_part_floats(int rows, int n_head, int max_splits);
 /// otherwise).  part: attn_part_floats(T, n_head, max_splits) floats; with few rows the keys are split across blocks.
 void attn(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0,
           int T, int window, float scale, float* part, int max_splits, float* out, cudaStream_t s, int kv = 0);
+
+/// attn's few-rows case (a token, a verify window) with each row's splits from its own key count: a position sums the
+/// same whatever other rows share the launch (a verify window's row as the token path's), and the 4 warps of a block
+/// share a split's V rows.  false: not taken (part null, 1024+ pairs, a split over the shared scores) - the caller
+/// runs attn.
+bool attn_rows(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0,
+               int T, int window, float scale, float* part, int max_splits, float* out, cudaStream_t s, int kv = 0);
 
 /// o[t][h][d] *= softplus(g[t][h]) (the per-head output gate), T rows of n_head heads of 128.
 void gate_rows(float* o, const float* g, int T, int n_head, cudaStream_t s);

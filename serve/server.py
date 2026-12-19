@@ -55,6 +55,7 @@ sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a
 from serve.frontend import (CALL_START, V41_IMAGE, V41_IMAGE_SENTINEL, ChatTemplate, ContentGuard, Event,  # noqa: E402
                             INK_CALL, InklingCalls, ink_call_open,
                             MISTRAL_ARGS, MISTRAL_CALL_ID, MISTRAL_CALLS, MISTRAL_THINK, MistralCalls, mistral_call_open,
+                            MUSE_EOM, MUSE_EOT, MUSE_MESSAGE, MUSE_START, MuseMessages, muse_call_open,
                             OutputParser, reasoning_tail_calls, thinking_signature,
                             anthropic_to_messages, effort_kwargs, effort_level, raon_effort, images_of, ja_system_prompt,
                             openai_to_messages,
@@ -2199,6 +2200,10 @@ class Service:
         mistral = getattr(template, "mistral", False)
         if mistral:
             self.stop_ids |= set(_special_ids("</s>"))
+        # Muse-Glimmer: a turn ends with <|eot|> (its messages in between with <|eom|>), a document with <|end_of_text|>
+        muse = getattr(template, "muse", False)
+        if muse:
+            self.stop_ids |= set(_special_ids(MUSE_EOT) + _special_ids("<|end_of_text|>"))
         gemma = getattr(template, "gemma4", False)
         if gemma:
             # Gemma 4: a turn ends with <turn|>; after its calls it writes <|tool_response> (the results come from the
@@ -2210,6 +2215,7 @@ class Service:
                 self.stop_ids.add(eos)
         # (as the engine gets them: the template's turn end first - the answer-loop guard ends a turn with it)
         turn_end = ((_special_ids(GEMMA_END) if gemma else []) + (_special_ids("</s>") if mistral else []) +
+                    (_special_ids(MUSE_EOT) if muse else []) +
                     _special_ids(IM_END) + _special_ids("</assistant>") + _special_ids(HY4_END) +
                     _special_ids(LING_END) + _special_ids(HYMT_END) + _special_ids(GIGA_END) +
                     _special_ids(ERNIE_END) + _special_ids(XING_END))[:1]
@@ -2247,6 +2253,13 @@ class Service:
         more = [_special_ids(x) if self.ink_ids is not None else []
                 for x in ("<|content_invoke_tool_text|>", "<|content_tool_error|>")]
         self.ink_more_ids = [x[0] if x else None for x in more]
+        # Muse-Glimmer: <|start|>, <|message|>, <|eom|> as ids - its messages are read on them (MuseMessages); the
+        # reasoning message's <|eom|> is the think end (the engine's budget closes the reasoning with it, and the model
+        # writes the next header itself)
+        mu = [_special_ids(x) if muse else [] for x in (MUSE_START, MUSE_MESSAGE, MUSE_EOM)]
+        self.muse_ids = [x[0] for x in mu] if all(mu) else None
+        if self.muse_ids is not None:
+            self.think_end_id = self.muse_ids[2]
         if self.ink_ids is not None:
             self.think_end_id = self.ink_ids[3]
             self.stop_ids.add(self.ink_ids[4])
@@ -2676,6 +2689,13 @@ class Service:
             if not force and len(tools) == 1 and tools[0].get("name"):
                 force = tools[0]["name"]
             prefill = ink_call_open(force) if force else ""
+            prompt += prefill
+        elif force is not None and tools and getattr(self.template, "muse", False):
+            # Muse-Glimmer: the prompt ends with <|start|>assistant - " to=NAME<|message|>" opens a named call's message
+            # (MuseMessages reads its <atem:function_calls>); "any" leaves the recipient to the model
+            if not force and len(tools) == 1 and tools[0].get("name"):
+                force = tools[0]["name"]
+            prefill = muse_call_open(force) if force else ""
             prompt += prefill
         elif force is not None and tools and getattr(self.template, "gemma4", False):
             # Gemma 4: <|tool_call>call:NAME{ (a named tool), or the block's opening for "any"
@@ -3116,6 +3136,10 @@ class Service:
         # opens with <|content_text|> has none (the message markers below)
         if getattr(self, "ink_ids", None) is not None:
             thinking = True
+        # Muse-Glimmer has no thinking off either: its first message's recipient says whether it reasons (MuseMessages)
+        muse = getattr(self, "muse_ids", None)
+        if muse is not None:
+            thinking = True
         # Mistral (NemoChonk) has no thinking off (the lowest effort is "low") and no generation prompt: the model
         # opens its reasoning itself, with [THINK] as the turn's first token, or answers at once.  So the answer starts
         # as content whatever the request said, and only the model's own [THINK] makes reasoning of what follows - a
@@ -3145,7 +3169,12 @@ class Service:
                                      *getattr(self, "ink_more_ids", [None, None]))
         if mis is not None:                             # Mistral's calls: read on the ids too (MistralCalls)
             ink_calls = MistralCalls(self.tok, mis[0], mis[1], parser, call_id=mis[2], think=mis[3])
-        if ink_calls is not None and prefill.endswith(INK_CALL):
+        if muse is not None:                            # Muse-Glimmer's messages: read on the ids (MuseMessages)
+            ink_calls = MuseMessages(self.tok, *muse, parser)
+        if muse is not None and prefill.startswith(" to=") and prefill.endswith(MUSE_MESSAGE):
+            ink_calls.start_call(prefill[len(" to="):-len(MUSE_MESSAGE)])
+            pre_events = []
+        elif ink_calls is not None and prefill.endswith(INK_CALL):
             ink_calls.start_call(prefill[len("<|message_model|>"):-len(INK_CALL)])
             pre_events = []
         elif mis is not None and prefill.startswith(MISTRAL_CALLS):   # (a required call: its opening is in the prompt)
@@ -3316,7 +3345,8 @@ class Service:
 
                 runs = 0
                 quiet_at = time.monotonic()             # when this loop last yielded something (a keep-alive's clock)
-                run_ids, run_max, run_sampling = ids, max_new, engine_sampling(0, True if mis is None else mis_expect)
+                run_ids, run_max, run_sampling = ids, max_new, engine_sampling(
+                    0, mis_expect if mis is not None else parser.state == "reasoning" if muse is not None else True)
                 # Mistral: the turn's first token decides - [THINK] opens the reasoning, anything else is the answer.
                 # When that is not what the engine was told (it guards an open reasoning block: the budget's close, the
                 # end guard - or was told of none), the run is started again from that token with the right keys
@@ -3393,7 +3423,15 @@ class Service:
                                     held = ""
                                 mis_was = parser.state
                             if ink_calls is not None:   # (Inkling's call messages; Mistral's calls)
+                                mu_was = parser.state
                                 evs = ink_calls.push(t)
+                                if muse is not None and mu_was == "reasoning" and parser.state == "content":
+                                    # (the turn's first message is text or a call, not to=self: no reasoning.  The
+                                    # engine was told of an open reasoning block - its budget and end guard would close
+                                    # it inside the answer - so the run starts again from here without those keys)
+                                    in_think, closed_by = False, None
+                                    if thinking_on and max_new > 1 and n < max_new:
+                                        replan = True
                                 if mis is not None and mis_was != parser.state:
                                     if mis_was == "reasoning":   # a call started inside the reasoning: it ends there
                                         closed_by, in_think = "tool_call", False
@@ -3474,6 +3512,8 @@ class Service:
                             text, stopped = detok.push(t), False
                             if getattr(self, "ink_ids", None) is not None and t == self.ink_ids[3]:
                                 text = ""                   # (Inkling: the reasoning's end marker is not text)
+                            elif muse is not None and t == muse[2]:
+                                text = ""                   # (Muse-Glimmer: the reasoning message's <|eom|>, too)
                             elif is_think_end and parser.state != "reasoning":
                                 text = ""                   # a second </think> (the reasoning had closed): not text
                                 if late_hold is not None:   # (after a budget close: what came since was thinking)
@@ -3555,7 +3595,8 @@ class Service:
                     if first_last is None:
                         fl = getattr(self.engine, "last", None)
                         first_last = dict(fl) if fl is not None and fl is not engine_last0 else {}
-                    if replan:                          # (Mistral: the first token was not what the engine was told)
+                    if replan:                          # (Mistral: the first token was not what the engine was told;
+                        #                                     Muse-Glimmer: the first message was not the reasoning)
                         replan = False
                         if cancel.is_set():
                             finish = "cancel"

@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import time
 import uuid
 import zlib
 from dataclasses import dataclass, field
@@ -156,6 +157,10 @@ class ChatTemplate:
         self.mistral = ("[SYSTEM_PROMPT]" in self.source and "[TOOL_CALLS]" in self.source and
                         "[ARGS]" in self.source and "[INST]" in self.source)
         self.mistral_effort = self.mistral and "[MODEL_SETTINGS]" in self.source and "reasoning_effort" in self.source
+        # Muse-Glimmer: messages addressed to recipients (<|start|>assistant to=self / commentary / user / TOOL
+        # <|message|> ... <|eom|> / <|eot|>), calls as <atem:function_calls>; reasoning_effort low / medium / high /
+        # xhigh (xhigh when absent) as "Reasoning strength: <n>." in the system turn - there is no thinking off
+        self.muse = "<|start|>assistant to=" in self.source and "atem:function_calls" in self.source
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
@@ -217,6 +222,23 @@ class ChatTemplate:
             # (Inkling 2 Small's template - llama.cpp PR #32187's - reads OpenAI's form only, {"type": "function",
             # "function": {...}}; the Mini's reads either and renders both the same)
             if tools:
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
+        elif self.muse:   # (the server's none / low / high / max: low / low / high / xhigh; a raw template level wins)
+            raw = kwargs.pop("effort_raw", None)
+            off = kwargs.pop("enable_thinking", True) is False
+            level = kwargs.pop("reasoning_effort", None)
+            ok = ("low", "medium", "high", "xhigh")
+            kwargs["reasoning_effort"] = ("low" if off or level == "none" else raw if raw in ok else
+                                          "xhigh" if level == "max" else level if level in ok else None)
+            off = False   # (no think block to close: the effort says it)
+            kwargs.setdefault("bos_token", self.bos_token or "<|begin_of_text|>")   # (the template opens with it)
+            # (the template's "Current date" line: strftime_now is not in this environment)
+            kwargs.setdefault("current_date", time.strftime("%Y-%m-%d"))
+            if isinstance(schema, dict) and schema:   # (the template's place for response_format: its system turn)
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+            messages = ink_tool_names(messages)   # (a result is headed with its call's name: <|start|>tool NAME)
+            if tools:   # (the template reads either form; OpenAI's, as the others get it)
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
                          for t in tools]
         elif self.giga:   # (GigaChat4: no effort levels - thinking on or off)
@@ -1681,6 +1703,122 @@ class InklingCalls:
         ends as it was streamed (closed where it stopped; the turn's finish says why, e.g. "length"); one that was
         not is a call if what came is one, else dropped - its marker never reaches the answer's text."""
         return self._close(cut=True) if self.state == "json" else []
+
+
+# Muse-Glimmer: a turn is messages, each <|start|>assistant to=RECIPIENT<|message|>BODY then <|eom|> (more messages
+# follow) or <|eot|> (the turn's end).  The prompt ends with <|start|>assistant, so the first header is the model's
+# " to=..." alone.  Recipients: self (its reasoning), commentary (text the user sees before or between calls), user (the
+# answer), anything else a tool's name - the body an <atem:function_calls> block, one call a message.  The markers are
+# special tokens; the header between them is ordinary text
+MUSE_START, MUSE_MESSAGE, MUSE_EOM, MUSE_EOT = "<|start|>", "<|message|>", "<|eom|>", "<|eot|>"
+MUSE_TEXT_TO = ("user", "commentary", "all", "final", "")
+
+
+def muse_call_open(name: str) -> str:
+    """A required call's opening in Muse-Glimmer's form, after the prompt's <|start|>assistant (MuseMessages reads the
+    rest)."""
+    return " to=" + name + MUSE_MESSAGE
+
+
+def parse_atem_calls(body: str, schemas: dict | None = None) -> list[ToolCall]:
+    """A Muse-Glimmer call message's body (<atem:function_calls><atem:invoke name=..><atem:parameter name=..>..) -> its
+    calls: the XML form without the atem: prefix (parse_xml_calls)."""
+    return parse_xml_calls(body.replace("<atem:", "<").replace("</atem:", "</"), schemas)
+
+
+class MuseMessages:
+    """Muse-Glimmer's messages out of the token stream, ahead of the text parser (as InklingCalls): a header (the text
+    between <|start|> - or the turn's start - and <|message|>) is never text; it says what the body is.  A reasoning
+    message (to=self) is the parser's reasoning, its <|eom|> the think end (the caller's think_end_id: returned as not
+    this reader's); a text message (user / commentary) is content, its <|eom|> dropped; any other recipient is a call
+    message, read to its <|eom|> / <|eot|> and parsed as one tool_call event (or text when it is not a call to a
+    declared tool).  <|eot|> is a stop token: the caller ends the turn and finish() closes an open call."""
+
+    HDR_MAX = 64                     # header tokens at most: more is not a header - text
+
+    def __init__(self, tok, start: int, message: int, eom: int, parser: "OutputParser"):
+        self.tok, self.start, self.message, self.eom = tok, start, message, eom
+        self.parser = parser
+        self.state, self.hdr, self.body, self.name = "hdr", [], [], ""   # (the prompt ends inside the first header)
+
+    @staticmethod
+    def recipient(header: str) -> str:
+        h = header.strip()
+        k = h.rfind("to=")
+        return h[k + 3:].strip() if k >= 0 else (h if h not in ("assistant",) else "")
+
+    def start_call(self, name: str) -> None:
+        """The prompt ended inside a call's header (a required call, muse_call_open): its body comes next."""
+        self.state, self.body, self.name = "call", [], name
+        self.parser.state, self.parser.lead = "content", True
+
+    def push(self, t: int) -> list[Event] | None:
+        """One generated id.  None: not this reader's - the caller handles it as before; a list: taken."""
+        if self.state == "hdr":
+            if t == self.message:
+                to = self.recipient(self.tok.decode(self.hdr))
+                self.hdr = []
+                if to == "self":
+                    self.state = "reason"
+                    if self.parser.state == "content":   # (a reasoning message after text: reasoning again)
+                        evs = self.parser.finish()
+                        self.parser.state, self.parser.lead = "reasoning", False
+                        return evs
+                    return []
+                if to in MUSE_TEXT_TO or to.startswith(("user", "commentary")):
+                    self.state = "text"
+                    if self.parser.state == "reasoning":   # (no reasoning message first: the answer starts here)
+                        self.parser.state, self.parser.lead = "content", True
+                    return []
+                self.state, self.body, self.name = "call", [], to
+                if self.parser.state == "reasoning":
+                    self.parser.state, self.parser.lead = "content", True
+                return []
+            if t == self.start:
+                self.hdr = []
+                return []
+            self.hdr.append(t)
+            if len(self.hdr) > self.HDR_MAX:   # (not a header: its text)
+                text, self.state, self.hdr = self.tok.decode(self.hdr), "text", []
+                return self.parser.feed(text)
+            return []
+        if self.state == "call":
+            if t in (self.eom, self.start):
+                evs = self._close()
+                self.state = "hdr" if t == self.start else "between"
+                return evs
+            self.body.append(t)
+            return []
+        if t == self.start:
+            self.state, self.hdr = "hdr", []
+            return []
+        if t == self.eom:
+            was = self.state
+            self.state = "between"
+            return None if was == "reason" else []   # (the reasoning's end: the caller's think end)
+        if self.state == "between":   # (text outside a message: the answer's, as written)
+            self.state = "text"
+        return None
+
+    def _close(self, cut: bool = False) -> list[Event]:
+        text, name = self.tok.decode(self.body), self.name
+        self.body, self.name = [], ""
+        calls = parse_atem_calls(text, self.parser.schemas)
+        if not calls and cut and "<atem:function_calls" in text and "</atem:function_calls>" not in text:
+            return []                    # (the output ended inside a call: never half a call as text)
+        if not calls:                    # (not a call this request can take: the text, as the parser would)
+            return [Event("content", text)] if text.strip() else []
+        if self.parser.no_calls:
+            return [Event("calls_refused")]
+        self.parser.state, self.parser.lead = "content", True
+        return [Event("tool_call", call=c) for c in calls]
+
+    def finish(self) -> list[Event]:
+        """The turn ended (its <|eot|>, or the output's end) inside a call message: read what came."""
+        if self.state != "call":
+            return []
+        self.state = "between"
+        return self._close(cut=True)
 
 
 # Mistral (v11+ tokenizers; NemoChonk's v15): a call is [TOOL_CALLS]NAME[ARGS]{json}, one marker a call, the turn's

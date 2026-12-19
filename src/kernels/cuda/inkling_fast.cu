@@ -1548,11 +1548,11 @@ __global__ void add_kernel(float* __restrict__ h, int64_t hs, const float* __res
     if (i >= n) return;
     h[(int64_t) t * hs + i] += a[(int64_t) t * as + i];
 }
-__global__ void softcap_kernel(float* __restrict__ x, int64_t n, float cap) {
+__global__ void softcap_kernel(float* __restrict__ x, int64_t n, float cap, float pre) {
     STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
-    x[i] = tanhf(x[i] * (1.0f / cap)) * cap;
+    x[i] = tanhf(x[i] * (pre / cap)) * cap;   // (pre 1: pre / cap is 1 / cap exactly)
 }
 
 // ---------------------------------------------------------------- the decode token's fused steps (T = 1)
@@ -2985,9 +2985,9 @@ void add_rows(float* h, int64_t hs, const float* a, int64_t as, int n, int T, cu
     check("add_rows");
 }
 
-void softcap(float* x, int64_t n, float cap, cudaStream_t s) {
+void softcap(float* x, int64_t n, float cap, cudaStream_t s, float pre) {
     if (cap <= 0.0f || n <= 0) return;
-    strata::kernels::pdl_launch(softcap_kernel, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, s, x, n, cap);
+    strata::kernels::pdl_launch(softcap_kernel, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, s, x, n, cap, pre);
     check("softcap");
 }
 
@@ -3101,6 +3101,14 @@ void ctrl_tok(const CtrlTok& a, int n_embd, cudaStream_t s) {
     }
     strata::kernels::pdl_launch(ctrl_tok_kernel, dim3((unsigned) a.n), dim3(1024), 0, s, a, n_embd);
     check("ctrl_tok");
+}
+
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, softcap_kernel) != cudaSuccess) cudaGetLastError();
+#endif
 }
 
 }  // namespace strata::kernels::ink

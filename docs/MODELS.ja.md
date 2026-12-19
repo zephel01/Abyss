@@ -449,6 +449,20 @@ iGPU レーンなし。VRAM は `STRATA_GLM_VRAM_GB` で絞る）。プロンプ
 | `UD-Q4_K_XL`（unsloth） | 17.0 GB | KL 0.0058、top-1 一致 97.7%（Q8_0 との KL 0.0142） | 202 tok/s（4K、全部 VRAM）、12 GB で 173 | 12〜24 GB の NVIDIA GPU + RAM 32 GB 以上（8 GB は未計測） |
 | `Q8_0`（unsloth） | 26.9 GB | KL 0.0040、top-1 一致 98.4% | 185 tok/s（4K、全部 VRAM）、16 GB で 139 | 32 GB の NVIDIA GPU、または 16〜24 GB + RAM 32 GB 以上 |
 
+### Muse-Glimmer-1.5-30B（ベータ）
+
+Meta の Muse-Glimmer-1.5-30B（Apache-2.0。GGUF のアーキテクチャ `muse-glimmer`）: 密な 28B、52 層のうち 39 層が 2,048 位置の
+スライディングウィンドウ、13 層が全体 attention。ファイルは unsloth の [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF)
+（コミット `29b3d2c` に固定。`./setup-deepseek.sh --model muse-glimmer`。[MANUAL](MANUAL.ja.md#muse-glimmer-15-30bベータ)）。
+NVIDIA、GPU 1 枚、テキストだけ。品質: 同じファイルの llama.cpp との KL。速度: RTX 5090、全部 VRAM。生成はドラフトなし、
+プロンプトは 2K / 8K / 32K、Abyss と llama.cpp（llama-bench）。n-gram のドラフトはオン。リポジトリの DFlash-2 ドラフターは任意
+（`STRATA_MUSE_DFLASH`、VRAM 約 3.1 GB、出力は同じ）で、UD-Q4_K_XL なら 102〜178 tok/s。
+
+| ファイル | サイズ | 品質 | 生成 | プロンプト 2K / 8K / 32K | 用途 |
+| --- | ---: | --- | ---: | ---: | --- |
+| `UD-Q4_K_XL`（unsloth。既定） | 15.7 GB | KL 0.00037、top-1 一致 99.3% | 87（llama.cpp 85） | 4,427 / 4,283 / 3,920（llama.cpp 4,223 / 4,006 / 3,738） | 16〜32 GB の NVIDIA GPU + RAM 32 GB |
+| `Q8_0`（unsloth） | 29.6 GB | KL 0.00046、top-1 一致 98.6% | 53（llama.cpp 53） | 4,229 / 4,053 / 3,812（llama.cpp 4,104 / 3,918 / 3,665） | 32 GB の NVIDIA GPU（DFlash-2 ドラフターの入る余地なし） |
+
 ### Xing4.1-Preview（ベータ）
 
 XingChen-AGI の Xing4.1-Preview（Apache-2.0、全体 285B・動くのは 17B。GGUF のアーキテクチャ `deepseek32`）: 形は DeepSeek V3.2 と

@@ -419,4 +419,12 @@ bool attn(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, 
 #endif
 }
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, fpa_kernel<128, 32, 4, 0>) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::kernels::fpa

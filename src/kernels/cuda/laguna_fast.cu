@@ -112,7 +112,8 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
                                                   const float* __restrict__ k_norm, float eps, int n_head, int n_head_kv,
                                                   int n_rot, const double* __restrict__ freq, float mscale, int64_t p0,
                                                   int ring, uint16_t* __restrict__ kc, uint16_t* __restrict__ vc,
-                                                  float* __restrict__ q_out, const float2* __restrict__ cs_tab) {
+                                                  float* __restrict__ q_out, const float2* __restrict__ cs_tab,
+                                                  bool norm_pairs) {
     __shared__ float sv[kD];
     __shared__ float sred[kD / 32];
     const int b = blockIdx.x, t = blockIdx.y, d = threadIdx.x;
@@ -130,9 +131,9 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
     __syncthreads();
     const int64_t p = p0 + t;
     float y = xn;
-    if (d < n_rot) {   // NEOX pairs (i, i + n_rot / 2)
+    if (d < n_rot) {   // NEOX pairs (i, i + n_rot / 2); norm_pairs: NORM pairs (2i, 2i + 1)
         const int half = n_rot / 2;
-        const int i = d < half ? d : d - half;
+        const int i = norm_pairs ? d >> 1 : d < half ? d : d - half;
         float c, s;
         if (cs_tab != nullptr) {   // (rope_table's: the same values, computed once a row)
             const float2 v = cs_tab[(size_t) t * half + i];
@@ -144,8 +145,8 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
             c = (float) cs * mscale;
             s = (float) sn * mscale;
         }
-        const float x0 = sv[i], x1 = sv[i + half];
-        y = d < half ? x0 * c - x1 * s : x0 * s + x1 * c;
+        const float x0 = norm_pairs ? sv[2 * i] : sv[i], x1 = norm_pairs ? sv[2 * i + 1] : sv[i + half];
+        y = (norm_pairs ? (d & 1) == 0 : d < half) ? x0 * c - x1 * s : x0 * s + x1 * c;
     }
     if (is_q) {
         q_out[((size_t) t * n_head + g) * kD + d] = y;
@@ -310,6 +311,121 @@ __global__ void __launch_bounds__(kWarps * 32) attn_few_kernel(const float* __re
     }
 }
 
+// attn_rows (a token, a verify window): block (row, head, split), 4 warps.  A row's splits follow its own key count
+// (ceil(n / kRowSplitKeys), at most gridDim.y), so a position's bits do not depend on the other rows of the launch: a
+// verify window's row sums as the token path's did at that position.  The split's scores at once (a thread a key, as
+// attn_few_kernel), then the 4 warps each over every 4th 32-key group (m, l, acc), merged in shared memory in warp order
+constexpr int kRowSplitKeys = 128;
+__device__ __forceinline__ int row_splits(int64_t n, int max_splits) {
+    const int64_t s = (n + kRowSplitKeys - 1) / kRowSplitKeys;
+    return (int) (s < max_splits ? s : max_splits);
+}
+template <int F>
+__global__ void __launch_bounds__(kWarps * 32) attn_rows_kernel(const float* __restrict__ q,
+                                                                const uint16_t* __restrict__ kc,
+                                                                const uint16_t* __restrict__ vc, int ring, int n_head,
+                                                                int n_head_kv, int64_t p0, int T, int window, float scale,
+                                                                float* __restrict__ part, float* __restrict__ out) {
+    extern __shared__ float ssc[];
+    __shared__ float sq[kD];
+    __shared__ float sm[kWarps], sl[kWarps], sacc[kWarps][kD];
+    const int idx = blockIdx.x, tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
+    const int t = idx / n_head, h = idx % n_head;
+    const int grp = h / (n_head / n_head_kv);
+    const int64_t p = p0 + t;
+    const int64_t lo = window > 0 && p - window + 1 > 0 ? p - window + 1 : 0;
+    const int64_t n = p - lo + 1;
+    const int splits = row_splits(n, (int) gridDim.y), sp = blockIdx.y;
+    if (sp >= splits) return;
+    const int64_t len = ((n + splits - 1) / splits + 31) / 32 * 32;
+    const int64_t a = lo + (int64_t) sp * len, e = a + len < p + 1 ? a + len : p + 1;
+    const float* qr = q + ((size_t) t * n_head + h) * kD;
+    sq[tid] = qr[tid] * scale;
+    __syncthreads();
+    const int ra = (int) (a % ring);
+    for (int64_t j = a + tid; j < e; j += kWarps * 32) {
+        const int rj = ra + (int) (j - a);
+        ssc[j - a] = key_dot<F>(kv_at<F>(kc, (size_t) (rj < ring ? rj : rj - ring), n_head_kv, grp), sq);
+    }
+    __syncthreads();
+    float m = -INFINITY, l = 0.0f, acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int64_t base = a + 32 * w; base < e; base += 32 * kWarps) {
+        const int64_t j = base + lane;
+        const float sc = j < e ? ssc[j - a] : -INFINITY;
+        const float mn = fmaxf(m, warp_max(sc));
+        const float corr = expf(m - mn);
+        const float pj = j < e ? expf(sc - mn) : 0.0f;
+        l = l * corr + warp_sum(pj);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) acc[i] *= corr;
+        const int nk = e - base < 32 ? (int) (e - base) : 32;
+        const int rb = (int) (base % ring);
+        const auto vrow = [&](int jj) {
+            const int r = rb + jj < ring ? rb + jj : rb + jj - ring;
+            return v_load<F>(kv_at<F>(vc, (size_t) r, n_head_kv, grp), lane);
+        };
+        int jj = 0;
+        for (; jj + 8 <= nk; jj += 8) {
+            uint2 u[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) u[i] = vrow(jj + i);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) v_add<F>(acc, __shfl_sync(0xffffffffu, pj, jj + i), u[i]);
+        }
+        for (; jj < nk; ++jj) v_add<F>(acc, __shfl_sync(0xffffffffu, pj, jj), vrow(jj));
+        m = mn;
+    }
+    if (lane == 0) {
+        sm[w] = m;
+        sl[w] = l;
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) sacc[w][lane * 4 + i] = acc[i];
+    __syncthreads();
+    // thread d: dim d over the warps in order (a warp without keys: m -inf, l 0)
+    float M = -INFINITY;
+#pragma unroll
+    for (int i = 0; i < kWarps; ++i) M = fmaxf(M, sm[i]);
+    float L = 0.0f, o = 0.0f;
+#pragma unroll
+    for (int i = 0; i < kWarps; ++i) {
+        if (sl[i] == 0.0f) continue;
+        const float c = expf(sm[i] - M);
+        L += sl[i] * c;
+        o += sacc[i][tid] * c;
+    }
+    if (splits == 1) {
+        out[((size_t) t * n_head + h) * kD + tid] = L > 0.0f ? o / L : 0.0f;
+    } else {
+        float* pr = part + ((size_t) sp * T * n_head + idx) * (kD + 2);
+        if (tid == 0) {
+            pr[0] = M;
+            pr[1] = L;
+        }
+        pr[2 + tid] = o;
+    }
+}
+// block a (row, head), 128 threads: the row's own splits merged (attn_rows_kernel's)
+__global__ void __launch_bounds__(kD) merge_rows_kernel(const float* __restrict__ part, int rows, int n_head, int64_t p0,
+                                                        int window, int max_splits, float* __restrict__ out) {
+    const int idx = blockIdx.x, d = threadIdx.x;
+    const int64_t p = p0 + idx / n_head;
+    const int64_t lo = window > 0 && p - window + 1 > 0 ? p - window + 1 : 0;
+    const int splits = row_splits(p - lo + 1, max_splits);
+    if (splits == 1) return;   // (attn_rows_kernel wrote the row)
+    float m = -INFINITY;
+    for (int s = 0; s < splits; ++s) m = fmaxf(m, part[((size_t) s * rows + idx) * (kD + 2)]);
+    float l = 0.0f, acc = 0.0f;
+    for (int s = 0; s < splits; ++s) {
+        const float* pr = part + ((size_t) s * rows + idx) * (kD + 2);
+        if (pr[1] == 0.0f) continue;
+        const float c = expf(pr[0] - m);
+        l += pr[1] * c;
+        acc += pr[2 + d] * c;
+    }
+    out[(size_t) idx * kD + d] = l > 0.0f ? acc / l : 0.0f;
+}
+
 // block a (row, head), 128 threads: the splits' partials merged
 __global__ void __launch_bounds__(kD) merge_kernel(const float* __restrict__ part, int rows, int splits,
                                                    float* __restrict__ out) {
@@ -369,15 +485,37 @@ void rope_freqs(int n_rot, double base, double freq_scale, int orig_ctx, double 
 
 void attn_prep_rows(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm,
                     float eps, int n_head, int n_head_kv, int n_rot, const double* freq, float mscale, int64_t p0,
-                    int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s, const float2* cs, int kv) {
+                    int T, int ring, uint16_t* kc, uint16_t* vc, float* q_out, cudaStream_t s, const float2* cs, int kv,
+                    bool norm_pairs) {
     if (T <= 0) return;
     (kv == 2 ? prep_kernel<2> : prep_kernel<0>)<<<dim3(n_head + n_head_kv, T), kD, 0, s>>>(
-        q, k, v, q_norm, k_norm, eps, n_head, n_head_kv, n_rot, freq, mscale, p0, ring, kc, vc, q_out, cs);
+        q, k, v, q_norm, k_norm, eps, n_head, n_head_kv, n_rot, freq, mscale, p0, ring, kc, vc, q_out, cs, norm_pairs);
 }
 
 void rope_table(const double* freq, int n_rot, float mscale, int64_t p0, int T, float2* cs, cudaStream_t s) {
     if (T <= 0 || n_rot <= 0) return;
     rope_table_kernel<<<T, kD, 0, s>>>(freq, n_rot / 2, mscale, p0, cs);
+}
+
+bool attn_rows(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int n_head, int n_head_kv, int64_t p0,
+               int T, int window, float scale, float* part, int max_splits, float* out, cudaStream_t s, int kv) {
+    if (T <= 0) return true;
+    const int pairs = T * n_head;
+    const int64_t keys = window > 0 ? std::min<int64_t>(window, p0 + T) : p0 + T;
+    const int ms = std::max(1, std::min<int>(max_splits, (int) ((keys + kRowSplitKeys - 1) / kRowSplitKeys)));
+    // (the longest split of any row: a row with fewer keys may take fewer splits, each longer than the last row's)
+    int64_t len = 0;
+    for (int t = 0; t < T; ++t) {
+        const int64_t p = p0 + t, lo = window > 0 && p - window + 1 > 0 ? p - window + 1 : 0, n = p - lo + 1;
+        const int64_t sp = std::max<int64_t>(1, std::min<int64_t>(ms, (n + kRowSplitKeys - 1) / kRowSplitKeys));
+        len = std::max(len, ((n + sp - 1) / sp + 31) / 32 * 32);
+    }
+    if (part == nullptr || pairs >= 1024 || len > 11776) return false;
+    (kv == 2 ? attn_rows_kernel<2> : attn_rows_kernel<0>)<<<dim3((unsigned) pairs, (unsigned) ms), kWarps * 32,
+                                                             (size_t) len * sizeof(float), s>>>(
+        q, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, part, out);
+    if (ms > 1) merge_rows_kernel<<<pairs, kD, 0, s>>>(part, pairs, n_head, p0, window, ms, out);
+    return true;
 }
 
 size_t attn_part_floats(int rows, int n_head, int max_splits) {
@@ -410,6 +548,14 @@ void attn(const float* q, const uint16_t* kc, const uint16_t* vc, int ring, int 
 void gate_rows(float* o, const float* g, int T, int n_head, cudaStream_t s) {
     if (T <= 0) return;
     gate_kernel<<<dim3(n_head, T), kD, 0, s>>>(o, g, n_head);
+}
+
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, rope_table_kernel) != cudaSuccess) cudaGetLastError();
+#endif
 }
 
 }  // namespace strata::kernels::lag

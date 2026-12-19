@@ -2759,6 +2759,89 @@ class Gemma4(unittest.TestCase):
         self.assertIn("Gemma 4 runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class MuseGlimmer(unittest.TestCase):
+    """--model muse-glimmer (unsloth's Muse-Glimmer-1.5-30B GGUFs, one file a quant at the repo's top level, pinned to a
+    commit): the entry, the pinned file of each quant (the dflash- drafter and mmproj files beside them never fetched),
+    the default UD-Q4_K_XL and --quant Q8_0 through a plain mirror, the config (the card's sampling), NVIDIA only."""
+    REV = "29b3d2c34632b7d5f2df1a915c00cba1657d00b2"
+
+    def test_the_entry(self):
+        m = A.MODELS["muse-glimmer"]
+        self.assertEqual((m["repo"], m["quant"], m["revision"], m["folder"], m["quants"]),
+                         ("unsloth/Muse-Glimmer-1.5-30B-GGUF", "UD-Q4_K_XL", self.REV, "", ("UD-Q4_K_XL", "Q8_0")))
+        self.assertEqual(m["files_by_quant"]["UD-Q4_K_XL"],
+                         (("Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", 15686273120,
+                           "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"),))
+        self.assertEqual(m["files_by_quant"]["Q8_0"],
+                         (("Muse-Glimmer-1.5-30B-Q8_0.gguf", 29612982336,
+                           "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f"),))
+        self.assertEqual(m["gb_by_quant"], {"UD-Q4_K_XL": 16, "Q8_0": 30})
+        self.assertEqual((m["model_name"], m["prefix"], m["pack_args"], m["sampling"]),
+                         ("muse-glimmer-1.5-30b", "muse-glimmer", [], {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        self.assertTrue(m["nvidia_only"])
+        self.assertEqual(A.hf_file(m["repo"], "x.gguf"),
+                         f"https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/{self.REV}/x.gguf")
+
+    def setup_run(self, argv, vram, ram, quant):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "unsloth" / "Muse-Glimmer-1.5-30B-GGUF"
+            flat.mkdir(parents=True)
+            name = f"Muse-Glimmer-1.5-30B-{quant}.gguf"
+            (flat / name).write_bytes(b"muse")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 4090", "vram_gb": vram, "arch": "89", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer", "--data-dir", str(data),
+                                                    *argv]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=ram),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / quant / name).samefile(flat / name))
+            got = json.loads((d / f"abyss-muse-glimmer-{quant.lower().removeprefix('ud-')}.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]),
+                         ("muse-glimmer-1.5-30b", {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        return got
+
+    def test_default(self):
+        got = self.setup_run([], 24.0, 64.0, "UD-Q4_K_XL")
+        self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {})   # (the engine's own cap)
+
+    def test_q8(self):
+        self.setup_run(["--quant", "Q8_0"], 32.0, 64.0, "Q8_0")
+
+    def test_unknown_quant(self):
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer", "--quant", "NVFP4"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            A.main()
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "muse-glimmer", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
 class Qwen4Vision(unittest.TestCase):
     """Qwen4-35B-A3B's images: unsloth's mmproj-BF16.gguf pinned (the commit abyss-vision was checked against), set up
     through vision_ink_step with prep qwen3vl_merger, kept once in unsloth's folder for every Qwen4 key."""

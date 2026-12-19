@@ -243,6 +243,14 @@ with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking
 ./setup-deepseek.sh --model gemma4 --download-model      # gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf (17.0 GB)
 ```
 
+Meta's Muse-Glimmer-1.5-30B (beta, NVIDIA, one GPU, text only; [Muse-Glimmer-1.5-30B](#muse-glimmer-15-30b-beta)):
+unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM) + 32 GB RAM or more (`--quant Q8_0`:
+29.6 GB), with the model card's sampling (temperature 1.0, top_p 0.95, top_k 64):
+
+```sh
+./setup-deepseek.sh --model muse-glimmer --download-model   # Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf (15.7 GB)
+```
+
 Inkling 2 Small (Thinking Machines, 594B MoE; beta, NVIDIA, one GPU, text only; [docs/inkling](inkling/README.md)):
 peasantsmith's IQ2_XXS-mix (4 shards, 150.0 GB, llama.cpp PR #32187's layout) for a 32 GB GPU + 96-128 GB RAM, the
 experts that do not fit read from the SSD. RTX 5090 + 123 GB RAM (RAM tier 89 GB), 64K context: decode 31.2 tok/s
@@ -2321,6 +2329,36 @@ and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM)
 token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). Not yet: the repo's MTP drafter, images, AMD
 (HIP).
 
+## Muse-Glimmer-1.5-30B (beta)
+
+The engine runs Meta's Muse-Glimmer-1.5-30B (Apache-2.0; GGUF architecture `muse-glimmer`): a dense 28B model with 52
+layers, 39 with a 2,048-position sliding window (RoPE) and 13 with global attention (no RoPE), GQA 32 / 2 with q / k
+norms, a sigmoid output gate per channel, sandwich norms and a logit softcap. `./setup-deepseek.sh --model muse-glimmer`
+sets up unsloth's [GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) at commit `29b3d2c` - `UD-Q4_K_XL`
+(15.7 GB, the default) or `--quant Q8_0` (29.6 GB) - checked against Hugging Face's SHA-256, the pack, and a config with
+the model card's sampling (temperature 1.0, top_p 0.95, top_k 64). The FFN rows that do not fit the GPU go to RAM.
+NVIDIA only, one GPU, text only (the repo's mmproj is not read).
+
+**Speed and quality.** RTX 5090, all in VRAM; decode tok/s after a short chat prompt without drafts, prompts tok/s;
+llama.cpp is llama-bench on the same file:
+
+| file | decode, Abyss / llama.cpp | prompt 2K / 8K / 32K, Abyss | llama.cpp |
+| --- | ---: | ---: | ---: |
+| `UD-Q4_K_XL` | 87 / 85 | 4,427 / 4,283 / 3,920 | 4,223 / 4,006 / 3,738 |
+| `Q8_0` | 53 / 53 | 4,229 / 4,053 / 3,812 | 4,104 / 3,918 / 3,665 |
+
+KL against llama.cpp on the same file (UD-Q4_K_XL, 4,599 positions): 0.00037, the same top token 99.3%.
+
+**Drafts.** The n-gram drafts are on by default. The repo's DFlash-2 drafter is opt-in: download
+`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` from the same repo and set `STRATA_MUSE_DFLASH=<the file>` in the config's env.
+It takes about 3.1 GB of VRAM; when the FFN would not fit beside it (Q8_0 on a 32 GB GPU) the drafter is dropped and the
+model runs without it. UD-Q4_K_XL, 128-512 greedy tokens: 102-178 tok/s (code fastest, Japanese slowest); the output is
+the same as without drafts.
+
+**Server.** `reasoning_effort` low / medium / high / xhigh (default xhigh, the template's own); thinking cannot be turned
+off. The model addresses each message: `self` is the reasoning (`reasoning_content`), `commentary` and `user` the answer.
+Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: images, conversation slots.
+
 ## Xing4.1-Preview (beta)
 
 The engine runs XingChen-AGI's [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview) (Apache-2.0,
@@ -2856,6 +2894,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_INK_DECODE_ATTN` | 1 | Inkling 2 Mini decode (CUDA, sm_80 and newer): the global layers' attention of a token, a verify window's rows and `--parallel`'s batched rows past `STRATA_INK_DECODE_ATTN_FROM` keys runs on a tensor-core split-K kernel. A block takes a KV head's split of keys for all the rows (a window's K / V tiles read once, not once a row), q and the probabilities each enter the MMAs as an FP16 pair (the value and its remainder, about F32), F32 sums, the bias in F32: only the sum order changes. A window row and a batch row give the decode token's bits at their position (drafting keeps the same tokens). RTX 5090, UD-Q4_K_XL, no drafter: after a 64K prompt 147.3 -> 150.9 tok/s, 128K 105.5 -> 113.6, 165K 95.5 -> 106.3 (with the DSpark drafter 165K 107.8 -> 120.8; median of 3, 512 tokens); one kernel call at 165K 574 -> 417 us, a 8-row window 1,388 -> 447 us. `0`: the old kernel at every length (the old bits). AMD keeps the old kernel |
 | `STRATA_INK_DECODE_ATTN_FROM` | 65536 | the keys a row has past which `STRATA_INK_DECODE_ATTN`'s kernel takes it; at and below it the old kernel and the old bits (RTX 5090: 32K 170.5 -> 166.1 tok/s with the new kernel, so it starts above 64K) |
 | `STRATA_LING_MTP` | off | Ling-3.2-air: the GGUF's NextN block (blk.42) drafts tokens that the verify window checks against the model, so the kept tokens are the model's (greedy md5 equal to off; the KDA layers' states are snapshotted before a window and replayed for the kept columns). `1`: `<pack>/nextn.gguf` (2.11 GB; bartowski's Q4_0 experts repacked to Q5_0 with the same values, no ggml needed), which setup writes beside the pack from v1.3.215 (`./setup-deepseek.sh --model ling32air` again for an existing pack; by hand: `.venv/bin/python tools/nextn_pack.py --gguf <first shard> --out <pack>/nextn.gguf --experts q5_0`); `<path>`: that file. `STRATA_Q35_MTP_K` drafts a window (1 for Ling: RTX 5090 + RAM, bartowski Q4_K_M, code / prose / ja / edit after 4K and 16K, 3 runs each: decode +3 to +16% against off with 1, -5 to +15% with 2 or 3). Prompts 6-8% slower (the block's rows). Off by default: measured on one box only (the 5090 held 66% of the expert reads), and the file is an extra step |
+| `STRATA_MUSE_DFLASH` | off | Muse-Glimmer-1.5-30B: the path of the repo's DFlash-2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`). It drafts up to 7 tokens a step and the verify window checks them, so the output stays the same. About 3.1 GB of VRAM; dropped when the FFN would not fit beside it (Q8_0 on a 32 GB GPU). UD-Q4_K_XL on an RTX 5090: 102-178 tok/s against 87 without drafts |
 | `STRATA_NC_CPU_LANE` | on | NemoChonk-Nano decode: the RAM tier's experts computed on the CPU (the CPU lane). `0`: off - they go over PCIe to the GPU, as before the lane (the measured decode, 156-159 tok/s on unsloth's UD-Q4_K_XL, is with it on) |
 | `STRATA_NC_MTP` | off | NemoChonk-Nano, `1`: the MTP block (blk.40) drafts the next token and a verify window checks it against the model, so the tokens kept are the model's (greedy output the same on and off with `STRATA_DETERMINISTIC=1`, which turns the CPU lane off: unsloth's UD-Q4_K_XL, ggml-org's MXFP4, a BF16 + MXFP4 conversion; with the lane on, the window's columns run their experts on the GPU and the single tokens on the CPU, so a near-tie can round the other way and a long greedy answer part from the MTP-off one). The engine reads the block from a GGUF, the pack stays as it is: the model's own file when it has the block (ggml-org, lmstudio-community), else a separate one - unsloth's `mtp/mtp-…-BF16.gguf` is found by itself beside the quant's folder, `STRATA_GLM_MTP_GGUF=<file>` names one (also for AtomicChat's files, which have none). It drafts 1 token a step (`STRATA_Q35_MTP_K`). **Opt-in because it makes decode slower**: the CPU lane computes a single token's RAM-tier experts on the CPU, but a window's columns fetch theirs over PCIe. unsloth's UD-Q4_K_XL, RTX 5090 (PCIe Gen4 x4) + RAM tier 60 GB, the lane on, 128 greedy tokens, off -> 1 draft: code 158.2 -> 70.2 tok/s, prose 157.8 -> 62.7, Japanese 152.3 -> 88.6, after an 8K prompt 110.0 -> 48.5 (68-78% of the drafts kept; 2 drafts no better). The block takes a layer's share of the expert pool. (Runs that share the pack's usage profile are not comparable one after another: the profile learns the prompt, and the later run wins - that order gave 72.9 -> 99.4 here.) |
 | `STRATA_RAON_EFFORT` | auto | Raon-1 (raon1): the reasoning-effort steering vector added to layers 12/14/16/18/20's MoE output, times alpha. `auto`: the model code's rule - a prompt whose last `<think>` is closed at once (thinking off) 0.1, else the GGUF's default effort (high: 0.05). A name from the GGUF (`low` 0.3, `medium` 0.1, `high` 0.05, `xhigh` 0.02, `max` 0), `none` (0.1) or a number sets it for every prompt. The server sends each request's `reasoning_effort` as its own value (it comes before this variable); a conversation steered with another alpha is read again, not reused |

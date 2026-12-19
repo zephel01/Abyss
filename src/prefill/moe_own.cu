@@ -1322,4 +1322,12 @@ void fp4_quantize(const float*, const int32_t*, void*, float*, int64_t, int64_t,
 bool Context::fp4(const Set&, const float*, int, int64_t, int64_t, size_t, void*, bool, size_t, float) { return false; }
 #endif
 
+// strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
+void warm_module() {
+#if !defined(__HIPCC__)
+    cudaFuncAttributes a;
+    if (cudaFuncGetAttributes(&a, quant_kernel) != cudaSuccess) cudaGetLastError();
+#endif
+}
+
 }  // namespace strata::prefill::own

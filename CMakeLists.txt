@@ -324,6 +324,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
                           src/kernels/cuda/gemma4_fast.cu
+                          src/kernels/cuda/muse_fast.cu
                           src/kernels/cuda/memt.cu
                           src/kernels/cuda/prompt_flash_attn.cu
                           src/kernels/cuda/exl3.cu
