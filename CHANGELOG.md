@@ -7,6 +7,30 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.282 - unreleased (draft)
+
+**NemoChonk-Nano: a 131,072-token context from setup, 262,144 with `--context`.**
+- NemoChonk-Nano (every `nemochonk-nano*` key): setup writes `--max-context 131072` (32,768 before), `--context` takes
+  up to 262,144 and a longer one is held to that (a config set up before keeps its 32,768 until `--rewrite-config`
+  writes it again). Nothing in the engine held the context back -
+  the DSA indexer, the batched prompt path and the KV on demand were there; 32,768 was the context the server had
+  been measured at. Measured through the server now (unsloth's UD-Q4_K_XL, RTX 5090 at PCIe Gen4 x4 + RAM tier 60 GB):
+  needles at 30K, 62K and 125K tokens are found (62K and 125K in English and in Japanese), and a picture followed by
+  70K tokens of text is read. A chat prompt of 8K / 32K / 125K tokens is read at 4,434-4,863 / 6,739-6,762 /
+  5,838-5,840 tok/s and answered at 125-136 / 123 / 107-108 tok/s (2 runs each); llama-server on the same file
+  (`-c 135168 -ncmoe 21`): 182 / 184 / 183 tok/s and 80 / 79 / 73 - the 125K prompt takes 21 s against 11 min 24 s.
+  Against llama.cpp at depth: KL 0.00121 over positions 16K-32K of a 32K text (the same top token at 98.7%), and
+  0.00134 over 128 positions at 125K-127K, from llama-server's top 1,000 log-probs (96.9%). With `--max-context 262144`
+  the server finds needles at 251K (English and Japanese; prompt 4,448-4,510 tok/s, a 251K prompt's answer at 92
+  tok/s). The engine by itself finds the 127K needle with the GPU held to 16 and to 12 GB (`STRATA_GLM_VRAM_GB`;
+  prompt 4,744 / 3,363 tok/s, decode 75 / 73).
+- No int8 KV cache for this model: its 8 attention layers keep one KV head of 256, so the FP16 KV is 8 KB a token -
+  1.0 GB at 128K, mapped as the conversation grows - and the indexer's keys take 0.27 GB (twice both at 256K).
+- Short prompts are answered as before: with `STRATA_DETERMINISTIC=1` the greedy tokens of four prompts (code, English,
+  Japanese, an 8K prompt) are the same as v1.3.280's, and a short prompt decodes as fast under the longer context
+  (`--max-context` 32768 / 131072 / 262144, 512 greedy tokens, median of 2: code 153.9 / 153.8 / 150.2 tok/s, English
+  150.1 / 150.8 / 148.9, Japanese 151.7 / 152.4 / 151.4).
+
 ## v1.3.280 - 2026-12-19
 
 **The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for

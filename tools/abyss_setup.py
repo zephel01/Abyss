@@ -97,7 +97,7 @@
     ./setup-deepseek.sh --model glm          GLM-5.3-Flash, zephel01's GGUFs: --quant 32G96G (the default) or 32G128G
     ./setup-deepseek.sh --model hydra        Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash), zephel01's IQ2_XXS 32G96G (beta)
     ./setup-deepseek.sh --model nemochonk-nano  NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, images
-                                             too, a 32,768-token context in this version; Mistral 5 Ecosystem Open-Weight
+                                             too, a 131,072-token context in this version; Mistral 5 Ecosystem Open-Weight
                                              License; tested: --model nemochonk-nano-ud below, -lms and -ggml --quant
                                              MXFP4; the others load but are not fully measured): AtomicChat's
                                              IQ2_XXS (28.9 GB, all in VRAM on a 32 GB GPU; --quant Q4_K_M: 59.1 GB,
@@ -409,11 +409,18 @@ GEMMA4_FILES = {
 # file below (src/core/nemochonk_fast_path.cu); what it does not do yet is in the constants here, so the setup follows
 # the engine with one edit each.
 # The context: the engine has the DSA indexer (the 8 attention layers' lightning indexer, which the model uses past
-# 2,048 tokens).  32,768 is the context the server was measured at (unsloth's UD-Q4_K_XL on an RTX 5090: needles at
-# 14K and 21.8K tokens found, tools, JSON schema), the default and the most setup writes; the engine itself was checked
-# with prompts to 64K (its needles pass there).  ONE number: raise it when a longer context is measured through the
-# server - the default context, the --context clamp, the help text's number and the tests read it
-NEMOCHONK_CONTEXT = 32768
+# 2,048 tokens).  131,072 is the context the server was measured at (v1.3.282, unsloth's UD-Q4_K_XL on an RTX 5090:
+# needles at 30K / 62K / 125K tokens found, English and Japanese, a picture with 70K tokens of text after it), the
+# default and the most setup writes.  It costs little: the 8 attention layers keep one KV head of 256 (8 KB a token
+# as FP16: 1.0 GB at 128K, mapped as the conversation grows - the elastic KV) and a 128-wide indexer key (0.27 GB at
+# 128K, allocated at the start), so no int8 KV; with the GPU capped to 16 and 12 GB the 127K needle is found too
+# (the prompt path shrinks its chunk, the CPU lane takes the experts).  ONE number: raise it when a longer context is
+# measured through the server - the default context, the help text's number and the tests read it.
+# NEMOCHONK_CONTEXT_MAX is the most --context gives: 262,144, measured through the server too (needles at 251K found,
+# English and Japanese; a 251K prompt read at 4,448-4,510 tok/s and answered at 92; the model's own limit is
+# 1,048,576).  Not the default: its KV and keys are 2.5 GB when full, and nothing past it is measured
+NEMOCHONK_CONTEXT = 131072
+NEMOCHONK_CONTEXT_MAX = 262144
 # the license every file here is under (the base model's; LICENSE.md in each repo), as step 1 says it
 NEMOCHONK_LICENSE = ("License: Mistral 5 Ecosystem Open-Weight License (LICENSE.md in the repo) - open for use and "
                      "self-hosting; offering the model as a service to others (MaaS), or use by an organisation with "
@@ -1586,7 +1593,8 @@ MODELS = {
     # nemochonk-nano-ud (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60): llama.cpp PPL 11.7226; against llama.cpp
     # on the same file KL 0.00134, same top-1 98.0%; decode 156-159 tok/s (llama.cpp 90.9, -ncmoe 19); ~65 s to the
     # server ready; the server's checks (Japanese, effort low / high, a tool round trip, a JSON schema, needles at 14K
-    # and 21.8K in a 32K context) pass.  Earlier: our BF16 + MXFP4 conversion (not on Hugging Face) against llama.cpp,
+    # and 21.8K in a 32K context; v1.3.282, a 128K context: needles at 30K / 62K / 125K, a picture before 70K tokens of
+    # text, a 125K prompt read at 5,838 tok/s and answered at 107-108 - llama-server 183 and 73) pass.  Earlier: our BF16 + MXFP4 conversion (not on Hugging Face) against llama.cpp,
     # KL 0.00059, same top-1 98.9%.  Also measured (2026-12-19, same machine and method, each against llama.cpp on
     # its own file; the server's checks Japanese / effort / tool round trip / JSON schema pass): lmstudio's MXFP4_MOE
     # (the same layout as unsloth's) PPL 11.7216, KL 0.00141 decode / 0.00114 prompt, same top-1 97.6-97.8%, decode
@@ -3439,8 +3447,8 @@ def main() -> int:
     ap.add_argument("--data-dir", default=str(ROOT.parent / "Abyss-data"), help="where the models go (default: Abyss-data beside Abyss)")
     ap.add_argument("--tools-dir", default=str(ROOT.parent / "Abyss-tools"), help="the tools folder (default: Abyss-tools beside Abyss)")
     ap.add_argument("--context", type=int, help="the context in tokens (default 65536; memt-flash / memt-nano: 16384; "
-                    f"nemochonk-nano and its other files: {NEMOCHONK_CONTEXT}, the most setup writes for it in this version - the "
-                    "context the server was measured at)")
+                    f"nemochonk-nano and its other files: {NEMOCHONK_CONTEXT}, and {NEMOCHONK_CONTEXT_MAX} is the most setup "
+                    "writes for it in this version - the longest context the server was measured at)")
     ap.add_argument("--port", type=int, help="the server's port (default 8082; --rewrite-config keeps the config's)")
     ap.add_argument("--backend", choices=("cuda", "hip"), help="cuda (NVIDIA) or hip (AMD: RX 7900 XT / XTX, RX 9070 / "
                     "AI PRO R9700, Ryzen AI Max's Radeon 8060S; ROCm 7). Default: cuda when an NVIDIA GPU is there, else hip")
@@ -3553,10 +3561,10 @@ def main() -> int:
     # (no --context: 64K, MemT 16K - the context its numbers were measured at)
     a.context = a.context or (gemma4_context((gpus[0].get("vram_gb") or 0.0) if gpus else 0.0) if a.model == "gemma4"
                               else model.get("context", 65536))
-    if a.model in NEMOCHONK_KEYS and a.context > NEMOCHONK_CONTEXT:
-        S.warn(f"--context {a.context}: {model['title']} is set up for up to {NEMOCHONK_CONTEXT} tokens in this version "
-               f"(the context the server was measured at; longer ones are not measured): {NEMOCHONK_CONTEXT} it is")
-        a.context = NEMOCHONK_CONTEXT
+    if a.model in NEMOCHONK_KEYS and a.context > NEMOCHONK_CONTEXT_MAX:
+        S.warn(f"--context {a.context}: {model['title']} is set up for up to {NEMOCHONK_CONTEXT_MAX} tokens in this version "
+               f"(the context the server was measured at; longer ones are not measured): {NEMOCHONK_CONTEXT_MAX} it is")
+        a.context = NEMOCHONK_CONTEXT_MAX
     ctx = a.context
     # the quant: --quant, else the PC-size file that suits this PC's VRAM + RAM (choose_quant)
     quant = choose_quant(a, a.model, gpus)

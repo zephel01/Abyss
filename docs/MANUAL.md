@@ -218,7 +218,7 @@ Xylolabs' IQ2_XXS (5 parts) for a 24-32 GB GPU + 64 GB RAM or more, with the GGU
 ./setup-deepseek.sh --model ernie55 --download-model     # ERNIE-5.5-Flash-Preview-IQ2_XXS-0000{1..5}-of-00005.gguf (82.84 GB)
 ```
 
-Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, a 32,768-token context in this
+Mistral's NemoChonk-Nano-95B-A7B-Preview, "Mistral 5 Nano" (beta, NVIDIA, one GPU, a 131,072-token context in this
 version; images from v1.3.279, every file with unsloth's image encoder; [NemoChonk-Nano](#nemochonk-nano-beta)): third-party GGUFs as their makers quantized them, for a 24-32 GB
 GPU, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005). unsloth's UD-Q4_K_XL
 (`nemochonk-nano-ud`) is the recommended file; it, `nemochonk-nano-lms` and `nemochonk-nano-ggml --quant MXFP4` are
@@ -2299,16 +2299,19 @@ of the files other than UD-Q4_K_XL is computed from the files' sizes, not measur
 | quality | llama.cpp perplexity 11.7226; Abyss against llama.cpp on the same file KL 0.00134, the same top token at 98.0% |
 | decode | 156-159 tok/s (the CPU lane on); llama.cpp on the same file 90.9 tok/s (`-ncmoe 19`) |
 | prompt | 2K 1,292 tok/s, 8K 3,187, 16K 4,458, 32K 5,682, 64K 5,875 (llama.cpp pp2048: 229) |
+| long context (v1.3.282) | through the server with `--max-context 131072`, 2 runs each: a chat prompt of 8K / 32K / 125K tokens is read at 4,434-4,863 / 6,739-6,762 / 5,838-5,840 tok/s and its answer decodes at 125-136 / 123 / 107-108 tok/s; llama-server on the same file (`-c 135168 -ncmoe 21`): 182 / 184 / 183 tok/s and 80 / 79 / 73 - the 125K prompt takes 21 s against 11 min 24 s. Against llama.cpp at depth: KL 0.00121 over positions 16K-32K of a 32K text (the same top token at 98.7%); 0.00134 over 128 positions at 125K-127K, from its top 1,000 log-probs (96.9%) |
 | load | ~65 s to the server ready |
-| server checks | Japanese, `reasoning_effort` low / high, a tool call round trip, a JSON schema, a needle at 14K and 21.8K tokens with a 32K context - all pass; the engine's own needles pass at 64K |
+| server checks | Japanese, `reasoning_effort` low / high, a tool call round trip, a JSON schema, a needle at 14K and 21.8K tokens with a 32K context - all pass. With a 128K context (v1.3.282): needles at 30K, 62K and 125K tokens (62K and 125K in English and in Japanese) and a picture with 70K tokens of text after it - all pass. With a 256K context (`--context 262144`): needles at 251K in English and in Japanese pass, the prompt read at 4,448-4,510 tok/s and a 251K prompt's answer decoded at 92 tok/s. The engine by itself finds the 127K needle with the GPU held to 16 and to 12 GB (prompt 4,744 / 3,363 tok/s, decode 75 / 73) |
 
 **License:** the Mistral 5 Ecosystem Open-Weight License (`LICENSE.md` in each repo): open for use and self-hosting;
 offering the model as a service to others, or use by an organisation with more than $1B of yearly revenue, needs a
 commercial license from Mistral.
 
 **In this version** prompts go through a batched prompt path (the gated delta product in chunks, the DSA indexer, the
-lend shadow), and the context is **32,768 tokens**: the engine has the DSA indexer, the server was measured at 32K (setup
-writes `--max-context 32768` and holds a longer `--context` to it) and the engine was checked with prompts to 64K. The
+lend shadow), and the context is **131,072 tokens** (v1.3.282; 32,768 before): the engine has the DSA indexer, the server was
+measured at 128K and at 256K (setup writes `--max-context 131072`; `--context` takes up to 262,144 and a longer one is held
+to that). A long context costs little VRAM here - the 8 attention layers keep one KV head of 256, 1.0 GB at 128K as FP16
+and mapped as the conversation grows, and the indexer's keys take 0.27 GB (twice both at 256K) - so this model has no int8 KV cache. The
 MTP draft block is opt-in and experimental: with the CPU lane on it makes decode slower (about half the speed), so leave it off (`STRATA_NC_MTP=1`; unsloth's `mtp/` folder
 is read when it is beside the quant's). **Images** from v1.3.279, on every key:
 setup asks (unsloth's `mmproj-BF16.gguf`, 3.38 GB, and `strata-vision`; `--no-vision` skips it), a picture is a row

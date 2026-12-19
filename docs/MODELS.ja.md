@@ -415,7 +415,7 @@ Mistral の [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/Ne
 28 ブロックに 512 エキスパート（上位 10、ReLU^2）の latent MoE。各作者が量子化した GGUF をそのまま使います
 （[MANUAL](MANUAL.ja.md#nemochonk-nanoベータ)）。ライセンスは Mistral 5 Ecosystem Open-Weight License。このバージョンでは
 プロンプトをまとめて読む経路（gated delta product のチャンク処理、DSA インデクサ、lend shadow）、デコードでは RAM 層のエキスパートを
-CPU レーンで計算（既定でオン）、コンテキスト 32,768 トークン（サーバー経由で測定。エンジン単体の needle は 64K で合格）、
+CPU レーンで計算（既定でオン）、コンテキスト 131,072 トークン（v1.3.282 から。サーバー経由で測定、30K / 62K / 125K の needle は合格。`--context` は 262,144 まで、251K の needle も合格）、
 NVIDIA、GPU 1 枚です。v1.3.279 から、どのファイルも画像を読めます（unsloth の `mmproj-BF16.gguf` と `strata-vision`。
 画像 1 枚は画像トークン 2,116 個まで。[SETTINGS](SETTINGS.ja.md#nemochonk-nano-の画像)。同じ画像の行を与えた llama.cpp に
 対して、画像つきの 6 つのプロンプトの続きの KL は 0.0005～0.0014。ほかのファイルはサーバー経由で確認）。MTP のドラフトはオプトインのみ（`STRATA_NC_MTP=1`。CPU レーンがオンだと遅くなるので、オフのまま）。推奨で、測ってあるのは unsloth の
@@ -425,7 +425,7 @@ BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じフ�
 
 | ファイル（出どころ） | サイズ | エキスパート | 状態 | 使い方 |
 | --- | ---: | --- | --- | --- |
-| `UD-Q4_K_XL`（[unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割。**推奨**） | 53.4 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み: llama.cpp の perplexity 11.7226。同じファイルの llama.cpp と比べて KL 0.00134、1 位のトークンの一致 98.0%。デコード 156〜159 tok/s（CPU レーンあり。llama.cpp は 90.9、`-ncmoe 19`）。プロンプト 2K 1,292 tok/s、8K 3,187、32K 5,682、64K 5,875（llama.cpp の pp2048 は 229）。サーバーの準備完了まで約 65 秒。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマ、コンテキスト 32K で 14K / 21.8K の needle に合格 | `--model nemochonk-nano-ud` |
+| `UD-Q4_K_XL`（[unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割。**推奨**） | 53.4 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み: llama.cpp の perplexity 11.7226。同じファイルの llama.cpp と比べて KL 0.00134、1 位のトークンの一致 98.0%。デコード 156〜159 tok/s（CPU レーンあり。llama.cpp は 90.9、`-ncmoe 19`）。プロンプト 2K 1,292 tok/s、8K 3,187、32K 5,682、64K 5,875（llama.cpp の pp2048 は 229）。サーバーの準備完了まで約 65 秒。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマ、コンテキスト 32K で 14K / 21.8K の needle に合格。コンテキスト 128K（v1.3.282）では 30K / 62K / 125K の needle と、画像の後に 70K トークンのテキストを置いた質問に合格。125K のプロンプトは 5,838 tok/s（21 秒。llama-server は 183 tok/s、11 分 24 秒）、その回答は 107〜108 tok/s（llama-server は 73）。llama.cpp との KL は 16K〜32K で 0.00121、125K〜127K で 0.00134 | `--model nemochonk-nano-ud` |
 | `IQ2_XXS`（[AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)） | 28.9 GB | 23.5 GB: IQ2_XXS、2 層の down は Q2_K。残りは Q8_0 | RTX 5090 で読み込み、動作する。エキスパートは全部 VRAM（プール 22.0 GB）。十分には測っていない | `--model nemochonk-nano` |
 | `Q4_K_M`（AtomicChat、2 分割） | 59.1 GB | 55.7 GB: Q4_K / Q6_K。残りも Q4_K / Q6_K | 読み込める。十分には測っていない | `--model nemochonk-nano --quant Q4_K_M` |
 | `IQ2_XXS` / `Q4_K_M`（[AtomicChat の Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF)） | 28.9 / 59.1 GB | AtomicChat と同じ | 読み込める。十分には測っていない | `--model nemochonk-nano-unc`（`--quant Q4_K_M`） |
