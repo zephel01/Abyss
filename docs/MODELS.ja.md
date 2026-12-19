@@ -467,7 +467,7 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 プロンプトの貪欲な回答で KL 0.0001〜0.0006（llama.cpp には名前を書き換えた mmproj のコピーを読ませました。手元のビルドは
 このファイルの変換器の名前 `muse-glimmer-1.5` を知りません）。品質: 同じファイルの llama.cpp との KL。速度: RTX 5090、全部 VRAM。生成はドラフトなし、
 プロンプトは 2K / 8K / 32K、Abyss と llama.cpp（llama-bench）。n-gram のドラフトはオン。リポジトリの DFlash-2 ドラフターは任意
-（`STRATA_MUSE_DFLASH`、VRAM 約 3.1 GB、出力は同じ）で、UD-Q4_K_XL なら 102〜178 tok/s。
+（セットアップの `--dflash`。`STRATA_MUSE_DFLASH`、VRAM 約 3.1 GB、出力は同じ）で、UD-Q4_K_XL なら 114〜209 tok/s。
 
 | ファイル | サイズ | 品質 | 生成 | プロンプト 2K / 8K / 32K | 用途 |
 | --- | ---: | --- | ---: | ---: | --- |

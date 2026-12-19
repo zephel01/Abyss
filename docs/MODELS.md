@@ -485,7 +485,7 @@ picture; [SETTINGS](SETTINGS.md#images-on-muse-glimmer-15-30b)): against llama.c
 0.0001-0.0006 over its greedy answers to six picture prompts (llama.cpp read a renamed copy of the mmproj: no build at
 hand knows its projector name `muse-glimmer-1.5`). Quality: KL against llama.cpp on the same file. Speeds: RTX 5090, all in VRAM, decode without drafts
 and prompts at 2K / 8K / 32K, Abyss against llama.cpp (llama-bench). The n-gram drafts are on; the repo's DFlash-2
-drafter is opt-in (`STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, the same output): UD-Q4_K_XL 102-178 tok/s.
+drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, the same output): UD-Q4_K_XL 114-209 tok/s.
 
 | file | size | quality | decode | prompt 2K / 8K / 32K | use |
 | --- | ---: | --- | ---: | ---: | --- |

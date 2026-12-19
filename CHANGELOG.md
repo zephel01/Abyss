@@ -7,6 +7,45 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.282 - unreleased (draft)
+
+**Muse-Glimmer-1.5-30B: the DFlash-2 drafter is 10-17% faster, and setup can fetch it (`--dflash`).**
+- The verify window's Q4_K products read the activations packed a dot call (`mvn_kernel_q4p`, `glm_fast.cu`). A
+  profile of a DFlash-2 step (RTX 5090, UD-Q4_K_XL) put 18.4 of an 8-column window's 21.2 ms in the exact Q4_K GEMVs,
+  which were bound by their instructions, not by memory: each column of each 16-weight dot call cost 6 loads and ~26
+  operations. The window now packs its activations once a launch (the 4 ints and 2 scales a dot call reads, in the
+  order it reads them, and each half's `scale x byte sum` as one float - exact, 11 bits x 11 bits) and a row's sum is
+  the same operations in the same order with 2 loads and 15 operations a column: the same bits as the token path
+  (checked: the window's logits byte-identical to the unpacked kernel's and to the token path's at 3 / 5 / 7 columns
+  over 599 positions; `STRATA_GLM_MVN_CHECK=1` on a 128-token run: 7,264 columns, 0 differ). Four rows a warp from 5
+  columns, two below. A window's ms by columns 1..8: 11.9 13.0 13.9 15.0 16.7 18.5 20.5 22.5 -> 11.8 12.2 12.9 13.8
+  14.7 15.5 16.7 17.7. The n-gram drafts' windows use it too (Muse-Glimmer only; `STRATA_GLM_MVN_PACK=0`: the old
+  kernels).
+- The drafter's output head runs on the int8 path (MMQ) like its other products: the head has 202,048 rows, not a
+  multiple of 128, so it fell back to the exact GEMV (1.0 ms of a 3.75 ms draft). Now MMQ takes the first 201,984
+  rows and the GEMV the last 64: 3.23 ms a draft. The drafts are proposals; the window decides what is kept.
+- `./setup-deepseek.sh --model muse-glimmer --dflash` downloads the repo's `dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf`
+  (2.96 GB, pinned to the GGUFs' commit with its size and SHA-256 from Hugging Face's file tree) and sets
+  `STRATA_MUSE_DFLASH` in the config; `--no-dflash` takes it out (the file stays). Still opt-in.
+- Measured (RTX 5090, UD-Q4_K_XL, greedy, tok/s, the median of 3 runs, which agreed within 0.5%; llama.cpp: `-md` the same drafter,
+  n-max 7, measured before this change). The token ids are the same in every mode and run, and the same as v1.3.280's:
+
+  | tokens | prompt | no drafts | n-gram | DFlash 2 before | DFlash 2 now | llama.cpp | llama.cpp DFlash |
+  | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 128 | code | 87.0 | 94.4 | 162.9 | 185.9 | 83.5 | 215.3 |
+  | 128 | prose | 87.1 | 101.1 | 148.9 | 166.2 | 83.8 | 180.0 |
+  | 128 | Japanese | 87.1 | 86.7 | 118.4 | 130.7 | 85.7 | 167.5 |
+  | 512 | code | 85.3 | 89.2 | 178.5 | 208.8 | 84.8 | 259.6 |
+  | 512 | prose | 85.3 | 89.4 | 125.8 | 142.9 | 84.6 | 172.0 |
+  | 512 | Japanese | 85.3 | 87.1 | 102.4 | 114.2 | 84.6 | 103.5 |
+
+  llama.cpp's DFlash is still ahead on code and prose: its batch of 8 costs ~12.4 ms (the int8 MMQ products, another
+  sum order than its own single-token path - its greedy output with the drafter differs from its output without),
+  Abyss's exact window 17.7. Images: a picture request with the drafter beside the resident encoder (27.6 GiB of the
+  card in use) gives the same answers as without it.
+- `STRATA_Q4X_DFLASH_DUMP` also writes the drafts' confidences; `STRATA_Q35_DFLASH_NOVERIFY=1` (debug) drafts at every
+  position without verifying, for studying the step's policy offline.
+
 ## v1.3.280 - 2026-12-19
 
 **The expert helper is priced against the CPU lane (#77); Engram O_DIRECT: a fallback log, and the same reader for
