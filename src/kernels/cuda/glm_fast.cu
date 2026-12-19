@@ -1783,6 +1783,79 @@ __global__ void __launch_bounds__(256) mvn_kernel_ts(const __grid_constant__ MvB
     }
 }
 
+// ... mvn_kernel_t / mvn_kernel_ts with R rows a warp (a warp group): each column's activation blocks loaded once
+// for both rows - at 3+ columns the window's Q4_K GEMVs were bound by those loads (Muse-Glimmer's 7-column gate/up
+// 224 us, 2.4x a token's).  A row's sums are the same loop as mv_kernel_t / mv_kernel_ts (the same lane-strided k
+// range, the same warp_sum, the parts added in order): the same bits.  The rows a block: 2 * MV_ROWS / SPLIT
+template<int T, int SPLIT, int NC, int R>
+__global__ void __launch_bounds__(256) mvn_kernel_t2(const __grid_constant__ MvBatch b) {
+    constexpr int RPB = MV_ROWS / SPLIT;
+    __shared__ float s_part[SPLIT > 1 ? R : 1][NC][SPLIT > 1 ? MV_ROWS : 1];
+    const int bid = blockIdx.x;
+    int ji = 0;
+    while (ji < b.n - 1 && bid >= b.blk_end[ji]) ++ji;
+    const MvJob& J = b.j[ji];
+    const int blk0 = ji ? b.blk_end[ji - 1] : 0;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int row0 = (bid - blk0) * R * RPB + R * (warp / SPLIT), part = warp % SPLIT;
+    using Fm = F<T>;
+    const int xs = J.xs ? J.xs : J.n_in / 32;
+    const size_t ys = J.ys ? (size_t) J.ys : (size_t) J.n_out;
+    const size_t rb = rbytes<T>(J.n_in);
+    float acc[R][NC];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < NC; ++c) acc[r][c] = 0.0f;
+    if (row0 < J.n_out) {
+        const uint8_t* w[R];
+#pragma unroll
+        for (int r = 0; r < R; ++r)   // (rows past n_out read the last one: their sums are dropped)
+            w[r] = (const uint8_t*) J.w + (size_t) min(row0 + r, J.n_out - 1) * rb;
+        const block_q8_1* x = (const block_q8_1*) J.xq;
+        const int nk = J.n_in / Fm::qk * Fm::ipb;
+        const int k0 = nk * part / SPLIT, k1 = nk * (part + 1) / SPLIT;
+        for (int k = k0 + lane; k < k1; k += 32) {
+            const int kbx = k / Fm::ipb, iqs = Fm::step * (k % Fm::ipb);
+#pragma unroll
+            for (int c = 0; c < NC; ++c) {
+                const block_q8_1* xc = x + (size_t) c * xs + kbx * (Fm::qk / 32);
+#pragma unroll
+                for (int r = 0; r < R; ++r) acc[r][c] += Fm::dot(w[r], xc, kbx, iqs);
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            const float v = warp_sum(acc[r][c]);
+            if constexpr (SPLIT == 1) {
+                if (lane == 0 && row0 + r < J.n_out)
+                    J.y[(size_t) c * ys + row0 + r] = J.alpha * v + (J.bias ? J.bias[row0 + r] : 0.0f);
+            } else {
+                if (lane == 0) s_part[r][c][warp] = v;
+            }
+        }
+    if constexpr (SPLIT > 1) {
+        __syncthreads();
+        if (part == 0 && lane == 0) {
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                const int row = row0 + r;
+                if (row >= J.n_out) break;
+#pragma unroll
+                for (int c = 0; c < NC; ++c) {
+                    float t = 0.0f;
+#pragma unroll
+                    for (int p = 0; p < SPLIT; ++p) t += s_part[r][c][warp + p];
+                    J.y[(size_t) c * ys + row] = J.alpha * t + (J.bias ? J.bias[row] : 0.0f);
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- mHC
 constexpr int HC_CHUNK = 512;
 constexpr int HC_THREADS = 256;
@@ -5497,13 +5570,43 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             const int split = sforce > 0 ? sforce
                             : split_env >= 0 ? (split_env == 2 || split_env == 4 ? split_env : 1)
                             : (acc < 256 || (q6k_split && T == 14 && acc <= 4096)) ? 4 : 1;
-            if (split > 1) {
-                const int rpb = MV_ROWS / split;
+            // (3+ columns: two rows a warp, mvn_kernel_t2 - the same bits; STRATA_GLM_MVN_2ROW=0: one)
+            static const bool two_env = [] { const char* v = getenv("STRATA_GLM_MVN_2ROW"); return v == nullptr || std::atoi(v) != 0; }();
+            const bool two = two_env && nc >= 3 && (T == 12 || T == 8 || T == 14 || T == 13);
+            static const int rows_w = [] { const char* v = getenv("STRATA_GLM_MVN_ROWS"); return v && std::atoi(v) == 4 ? 4 : 2; }();
+            if (split > 1 || two) {
+                const int rpb = (two ? rows_w : 1) * (MV_ROWS / split);
                 acc = 0;
                 for (int q = 0; q < m; ++q) {
                     acc += (b.j[q].n_out + rpb - 1) / rpb;
                     b.blk_end[q] = acc;
                 }
+            }
+            if (two) {
+#define GF_MVNR(TT, SP, NC)                                                              \
+                { if (rows_w == 4) mvn_kernel_t2<TT, SP, NC, 4><<<acc, 256, 0, s>>>(b);  \
+                  else mvn_kernel_t2<TT, SP, NC, 2><<<acc, 256, 0, s>>>(b); }
+#define GF_MVN2(TT, SP)                                                                  \
+                switch (nc) {                                                            \
+                    case 3: GF_MVNR(TT, SP, 3) break;                                    \
+                    case 4: GF_MVNR(TT, SP, 4) break;                                    \
+                    case 5: GF_MVNR(TT, SP, 5) break;                                    \
+                    case 6: GF_MVNR(TT, SP, 6) break;                                    \
+                    case 7: GF_MVNR(TT, SP, 7) break;                                    \
+                    default: GF_MVNR(TT, SP, 8) break;                                   \
+                }
+#define GF_MVN2T(TT) \
+                if (split == 4) { GF_MVN2(TT, 4) } else if (split == 2) { GF_MVN2(TT, 2) } else { GF_MVN2(TT, 1) }
+                switch (T) {
+                    case 14: GF_MVN2T(14) break;
+                    case 8: GF_MVN2T(8) break;
+                    case 12: GF_MVN2T(12) break;
+                    case 13: GF_MVN2T(13) break;
+                }
+#undef GF_MVN2T
+#undef GF_MVN2
+#undef GF_MVNR
+                continue;
             }
 #define GF_MVNS(TT, SP)                                                                  \
             switch (nc) {                                                                \
