@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.277 - unreleased (draft)
+## v1.3.277 - 2026-12-19
 
 **Images on seven more models, with encoders Abyss already has (NVIDIA; setup asks, `--no-vision` skips).**
 - `qwen38-27b-cyber` (philbert440's BF16 mmproj) and `bonsai27b` (prism-ml's BF16 mmproj, unquantized): Qwen3.8-27B's
