@@ -9,8 +9,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## v1.3.279 - unreleased (draft)
 
-**Images on NemoChonk-Nano (`--model nemochonk-nano-ud`, unsloth's UD-Q4_K_XL; NVIDIA, one GPU; setup asks,
-`--no-vision` skips).**
+**Images on NemoChonk-Nano (every key, with unsloth's image encoder; NVIDIA, one GPU; setup asks, `--no-vision`
+skips).**
 - The encoder is `strata-vision` with unsloth's `mmproj-BF16.gguf` (3.38 GB, pinned to the commit of the GGUFs, size
   and SHA-256 checked): a 30-block vision tower of width 2,048 with 2-D rotary positions, a 2x2 patch merger and a
   two-layer projection (llama.cpp's `pixtral` projector, already in the pinned llama.cpp).
@@ -39,9 +39,14 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   and the date (OpenAI and Anthropic API), the photo in English and in Japanese, the big scan's three sub-headlines
   word for word, two pictures in one message; the prompts' token counts equal llama-server's. A second turn continues
   from the conversation's saved state; the same prompt with another picture does not.
-- The other NemoChonk-Nano keys (`nemochonk-nano`, `-unc`, `-ggml`, `-lms`) stay text only for now: ggml-org's and
-  lmstudio-community's repos carry mmproj files of their own, not compared with unsloth's yet, and AtomicChat's carry
-  none.
+- Every NemoChonk-Nano key (`nemochonk-nano`, `-unc`, `-ggml`, `-lms`, `-ud`) gets unsloth's mmproj: the tower is the
+  base model's and the text quantizers do not touch it (ggml-org's and lmstudio-community's repos carry mmproj files
+  of their own, not used; AtomicChat's carry none). Checked through the server on the seven other files (AtomicChat's
+  IQ2_XXS and Q4_K_M, plain and Uncensored, with Mistral's chat template as setup installs it; ggml-org's IQ2_M and
+  MXFP4; lmstudio-community's MXFP4_MOE): the headline, the paper and the date right on every one, the photo
+  described in English and in Japanese (the IQ2 files in less detail). lmstudio-community's MXFP4_MOE against
+  llama-server with that file and unsloth's mmproj, the headline prompt: KL 0.0003 on both paths (0.0006 with
+  strata-vision's own rows).
 
 ## v1.3.278 - unreleased (draft)
 

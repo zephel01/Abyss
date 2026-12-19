@@ -416,9 +416,9 @@ Mistral の [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/Ne
 （[MANUAL](MANUAL.ja.md#nemochonk-nanoベータ)）。ライセンスは Mistral 5 Ecosystem Open-Weight License。このバージョンでは
 プロンプトをまとめて読む経路（gated delta product のチャンク処理、DSA インデクサ、lend shadow）、デコードでは RAM 層のエキスパートを
 CPU レーンで計算（既定でオン）、コンテキスト 32,768 トークン（サーバー経由で測定。エンジン単体の needle は 64K で合格）、
-NVIDIA、GPU 1 枚です。v1.3.279 から unsloth のファイルは画像も読めます（unsloth の `mmproj-BF16.gguf` と `strata-vision`。
+NVIDIA、GPU 1 枚です。v1.3.279 から、どのファイルも画像を読めます（unsloth の `mmproj-BF16.gguf` と `strata-vision`。
 画像 1 枚は画像トークン 2,116 個まで。[SETTINGS](SETTINGS.ja.md#nemochonk-nano-の画像)。同じ画像の行を与えた llama.cpp に
-対して、画像つきの 6 つのプロンプトの続きの KL は 0.0005～0.0014）。ほかのファイルはテキストだけです。MTP のドラフトはオプトインのみ（`STRATA_NC_MTP=1`。CPU レーンがオンだと遅くなるので、オフのまま）。推奨で、測ってあるのは unsloth の
+対して、画像つきの 6 つのプロンプトの続きの KL は 0.0005～0.0014。ほかのファイルはサーバー経由で確認）。MTP のドラフトはオプトインのみ（`STRATA_NC_MTP=1`。CPU レーンがオンだと遅くなるので、オフのまま）。推奨で、測ってあるのは unsloth の
 UD-Q4_K_XL です: RTX 5090（PCIe Gen4 x4）+ RAM 121 GB、RAM 層 60 GB。以前の確認として、Mistral の重みから我々が作った
 BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じファイルの llama.cpp と比べて、位置ごとの KL 0.00059（4,590 位置）、
 1 位のトークンの一致 98.9%。ほかのファイルは読み込めますが、十分には測っていません。

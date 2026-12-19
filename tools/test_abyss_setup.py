@@ -2516,10 +2516,11 @@ class NemoChonk(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _, _, _, got, _, said = self.run_setup(Path(d), "nemochonk-nano-unc", None, 96.0)
         self.assertEqual(got["model_name"], "nemochonk-nano-95b-a7b-uncensored")   # (abyss-nemochonk-nano-unc-iq2_xxs.json)
-        self.vis.assert_not_called()   # (images: unsloth's key only)
-        self.assertIn("text only", said)
+        self.assertEqual(self.vis.call_count, 1)   # (images on every key: unsloth's mmproj)
+        self.assertEqual(self.vis.call_args.args[7:9], (A.NEMOCHONK_MMPROJ, "nemochonk"))
+        self.assertIn("images too", said)
 
-    def test_unsloths_key_sets_up_images(self):
+    def test_every_key_sets_up_images(self):
         # the images step: shard 1 (the vocabulary's source), the pack, the pinned mmproj, llama.cpp's default cap
         with tempfile.TemporaryDirectory() as d:
             flat, mdir, pack, got, warns, said = self.run_setup(Path(d), "nemochonk-nano-ud", None, 121.0)
@@ -2530,15 +2531,21 @@ class NemoChonk(unittest.TestCase):
                                                            {"max_tokens": 2116}))
         self.assertIn("images too", said)
         self.assertNotIn("text only", said)
+        # the other keys too: their own first file for the vocabulary, their own pack, unsloth's mmproj
         for key in A.NEMOCHONK_KEYS:
-            if key not in A.NEMOCHONK_VISION_KEYS:
-                with tempfile.TemporaryDirectory() as d:
-                    self.run_setup(Path(d), key, None, 121.0)
-                self.vis.assert_not_called()
+            with tempfile.TemporaryDirectory() as d:
+                flat, mdir, pack, got, warns, said = self.run_setup(Path(d), key, None, 121.0)
+                m = A.MODELS[key]
+                first = Path(m["files_by_quant"][m["quant"]][0][0]).name
+                self.assertEqual(self.vis.call_count, 1, key)
+                self.assertEqual(self.vis.call_args.args[2:4], (mdir / first, pack), key)
+                self.assertEqual(self.vis.call_args.args[7:9], (A.NEMOCHONK_MMPROJ, "nemochonk"), key)
+                self.assertEqual(self.vis.call_args.args[10], {"max_tokens": 2116}, key)
+            self.assertIn("images too", said, key)
 
     def test_the_image_encoder_pin(self):
         pin, m = A.NEMOCHONK_MMPROJ, A.MODELS["nemochonk-nano-ud"]
-        self.assertEqual(A.NEMOCHONK_VISION_KEYS, ("nemochonk-nano-ud",))
+        self.assertEqual(A.NEMOCHONK_VISION_KEYS, A.NEMOCHONK_KEYS)   # (one tower: every key reads unsloth's rows)
         self.assertEqual((pin["repo"], pin["revision"]), (m["repo"], m["revision"]))   # (the commit the GGUFs are pinned to)
         self.assertEqual(pin["file"], ("mmproj-BF16.gguf", 3375479264,
                                        "6bbdcc3e5c69bc909d19fbd9f7eaaf35096018354398ec723198d932b0b1087b"))
