@@ -477,6 +477,8 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | `Q4_K_M`（AtomicChat の Uncensored。`--model muse-glimmer-unc`） | 16.9 GB | KL 0.00048、top-1 一致 98.8% | 79（llama.cpp 82） | 2K で 4,247（llama.cpp 3,998） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
 | `IQ4_XS`（AtomicChat の Uncensored。`--quant IQ4_XS`） | 15.2 GB | KL 0.00049、top-1 一致 99.1% | 88（llama.cpp 91） | 2K で 4,401（llama.cpp 4,511） | 同じ。いちばん小さいファイル |
 | `UD-Q4_K_XL`（Kujirachan の CHiPS-Abliterated。`--model muse-glimmer-chips`） | 15.7 GB | KL 0.00042、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,464（llama.cpp 4,208） | UD-Q4_K_XL と同じ。作者が拒否を減らしたもの |
+| `Mix-18G`（orcarouter の abliterated。`--model muse-glimmer-abl`） | 18.0 GB | KL 0.00049、top-1 一致 98.7% | 74（llama.cpp 78） | 2K で 3,913（llama.cpp 3,928） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの。ゲート付き |
+| `Mix-12G`（orcarouter の abliterated。`--quant Mix-12G`） | 12.0 GB | KL 0.00056、top-1 一致 98.8% | 94（llama.cpp 98） | 2K で 4,131（llama.cpp 4,004） | 同じ。作者によると長い推論と数学がはっきり落ちる |
 
 **ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 3 つ増えました。どれもコミットに固定し、
 大きさと SHA-256 を確かめます。エンジンの経路、テンプレート、サンプリングは同じです。2026-12-20 に上の行と同じ方法で
@@ -497,6 +499,17 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 コード / 説明 / 日本語: Uncensored の Q4_K_M は 151 / 153 / 150 tok/s（n-gram のドラフトでは 82〜85）、CHiPS は
 173 / 173 / 107（87〜90）。トークンは同じ）。こうしたモデルが書く内容は
 使う人の責任です。
+
+**orcarouter の abliterated（v1.3.285）。** `muse-glimmer-abl`: orcarouter の [abliterated](https://huggingface.co/orcarouter/Muse-Glimmer-1.5-30B-abliterated-GGUF)（コミット `0b33827`。
+作者が拒否を取り除いたもの。Apache-2.0。リポジトリには Meta の利用ポリシー `USAGE_POLICY.md` もあるので、使う前に
+読んでください）。リポジトリはゲート付きです。先に、使うトークンのアカウントで Hugging Face 上の条件に同意してください。
+imatrix をつけて llama.cpp 標準の型を混ぜた 2 つのビルドがあります: `Mix-18G`（既定。Q4_K / Q5_K / Q6_K。層 0〜17 の
+attn_q と層 0〜3 の ffn_down は IQ3_S）と `Mix-12G`（主に IQ2_S / IQ3_XXS / IQ3_S、埋め込みは Q3_K）。作者によると
+Mix-12G では長い推論と数学がはっきり落ちます（こちらのテキストでの llama.cpp のパープレキシティ: Mix-18G 11.88、
+Mix-12G 12.29）。画像はこのリポジトリの Q8_0 の mmproj（2.06 GB。常駐時 2.9 GiB。BF16 のファイルは unsloth のものと
+1 バイトも違いません）、`--dflash` は Meta の INT4 のドラフター: Mix-18G は 134 / 140 / 109 tok/s（n-gram のドラフト
+では 76 / 79 / 74）、Mix-12G は 160 / 163 / 129（97 / 100 / 94）。トークンは同じ。2026-12-21 に上と同じ方法で測りました
+（KL はトークンごとの経路。プロンプトの経路は 0.00048 / 0.00056）。生成はどちらも llama.cpp より 4〜5% 遅くなります。
 
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
