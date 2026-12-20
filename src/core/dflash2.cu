@@ -907,10 +907,36 @@ bool Glm5Model::dflash_load(std::string& err) {
         D->bytes += bytes;
         return p;
     };
+    // a BF16 / F16 matrix as Q8_0 rows (Meta's INT4 drafter for Muse-Glimmer keeps the conv projections and the
+    // selector's three matrices BF16, the rest Q4_K): rounded here with the reference Q8_0 quantizer - what unsloth's
+    // Q8_0 drafter stores for the same tensors.  The drafter proposes; the verify window decides the output
+    const auto as_q8 = [&](const strata::TensorInfo& t, int64_t n_in, int64_t n_out, std::vector<uint8_t>& out) {
+        const strata::qt::Traits* ft = strata::qt::traits((int) t.type);
+        if (ft == nullptr || ft->to_float == nullptr || n_in % 32 != 0) return false;
+        std::vector<float> f((size_t) n_in * (size_t) n_out);
+        ft->to_float(G.tensor_data(t), f.data(), n_in * n_out);
+        out.resize(gf::row_bytes(kQ8_0, n_in) * (size_t) n_out);
+        return strata::qt::quantize_chunk(kQ8_0, f.data(), out.data(), 0, n_out, n_in) == out.size();
+    };
+    const auto is_float16 = [](int ty) { return ty == gf::kTypeBF16 || ty == (int) strata::qt::F16; };
     // a projection: Flash-Next's are Q8_0, the 27B drafter's Q4_K / Q6_K - any type mvn serves
     const auto raw = [&](const std::string& n, int64_t n_in, int64_t n_out, WSlot& w) {
         const strata::TensorInfo* t0 = G.find(n);
         const int ty = t0 != nullptr ? (int) t0->type : kQ8_0;
+        if (t0 != nullptr && is_float16(ty)) {
+            const strata::TensorInfo* t = find(n, ty, {(uint64_t) n_in, (uint64_t) n_out});
+            std::vector<uint8_t> q;
+            if (t == nullptr || !as_q8(*t, n_in, n_out, q)) {
+                if (why.empty()) why = n + ": the BF16 rows did not convert";
+                ok = false;
+                return;
+            }
+            void* p = dev(q.size());
+            if (p == nullptr) return;
+            ok = cudaMemcpy(p, q.data(), q.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+            w = WSlot{nullptr, kQ8_0, p, n_in, n_out};
+            return;
+        }
         if (t0 != nullptr && (!gf::mvn_supported(ty) || ty == kF32 || ty == gf::kTypeBF16)) {
             if (why.empty()) why = n + ": a type the drafter's kernels do not serve";
             ok = false;
@@ -959,15 +985,25 @@ bool Glm5Model::dflash_load(std::string& err) {
     raw("selector_hidden.weight", E, kRank, D->sel_h);
     D->enc_norm = f32("enc.output_norm.weight", {uE});
     D->out_norm = f32("output_norm.weight", {uE});
-    if (const strata::TensorInfo* t0 = G.find("selector_predecessor.weight")) D->sel_type = (int) t0->type;
+    int sel_file_type = D->sel_type;
+    if (const strata::TensorInfo* t0 = G.find("selector_predecessor.weight")) sel_file_type = (int) t0->type;
+    D->sel_type = is_float16(sel_file_type) ? kQ8_0 : sel_file_type;   // (BF16 rows: served as Q8_0, as_q8 above)
     if (D->sel_type != kQ8_0 && D->sel_type != 12) return refuse("the selector's rows are neither Q8_0 nor Q4_K");
     for (int which = 0; which < 2 && ok; ++which) {
         const char* n = which == 0 ? "selector_predecessor.weight" : "selector_successor.weight";
-        const strata::TensorInfo* t = find(n, D->sel_type, {(uint64_t) kRank, (uint64_t) V});
+        const strata::TensorInfo* t = find(n, sel_file_type, {(uint64_t) kRank, (uint64_t) V});
         if (t == nullptr) { ok = false; break; }
         const size_t bytes = gf::row_bytes(D->sel_type, kRank) * (size_t) V;
+        std::vector<uint8_t> q;
+        if (sel_file_type != D->sel_type && !as_q8(*t, kRank, V, q)) {
+            if (why.empty()) why = std::string(n) + ": the BF16 rows did not convert";
+            ok = false;
+            break;
+        }
         void* p = dev(bytes);
-        if (p != nullptr) ok = cudaMemcpy(p, G.tensor_data(*t), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+        if (p != nullptr)
+            ok = cudaMemcpy(p, q.empty() ? (const void*) G.tensor_data(*t) : (const void*) q.data(), bytes,
+                            cudaMemcpyHostToDevice) == cudaSuccess;
         (which == 0 ? D->sel_pred : D->sel_succ) = (const uint8_t*) p;
     }
     if (!ok) return refuse(why.empty() ? "the weights did not upload (VRAM?)" : why);
