@@ -9,6 +9,7 @@ engine's lib_dirs.  No GPU, no network.
 import contextlib
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -3057,7 +3058,7 @@ class MuseGlimmer(unittest.TestCase):
         self.assertEqual(A.VISION_VOCAB_ARCH["muse"][0], "llama")
         self.assertEqual(A.VISION_VOCAB_ARCH["muse"][1]["embedding_length"], 6656)
         src = Path(A.__file__).read_text(encoding="utf-8")
-        self.assertIn('if a.model == "muse-glimmer":   # (strata-vision', src)
+        self.assertIn('if a.model in MUSE_KEYS:   # (strata-vision', src)
         self.assertIn("muse-glimmer: Muse-Glimmer-1.5-30B (Meta's dense 30B; BETA, NVIDIA only, images too", src)
         root = Path(A.__file__).parent.parent
         self.assertIn("musev_patch.py", (root / "abyss.py").read_text(encoding="utf-8"))
@@ -3104,6 +3105,198 @@ class MuseGlimmer(unittest.TestCase):
                 mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
             A.main()
         self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
+class MuseGlimmerVariants(unittest.TestCase):
+    """--model muse-glimmer-meta / -unc / -chips / -oblit (Muse-Glimmer-1.5-30B from Meta and three other makers, one
+    file a quant at each repo's top level, each repo pinned to a commit): the entries and their pinned files, the image
+    encoder and the drafter each key takes, setup through a plain mirror, the config."""
+    WANT = {
+        "muse-glimmer-meta": ("meta-models/Muse-Glimmer-1.5-30B-GGUF", "916bf4e6737f6e99751310a7d4c569f21da516aa",
+                              "INT4-Q4_K", "muse-glimmer-1.5-30b-int4", {
+                                  "INT4-Q4_K": ("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", 15686273440,
+                                                "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91")}),
+        "muse-glimmer-unc": ("AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", "8ef2a4b676103e8541a885c86f28203a9b0e49d4",
+                             "Q4_K_M", "muse-glimmer-1.5-30b-uncensored", {
+                                 "Q4_K_M": ("Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf", 16935316192,
+                                            "8550cacbb313e343263de526873a3b2300da712b92e7600be4e3b1301c7381a3"),
+                                 "IQ4_XS": ("Muse-Glimmer-1.5-30B-Uncensored-IQ4_XS.gguf", 15218454464,
+                                            "be1dfc821e7e89b16e372dff19dd22302385d3dde77ecf9c0e4290695734f9c7")}),
+        "muse-glimmer-chips": ("Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF",
+                               "db97750adb89ea93fd3a4c0f612034ce87b877c8", "UD-Q4_K_XL",
+                               "muse-glimmer-1.5-30b-chips-abliterated", {
+                                   "UD-Q4_K_XL": ("Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf", 15686273120,
+                                                  "a88ad0ccadd5717d4ae8f3fb6bfa00ab637ff9685d4470f2c94cead00754d08c")}),
+        "muse-glimmer-oblit": ("OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED", "9d40e2d19ba2e7c7b5f6ced4a3f445bba8afea05",
+                               "Q4_K_M", "muse-glimmer-1.5-30b-obliterated", {
+                                   "Q4_K_M": ("Muse-Glimmer-1.5-30B-OBLITERATED-Q4_K_M.gguf", 17282030400,
+                                              "2f202be400ae7fb7c7dedf02b54e7e2b93123a389256bcb744be50b5d754b6e5")}),
+    }
+
+    def test_the_entries(self):
+        self.assertEqual(A.MUSE_KEYS, ("muse-glimmer", *self.WANT))
+        for key, (repo, rev, quant, name, files) in self.WANT.items():
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["revision"], m["quant"], m["quants"], m["folder"]),
+                             (repo, rev, quant, tuple(files), ""), key)
+            self.assertEqual(m["files_by_quant"], {q: (f,) for q, f in files.items()}, key)
+            self.assertEqual(m["gb_by_quant"], {q: math.ceil(f[1] / 1e9) for q, f in files.items()}, key)
+            self.assertEqual((m["model_name"], m["prefix"], m["pack_args"], m["sampling"]),
+                             (name, key, [], {"temperature": 1.0, "top_p": 0.95, "top_k": 64}), key)
+            self.assertTrue(m["nvidia_only"], key)
+            # the quant's file name out of the template, the download at the pinned commit
+            for q, f in files.items():
+                self.assertEqual(m["prefix_tmpl"].format(q=q) + "gguf", f[0], key)
+                self.assertEqual(A.hf_file(repo, f[0]), f"https://huggingface.co/{repo}/resolve/{rev}/{f[0]}")
+        # one served name and one config a key
+        names = [A.MODELS[k]["model_name"] for k in A.MUSE_KEYS]
+        self.assertEqual(len(set(names)), len(names))
+
+    def test_the_image_encoder_and_the_drafter_of_each_key(self):
+        meta = A.MODELS["muse-glimmer-meta"]
+        self.assertEqual(A.MUSE_MMPROJ_BY_KEY, {"muse-glimmer": A.MUSE_MMPROJ, "muse-glimmer-meta": A.MUSE_META_MMPROJ,
+                                                "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
+                                                "muse-glimmer-oblit": A.MUSE_MMPROJ})
+        self.assertEqual((A.MUSE_META_MMPROJ["repo"], A.MUSE_META_MMPROJ["revision"]), (meta["repo"], meta["revision"]))
+        self.assertEqual(A.MUSE_META_MMPROJ["file"], ("mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", 1664293760,
+                                                      "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827"))
+        # unsloth's drafter for unsloth's files; Meta's INT4 one for its own file and the three edited ones
+        self.assertEqual(A.MUSE_DFLASH_BY_KEY, {"muse-glimmer": A.MUSE_DFLASH, **{k: A.MUSE_META_DFLASH for k in self.WANT}})
+        self.assertEqual((A.MUSE_META_DFLASH["repo"], A.MUSE_META_DFLASH["rev"], A.MUSE_META_DFLASH["folder"]),
+                         (meta["repo"], meta["revision"], ""))
+        self.assertEqual(A.MUSE_META_DFLASH["file"], ("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", 1883980192,
+                                                      "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"))
+        self.assertIn("USAGE_POLICY.md", A.MUSE_META_LICENSE)
+        self.assertIn("Apache-2.0", A.MUSE_META_LICENSE)
+
+    def setup_run(self, key, argv, vram, quant):
+        repo, _, _, model_name, files = self.WANT[key]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / repo
+            flat.mkdir(parents=True)
+            name = files[quant][0]
+            (flat / name).write_bytes(b"muse")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 5090", "vram_gb": vram, "arch": "120", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--data-dir", str(data), *argv]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=64.0),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                say = st.enter_context(mock.patch.object(A.S, "say"))
+                vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))
+                dfl = st.enter_context(mock.patch.object(A, "muse_dflash_step"))
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / quant / name).samefile(flat / name))
+            self.assertEqual(vis.call_count, 1)
+            self.assertEqual(vis.call_args.args[2:4], (flat / quant / name, pack))
+            self.assertEqual(vis.call_args.args[7:], (A.MUSE_MMPROJ_BY_KEY[key], "muse", A.MODELS[key]["title"],
+                                                      {"max_tokens": 1024}))
+            self.assertEqual(dfl.call_count, 1)
+            self.assertIs(dfl.call_args.args[5], A.MUSE_META_DFLASH)
+            self.resident, self.dflash_fits = vis.call_args.kwargs["resident"], dfl.call_args.args[4]
+            self.said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
+            got = json.loads((d / f"abyss-{key}-{quant.lower().removeprefix('ud-')}.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]), (model_name, {"temperature": 1.0, "top_p": 0.95, "top_k": 64}))
+        return got
+
+    def test_each_key_sets_up(self):
+        for key, (_, _, quant, _, files) in self.WANT.items():
+            for q in files:
+                got = self.setup_run(key, [] if q == quant else ["--quant", q], 32.0, q)
+                self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {}, key)
+                self.assertTrue(self.resident, key)        # (15.2-17.3 GB + the encoder + the room on a 32 GB card)
+                self.assertTrue(self.dflash_fits, key)
+                self.assertEqual("USAGE_POLICY.md" in self.said, key == "muse-glimmer-meta", key)
+
+    def test_the_encoder_goes_to_the_cpu_on_a_small_card(self):
+        for key in self.WANT:
+            self.setup_run(key, [], 24.0, self.WANT[key][2])
+            self.assertFalse(self.resident, key)
+
+    def test_unknown_quant(self):
+        for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
+                           ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-oblit", "IQ4_XS")):
+            with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
+                    mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                A.main()
+
+    def test_nvidia_only(self):
+        for key in self.WANT:
+            argv = ["abyss_setup.py", "--model", key, "--backend", "hip"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                    mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+                A.main()
+            self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
+            self.assertNotIn("without the memory", fail.call_args.args[1])
+
+    def test_the_help_names_them(self):
+        src = Path(A.__file__).read_text(encoding="utf-8")
+        for key in self.WANT:
+            self.assertIn(f"./setup-deepseek.sh --model {key} ", src)
+            self.assertIn(f"{key}: ", src)
+
+
+class MuseDflashStepVariants(unittest.TestCase):
+    """muse_dflash_step with another pin than unsloth's: Meta's INT4 drafter, at its repo's top level."""
+
+    URL = A.DSPARK_URL   # (read before setUp points it at a local folder)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.data = d / "Abyss-data"
+        self.cfg = d / "abyss-muse-glimmer-meta-test.json"
+        self.cfg.write_text(json.dumps({"exe": "abyss", "env": {}}), encoding="utf-8")
+        src = d / "src" / "drafter.gguf"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(b"GGUF dflash int4" * 100)
+        self.pin = {**A.MUSE_META_DFLASH, "file": ("drafter.gguf", src.stat().st_size,
+                                                   hashlib.sha256(src.read_bytes()).hexdigest())}
+        self.url = mock.patch.object(A, "DSPARK_URL", str(d / "src") + "/{file}")
+        self.url.start()
+        self.gpu = [{"index": 0, "vram_gb": 32.0}]
+
+    def tearDown(self):
+        self.url.stop()
+        self.tmp.cleanup()
+
+    def run_step(self, pin, **kw):
+        a = Namespace(dflash=kw.get("dflash", False), no_dflash=kw.get("no_dflash", False), yes=True)
+        A.muse_dflash_step(a, self.data, self.cfg, self.gpu, True, pin)
+        return json.loads(self.cfg.read_text(encoding="utf-8"))["env"]
+
+    def test_metas_drafter_at_the_top_of_its_repo(self):
+        dst = self.data / "models" / "meta-models" / "Muse-Glimmer-1.5-30B-GGUF" / "drafter.gguf"
+        self.assertNotIn("STRATA_MUSE_DFLASH", self.run_step(self.pin))
+        self.assertEqual(self.run_step(self.pin, dflash=True)["STRATA_MUSE_DFLASH"], str(dst))
+        self.assertTrue(dst.exists())
+        self.assertNotIn("STRATA_MUSE_DFLASH", self.run_step(self.pin, no_dflash=True))
+
+    def test_the_url_is_the_pinned_commit(self):
+        with mock.patch.object(A, "DSPARK_URL", self.URL), mock.patch.object(A.S, "download") as dl, \
+                self.assertRaises((SystemExit, FileNotFoundError)):
+            self.run_step(A.MUSE_META_DFLASH, dflash=True)
+        self.assertEqual(dl.call_args.args[0], "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/"
+                         "916bf4e6737f6e99751310a7d4c569f21da516aa/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
 
 
 class Cascade3(unittest.TestCase):
