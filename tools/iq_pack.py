@@ -279,6 +279,10 @@ NEMOCHONK_F32 = ("attn_norm.weight", "ffn_norm.weight", "ffn_pre_exp_norm.weight
 NEMOTRON_H_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                         "ssm_in.weight", "ssm_out.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
                         "token_embd.weight", "output.weight")
+# The Mamba-2 in / out projections may also be BF16 (our M_BF16 files: in exact arithmetic about half of an all-Q8_0
+# file's KL against BF16 is these two at Q8_0) - into dense.bin as stored, the token and the prompt path take BF16 rows.
+# Any other BF16 / F16 matrix is refused: no file has one and no run has checked it
+NEMOTRON_H_BF16_OK = ("ssm_in.weight", "ssm_out.weight")
 NEMOTRON_H_F32 = ("attn_norm.weight", "output_norm.weight", "ssm_norm.weight", "ssm_a", "ssm_d", "ssm_dt.bias",
                   "ssm_conv1d.weight", "ssm_conv1d.bias", "exp_probs_b.bias", "ffn_gate_inp.weight")
 # muse-glimmer (Muse-Glimmer-1.5-30B): a dense model - every matrix served as stored (the attention projections and its
@@ -499,9 +503,11 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             widen_q = widen_q or (arch == "nemochonk" and t.type_name != "F32" and name.endswith(NEMOCHONK_F32))
             # nemotron_h_moe: the same for its F32 rows (NEMOTRON_H_F32)
             widen_q = widen_q or (arch == "nemotron_h_moe" and t.type_name != "F32" and name.endswith(NEMOTRON_H_F32))
-            if arch == "nemotron_h_moe" and t.type_name in ("F16", "BF16") and not widen_q:
+            # (a BF16 Mamba-2 projection goes into dense.bin as BF16 - NEMOTRON_H_BF16_OK)
+            if arch == "nemotron_h_moe" and not widen_q and (
+                    t.type_name == "F16" or (t.type_name == "BF16" and not name.endswith(NEMOTRON_H_BF16_OK))):
                 print("%s is %s: not one of the tensors the nemotron_h layers read as F32 (NEMOTRON_H_F32), and the "
-                      "matrices are served quantized; refusing to pack it silently" % (t.name, t.type_name))
+                      "matrices are served as BF16 or quantized; refusing to pack it silently" % (t.name, t.type_name))
                 return 1
             if arch == "nemochonk" and t.type_name == "F16" and not widen_q:
                 print("%s is F16: not one of the tensors the nemochonk layers read as F32 (NEMOCHONK_F32), and the "
