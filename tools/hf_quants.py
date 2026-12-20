@@ -37,7 +37,7 @@ CACHE = ".abyss-quant.json"                 # beside the files: the checked file
 
 # ---- the engine's type lists (ggml type ids).  tools/test_hf_quants.py reads each from its source ----
 # src/kernels/cuda/glm_fast.cu moe_supported: the routed experts' GPU kernels (gate / up / down)
-MOE_TYPES = frozenset({10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 7, 6, 8, 42, 40})
+MOE_TYPES = frozenset({10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 7, 6, 8, 42, 40, 2})
 # glm_fast.cu GLMF_GU_PAIRS: a layer whose gate and up differ in type
 GU_PAIRS = frozenset({(16, 17), (17, 16), (16, 22), (22, 16), (17, 22), (22, 17), (18, 21), (21, 18), (19, 29),
                       (29, 19), (12, 14), (14, 12), (21, 12), (12, 21)})

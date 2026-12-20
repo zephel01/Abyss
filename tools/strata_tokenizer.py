@@ -182,6 +182,13 @@ TEKKEN_NUM3_PATTERNS = (
     r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 )
+# The `tekken` pre-tokenizer (Mistral Nemo's tokenizer - NVIDIA's Nemotron-H / Cascade models use it;
+# LLAMA_VOCAB_PRE_TYPE_TEKKEN): tokenizer.json's pattern verbatim - tekken-num3's with every digit its own piece.
+TEKKEN_PATTERNS = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?"
+    r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
 GEMMA4_SPACE = "\u2581"
 GEMMA4_SPLIT = r"[^\n]+|[\n]+"
 
@@ -205,6 +212,9 @@ def split_sequential(text: str, pats) -> list[str]:
 
 
 class Tokenizer:
+    add_bos = False        # from_dir: the pack's tokenizer.json says the prompt starts with BOS (tekken packs)
+    gguf_add_bos = False   # from_gguf: the file's tokenizer.ggml.add_bos_token
+
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
                  pre: str = "qwen35", special_ids: dict[str, int] | None = None):
         self.tokens = tokens
@@ -222,16 +232,16 @@ class Tokenizer:
         if pre in ("deepseek3", "deepseek-v3"):   # (peasantsmith's DeepSeek V4.1 Maya GGUFs: llama-vocab.cpp gives DeepSeek
             pre = self.pre = "joyai-llm"           # V3's pre the same three expressions as joyai-llm, no clean_spaces)
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
-                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3"):
+                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3", "tekken"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
-                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3"
+                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3, tekken"
                              % pre)
         # gemma4: SentencePiece-style BPE over characters (GEMMA4_SPLIT above), no byte-level alphabet
         self.spm = pre == "gemma4"
         self.nfc = pre == "raon"   # (its tokenizer.json's NFC normalizer, on the text between special tokens)
         # glm4/glm5 and inkling2 set ignore_merges: an exact vocab hit emits the whole pre-token piece (Inkling 2's
         # tokenizer.json sets it; its o200k vocabulary has entries the merges cannot build - chffff, Aleksandr, VBORw)
-        self.ignore_merges = pre in ("glm4", "glm5", "inkling2", "tekken-num3")
+        self.ignore_merges = pre in ("glm4", "glm5", "inkling2", "tekken-num3", "tekken")
         self.token_types = token_types
         self.special_ids = special_ids or {}
         self.ids = {t: i for i, t in enumerate(tokens)}
@@ -255,7 +265,8 @@ class Tokenizer:
                else GPT4O_PATTERNS if pre == "inkling2" else BAILINGMOE_PATTERNS if pre == "bailingmoe2"
                else RAON_PATTERNS if pre == "raon" else GIGACHAT4_PATTERNS if pre == "gigachat4"
                else ERNIE55_PATTERNS if pre == "ernie55" else (GEMMA4_SPLIT,) if pre == "gemma4"
-               else LLAMA3_PATTERNS if pre == "llama-bpe" else TEKKEN_NUM3_PATTERNS if pre == "tekken-num3" else None)
+               else LLAMA3_PATTERNS if pre == "llama-bpe" else TEKKEN_NUM3_PATTERNS if pre == "tekken-num3"
+               else TEKKEN_PATTERNS if pre == "tekken" else None)
         self._seq = [regex.compile(x) for x in seq] if seq else None
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
@@ -306,8 +317,11 @@ class Tokenizer:
         # (merges.json: a vocabulary whose merges hold newlines - Gemma 4's newline runs - cannot be one merge a line)
         merges = (json.loads((t / "merges.json").read_text(encoding="utf-8")) if (t / "merges.json").exists()
                   else (t / "merges.txt").read_text(encoding="utf-8").split("\n"))
-        return cls(tokens, merges, types,
-                   meta.get("pre", "qwen35"), meta.get("special_ids") or None)
+        tk = cls(tokens, merges, types,
+                 meta.get("pre", "qwen35"), meta.get("special_ids") or None)
+        # (extract() writes true for a tekken pack whose GGUF sets it: the server then starts a prompt with BOS)
+        tk.add_bos = bool(meta.get("add_bos_token"))
+        return tk
 
     @classmethod
     def from_gguf(cls, path) -> "Tokenizer":
@@ -336,7 +350,9 @@ class Tokenizer:
             # (Xylolabs' ERNIE-5.5 GGUFs, llama.cpp PR #31925's name: the same vocabulary and merges as ours, checked
             # token by token - worklog 2026-11-28_ernie55-xylolabs.md)
             pre = "ernie55"
-        return cls(tokens, list(md["tokenizer.ggml.merges"]), types, pre, special)
+        tk = cls(tokens, list(md["tokenizer.ggml.merges"]), types, pre, special)
+        tk.gguf_add_bos = bool(md.get("tokenizer.ggml.add_bos_token"))   # (extract: a tekken pack's add_bos_token)
+        return tk
 
     # -------------------------------------------------------------- the algorithm
     def _bpe(self, word: str) -> list[str]:
@@ -607,7 +623,10 @@ def extract(gguf_path, out_dir) -> dict:
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
         "special_ids": tk.special_ids,
-        "add_bos_token": False,
+        # tekken (Nemotron-H / Cascade-3): the GGUF's add_bos_token - its ChatML template writes no BOS and llama.cpp
+        # starts the prompt with <s>; the server does the same for a pack that says so (ChatTemplate.add_bos).  Every
+        # other pre-tokenizer: false, as always (their templates write the BOS they want)
+        "add_bos_token": tk.pre == "tekken" and bool(tk.gguf_add_bos),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
         "ignore_merges": tk.ignore_merges,
@@ -619,7 +638,8 @@ def extract(gguf_path, out_dir) -> dict:
                         else list(GIGACHAT4_PATTERNS) if tk.pre == "gigachat4"
                         else list(ERNIE55_PATTERNS) if tk.pre == "ernie55"
                         else [GEMMA4_SPLIT] if tk.pre == "gemma4"
-                        else list(LLAMA3_PATTERNS) if tk.pre == "llama-bpe" else QWEN35_PATTERN),
+                        else list(LLAMA3_PATTERNS) if tk.pre == "llama-bpe"
+                        else list(TEKKEN_PATTERNS) if tk.pre == "tekken" else QWEN35_PATTERN),
         "pre_pattern_source": (".ref/llama.cpp src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4; "
                                "glm4/glm5 set ignore_merges)" if tk.pre in ("glm4", "glm5") else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GPT4O (inkling2; its tokenizer.json sets "
@@ -633,6 +653,8 @@ def extract(gguf_path, out_dir) -> dict:
                                "<0xXX> byte fallback)" if tk.pre == "gemma4" else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_LLAMA3 (llama-bpe; Xing4.1-Preview's tokenizer.json "
                                "Split regex)" if tk.pre == "llama-bpe" else
+                               "the model's tokenizer.json Split regex (tekken: LLAMA_VOCAB_PRE_TYPE_TEKKEN)"
+                               if tk.pre == "tekken" else
                                ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")

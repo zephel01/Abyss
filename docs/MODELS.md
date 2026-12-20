@@ -492,6 +492,37 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `UD-Q4_K_XL` (unsloth's; the default) | 15.7 GB | KL 0.00037, top-1 99.3% | 87 (llama.cpp 85) | 4,427 / 4,283 / 3,920 (llama.cpp 4,223 / 4,006 / 3,738) | a 16-32 GB NVIDIA GPU + 32 GB RAM |
 | `Q8_0` (unsloth's) | 29.6 GB | KL 0.00046, top-1 98.6% | 53 (llama.cpp 53) | 4,229 / 4,053 / 3,812 (llama.cpp 4,104 / 3,918 / 3,665) | a 32 GB NVIDIA GPU (no room for the DFlash-2 drafter) |
 
+### Nemotron-Labs Cascade-3-30B-A3B (beta)
+
+NVIDIA's [Nemotron-Labs Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (OpenMDW-1.1;
+GGUF architecture `nemotron_h_moe`), a 30B MoE with about 3B active built for agentic coding: 52 layers - 23 Mamba-2
+mixers, 23 MoE layers (128 routed experts, top 6, plus a shared expert; ReLU^2) and 6 attention layers without
+positions. The files are ours, [zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF](https://huggingface.co/zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF),
+made from NVIDIA's BF16 weights with our own importance matrix, pinned to commit `5ef65e7`
+(`./setup-deepseek.sh --model cascade3`; [MANUAL](MANUAL.md#nemotron-labs-cascade-3-30b-a3b-beta)). NVIDIA, one GPU,
+text only, the whole file in VRAM (no CPU lane for its experts yet). The routed experts are 1,856 wide, so only the
+32-value block types fit them (no K-quants): IQ4_NL is the 4-bit file to take. The repo's Q8_0 file (33.6 GB) is not
+set up: it does not fit a 32 GB GPU.
+
+Quality: KL against the BF16 model evaluated exactly, 5,110 positions of English and Japanese text, on the token path
+(decode) / the prompt path, with llama.cpp's GPU run of the same file beside it (its activations rounded to 8 bits
+move this model's output: the attention scores reach +-746). Speeds: RTX 5090, all in VRAM; prompts of 512 / 2,048 /
+8,192 tokens and decode over 128 tokens, Abyss against llama.cpp (llama-bench) on the same file. A short prompt is
+slower in Abyss: about 60 ms of a prompt do not depend on its length.
+
+| file | size | experts / the rest | KL token / prompt path (llama.cpp) | same top token | decode (llama.cpp) | prompt 512 / 2,048 / 8,192 (llama.cpp) | use |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| `IQ4_NL` (**default**) | 18.9 GB | IQ4_NL / Q8_0 | 0.0270 / 0.0264 (0.0348) | 91.2 / 91.1% | 348 (342) | 6,344 / 14,830 / 18,661 (14,394 / 14,089 / 13,522) | a 24-32 GB NVIDIA GPU |
+| `Q4_0` | 18.9 GB | Q4_0 / Q8_0 | 0.0453 / 0.0449 (0.0485) | 89.0 / 89.1% | 354 (345) | 5,947 / 14,105 / 18,221 (14,855 / 14,277 / 13,751) | a 24-32 GB NVIDIA GPU (`--quant Q4_0`) |
+| `Q5_0` | 22.6 GB | Q5_0 / Q8_0 | 0.0159 / 0.0160 (0.0259) | 92.8 / 93.2% | 339 (334) | 5,858 / 13,885 / 18,172 (13,373 / 12,914 / 12,507) | a 32 GB NVIDIA GPU (`--quant Q5_0`) |
+
+The files' own loss (the exact evaluation of each file against BF16): 0.0260 / 0.0462 / 0.0158, so the engine adds
+little to it. On a 24 GB card: with the VRAM held to 22 and 23.6 GB (`STRATA_GLM_VRAM_GB`, IQ4_NL, 64K context) every
+expert stayed in VRAM; a long prompt borrows part of the expert pool and pushes a few out for a while - decode 286-336
+tok/s, 173-215 on the first answer after a 17K-token prompt. Through the server: a Japanese answer, thinking on and off,
+a tool round trip pass; a `response_format` schema is not written into this template's prompt (the answer is JSON-like
+but not held to the schema). Not yet: the experts in RAM (CPU lane), a second GPU, conversation slots.
+
 ### Xing4.1-Preview (beta)
 
 XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`): DeepSeek V3.2's

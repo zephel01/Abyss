@@ -53,8 +53,9 @@ bool stats_on() { static const bool on = getenv("STRATA_PROMPT_OWN_STATS") != nu
 // ---------------------------------------------------------------- the activations
 // A warp takes 128 values of a row: a thread 4 of them, 8 threads a 32-value block.  d = max|x| / 127 over the block,
 // q = round(x * (127 / max|x|)).  The int8 plane holds the 128 values' 4-value words in the GEMM's order (below).  
+// (cols_src < cols: the row has cols_src values - a multiple of 4 -, the rest of the cols are zeros)
 __global__ void quant_kernel(const float* __restrict__ x, const int32_t* __restrict__ ids, uint32_t* __restrict__ q,
-                             float* __restrict__ d, int cols, int64_t ld, int64_t rows, bool sums) {
+                             float* __restrict__ d, int cols, int64_t ld, int64_t rows, bool sums, int cols_src) {
     const int64_t wi = ((int64_t) blockIdx.x * blockDim.x + threadIdx.x) >> 5;   // the warp: (row, 128 values)
     const int lane = threadIdx.x & 31, per_row = cols / 128;
     const int64_t r = wi / per_row;
@@ -62,7 +63,9 @@ __global__ void quant_kernel(const float* __restrict__ x, const int32_t* __restr
     const int c = (int) (wi - r * per_row);
     const float* src = x + (ids != nullptr ? (int64_t) ids[r] : r) * ld + (int64_t) c * 128 + lane * 4;
     float v0, v1, v2, v3;
-    if (((uintptr_t) src & 15) == 0) {   // (the engine's rows: one 16-byte load)
+    if (c * 128 + lane * 4 >= cols_src) {
+        v0 = v1 = v2 = v3 = 0.0f;
+    } else if (((uintptr_t) src & 15) == 0) {   // (the engine's rows: one 16-byte load)
         const float4 v = *(const float4*) src;
         v0 = v.x; v1 = v.y; v2 = v.z; v3 = v.w;
     } else {
@@ -143,6 +146,7 @@ struct KArgs {
     float* dst;
     int64_t ld;
     int n, row0, w_rows, K;
+    int Kw;                 // the matrix's own K (a row's values): K, or - a tail (usable_tail) - 64 or 96 short of it
     int order;              // 1: an expert's tiles by row tile, then token tile (0: the other way, an A/B)
     int tc;                 // tokens a tile in this launch (a multiple of 8, at most the shape's TC)
     int al4;                // the matrix (its experts, both of gate / up) starts on a multiple of 4
@@ -256,7 +260,9 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
     const uint32_t* grid = (const uint32_t*) (smem + Lay<TY, CF>::BUF);   // (own_kernel copied it)
 #endif
     const uint8_t* we = a.w + (size_t) e * a.stride;
-    const size_t row_bytes = (size_t) (a.K / D::WCH) * Rng<TY>::RB;
+    // (a tail - Kw < K, the 32-value block types: the last chunk's loads run 1 to 3 blocks past the row, into the next
+    // row's first blocks or the zeroed bytes behind the matrix; the activations there are zeros - usable_tail)
+    const size_t row_bytes = (size_t) a.Kw * Rng<TY>::RB / D::WCH;
     const int n_h = a.K / 128, n_wc = a.K / D::WCH;
 
     // slot s (0 .. NT-1) = fragment f (s / (NT / 2)), warp, row in the fragment -> that row's bytes
@@ -1016,6 +1022,22 @@ bool usable(int t, int64_t rows, int64_t cols) {
     return supported(t) && rows > 0 && cols > 0 && cols % chunk == 0 && rows % 16 == 0;
 }
 
+// A [rows, cols] matrix whose cols are whole 32-value blocks but not whole chunks of 128 (Nemotron-H's down experts:
+// 1,856 = 14 x 128 + 64): the types of 32-value blocks without a header or sums, on the NVIDIA backend.  The
+// activations are quantized over cols rounded up to 128 with zeros behind the row (quantize's cols_src), and the last
+// chunk's weight loads run up to 3 blocks past each row: into the next row's first blocks - any finite scale times
+// the zero sums is zero - and, past the matrix's last row, into bytes the caller keeps readable and zeroed (the
+// prompt path's slot padding: mmq_down_over / zero_tails).  At least 2 whole chunks.
+bool usable_tail(int t, int64_t rows, int64_t cols) {
+#if defined(__HIPCC__)
+    (void) t; (void) rows; (void) cols;
+    return false;
+#else
+    return supported(t) && (t == 39 || t == 20 || t == 2 || t == 6 || t == 8) && rows > 0 && rows % 16 == 0 &&
+           cols >= 256 && cols % 32 == 0 && cols % 128 != 0;
+#endif
+}
+
 size_t act_bytes(int64_t rows, int64_t cols, bool sums) {
     return (size_t) rows * (size_t) cols + (size_t) rows * (size_t) (cols / 32) * (sums ? 8 : 4);
 }
@@ -1028,11 +1050,13 @@ bool act_natural_order() {
 #endif
 }
 
-void quantize(const float* x, const int32_t* ids, void* xq, int64_t cols, int64_t ld, int64_t rows, void* stream, bool sums) {
+void quantize(const float* x, const int32_t* ids, void* xq, int64_t cols, int64_t ld, int64_t rows, void* stream, bool sums,
+              int64_t cols_src) {
     if (rows <= 0) return;
     const int64_t n = rows * (cols / 128) * 32;   // threads
     quant_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
-        x, ids, (uint32_t*) xq, (float*) ((uint8_t*) xq + rows * cols), (int) cols, ld, rows, sums);
+        x, ids, (uint32_t*) xq, (float*) ((uint8_t*) xq + rows * cols), (int) cols, ld, rows, sums,
+        (int) (cols_src > 0 && cols_src < cols ? cols_src : cols));
     ck(cudaGetLastError(), "quantize");
 }
 
@@ -1204,7 +1228,7 @@ void Context::gate_up(const Set& s, int type, int64_t n_ff, int64_t n_embd, size
     a.n = s.n;
     a.row0 = s.row0;
     a.w_rows = (int) n_ff;
-    a.K = (int) n_embd;
+    a.K = a.Kw = (int) n_embd;
     a.limit = limit;
     run<true>(s, type, a, tiles_, (cudaStream_t) stream);
 }
@@ -1215,17 +1239,21 @@ void Context::down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t 
     KArgs a{};
     a.w = (const uint8_t*) s.w + down_off;
     a.stride = s.stride;
-    a.al4 = align4() && (((uintptr_t) a.w | s.stride) & 3) == 0;
+    // (a tail - usable_tail: the activations' planes are Kp wide, the matrix's rows n_ff; its rows are not all on a
+    // multiple of 4)
+    const int64_t Kp = (n_ff + 127) / 128 * 128;
+    a.al4 = align4() && (((uintptr_t) a.w | s.stride) & 3) == 0 && Kp == n_ff;
     a.xq = (const uint8_t*) s.xq;
-    a.xd = (const float*) ((const uint8_t*) s.xq + s.rows * n_ff);
-    a.xsum = a.xd + s.rows * (n_ff / 32);
+    a.xd = (const float*) ((const uint8_t*) s.xq + s.rows * Kp);
+    a.xsum = a.xd + s.rows * (Kp / 32);
     a.bounds = s.bounds;
     a.dst = s.dst;
     a.ld = s.ld;
     a.n = s.n;
     a.row0 = s.row0;
     a.w_rows = (int) n_embd;
-    a.K = (int) n_ff;
+    a.K = (int) Kp;
+    a.Kw = (int) n_ff;
     a.limit = 0.0f;
     run<false>(s, type, a, tiles_, (cudaStream_t) stream);
 }

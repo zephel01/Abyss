@@ -181,12 +181,14 @@ double silu_mul(double g, double u, double limit) {
 // -> false on a mismatch
 bool run_case(const Case& c, const char* name, bool verbose, int ref_rows = 1 << 30) {
     const int E = c.n_embd, FF = c.n_ff, rows = c.rows(), row0 = c.bounds.front();
+    // (a down matrix with a tail - own::usable_tail: the activations' planes are FFp wide, zeros behind the row's FF)
+    const int FFp = (FF + 127) / 128 * 128;
     const cudaStream_t s = nullptr;
     uint8_t* w = up(c.w);
     int32_t* bounds = up(c.bounds);
     float* x = up(c.x);
     uint8_t* xq = dev<uint8_t>(own::act_bytes(rows, E, true));
-    uint8_t* hq = dev<uint8_t>(own::act_bytes(rows, FF, true));
+    uint8_t* hq = dev<uint8_t>(own::act_bytes(rows, FFp, true));
     float* h = dev<float>((size_t) rows * FF);
     float* out = dev<float>((size_t) rows * E);
     check(cudaMemset(h, 0xFF, (size_t) rows * FF * sizeof(float)), "memset");
@@ -205,13 +207,13 @@ bool run_case(const Case& c, const char* name, bool verbose, int ref_rows = 1 <<
     set.ld = FF;
     own::quantize(x, nullptr, xq, E, E, rows, s, own::needs_sums(c.gu_type));
     ctx.gate_up(set, c.gu_type, FF, E, c.up_off, c.limit, s);
-    own::quantize(h, nullptr, hq, FF, FF, rows, s, own::needs_sums(c.d_type));
+    own::quantize(h, nullptr, hq, FFp, FF, rows, s, own::needs_sums(c.d_type), FF);
     set.xq = hq;
     set.dst = out;
     set.ld = E;
     ctx.down(set, c.d_type, E, FF, c.down_off, s);
     check(cudaDeviceSynchronize(), "sync");
-    const std::vector<uint8_t> xq_h = down(xq, own::act_bytes(rows, E, true)), hq_h = down(hq, own::act_bytes(rows, FF, true));
+    const std::vector<uint8_t> xq_h = down(xq, own::act_bytes(rows, E, true)), hq_h = down(hq, own::act_bytes(rows, FFp, true));
     const std::vector<float> h_h = down(h, (size_t) rows * FF), out_h = down(out, (size_t) rows * E);
 
     bool ok = true;
@@ -244,8 +246,10 @@ bool run_case(const Case& c, const char* name, bool verbose, int ref_rows = 1 <<
             }
             accumulate(sg, h_h.data() + (size_t) r * FF, rh, mh);
             // down from the kernel's own h (its quantized form as the device wrote it)
-            quant_ref(h_h.data() + (size_t) r * FF, FF, q, d);
-            if (std::memcmp(dev_order(q).data(), hq_h.data() + (size_t) r * FF, (size_t) FF) != 0) ++q_bad;
+            std::vector<float> hp((size_t) FFp, 0.0f);
+            std::copy(h_h.data() + (size_t) r * FF, h_h.data() + (size_t) (r + 1) * FF, hp.begin());
+            quant_ref(hp.data(), FFp, q, d);
+            if (std::memcmp(dev_order(q).data(), hq_h.data() + (size_t) r * FFp, (size_t) FFp) != 0) ++q_bad;
             ref_product(c.d_type, blob + c.down_off, E, FF, q, d, rd, md);
             accumulate(sd, out_h.data() + (size_t) r * E, rd, md);
         }
@@ -525,6 +529,20 @@ int main(int argc, char** argv) {
     // K a multiple of 128 only (Qwen3.8's experts: n_ff 640), the types of 32- and 64-value blocks on the down side
     if (!run_case(synthetic(qt::IQ2_S, qt::IQ4_NL, 1024, 640, {0, 3, 9, 20, 70, 131, 1, 64}, 2, INFINITY, rng), "iq2_s/iq4_nl 1024x640", true)) ++bad;
     if (!run_case(synthetic(qt::IQ3_XXS, qt::Q2_0, 1024, 640, {5, 70, 140}, 0, 10.0f, rng), "iq3_xxs/q2_0 1024x640", true)) ++bad;
+    // K with a tail on the down side (Nemotron-H's experts: n_ff 1,856 = 14 x 128 + 64; 448 = 3 x 128 + 64, 480 and 416
+    // the other two tails): own::usable_tail's types - the last chunk reads past each row
+    for (int t : {qt::MXFP4, qt::IQ4_NL, qt::Q4_0, qt::Q5_0, qt::Q8_0}) {
+        for (int ff : {448, 480, 416, 1856}) {
+            char name[64];
+            std::snprintf(name, sizeof name, "%s/%s %dx%d, tail", qt::type_name(t), qt::type_name(t), ff == 1856 ? 2688 : 1024, ff);
+            if (!own::usable_tail(t, ff == 1856 ? 2688 : 1024, ff)) {
+                std::printf("%-28s FAIL  usable_tail is false\n", name);
+                ++bad;
+                continue;
+            }
+            if (!run_case(synthetic(t, t, ff == 1856 ? 2688 : 1024, ff, {0, 3, 9, 20, 70, 131, 1, 64, 0, 8}, 5, INFINITY, rng), name, true)) ++bad;
+        }
+    }
     // the Q4_K and Q5_K kernels of a matrix on a multiple of 2 only (the ones above ran the 4-aligned kernels)
     strata::prefill::own::test_align4(false);
     for (int t : {qt::Q4_K, qt::Q5_K}) {

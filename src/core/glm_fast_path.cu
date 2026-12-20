@@ -2121,7 +2121,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         // the experts VRAM does not hold); STRATA_GLM_LEND_SHADOW=0 off, =1 on for any model (not measured elsewhere)
         {
             const char* v = getenv("STRATA_GLM_LEND_SHADOW");
-            F->shadow_on = v != nullptr && v[0] != '\0' ? std::atoi(v) != 0 : g.nc;
+            F->shadow_on = v != nullptr && v[0] != '\0' ? std::atoi(v) != 0 : g.nc && !g.nh;
             if (F->shadow_on) F->shadow_of.assign((size_t) NL * g.n_expert, -1);
         }
         F->left.assign((size_t) NL * g.n_expert, 0);
@@ -3789,6 +3789,11 @@ bool Glm5Model::fast_cpu_experts(int il, int ne, const uint8_t* const* blob, con
                 double gs = 0.0, us = 0.0;
                 tg->to_float(blob[i] + (size_t) r * nf.gu_row, row.data(), n_embd);
                 for (int c = 0; c < n_embd; ++c) gs += (double) row[(size_t) c] * x[c];
+                if (lim == (double) Glm5Geometry::kRelu2PlainLimit) {   // (nemotron_h's ReLU^2: no up rows, no clamp)
+                    const double v = std::max(gs, 0.0);
+                    hr[(size_t) r] = v * v;
+                    continue;
+                }
                 if (lim == (double) Glm5Geometry::kRelu2Limit) {   // (nemochonk's ReLU^2: no up rows)
                     const double v = std::max(16.0 * std::tanh(gs * 0.0625), 0.0);
                     hr[(size_t) r] = v * v;
@@ -4137,6 +4142,11 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     // nemochonk: the CPU lane computes its latent ReLU^2 experts (x_exp wide in and out, [up | down] blobs: the lane's
     // widths below are exp_dim(), its h buffers sized for n_ff 4096 - FastState::cpu_hb).  STRATA_NC_CPU_LANE=0: off,
     // as before (RAM-tier experts over PCIe).  Not for it: the iGPU lane, the exact combine, the prompt's CPU share
+    if (g.nh) {   // (nemotron_h: its layers pass no CPU plan to the route - nemotron_fast_path.cu)
+        std::fprintf(stderr, "glm fast: CUDA%d nemotron_h: the CPU / iGPU expert lanes are off (not wired yet) - RAM-tier "
+                             "experts go over PCIe\n", dev_);
+        return true;
+    }
     if (g.nc) {
         const char* nv = getenv("STRATA_NC_CPU_LANE");
         if (nv != nullptr && std::atoi(nv) == 0) {
@@ -4967,6 +4977,11 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             tg->to_float(cal + (size_t) r * nf.gu_row, row.data(), E);
             for (int i = 0; i < E; ++i) gs += (double) row[(size_t) i] * xc[(size_t) i];
             const double lim = g.lim_exp(il_cal);
+            if (lim == (double) Glm5Geometry::kRelu2PlainLimit) {   // (nemotron_h's ReLU^2: no up rows, no clamp)
+                const double v = std::max(gs * sgu, 0.0);
+                hr[(size_t) r] = v * v;
+                continue;
+            }
             if (lim == (double) Glm5Geometry::kRelu2Limit) {   // (nemochonk's ReLU^2: no up rows)
                 const double v = std::max(16.0 * std::tanh(gs * sgu * 0.0625), 0.0);
                 hr[(size_t) r] = v * v;

@@ -138,6 +138,10 @@
     ./setup-deepseek.sh --model muse-glimmer Muse-Glimmer-1.5-30B (Meta, dense; BETA, NVIDIA only, images too): unsloth's
                                              UD-Q4_K_XL (15.7 GB, default) for a 16-32 GB GPU (the FFN rows that do not
                                              fit go to RAM) + 32 GB RAM or more; --quant Q8_0 (29.6 GB)
+    ./setup-deepseek.sh --model cascade3     Nemotron-Labs Cascade-3-30B-A3B (NVIDIA, Mamba-2 + attention + MoE; BETA,
+                                             NVIDIA only, text only; OpenMDW-1.1): zephel01's IQ4_NL (18.9 GB, default)
+                                             or --quant Q4_0 (18.9 GB) / Q5_0 (22.6 GB), the whole file in VRAM: a
+                                             24-32 GB GPU (Q5_0: 32 GB)
     ./setup-deepseek.sh --model ernie55      ERNIE-5.5-Flash-Preview (Baidu; BETA, NVIDIA only, text only): Xylolabs'
                                              IQ2_XXS (5 parts, 82.84 GB) for a 24-32 GB GPU + 64 GB RAM or more; the
                                              prompt is read a token at a time in this version (~20 tok/s)
@@ -383,6 +387,27 @@ MUSE_FILES = {
     "UD-Q4_K_XL": (15686273120, "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"),
     "Q8_0": (29612982336, "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f"),
 }
+# NVIDIA's Nemotron-Labs Cascade-3-30B-A3B, zephel01's own GGUFs (made from NVIDIA's BF16 with our importance matrix):
+# quant -> (file at the repo's top level, bytes, SHA-256), at the commit pinned in MODELS["cascade3"] (the repo's
+# SHA256SUMS, and computed from the files).  The routed experts in the quant's type, every other matrix Q8_0.  (Not
+# offered: the repo's Q8_0 file, 33.6 GB - with no RAM lane for this model it does not fit a 32 GB GPU)
+CASCADE3_FILES = {
+    "IQ4_NL": ("Cascade-3-30B-A3B-E_IQ4_NL-R_Q8_0-18.9G.gguf", 18898099424,
+               "5f967d848a00a6e44abcc5024efa2819b7a8d794affdebc490c6b1bffbc98a77"),
+    "Q4_0": ("Cascade-3-30B-A3B-E_Q4_0-R_Q8_0-18.9G.gguf", 18898099424,
+             "4a76453b4e497308693a14ea5b77f9f6fe81f2c5d3e5cca697eb2eb2b15d8995"),
+    "Q5_0": ("Cascade-3-30B-A3B-E_Q5_0-R_Q8_0-22.6G.gguf", 22569950432,
+             "89e5b4c307d3e15f0bf58b0ed991a5a9ec295987e97829b915e46375c16bcace"),
+}
+# the license every file is under (NVIDIA's; LICENSE in the repo), as step 1 says it
+CASCADE3_LICENSE = ("License: OpenMDW-1.1 (permissive: use, change and share, commercial use included; keep the "
+                    "license and NVIDIA's notices - LICENSE in the repo)")
+# What the GPU holds besides the file (GB, as the card reports it): the CUDA context, the activations, the prompt path's
+# scratch and its 44-slot tail beside the expert pool; the KV cache comes on top (6 attention layers x 2 KV heads of 128,
+# FP16: 6,144 bytes a token).  The engine has no CPU lane or layer split for this model yet, so the whole file has to
+# be in one GPU: setup stops before anything is downloaded when it is not (cascade3_gpu_check)
+CASCADE3_ROOM_GB = 2.5
+CASCADE3_KV_BYTES = 6144
 GEMMA4_FILES = {
     "UD-Q4_K_XL": (17010980576, "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"),
     "Q8_0": (26859861728, "5f7cbd0f4564e84342fc34321a09acb54b1a3da9215124e5bf444baa6dda152c"),
@@ -1520,6 +1545,25 @@ MODELS = {
                      "nvidia_why": "Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only in this version (CUDA; it has not run "
                                    "on an AMD GPU)",
                      "one_gpu_why": "the engine has no layer split for Muse-Glimmer"},
+    # NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (OpenMDW-1.1; BETA): GGUF arch nemotron_h_moe - 52 layers: 23 Mamba-2
+    # mixers, 23 MoE layers (128 experts top-6 + a shared expert, ReLU^2) and 6 attention layers without positions.
+    # zephel01's own GGUFs pinned to commit 5ef65e7 (CASCADE3_FILES): IQ4_NL (default), Q4_0 or Q5_0 experts, the rest
+    # Q8_0.  NVIDIA only (the nemotron_h path is CUDA's; never run on an AMD GPU); one GPU, the whole file in VRAM (no
+    # CPU lane for its experts yet: cascade3_gpu_check); text only; no drafter in the files.  The chat template is the
+    # GGUF's (ChatML with <think>: thinking on unless the request turns it off; Qwen3-Coder style tool calls).
+    # NVIDIA's sampling (temperature 1.0, top_p 0.95).  2026-12-20, RTX 5090, IQ4_NL: prompts 512 / 2,048 / 8,192 at
+    # 6,344 / 14,830 / 18,661 tok/s, decode 348 tok/s
+    "cascade3": {"repo": "zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF", "quant": "IQ4_NL",
+                 "quants": tuple(CASCADE3_FILES), "revision": "5ef65e7e1899374e4e4e3d5d9bae85dba8c42063",
+                 "files_by_quant": {q: (f,) for q, f in CASCADE3_FILES.items()},
+                 "gb_by_quant": {q: math.ceil(f[1] / 1e9) for q, f in CASCADE3_FILES.items()},
+                 "folder": "", "prefix_tmpl": "Cascade-3-30B-A3B-E_{q}-R_Q8_0-",
+                 "model_name": "nemotron-labs-cascade-3-30b-a3b", "prefix": "cascade3",
+                 "title": "Nemotron-Labs Cascade-3-30B-A3B", "env": {}, "gb": 19, "pack_args": [], "context": 65536,
+                 "sampling": {"temperature": 1.0, "top_p": 0.95}, "nvidia_only": True,
+                 "nvidia_why": "Nemotron-Labs Cascade-3-30B-A3B runs on NVIDIA GPUs only in this version (CUDA; it has "
+                               "not run on an AMD GPU)",
+                 "one_gpu_why": "the engine has no layer split for Nemotron-H"},
     # Baidu's ERNIE-5.5-Flash-Preview (Apache-2.0; BETA): Xylolabs' GGUFs for llama.cpp PR #31925, arch ernie5_5 - HCA
     # layers with VHA and a gate, 6 MLA + DSA layers, a latent MoE (512 experts top-10, two routers), SiTU, MultiMax on
     # the logits.  Xylolabs' IQ2_XXS (IQ2_XXS gate / up, IQ2_XS down; 5 parts at the repo's top level, 82.84 GB; the
@@ -3030,6 +3074,31 @@ def dense_gpu_check(a, key: str, gpus, backend: str, shared: bool, ram: float | 
     return ctx
 
 
+def cascade3_need(quant: str, ctx: int) -> float:
+    """Nemotron-Labs Cascade-3-30B-A3B: the GPU size (GB, as the card reports it) the whole `quant` file and a `ctx`
+    context need - the file, CASCADE3_ROOM_GB, and the FP16 KV cache of the 6 attention layers."""
+    return CASCADE3_FILES[quant][1] / 1e9 + CASCADE3_ROOM_GB + ctx * CASCADE3_KV_BYTES / 1e9
+
+
+def cascade3_gpu_check(quant: str, ctx: int, gpus) -> None:
+    """Step 1 for Cascade-3: the engine keeps every expert in VRAM (no CPU lane for this model yet), so the GPU has to
+    hold the whole file and the context - else setup stops here, before anything is downloaded or compiled, and names
+    the smaller file when that one fits (+0.5 GB: a 24 GB card reports 23.6-24.0)."""
+    vram = (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0
+    need = cascade3_need(quant, ctx)
+    if vram + 0.5 >= need:
+        S.ok(f"Nemotron-Labs Cascade-3-30B-A3B: the whole {quant} file in VRAM - this {vram:.0f} GB GPU holds it and a "
+             f"{ctx:,}-token context (~{need:.1f} GB)")
+        return
+    smaller = [q for q in CASCADE3_FILES if q != quant and vram + 0.5 >= cascade3_need(q, ctx)]
+    S.fail(f"Nemotron-Labs Cascade-3-30B-A3B runs with the whole file in VRAM in this version (no CPU lane for its "
+           f"experts yet): the {quant} file and a {ctx:,}-token context need ~{need:.1f} GB, and this GPU has "
+           f"{vram:.0f} GB",
+           (f"--quant {smaller[0]} (~{cascade3_need(smaller[0], ctx):.1f} GB) fits this GPU" if smaller else
+            "a GPU with 24 GB or more (32 GB for --quant Q5_0); on a smaller one, Ornith-1.5-35B-A3B "
+            "(--model ornith35) runs from VRAM + RAM"))
+
+
 def pc_line(vram: float, ram: float, shared: bool) -> str:
     if shared:
         return f"this PC: {ram:.0f} GB shared memory (an APU: GPU and RAM in one)"
@@ -3475,7 +3544,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Set up DeepSeek V4 Flash / V4.1 Flash 1017 on Abyss")
     ap.add_argument("--model", choices=tuple(MODELS), default="v4", help="v4: DeepSeek V4 Flash 0731 (unsloth's GGUF, "
                     "the default); v41: DeepSeek V4.1 Flash 1017 (zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM, BETA; every V4.1 key reads images too on NVIDIA); "
-                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU; images too on NVIDIA), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU; images too on NVIDIA), qwen4-35b: Qwen4-35B-A3B (BETA, images too on NVIDIA: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), qwen4-35b-gsq: Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS (a 24 GB GPU; IQ2_S for a 20 GB GPU, or IQ3_S; MTP drafts), qwen4-35b-ja: Qwen4-35B-A3B-ja-clean (skillbridge's fine-tune for answers that stay in Japanese, over unsloth's UD-Q4_K_XL, or UD-IQ2_XXS for a 16 GB GPU; MTP drafts, images too on NVIDIA), qwen4-35b-unc: Qwen4-35B-A3B Uncensored (AtomicChat's, refusals edited out by its maker: its AD-IQ4_XS, a 32 GB GPU (~26 GB), or AD-IQ3_S for a 24 GB GPU, AD-IQ2_XXS for a 16-20 GB GPU, AD-Q4_K_M for a 32 GB GPU; the Repair LoRA merged, MTP drafts, images too on NVIDIA), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU; images too), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; images too), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, BETA; images too), loyal6gb: Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, an 8 GB+ GPU, text only, BETA), loyal6gb-chips: the same with refusals reduced (Kujirachan's CHiPS-Abliterated preview: its same-size file, or Q8_0-edits; BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU; images too on NVIDIA), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM; images too on NVIDIA), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, images too: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, images too: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM), muse-glimmer: Muse-Glimmer-1.5-30B (Meta's dense 30B; BETA, NVIDIA only, images too: unsloth's UD-Q4_K_XL, a 16-32 GB GPU + 32 GB RAM, or Q8_0); "
+                    "ornith: Ornith-1.5-122B, ornith35: Ornith-1.5-35B-A3B (the official Q4_K_M, for an 8-16 GB GPU; images too on NVIDIA), cyber-tiel-35b: Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding fine-tune of Ornith-35B: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-IQ3_XXS for a 16 GB GPU; images too on NVIDIA), qwen4-35b: Qwen4-35B-A3B (BETA, images too on NVIDIA: unsloth's UD-Q4_K_XL, all in VRAM on a 32 GB GPU (~25 GB), on smaller GPUs the rest of the experts in RAM, or UD-IQ2_XXS, ~12 GB, for a 16 GB GPU; the n-gram table read from the SSD, not VRAM), qwen4-35b-ggml: the same, ggml-org's Q4_K_M (or Q8_0), dark-frost-35b: Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental: its UD-IQ4_XS, a 32 GB GPU; agree to the repo's terms on Hugging Face first), langcohesive-35b: Qwen4-35B-A3B-LangCohesive-v3.7 (pentacoxian-dev's: its Q4_K_M-Pro, a 32 GB GPU), qwen4-35b-gsq: Qwen4-35B-A3B, ISTA-DASLab's GSQ-RCO IQ3_XXS (a 24 GB GPU; IQ2_S for a 20 GB GPU, or IQ3_S; MTP drafts), qwen4-35b-ja: Qwen4-35B-A3B-ja-clean (skillbridge's fine-tune for answers that stay in Japanese, over unsloth's UD-Q4_K_XL, or UD-IQ2_XXS for a 16 GB GPU; MTP drafts, images too on NVIDIA), qwen4-35b-unc: Qwen4-35B-A3B Uncensored (AtomicChat's, refusals edited out by its maker: its AD-IQ4_XS, a 32 GB GPU (~26 GB), or AD-IQ3_S for a 24 GB GPU, AD-IQ2_XXS for a 16-20 GB GPU, AD-Q4_K_M for a 32 GB GPU; the Repair LoRA merged, MTP drafts, images too on NVIDIA), laguna: Laguna-S-2.1 (unsloth's UD-IQ4_XS, a 16-32 GB GPU + 64 GB RAM), inkling2mini: Inkling 2 Mini (unsloth's UD-Q4_K_XL, a 12-32 GB GPU + 32 GB RAM, or UD-IQ3_XXS for an 8-16 GB GPU; images too), inkling2mini-abl: the same abliterated (orcarouter's Mix-16G, a 16-24 GB GPU; images too), inkling2mini-3d: the same fine-tuned for Three.js scenes (ccore's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-gsq: the same, ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-unc: the same uncensored (AtomicChat's AD-Q4_K, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM; images too), inkling2mini-cyber: the same fine-tuned for security work (sergiogmn's IQ4_NL, the same GPUs, or AP-Q3_K_XL for a 16 GB GPU, Q6_K / Q8_0 for a 32 GB GPU; images too), inkling2mini-unbound: the same with refusals removed (nokeepai's Unbound v3.1 Q5_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q4_K_M; images too), inkling2mini-huihui: the same abliterated by huihui-ai (ggml-org's IQ4_NL with its edit, the same GPUs; images too), inkling2mini-huihui-gsq: the same over ISTA-DASLab's GSQ-RCO IQ3_S (a 12-16 GB GPU; images too), inkling2mini-ora: the same, Ora Computing's 2.6bpw or 2.4bpw (an 8-12 GB GPU; images too), inkling2mini-jp: huihui-ai's abliterated one tuned for Japanese by Aikimi (a test version: its UD-Q4_K_XL, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or UD-Q3_K_XL for a 16 GB GPU; images too), inkling2mini-dsflash: the same fine-tuned on DeepSeek V4.1 Flash's reasoning (Jackrong's Q4_K_M, a 24-32 GB GPU, or a 12-16 GB GPU + 32 GB RAM, or Q6_K for a 32 GB GPU; images too), inkling2small: Inkling 2 Small (peasantsmith's IQ2_XXS-mix, a 32 GB GPU + 96-128 GB RAM, the rest from the SSD; NVIDIA only, text only), ling32air: Ling-3.2-air (bartowski's Q4_K_M, a 24-32 GB GPU + 64-96 GB RAM, or IQ3_XS for a 24 GB GPU + 64 GB RAM; BETA, images too), qwen38-27b: Qwen3.8-27B (unsloth's UD-Q4_K_XL, an 8 GB+ GPU, the FFN partly in RAM under 20 GB), orcacyber-nano: OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for security work: its Mix-13G, an 8 GB+ GPU as qwen38-27b; images too), orcasaq2-cyber-unc: OrcaSAQ-2-Cyber-27B-Uncensored (orcarouter's Qwen3.8-27B, refusals removed by its maker: its 15.7 GB file, an 8 GB+ GPU as qwen38-27b; text only), qwen38-27b-cyber: Qwen3.8-27B-Uncensored-Cyber (philbert440's Qwen3.8-27B, refusals removed by its maker: its Q4_K_M, an 8 GB+ GPU as qwen38-27b, or Q8_0; images too), bonsai27b: Ternary Bonsai 2.5 27B (prism-ml's PTQ1_0, an 8 GB+ GPU, BETA; images too), loyal6gb: Loyal 6GB (LoyalAI's ternary Qwen3.8-27B, an 8 GB+ GPU, text only, BETA), loyal6gb-chips: the same with refusals reduced (Kujirachan's CHiPS-Abliterated preview: its same-size file, or Q8_0-edits; BETA), qwen35-9b-qsa: Qwen3.5-9B QSA (zephel01's Q4_K_M, an 11 GB+ GPU, text only), ornith-9b-qsa: Ornith-1.5-9B QSA (the same, text only), mimo-9b: MiMo-V2.6-Distill-Qwen-9B (bartowski's Q4_K_M, an 11 GB+ GPU, text only), mimo-9b-qsa: the same with a QSA indexer (zephel01's), cyber-ornith-9b: Cyber-Ornith-1.5-9B-OBLITERATED (mradermacher's i1-Q4_K_M, an 11 GB+ GPU, text only), sensenova-loop-9b: SenseNova-Loop-9B (guideboardlabs' Q4_K_M, a 10 GB+ GPU; images too on NVIDIA), qwen35: Qwen3.5-122B-A10B (zephel01's IQ3_XXS for a 16 GB GPU + 64 GB RAM; images too on NVIDIA), memt-flash: MemT-1.0-Flash (native memory, BETA, NVIDIA only: zephel01's overlay over the v4 32G96G L97 shards, which it sets up too, a 32 GB GPU + 96 GB RAM), memt-nano: MemT-1.0-Nano (native memory, BETA, NVIDIA only: zephel01's Q4_K_M, an 8-32 GB GPU), hy4: Hy4-flash (BETA, NVIDIA only, images too: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), xing41: Xing4.1-Preview (BETA, NVIDIA only, text only: zephel01's 32G96G, a 32 GB GPU + 96 GB RAM), raon: Raon-1 mini (BETA, NVIDIA only, text only: KRAFTON's Q4_K_M, an 8-32 GB GPU), hymt3: Hy-MT3-30B-A3B (Tencent's translation model, BETA, NVIDIA only, text only: its Q4_K_M or Q8_0, an 8-32 GB GPU), giga4: GigaChat4-37B-A4B (BETA, NVIDIA only, text only, noncommercial use by individuals: ai-sage's Q4_K_M, an 8-32 GB GPU), ernie55: ERNIE-5.5-Flash-Preview (BETA, NVIDIA only, text only: Xylolabs' IQ2_XXS, a 24-32 GB GPU + 64 GB RAM; the prompt read a token at a time), gemma4: Gemma 4 26B-A4B (BETA, NVIDIA only, images too: unsloth's UD-Q4_K_XL, a 12-24 GB GPU + 32 GB RAM), muse-glimmer: Muse-Glimmer-1.5-30B (Meta's dense 30B; BETA, NVIDIA only, images too: unsloth's UD-Q4_K_XL, a 16-32 GB GPU + 32 GB RAM, or Q8_0); cascade3: Nemotron-Labs Cascade-3-30B-A3B (NVIDIA's Mamba-2 + MoE coder; BETA, NVIDIA only, text only, OpenMDW-1.1: zephel01's IQ4_NL, the whole file in VRAM on a 24-32 GB GPU, or Q4_0, or Q5_0 for a 32 GB GPU); "
                     "qwen38: Qwen3.8-Flash-Next (images too on NVIDIA), glm: GLM-5.3-Flash (zephel01's GGUFs, --quant picks the PC size), "
                     "hydra: Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash; zephel01's IQ2_XXS 32G96G), "
                     "nemochonk-nano: NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, images too, a "
@@ -3489,7 +3558,7 @@ def main() -> int:
                     "experts, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM - the recommended, measured file)")
     ap.add_argument("--quant", help="list: the quants --model takes (v41-1214-ud: every set of the repo, verified or "
                     "not), and nothing else is done; v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; cascade3: IQ4_NL (default), Q4_0 or Q5_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
@@ -3554,6 +3623,10 @@ def main() -> int:
     if a.quant == "list":
         return quant_list(a.model)
     any_found = None   # (an "any_quant" entry: a set of the repo outside the tested ones, its files from the repo's list)
+    if a.model == "cascade3" and a.quant and a.quant.upper() in ("Q8_0", "BF16"):
+        ap.error(f"--model cascade3 --quant {a.quant}: not set up - the engine keeps every expert of this model in VRAM "
+                 "(no CPU lane for it yet), and the repo's Q8_0 file (33.6 GB) does not fit a 32 GB GPU; the most "
+                 "accurate file that does is --quant Q5_0 (22.6 GB)")
     if a.quant and model["quants"] and a.quant not in model["quants"]:
         if model.get("any_quant"):
             any_found = any_quant_files(a.model, a.quant, Path(a.data_dir).expanduser().resolve())
@@ -3585,7 +3658,7 @@ def main() -> int:
         S.fail(model.get("nvidia_why") or
                f"{model['title']}'s native memory runs on NVIDIA GPUs only in this version (CUDA; on AMD it is untested)",
                "an NVIDIA GPU (RTX 30 / 40 / 50); on AMD, DeepSeek V4 Flash 0731 (--model v4 --quant 32G96G) or "
-               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", "muse-glimmer", *NEMOCHONK_KEYS) else " without the memory"))
+               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", "muse-glimmer", "cascade3", *NEMOCHONK_KEYS) else " without the memory"))
     hip_extra = None
     if backend == "hip":
         gpus, hip_extra = hip_engine(a)
@@ -3723,6 +3796,14 @@ def main() -> int:
         if S.ram_gb() < 30:
             S.warn("Muse-Glimmer keeps the FFN rows that do not fit the GPU in RAM: with under 32 GB of RAM it is not "
                    "measured")
+    elif a.model == "cascade3":
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'][quant]} GB, all of it in VRAM: RAM holds "
+             "the server and the page cache)")
+        S.say("  Nemotron-Labs Cascade-3-30B-A3B is new in this version (BETA): one NVIDIA GPU, text only; thinking on unless")
+        S.say("  a request turns it off; tool calls; a response_format schema is not written into its prompt.  RTX 5090,")
+        S.say("  IQ4_NL: prompts 512 / 2K / 8K tokens at 6,344 / 14,830 / 18,661 tok/s, decode 348 tok/s")
+        S.say("  " + CASCADE3_LICENSE)
+        cascade3_gpu_check(quant, ctx, gpus)
     elif a.model in NEMOCHONK_KEYS:
         gb, exp = model["gb_by_quant"].get(quant, model["gb"]), NEMOCHONK_EXPERTS_GB.get(quant, 0.0)
         vram = (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0
@@ -3947,6 +4028,7 @@ def main() -> int:
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
              else " (Gemma 4: the repo's MTP drafter is not used yet)" if a.model == "gemma4"
+             else " (Cascade-3: no draft block in the files)" if a.model == "cascade3"
              else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - setup with --dflash downloads it and turns "
                    "it on; the n-gram drafts are on)") if a.model == "muse-glimmer"
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
@@ -4029,8 +4111,9 @@ def main() -> int:
         sec = "memt-10-flash-native-memory-beta" if a.model == "memt-flash" else "memt-10-nano-native-memory-beta"
         S.say('The memory: "memory": {"id": "<name>", "commit": true} in a chat request reads that memory and writes the '
               f"turn into it; without it the model answers without one (docs/MANUAL.md#{sec})")
-    if not model.get("vram_ctx") and a.model not in NEMOCHONK_KEYS:   # (a model all in VRAM has no CPU lane or PCIe
-        # split to tune; NemoChonk's CPU lane is on by default and --calibrate is not set up for it)
+    if not model.get("vram_ctx") and a.model not in (*NEMOCHONK_KEYS, "cascade3"):   # (a model all in VRAM has no CPU
+        # lane or PCIe split to tune - Cascade-3 too; NemoChonk's CPU lane is on by default and --calibrate is not set up
+        # for it)
         if backend == "hip":
             S.say(f"Once, with it stopped: {tools / 'abyss.sh'} --bench --deep  measures where a token's time goes and "
                   "sweeps the PCIe / CPU-lane share for this PC (--calibrate is the CUDA engine's; docs/BENCH.md)")

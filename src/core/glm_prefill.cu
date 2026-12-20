@@ -108,6 +108,10 @@ static inline float situ_host(float g, float u) {
 }
 // ... or Gemma 4's GELU-tanh GLU at its limit (-2, Glm5Geometry::kGeluLimit; glm_fast.cu's gelu_glu)
 static inline float neg_host(float lim, float g, float u) {
+    if (lim == Glm5Geometry::kRelu2PlainLimit) {   // (Nemotron-H's ReLU^2: glm_fast.cu's relu2_plain, the gate alone)
+        const float t = std::fmax(g, 0.0f);
+        return t * t;
+    }
     if (lim == Glm5Geometry::kRelu2Limit) {   // (NemoChonk's ReLU^2: glm_fast.cu's relu2_clamp, the gate alone)
         const float t = std::fmax(16.0f * std::tanh(g * 0.0625f), 0.0f);
         return t * t;
@@ -455,6 +459,9 @@ size_t act_bytes(int64_t rows, int64_t cols) {
     // (the block sums' plane only where the model has a matrix of a type that reads them on the own GEMM
     // (own_sums_model): the buffers - and with them the chunk plan - stay as MMQ's otherwise)
     if (cols % 128 == 0) n = std::max(n, own::act_bytes(rows, cols, own_sums_model()));
+    // (a down matrix with a tail - own::usable_tail, nemotron_h's 1,856: the planes of the cols rounded up to 128;
+    // never above MMQ's bytes of the cols rounded up to 512)
+    else if (cols % 32 == 0) n = std::max(n, own::act_bytes(rows, (cols + 127) / 128 * 128, false));
 #endif
     return n;
 }
@@ -605,7 +612,7 @@ int mixer_sub(size_t T, const Glm5Geometry& g, bool kda, bool dsa, bool dense, b
             Carve m; carve_ling_mla(m, (size_t) t2, g); need = std::max(need, m.off);
         }
         if (g.giga) need = std::max(need, giga_prompt_bytes(g, (size_t) t2));
-        if (g.nc) need = std::max(need, nc_prompt_bytes(g, (size_t) t2));
+        if (g.nc) need = std::max(need, g.nh ? nh_prompt_bytes(g, (size_t) t2) : nc_prompt_bytes(g, (size_t) t2));
         if (g.ds32) need = std::max(need, ds32_prompt_bytes(g, (size_t) t2));
         if (dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, (size_t) t2, g, max_pools) : (void) carve_dsa(d, (size_t) t2, g, max_pools); need = std::max(need, d.off); }
         if (dense) { Carve d; carve_dense(d, (size_t) t2, g); need = std::max(need, d.off); }
@@ -1197,8 +1204,21 @@ template <class L> static bool own_gu_split(const L& Ly, const Glm5Geometry& g) 
     return false;
 #endif
 }
+// (nemotron_h: its experts are 1,856 wide - 14 chunks of 128 and a half; the own GEMM takes the tail
+// (own::usable_tail) where MMQ would take an MXFP4 down's activations to FP4 on Blackwell.  STRATA_NH_OWN_TAIL=0: MMQ)
+static bool own_down_tail(int d_type, const Glm5Geometry& g) {
+#if defined(STRATA_MOE_OWN)
+    static const bool on = [] { const char* v = getenv("STRATA_NH_OWN_TAIL"); return v == nullptr || std::atoi(v) != 0; }();
+    return g.nh && on && own_type_l(d_type, g) && own::usable_tail(d_type, g.n_embd, g.n_ff_exp) &&
+           glmfast::mmq_down_over(d_type, g.n_ff_exp) >= 3 * strata::qt::type_size((strata::qt::Type) d_type);
+#else
+    (void) d_type; (void) g;
+    return false;
+#endif
+}
 template <class L> static bool own_down(const L& Ly, const Glm5Geometry& g) {
 #if defined(STRATA_MOE_OWN)
+    if (own_down_tail(Ly.d_type, g)) return true;
     return own_type_l(Ly.d_type, g) && own::usable(Ly.d_type, g.n_embd, g.n_ff_exp);
 #else
     (void) Ly; (void) g;
@@ -1364,6 +1384,17 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     }
     // nemochonk: its reads / writes, mixers, dense FFNs and the latent MoE's ends are nemochonk_prefill.cu's
     // (nc_prompt_ok); the routed experts here.  STRATA_NC_PREFILL=0: the token path reads the prompt
+    // nemotron_h: its Mamba-2 / attention layers and the shared expert are nemotron_prefill.cu's (nh_prompt_ok); the
+    // residual's read qwen35's, the router and the routed experts here.  STRATA_NH_PREFILL=0: the token path
+    if (g.nh) {
+        std::string hw;
+        const char* pe = getenv("STRATA_NH_PREFILL");
+        if (pe != nullptr && std::atoi(pe) == 0) hw = "STRATA_NH_PREFILL=0";
+        if (!hw.empty() || !nh_prompt_ok(hw)) {
+            std::fprintf(stderr, "glm prefill: CUDA%d nemotron_h has no prompt path (%s) - token by token\n", dev_, hw.c_str());
+            return true;
+        }
+    } else
     if (g.nc) {
         std::string hw;
         const char* pe = getenv("STRATA_NC_PREFILL");
@@ -1895,6 +1926,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     }
     cublasSetStream(S->blas, F->cs);
     cublasSetMathMode(S->blas, CUBLAS_DEFAULT_MATH);
+    if (g.nh) nh_prompt_warm((void*) S->blas);
     S->mq = std::make_unique<mmq::Context>();
 #if defined(STRATA_MOE_OWN)
     S->oq = std::make_unique<own::Context>();
@@ -2136,7 +2168,7 @@ static std::pair<size_t, size_t> chunk_bytes(const Glm5Geometry& g, size_t T, bo
     if (g.ling) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_ling_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.raon) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_raon_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.giga) uni = std::max(uni, giga_prompt_bytes(g, ts));
-    if (g.nc) uni = std::max(uni, nc_prompt_bytes(g, ts));
+    if (g.nc) uni = std::max(uni, g.nh ? nh_prompt_bytes(g, ts) : nc_prompt_bytes(g, ts));
     if (g.ds32) uni = std::max(uni, ds32_prompt_bytes(g, ts));
     if (has_dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, ts, g, max_pools) : (void) carve_dsa(d, ts, g, max_pools); uni = std::max(uni, d.off); }
     if (has_dense) { Carve d; carve_dense(d, ts, g); uni = std::max(uni, d.off); }
@@ -5042,6 +5074,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         } else if (g.giga) {
             // giga: the last FFN through its post norm into R's first stream, x = GN_attn(R) (giga_prefill.cu)
             giga_prompt_norm(il, 0, T, S->R, 4 * E, il == l0_ ? nullptr : S->ffn, S->x, S->x16, s);
+        } else if (g.nh) {
+            // nemotron_h: a plain residual (R's first stream) that takes the layer before's output (ffn: a layer is one
+            // sublayer - nemotron_prefill.cu), x = rms(R) * attn_norm and its FP16
+            q35::add_rms_rows(S->R, 4 * E, il == l0_ ? nullptr : S->ffn, Ly.attn_norm, g.norm_eps, T, E, S->x, S->x16, s);
         } else if (g.nc) {
             // nemochonk (nemochonk_prefill.cu): the last FFN written into the streams (a layer may have none), a MoE
             // layer's shortcut read into R's 4th slot, the attention's read
@@ -5160,6 +5196,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 // past its k positions
                 if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
                 if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
+                    return false;
+            } else if (g.nh) {
+                // nemotron_h (nemotron_prefill.cu): the Mamba-2 / attention layer over the sub-batch's rows, its
+                // output rows in ffn (a MoE layer has no mixer)
+                if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
+                if (Ly.nh_kind != 2 &&
+                    !nh_prompt_mixer(il, p0 + t0, tn, x16, S->ffn + (size_t) t0 * E, skip_output,
+                                     hy4_io(S, (size_t) S->T * E), err))
                     return false;
             } else if (g.nc) {
                 // nemochonk (nemochonk_prefill.cu): the GDP / MQA layer over the sub-batch's rows, the indexer's
@@ -5602,6 +5646,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 
         S->mark(Ly.recr ? "kda" : "dsa", s);
         if (skip_output) continue;   // every KDA/DSA cache update above still ran; these output rows feed nothing
+        if (g.nh && Ly.nh_kind != 2) {   // (nemotron_h: a Mamba-2 / attention layer is the whole layer)
+            dump_row("mixer-" + std::to_string(il), S->ffn, E);
+            continue;
+        }
+        if (!g.nh) {
         if (g.muse) strata::kernels::muse::norm_rows(S->mixer, Ly.mu_post_a, g.muse_post_eps, T, E, s);   // (its post norm)
         abl_out(il, 0, S->mixer, T, E, s);
         dump_row("mixer-" + std::to_string(il), S->mixer, E);
@@ -5626,6 +5675,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             hc_read(S->mixer, Ly.hc_ffn_fn, Ly.hc_ffn_fn8, Ly.hc_ffn_scale, Ly.hc_ffn_base, Ly.ffn_norm);
         S->mark("hc", s);
         dump_row("ffn_norm-" + std::to_string(il), S->x, E);
+        }   // (!nh: its MoE layer reads the layer's x)
         }   // (!hy4)
         if (g.nc && Ly.nc_ffn != 2) {   // (nemochonk: a layer without an FFN, or its dense ReLU^2 one)
             if (Ly.nc_ffn == 1) {
@@ -5829,7 +5879,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // width and fc2 adds the normed sum to it at the end)
         // (nemochonk's latent MoE the same: nc_prompt_moe_pre leaves the latent rows in x - ffn_latent_down of the
         // shortcut read in R's 4th slot, which the router reads below - and the shared expert in mixer)
-        if (g.nc) {
+        if (g.nh) {   // (nemotron_h: the shared expert of x into mixer - the routed sum starts from it)
+            if (!nh_prompt_shared(il, T, S->sub, S->mixer, hy4_io(S, (size_t) S->T * E), err)) return false;
+            S->mark("shexp", s);
+        } else if (g.nc) {
             if (!nc_prompt_moe_pre(il, T, S->sub, S->R, S->mixer, hy4_io(S, (size_t) S->T * E), err)) return false;
             S->mark("shexp", s);
         }
@@ -5846,6 +5899,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         static const bool sh_late = [] { const char* v = getenv("STRATA_GLM_PREFILL_SH_LATE"); return v == nullptr || std::atoi(v) != 0; }();
         bool hy4_sh_ok = true;   // (hy4: its shared expert reads x at the residual's width - hy4_prompt_shared)
         const auto shared_expert = [&] {
+            if (g.nh) {   // (nemotron_h: the routed sum starts from the shared expert's rows, nh_prompt_shared's)
+                cudaMemcpyAsync(S->ffn, S->mixer, (size_t) T * E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+                return;
+            }
             if (g.n_shared == 0) {   // (inkling: no shared expert - the routed sum starts from zero)
                 cudaMemsetAsync(S->ffn, 0, (size_t) T * E * sizeof(float), s);
                 return;
@@ -5901,10 +5958,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             sgemm_bf16(r1, NE, E_res, S->x, E_res, l1, NE, T, 1.0f);
             strata::kernels::ernie::router2(M.logits, l1, M.logits, T * NE, s);
             hgemm_q(ld, E, E_res, S->x16, E_res, S->x, E, T, 0.0f);
-        } else if (g.nc) {   // (nemochonk: the F32 router on the shortcut read, R's 4th slot)
+        } else if (g.nc && !g.nh) {   // (nemochonk: the F32 router on the shortcut read, R's 4th slot)
             blas_ck(cublasSgemm(S->blas, CUBLAS_OP_T, CUBLAS_OP_N, NE, T, E_res, &one, (const float*) Ly.router, E_res,
                                 S->R + (size_t) 3 * E_res, 4 * E_res, &zero, M.logits, NE),
                     "router sgemm");
+        } else if (g.nh) {
+            // nemotron_h: the F32 router through the tile kernel (cuBLAS's F32 GEMM took 6.5 ms a layer for this shape -
+            // 8K rows x 128 experts x 2688 - 150 of an 8K prompt's 857 ms)
+            gb::router_f32((const float*) Ly.router, NE, S->x, T, E, M.logits, s);
         } else if (Ly.router_type == gf::kTypeF32) {   // (deepseek41, qwen35moe: an F32 router)
 #if defined(STRATA_USE_HIP)
             // the engine's own tile kernel: rocBLAS's F32 GEMM took 15.7 ms a layer here (575 rows, 256 experts, 3072),
@@ -6695,7 +6756,18 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     if (own_dn) {
                         if (f4 > 0)
                             own::fp4_quantize(GU, nullptr, M.Hq, M.Hs, nff, 2 * nff, nrows, f4, s);
-                        else
+                        else if (own_down_tail(Ly.d_type, g)) {
+                            // (n_ff with a tail: zeros behind the rows' n_ff values up to the next 128, and behind
+                            // each down matrix - the kernel's last chunk reads past the rows, see own::usable_tail)
+                            own::quantize(GU, nullptr, M.Hq, (nff + 127) / 128 * 128, 2 * nff, nrows, s, false, nff);
+                            if (dn_end + (size_t) dn_over > stride) {
+                                static bool said = false;
+                                if (!said) std::fprintf(stderr, "glm prefill: a down matrix's over-read passes its slot (stride %zu)\n", stride);
+                                said = true;
+                            } else
+                                zero_tails<<<i1 - i0, 128, 0, s>>>(const_cast<uint8_t*>(wbase) + (size_t) i0 * stride, stride,
+                                                                   dn_end, dn_over, d_bounds + i0);
+                        } else
                             own::quantize(GU, nullptr, M.Hq, nff, 2 * nff, nrows, s, own::needs_sums(Ly.d_type));
                         S->mark("x_quant", s);
                         os.xq = M.Hq;
@@ -7614,7 +7686,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             hgemm_q(lu, E_res, E, S->x16, E, S->mixer, E_res, T, 1.0f);
             cudaMemcpyAsync(S->ffn, S->mixer, (size_t) T * E_res * sizeof(float), cudaMemcpyDeviceToDevice, s);
             S->mark("ernie_fc2", s);
-        } else if (g.nc) {
+        } else if (g.nc && !g.nh) {
             // nemochonk: the routed sum's norm, ffn_latent_up onto the shared expert (mixer) -> the FFN's output
             if (!nc_prompt_moe_post(il, T, S->mixer, hy4_io(S, (size_t) S->T * E_res), err)) return false;
             S->mark("nc_lat_up", s);
@@ -7655,7 +7727,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // raon: the last FFN's mHC post - R's rows are the head's input (the prompt-path logits)
     if (!tail_skip && g.raon && kv_cut < 0) strata::kernels::raon::mhc_post(S->R, S->ffn, raon_pc_ + (size_t) 24 * T, E, s, T);
     // nemochonk: the last FFN written into the streams - R's rows are the head's input
-    if (!tail_skip && g.nc && kv_cut < 0) nc_prompt_read(l1_ - 1, 2, T, S->R, S->ffn, S->x, S->x16, s);
+    if (!tail_skip && g.nc && !g.nh && kv_cut < 0) nc_prompt_read(l1_ - 1, 2, T, S->R, S->ffn, S->x, S->x16, s);
     // giga: the last FFN's post norm (in place) - the head's rows add it to R (giga_prompt_head)
     if (!tail_skip && g.giga && kv_cut < 0) giga_prompt_norm(l1_ - 1, 2, T, S->R, 4 * E, S->ffn, S->x, S->x16, s);
     // the other qwen35 family on a split's earlier part (#55): the rows' residual takes the last FFN here - the next
@@ -8290,7 +8362,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                                    fast_->cs);
                     else if (g.giga)   // (giga: R's row takes the post-normed last FFN, GN_output - the token path's head)
                         giga_prompt_head(pf_->R + (size_t) t * 4 * E, pf_->ffn + (size_t) t * E, fast_->cs);
-                    else if (g.nc)   // (nemochonk: the head's read of R's row, output_norm - the token path's)
+                    else if (g.nc && !g.nh)   // (nemochonk: the head's read of R's row, output_norm - the token path's)
                         nc_prompt_head(pf_->R + (size_t) t * 4 * E, fast_->cs);
                     else if (g.ernie)   // (ernie: R's row through the deepseek4 head's hc collapse, dsv4_head's)
                         strata::kernels::dsv4::head_prep(pf_->R + (size_t) t * 4 * E, w16_.at("output_hc_fn.weight"),
@@ -8300,7 +8372,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                     else if (g.raon)   // (raon: the mean of the row's 4 streams, output_norm - the token path's head_prep)
                         gf::head_prep(pf_->R + (size_t) t * 4 * E, w_.at("output_norm.weight"), g.norm_eps, E,
                                       fast_->head_x, fast_->head_xq, fast_->cs);
-                    else if (g.ling || g.ds32 || g.muse || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, ds32, muse, MemT's qwen35moe, the prism
+                    else if (g.nh || g.ling || g.ds32 || g.muse || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, ds32, muse, MemT's qwen35moe, the prism
                         // dense qwen35: R's row takes the last FFN, output_norm - the token path's head input)
                         gf::rms_q8(pf_->R + (size_t) t * 4 * E, pf_->ffn + (size_t) t * E, w_.at("output_norm.weight"),
                                    g.norm_eps, E, fast_->head_x, fast_->head_xq, fast_->cs);

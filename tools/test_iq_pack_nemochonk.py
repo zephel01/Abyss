@@ -132,6 +132,36 @@ class NemoChonkDenseTests(unittest.TestCase):
                 self.assertEqual(rc, 1, name)
                 self.assertIn("refusing to pack it silently", log)
 
+    def test_nemotron_h_bf16_mamba_projections(self):
+        # nemotron_h_moe: ssm_in / ssm_out in BF16 go into dense.bin as stored (our M_BF16 files); any other BF16 or
+        # F16 matrix is refused
+        rng = np.random.default_rng(9)
+        w = rng.standard_normal((2, 64)).astype(np.float32)
+
+        def pack(root, tag, tensors):
+            source, out = root / (tag + ".gguf"), root / tag
+            out.mkdir()
+            write_gguf(source, tensors)
+            log = io.StringIO()
+            with contextlib.redirect_stdout(log):
+                rc = iq_pack.index_standalone(source, out, iq_pack.Model(source), False, "nemotron_h_moe", None)
+            return rc, out, log.getvalue()
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            rc, out, log = pack(Path(tmp), "m", [("blk.0.ssm_in.weight", w, BF16), ("blk.0.ssm_out.weight", w, BF16),
+                                                 ("blk.5.attn_q.weight", w, Q8_0)])
+            self.assertEqual(rc, 0, log)
+            _, rows = iq_pack.read_index(out / "index.txt")
+            self.assertEqual(rows["blk.0.ssm_in.weight"][2], "4")
+            self.assertEqual(rows["blk.0.ssm_out.weight"][2], "4")
+            self.assertEqual(rows["blk.5.attn_q.weight"][2], "0")
+            self.assertEqual((out / "dense.bin").stat().st_size, 2 * 2 * 64 * 2)
+            for name, kind in (("blk.5.attn_q.weight", BF16), ("blk.0.ssm_in.weight", F16),
+                               ("blk.1.ffn_up_shexp.weight", BF16)):
+                rc, _, log = pack(Path(tmp), name.replace(".", "_") + str(kind), [(name, w, kind)])
+                self.assertEqual(rc, 1, name)
+                self.assertIn("refusing to pack it silently", log)
+
     def test_trailing_one_dimensions(self):
         # llama-quantize's output: [3, 3, 1, 1] for the [3, 3] mix, [3, 1, 1, 1] for a [3], [64, 2, 1, 1] matrices -
         # the same rows as the 2-D / 1-D forms, byte for byte

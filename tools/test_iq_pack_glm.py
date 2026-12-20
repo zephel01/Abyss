@@ -154,7 +154,8 @@ class ArchitectureCheck(unittest.TestCase):
         self.assertIn("deepseek32", iq_pack.ARCHITECTURES)       # Abyss: XingChen-AGI Xing4.1-Preview (MLA + DSA)
         self.assertIn("nemochonk", iq_pack.ARCHITECTURES)        # Abyss: Mistral 5 NemoChonk (GDP + MQA + DSA, latent MoE)
         self.assertIn("muse-glimmer", iq_pack.ARCHITECTURES)     # Abyss: Meta Muse-Glimmer-1.5-30B (dense laguna layers)
-        self.assertEqual(len(iq_pack.ARCHITECTURES), 21)
+        self.assertIn("nemotron_h_moe", iq_pack.ARCHITECTURES)   # Abyss: NVIDIA Nemotron-H MoE (Cascade-3: Mamba-2 + MoE)
+        self.assertEqual(len(iq_pack.ARCHITECTURES), 22)
 
     def test_hy4_as_stored(self):
         # hy_v4_flash: every non-expert tensor served as stored (the 3-D absorbed k_b / v_b too), nothing to BF16

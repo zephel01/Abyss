@@ -632,6 +632,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
     if (g.get("deepseek32.block_count")) return from_gguf_ds32(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gemma4.block_count")) return from_gguf_gemma4(g, out, err) && eog_from_gguf(g, out);
     if (g.get("nemochonk.block_count")) return from_gguf_nemochonk(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("nemotron_h_moe.block_count")) return from_gguf_nemotron_h(g, out, err) && eog_from_gguf(g, out);
     // two spellings in the wild: llama.cpp's canonical "glm5-next" and unsloth's "glm5next" -
     // the KV PREFIX follows the file's own arch string, so it is detected once here
     const std::string p = g.get("glm5next.block_count") ? "glm5next." : "glm5-next.";
@@ -2052,6 +2053,128 @@ bool Glm5Geometry::from_gguf_nemochonk(const strata::GgufFile& g, Glm5Geometry& 
     return true;
 }
 
+// nemotron_h_moe (NVIDIA Nemotron-H MoE: Nemotron-Labs Cascade-3-30B-A3B): the hparams llama.cpp's loader reads
+// (src/models/nemotron-h.cpp load_arch_hparams), Cascade-3's values as defaults; the qwen35moe path (arch 2) with nc
+// and nh set.  The layer kinds: attention.head_count_kv (> 0: attention), feed_forward_length per layer (> 0: the
+// MoE), both 0: Mamba-2.  The router is a sigmoid with exp_probs_b (llama.cpp fixes it: no expert_gating_func key)
+bool Glm5Geometry::from_gguf_nemotron_h(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "nemotron_h_moe.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        if (!v) return def;
+        if (v->type == strata::MetaType::ARRAY) return v->items.empty() || !v->items[0].is_num() ? def : v->items[0].num();
+        return v->is_num() ? v->num() : def;
+    };
+    const auto per_layer = [&](const std::string& key, int n, std::vector<int>& dst, int def) {
+        dst.assign((size_t) n, def);
+        const auto* v = g.get(p + key);
+        if (v == nullptr) return true;
+        if (v->type != strata::MetaType::ARRAY) {
+            if (v->is_num()) dst.assign((size_t) n, (int) v->num());
+            return true;
+        }
+        if (v->items.size() < (size_t) n) return false;
+        for (int i = 0; i < n; ++i) dst[(size_t) i] = (int) v->items[(size_t) i].num();
+        return true;
+    };
+    const int block_count = (int) num("block_count", 52);
+    const int nextn = (int) num("nextn_predict_layers", 0);
+    out.arch = 2;
+    out.nc = true;
+    out.nh = true;
+    out.hc = 1;
+    out.n_embd = (int) num("embedding_length", 2688);
+    out.n_layers = block_count - nextn;
+    out.nextn = 0;   // (a NextN block, where a file has one, is not served)
+    out.n_head = (int) num("attention.head_count", 32);
+    out.head_dim = (int) num("attention.key_length", 128);
+    const int v_len = (int) num("attention.value_length", out.head_dim);
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-5);
+    out.n_rot = 0;   // (no RoPE: llama.cpp's build_attn without a rope step)
+    out.d_conv = (int) num("ssm.conv_kernel", 4);
+    out.ssm_state = (int) num("ssm.state_size", 128);
+    out.nh_inner = (int) num("ssm.inner_size", 4096);
+    out.nh_heads = (int) num("ssm.time_step_rank", 64);
+    out.nh_groups = (int) num("ssm.group_count", 8);
+    out.n_expert = (int) num("expert_count", 128);
+    out.n_exp_used = (int) num("expert_used_count", 6);
+    out.x_exp = 0;    // (no latent: the experts read the layer's normed input)
+    out.gating = 0;   // (sigmoid)
+    out.w_scale = (float) num("expert_weights_scale", 1.0);
+    if (out.w_scale == 0.0f) out.w_scale = 1.0f;   // (llama.cpp: 0 = no scale)
+    out.norm_w = (int) num("expert_weights_norm", 0) != 0 ? 1 : 0;
+    const int n_shared_file = (int) num("expert_shared_count", 1);
+    const int latent = (int) num("moe_latent_size", 0);
+    std::vector<int> ff, ffe, hkv, used;
+    if (!per_layer("feed_forward_length", block_count, ff, 0) ||
+        !per_layer("expert_feed_forward_length", block_count, ffe, 0) ||
+        !per_layer("attention.head_count_kv", block_count, hkv, 0) ||
+        !per_layer("expert_used_count", block_count, used, out.n_exp_used) || out.n_layers < 1) {
+        err = "nemotron_h_moe: feed_forward_length / expert_feed_forward_length / attention.head_count_kv / "
+              "expert_used_count list fewer entries than layers";
+        return false;
+    }
+    out.n_head_kv.assign((size_t) out.n_layers, 0);
+    out.nc_ffn.assign((size_t) out.n_layers, 0);
+    out.nh_kind.assign((size_t) out.n_layers, 0);
+    out.n_ff_dense = 32;   // (no dense FFN: the scratch at its smallest)
+    out.n_ff_exp = 0;
+    out.attn_head_kv = 0;
+    out.dense_lead = out.n_layers;
+    bool same = true;
+    for (int il = 0; il < out.n_layers; ++il) {
+        const size_t i = (size_t) il;
+        if (hkv[i] > 0) {   // (attention; llama.cpp: n_ff 0 on it)
+            out.nh_kind[i] = 1;
+            out.n_head_kv[i] = hkv[i];
+            if (out.attn_head_kv != 0 && out.attn_head_kv != hkv[i]) same = false;
+            out.attn_head_kv = hkv[i];
+            if (ff[i] != 0) same = false;
+        } else if (ff[i] > 0) {   // (the MoE: llama.cpp's width is expert_feed_forward_length, or n_ff / n_expert_used)
+            out.nh_kind[i] = 2;
+            out.nc_ffn[i] = 2;
+            const int w = ffe[i] > 0 ? ffe[i] : ff[i] / std::max(1, used[i]);
+            if (out.n_ff_exp != 0 && out.n_ff_exp != w) same = false;   // (the Puzzle models: a width a layer - not served)
+            if (used[i] != out.n_exp_used) same = false;
+            out.n_ff_exp = w;
+            out.dense_lead = std::min(out.dense_lead, il);
+        }
+    }
+    if (out.attn_head_kv == 0) out.attn_head_kv = 1;   // (no attention layer: the scratch's size)
+    out.n_ff_shexp = (int) num("expert_shared_feed_forward_length", out.n_ff_exp);
+    out.n_shared = 0;   // (the shared expert is nemotron_fast_path.cu's, as nemochonk's)
+    out.swiglu_exp = out.swiglu_shexp = kRelu2PlainLimit;
+    // qwen35_alloc's rows: a recurrent layer's state ssm_state x ssm_v_heads x ssm_state floats = nh_inner x ssm_state,
+    // its conv rows ssm_conv_dim() = nh_inner + 2 nh_groups ssm_state channels
+    out.ssm_inner = out.nh_inner;
+    out.ssm_k_heads = out.nh_groups;
+    out.ssm_v_heads = out.ssm_state > 0 ? out.nh_inner / out.ssm_state : 0;
+    out.kda_head_dim = out.ssm_state;
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY)
+        out.n_vocab = (int) v->count;
+    else
+        out.n_vocab = (int) num("vocab_size", 131072);
+    if (nextn != 0 || latent != 0 || out.n_embd <= 0 || out.n_embd % 32 != 0 || out.n_embd > 4096 || out.n_expert <= 0 ||
+        out.n_expert > 512 || out.n_exp_used < 1 || out.n_exp_used > strata::kernels::glmf::kMaxK || n_shared_file != 1 ||
+        !same || out.n_ff_exp <= 0 || out.n_ff_exp % 32 != 0 || out.n_ff_shexp <= 0 || out.n_ff_shexp % 32 != 0) {
+        err = "nemotron_h_moe: embedding_length / expert_* / moe_latent_size / nextn_predict_layers are off (one "
+              "shared expert, one expert width and count a layer, no latent, no NextN block, widths in 32s)";
+        return false;
+    }
+    if (out.ssm_state != 128 || out.d_conv < 2 || out.d_conv > 8 || out.nh_groups <= 0 || out.nh_heads <= 0 ||
+        out.nh_heads % out.nh_groups != 0 || out.nh_inner % out.nh_heads != 0 || out.nh_inner % out.ssm_state != 0 ||
+        (out.nh_inner / out.nh_groups) % 32 != 0 || out.nh_inner / out.nh_groups > 1024 || out.head_dim != 128 ||
+        v_len != out.head_dim ||
+        out.n_head <= 0 || out.n_head % out.attn_head_kv != 0) {
+        err = "nemotron_h_moe: the kernels take ssm state 128, heads in whole groups of at most 1024 values (in 32s), "
+              "attention heads of 128 (k = v)";
+        return false;
+    }
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
 // gemma4 (Google Gemma 4 26B-A4B): the GGUF's gemma4.* keys (llama.cpp's convert names; the meaning checked against
 // the HF config / modeling_gemma4.py), Gemma-4-26B-A4B's values as defaults; the qwen35moe path (arch 2) with gem4 set.
 // Every layer is attention: n_head_kv per layer (head_count_kv: an array), the window layers by
@@ -2729,6 +2852,7 @@ Glm5Model::~Glm5Model() {
     ling_free();      // (ling: the k_b / v_b rows and the attention scratch it allocated)
     raon_free();      // (raon: the same, its scratch)
     nc_free();        // (nemochonk: the same)
+    nh_free();        // (nemotron_h: the same)
     giga_free();      // (giga: its device copies and scratch)
     ds32_free();      // (ds32: its device copies and scratch)
     memt_free();      // (memt: the memory states and scratch)

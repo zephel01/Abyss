@@ -357,10 +357,12 @@ void native_gu_rows_split(const NativeFmt& f, const uint8_t* gate_base, const ui
     const bool gelu = swiglu_limit == -2.0f;   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
     // NemoChonk's ReLU^2 (limit -3, glm_fast.cu's relu2_clamp): relu(16 tanh(g / 16))^2 of the gate rows' dot alone -
     // the blob has no up role, so the up rows are never read under it
-    const bool relu2 = swiglu_limit == -3.0f;
-    const auto situ_act = [gelu, relu2](float g, float u) {
+    // (Nemotron-H's, limit -3.5 - relu2_plain: the same rows, relu(g)^2 without the clamp)
+    const bool relu2p = swiglu_limit == -3.5f;
+    const bool relu2 = swiglu_limit == -3.0f || relu2p;
+    const auto situ_act = [gelu, relu2, relu2p](float g, float u) {
         if (relu2) {
-            const float v = std::fmax(16.0f * std::tanh(g * 0.0625f), 0.0f);
+            const float v = relu2p ? std::fmax(g, 0.0f) : std::fmax(16.0f * std::tanh(g * 0.0625f), 0.0f);
             return v * v;
         }
         if (gelu) return 0.5f * g * (1.0f + std::tanh(0.7978845608028654f * (g + 0.044715f * g * g * g))) * u;

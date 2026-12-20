@@ -3106,6 +3106,127 @@ class MuseGlimmer(unittest.TestCase):
         self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class Cascade3(unittest.TestCase):
+    """--model cascade3 (zephel01's Nemotron-Labs Cascade-3-30B-A3B GGUFs, one file a quant at the repo's top level,
+    pinned to a commit): the entry, the pinned file of each quant (the repo's Q8_0 refused), IQ4_NL by default and
+    --quant Q4_0 / Q5_0 through a plain mirror, the config (NVIDIA's sampling, a 64K context, no RAM tier), the GPU
+    check before anything is downloaded (the whole file in VRAM), NVIDIA only, one GPU."""
+    REV = "5ef65e7e1899374e4e4e3d5d9bae85dba8c42063"
+    REPO = "zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF"
+
+    def test_the_entry(self):
+        m = A.MODELS["cascade3"]
+        self.assertEqual((m["repo"], m["quant"], m["revision"], m["folder"], m["quants"]),
+                         (self.REPO, "IQ4_NL", self.REV, "", ("IQ4_NL", "Q4_0", "Q5_0")))
+        self.assertEqual(m["files_by_quant"], {
+            "IQ4_NL": (("Cascade-3-30B-A3B-E_IQ4_NL-R_Q8_0-18.9G.gguf", 18898099424,
+                        "5f967d848a00a6e44abcc5024efa2819b7a8d794affdebc490c6b1bffbc98a77"),),
+            "Q4_0": (("Cascade-3-30B-A3B-E_Q4_0-R_Q8_0-18.9G.gguf", 18898099424,
+                      "4a76453b4e497308693a14ea5b77f9f6fe81f2c5d3e5cca697eb2eb2b15d8995"),),
+            "Q5_0": (("Cascade-3-30B-A3B-E_Q5_0-R_Q8_0-22.6G.gguf", 22569950432,
+                      "89e5b4c307d3e15f0bf58b0ed991a5a9ec295987e97829b915e46375c16bcace"),)})
+        self.assertEqual(m["gb_by_quant"], {"IQ4_NL": 19, "Q4_0": 19, "Q5_0": 23})
+        self.assertEqual((m["model_name"], m["prefix"], m["pack_args"], m["sampling"], m["context"]),
+                         ("nemotron-labs-cascade-3-30b-a3b", "cascade3", [], {"temperature": 1.0, "top_p": 0.95}, 65536))
+        self.assertTrue(m["nvidia_only"])
+        self.assertNotIn("chat_template", m)   # (the GGUF's own template: ChatML with <think>, Qwen3-Coder tool calls)
+        self.assertEqual(A.hf_file(m["repo"], "x.gguf"), f"https://huggingface.co/{self.REPO}/resolve/{self.REV}/x.gguf")
+        self.assertIn("OpenMDW-1.1", A.CASCADE3_LICENSE)
+
+    def test_what_the_gpu_needs(self):
+        # (the file, the room beside it and the KV cache of 6 attention layers: IQ4_NL at 64K ~21.8 GB - measured with
+        # the VRAM held to 22 GB, every expert stayed in VRAM; Q5_0 ~25.5 GB, a 32 GB card)
+        self.assertAlmostEqual(A.cascade3_need("IQ4_NL", 65536), 21.80, places=1)
+        self.assertAlmostEqual(A.cascade3_need("Q5_0", 65536), 25.47, places=1)
+        self.assertEqual(A.cascade3_need("Q4_0", 65536), A.cascade3_need("IQ4_NL", 65536))
+
+    def setup_run(self, argv, vram, quant):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / self.REPO
+            flat.mkdir(parents=True)
+            name = A.CASCADE3_FILES[quant][0]
+            (flat / name).write_bytes(b"cascade")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 5090", "vram_gb": vram, "arch": "120", "count": 1}
+            tune = Namespace(gpu_tune=mock.Mock())
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "cascade3", "--data-dir", str(data),
+                                                    *argv]),
+                    mock.patch.object(A, "ROOT", d), mock.patch.dict(sys.modules, {"abyss": tune}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=64.0),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn")]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            self.assertTrue((flat / quant / name).samefile(flat / name))
+            got = json.loads((d / f"abyss-cascade3-{quant.lower()}.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"], ["--glm-pack", str(pack), "--max-context", "65536", "--prefill", "auto"])
+        self.assertEqual((got["model_name"], got["sampling"]),
+                         ("nemotron-labs-cascade-3-30b-a3b", {"temperature": 1.0, "top_p": 0.95}))
+        self.assertNotIn("env", got)   # (no RAM tier: every expert is in VRAM)
+        return got
+
+    def test_default(self):
+        self.setup_run([], 24.0, "IQ4_NL")
+
+    def test_q4_0_and_q5_0(self):
+        self.setup_run(["--quant", "Q4_0"], 24.0, "Q4_0")
+        self.setup_run(["--quant", "Q5_0"], 32.0, "Q5_0")
+
+    def stopped(self, argv, vram=32.0, gpus=None):
+        """main() up to the stop: the message and the hint S.fail got (nothing downloaded or compiled before it)."""
+        gpu = {"index": 0, "name": "RTX 4080", "vram_gb": vram, "arch": "89", "count": 1}
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "cascade3", *argv]), \
+                mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=64.0), \
+                mock.patch.object(A.S, "gpus", return_value=gpus or [gpu]), \
+                mock.patch.object(A, "use_prebuilt", return_value=False), \
+                mock.patch.object(A.S, "pip_install", side_effect=AssertionError("stopped in step 1")), \
+                mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        return fail.call_args.args
+
+    def test_a_gpu_too_small_stops_before_the_download(self):
+        msg, hint = self.stopped([], vram=16.0)
+        self.assertIn("the IQ4_NL file and a 65,536-token context need ~21.8 GB, and this GPU has 16 GB", msg)
+        self.assertIn("a GPU with 24 GB or more", hint)
+        msg, hint = self.stopped(["--quant", "Q5_0"], vram=24.0)   # (Q5_0 on a 24 GB card: IQ4_NL fits it)
+        self.assertIn("the Q5_0 file", msg)
+        self.assertIn("--quant IQ4_NL", hint)
+
+    def test_q8_0_is_refused(self):
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "cascade3", "--quant", "Q8_0"]), \
+                mock.patch("sys.stderr") as err, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("does not fit a 32 GB GPU", "".join(str(c.args[0]) for c in err.write.call_args_list))
+
+    def test_one_gpu(self):
+        g = [{"index": i, "name": "RTX 5090", "vram_gb": 32.0, "arch": "120", "count": 2} for i in (0, 1)]
+        msg, _ = self.stopped(["--gpus", "0,1"], gpus=g)
+        self.assertIn("runs on one GPU (the engine has no layer split for Nemotron-H)", msg)
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "cascade3", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Nemotron-Labs Cascade-3-30B-A3B runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
 class Qwen4Vision(unittest.TestCase):
     """Qwen4-35B-A3B's images: unsloth's mmproj-BF16.gguf pinned (the commit abyss-vision was checked against), set up
     through vision_ink_step with prep qwen3vl_merger, kept once in unsloth's folder for every Qwen4 key."""
