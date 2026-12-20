@@ -495,6 +495,8 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `Q4_K_M` (AtomicChat's Uncensored; `--model muse-glimmer-unc`) | 16.9 GB | KL 0.00048, top-1 98.8% | 79 (llama.cpp 82) | 4,247 (llama.cpp 3,998) at 2K | as UD-Q4_K_XL; refusals edited out by its maker |
 | `IQ4_XS` (AtomicChat's Uncensored; `--quant IQ4_XS`) | 15.2 GB | KL 0.00049, top-1 99.1% | 88 (llama.cpp 91) | 4,401 (llama.cpp 4,511) at 2K | the same, the smallest file |
 | `UD-Q4_K_XL` (Kujirachan's CHiPS-Abliterated; `--model muse-glimmer-chips`) | 15.7 GB | KL 0.00042, top-1 98.9% | 87 (llama.cpp 87) | 4,464 (llama.cpp 4,208) at 2K | as UD-Q4_K_XL; refusals reduced by its maker |
+| `Mix-18G` (orcarouter's abliterated; `--model muse-glimmer-abl`) | 18.0 GB | KL 0.00049, top-1 98.7% | 74 (llama.cpp 78) | 3,913 (llama.cpp 3,928) at 2K | as UD-Q4_K_XL; refusals removed by its maker; gated |
+| `Mix-12G` (orcarouter's abliterated; `--quant Mix-12G`) | 12.0 GB | KL 0.00056, top-1 98.8% | 94 (llama.cpp 98) | 4,131 (llama.cpp 4,004) at 2K | the same; its maker: long reasoning and math clearly degrade |
 
 **Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
 with its size and SHA-256, on the same engine path, template and sampling; measured 2026-12-20 the same way as the
@@ -515,6 +517,17 @@ The two files with refusals edited out take Meta's INT4 drafter with `--dflash` 
 code / an explanation / Japanese: Uncensored Q4_K_M 151 / 153 / 150 tok/s against 82-85 with the n-gram drafts,
 CHiPS 173 / 173 / 107 against 87-90; the same tokens). What such a model
 writes is the user's responsibility.
+
+**orcarouter's abliterated (v1.3.285).** `muse-glimmer-abl`: orcarouter's [abliterated](https://huggingface.co/orcarouter/Muse-Glimmer-1.5-30B-abliterated-GGUF) (commit `0b33827`;
+refusals removed by its maker; Apache-2.0, and the repo carries Meta's use policy, `USAGE_POLICY.md` - read it before
+use). The repo is gated: accept its terms on Hugging Face with the account of your token first. Two mixed builds in
+llama.cpp's own types with an importance matrix: `Mix-18G` (default; Q4_K / Q5_K / Q6_K, IQ3_S in layers 0-17's attn_q
+and layers 0-3's ffn_down) and `Mix-12G` (mostly IQ2_S / IQ3_XXS / IQ3_S, the embedding Q3_K). Its maker says long
+reasoning and math clearly degrade in Mix-12G (llama.cpp's perplexity on our text: 11.88 for Mix-18G, 12.29 for
+Mix-12G). Images use the repo's own Q8_0 mmproj (2.06 GB; 2.9 GiB resident; its BF16 file is unsloth's byte for
+byte), `--dflash` Meta's INT4 drafter: Mix-18G 134 / 140 / 109 tok/s against 76 / 79 / 74 with the n-gram drafts,
+Mix-12G 160 / 163 / 129 against 97 / 100 / 94 (the same tokens). Measured 2026-12-21 as above (KL over the token
+path; the prompt path 0.00048 / 0.00056). Decode is 4-5% behind llama.cpp on both.
 
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)
 

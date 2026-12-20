@@ -7,6 +7,36 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.285 - unreleased (draft)
+
+**Muse-Glimmer-1.5-30B abliterated by orcarouter: `--model muse-glimmer-abl`.**
+- `./setup-deepseek.sh --model muse-glimmer-abl`: orcarouter/Muse-Glimmer-1.5-30B-abliterated-GGUF at commit
+  `0b33827` - `Mix-18G` (18.0 GB, the default) or `--quant Mix-12G` (12.0 GB), mixed builds in llama.cpp's own types
+  with an importance matrix (Mix-18G: Q4_K / Q5_K / Q6_K with IQ3_S in the first layers' attn_q and ffn_down;
+  Mix-12G: mostly IQ2_S / IQ3_XXS / IQ3_S, the embedding Q3_K). Its maker says long reasoning and math clearly degrade
+  in Mix-12G; setup says so when it is chosen. Every file is pinned with its size and SHA-256. Refusals removed by its
+  maker; what such a model writes is the user's responsibility.
+- The repo is gated: accept its terms on Hugging Face with the account of your token first (setup says so).
+  Apache-2.0; the repo also carries Meta's use policy (`USAGE_POLICY.md`, the same file as in Meta's repo), which
+  setup names.
+- Images with the repo's own `mmproj-Muse-Glimmer-1.5-30B-abliterated-Q8_0.gguf` (2.06 GB: unsloth's tensors, the
+  matrices in Q8_0; 2.9 GiB resident instead of 4.6). The repo's BF16 mmproj is unsloth's byte for byte (only the
+  header's name differs); the picture checks answer the same with either. `--dflash` sets up Meta's INT4 drafter, as
+  for the other edited files.
+- No engine change: every type in both files (IQ2_S, IQ3_XXS, IQ3_S, Q3_K, Q4_K, Q5_K, Q6_K) already runs on the
+  Muse-Glimmer path. Measured (RTX 5090, all in VRAM, as for v1.3.284):
+
+  | file | decode, Abyss / llama.cpp | prompt 2K | KL (token / prompt path) | same top token | `--dflash` |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Mix-18G | 74.4 / 78.2 | 3,913 / 3,928 | 0.00049 / 0.00048 | 98.7% | 109-140 |
+  | Mix-12G | 94.2 / 97.8 | 4,131 / 4,004 | 0.00056 / 0.00056 | 98.8% | 129-163 |
+
+  `--dflash` columns: 256 greedy tokens after a code / an explanation / a Japanese prompt (n-gram drafts alone:
+  76 / 79 / 74 and 97 / 100 / 94); the same tokens with and without the drafter. Decode is 4-5% behind llama.cpp.
+- Through the server (temperature 0): a Japanese answer, reasoning at effort low / high, a tool round trip, a JSON
+  schema and pictures pass on both files (Q8_0 mmproj; the BF16 one once on Mix-18G); setup run twice from a mirror
+  of the repo with `--dflash` sets up both and serves them.
+
 ## v1.3.284 - 2026-12-20
 
 **Muse-Glimmer-1.5-30B from three more repos: Meta's own INT4 file and two with refusals edited out by their makers.**
