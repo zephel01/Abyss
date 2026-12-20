@@ -7,6 +7,50 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.284 - unreleased (draft)
+
+**Muse-Glimmer-1.5-30B from three more repos: Meta's own INT4 file and two with refusals edited out by their makers.**
+- `./setup-deepseek.sh --model muse-glimmer-meta`: Meta's own GGUF (meta-models/Muse-Glimmer-1.5-30B-GGUF at commit
+  `916bf4e`) - the INT4 weights of its quantization-aware training stored as Q4_K (15.7 GB), with the repo's own image
+  encoder (`mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`, 1.66 GB, Q4_1 / Q8_0 matrices: `strata-vision` reads it as it is,
+  2.5 GiB resident instead of 4.6) and, with `--dflash`, its INT4 DFlash-2 drafter (1.88 GB). Apache-2.0; the repo
+  also carries Meta's use policy (`USAGE_POLICY.md`), which setup names.
+- `--model muse-glimmer-unc` (AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF at `8ef2a4b`: Q4_K_M, 16.9 GB, or
+  `--quant IQ4_XS`, 15.2 GB) and `--model muse-glimmer-chips` (Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF
+  at `db97750`: unsloth's UD-Q4_K_XL with 13 of 731 tensors rewritten, 15.7 GB). Images use unsloth's mmproj:
+  AtomicChat's is the same file byte for byte, and Kujirachan's repo has none. Every file is pinned to its commit
+  with its size and SHA-256. The edits are the makers'; what such a model writes is the user's responsibility.
+- The engine reads a DFlash-2 drafter whose conv projections and selector matrices are BF16 (Meta's INT4 drafter:
+  the rest Q4_K) - rounded to Q8_0 rows at load with the reference quantizer, what unsloth's Q8_0 drafter stores for
+  the same tensors. A drafter only proposes: the output stays the model's own (the same greedy tokens with and
+  without it on all four files). It was refused before ("a type the drafter's kernels do not serve").
+- `--dflash` on the three new keys sets up Meta's INT4 drafter. It was trained on the original weights; measured on
+  the edited ones it keeps most of its drafts. RTX 5090, 256 greedy tokens after a code / an explanation / a Japanese
+  prompt, tok/s with the n-gram drafts -> with the drafter: Meta's file 91 / 92 / 86 -> 200 / 164 / 139, Uncensored
+  Q4_K_M 82 / 84 / 85 -> 151 / 153 / 150, CHiPS 87 / 90 / 87 -> 173 / 173 / 107 (unsloth's Q8_0 drafter on the
+  same files: within 8% of these, and 1.1 GB larger).
+- The tokenizer reads a Muse-Glimmer GGUF that names its pre-tokenizer `llama4` (AtomicChat's files)
+  as `inkling2`, the name Meta's and unsloth's files carry for the same vocabulary, merges and token types:
+  the GPT-4o splits with `ignore_merges`. Before, the tokenizer refused such a file and no pack was made.
+- Measured (RTX 5090, all in VRAM; decode without drafts and a 2K prompt against llama-bench on the same file; KL
+  against llama.cpp on the same file over 4,599 positions, token path / prompt path):
+
+  | file | decode, Abyss / llama.cpp | prompt 2K | KL | same top token |
+  | --- | ---: | ---: | ---: | ---: |
+  | Meta INT4-Q4_K | 87.3 / 87.3 | 4,486 / 4,220 | 0.00037 / 0.00037 | 99.0% |
+  | Uncensored Q4_K_M | 78.8 / 81.7 | 4,247 / 3,998 | 0.00048 / 0.00047 | 98.8% |
+  | Uncensored IQ4_XS | 88.0 / 91.1 | 4,401 / 4,511 | 0.00049 / 0.00050 | 99.1% |
+  | CHiPS-Abliterated UD-Q4_K_XL | 87.0 / 87.1 | 4,464 / 4,208 | 0.00042 / 0.00042 | 98.9% |
+
+  AtomicChat's two files have one position of the 4,599 where the model's own output flips between two answers
+  (llama.cpp against itself at batch 512 instead of 2,048 moves there by a KL of 11-12 as well); the means above
+  leave that one position out - with it they are 0.0030 (Q4_K_M, the prompt path) and 0.0027 (IQ4_XS, both paths).
+  Decode on the Q4_K / Q6_K mix and on IQ4_XS is 2-4% behind llama.cpp.
+- Through the server (temperature 0): a Japanese answer, reasoning at effort low / high, a tool round trip, a JSON
+  schema and a picture pass on Meta's file (with its mmproj and drafter), both Uncensored files and CHiPS-Abliterated.
+- No change to the files set up before: Muse-Glimmer UD-Q4_K_XL (with and without unsloth's drafter),
+  NemoChonk-Nano and Cascade-3 give the same greedy tokens as v1.3.283 (`STRATA_DETERMINISTIC=1`).
+
 ## v1.3.283 - 2026-12-20
 
 **A new architecture: `nemotron_h_moe` (NVIDIA Nemotron-Labs Cascade-3-30B-A3B) - text, on one GPU.**

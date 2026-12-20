@@ -40,6 +40,24 @@ class TinyVocab(unittest.TestCase):
         self.assertEqual(tk.pre, "hy_v4")
         self.assertEqual(split_sequential("1234 日本語abc", tk._seq), split_sequential("1234 日本語abc", tiny("hy_v4")._seq))
 
+    def test_a_muse_glimmer_file_named_llama4_is_inkling2(self):
+        # Muse-Glimmer-1.5 GGUFs from an older converter (AtomicChat's Uncensored) name the pre-tokenizer
+        # "llama4"; the vocabulary is Meta's file's, which names "inkling2".  Any other architecture's "llama4" stays
+        # refused (not transcribed)
+        import gguf_reader
+        from unittest import mock
+        tokens = list(BYTE_TO_UNICODE.values()) + ["ab", "abc", "Xyz", "zz"]
+        md = {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": tokens, "tokenizer.ggml.merges": ["a b", "ab c"],
+              "tokenizer.ggml.pre": "llama4", "general.architecture": "muse-glimmer"}
+        with mock.patch.object(gguf_reader, "GGUFFile", return_value=mock.Mock(metadata=md)):
+            tk = Tokenizer.from_gguf("x.gguf")
+            self.assertEqual(tk.pre, "inkling2")
+            self.assertTrue(tk.ignore_merges)
+            self.assertEqual(tk.encode("Xyz"), [tokens.index("Xyz")])
+            md["general.architecture"] = "llama4"
+            with self.assertRaises(ValueError):
+                Tokenizer.from_gguf("x.gguf")
+
     def test_deepseek3_is_joyai(self):
         # the DeepSeek V4.1 Maya GGUFs' pre `deepseek3` (llama.cpp's `deepseek-v3`): joyai-llm's three expressions, the
         # pre every other V4.1 GGUF names
