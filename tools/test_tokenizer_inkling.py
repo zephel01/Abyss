@@ -41,7 +41,7 @@ class TinyVocab(unittest.TestCase):
         self.assertEqual(split_sequential("1234 日本語abc", tk._seq), split_sequential("1234 日本語abc", tiny("hy_v4")._seq))
 
     def test_a_muse_glimmer_file_named_llama4_is_inkling2(self):
-        # Muse-Glimmer-1.5 GGUFs from an older converter (AtomicChat's Uncensored, OBLITERATUS's) name the pre-tokenizer
+        # Muse-Glimmer-1.5 GGUFs from an older converter (AtomicChat's Uncensored) name the pre-tokenizer
         # "llama4"; the vocabulary is Meta's file's, which names "inkling2".  Any other architecture's "llama4" stays
         # refused (not transcribed)
         import gguf_reader

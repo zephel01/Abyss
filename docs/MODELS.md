@@ -495,9 +495,8 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `Q4_K_M` (AtomicChat's Uncensored; `--model muse-glimmer-unc`) | 16.9 GB | KL 0.00048, top-1 98.8% | 79 (llama.cpp 82) | 4,247 (llama.cpp 3,998) at 2K | as UD-Q4_K_XL; refusals edited out by its maker |
 | `IQ4_XS` (AtomicChat's Uncensored; `--quant IQ4_XS`) | 15.2 GB | KL 0.00049, top-1 99.1% | 88 (llama.cpp 91) | 4,401 (llama.cpp 4,511) at 2K | the same, the smallest file |
 | `UD-Q4_K_XL` (Kujirachan's CHiPS-Abliterated; `--model muse-glimmer-chips`) | 15.7 GB | KL 0.00042, top-1 98.9% | 87 (llama.cpp 87) | 4,464 (llama.cpp 4,208) at 2K | as UD-Q4_K_XL; refusals reduced by its maker |
-| `Q4_K_M` (OBLITERATUS's OBLITERATED; `--model muse-glimmer-oblit`) | 17.3 GB | KL 0.00047, top-1 98.8% | 79 (llama.cpp 81) | 4,227 (llama.cpp 3,923) at 2K | as UD-Q4_K_XL; refusals removed by its maker; tool calls seldom work |
 
-**Other makers' files (v1.3.284).** Four more keys set up the same model from other repos, each pinned to a commit
+**Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
 with its size and SHA-256, on the same engine path, template and sampling; measured 2026-12-20 the same way as the
 rows above (KL over the token path; the prompt path is within 0.00003 of it).
 - `muse-glimmer-meta`: Meta's own [GGUF](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF) (commit `916bf4e`) - the INT4 weights of its quantization-aware training
@@ -511,13 +510,10 @@ rows above (KL over the token path; the prompt path is within 0.00003 of it).
   the KL above leaves that position out (with it the mean is 0.0030 on the path it falls on).
 - `muse-glimmer-chips`: Kujirachan's [CHiPS-Abliterated](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF) (commit `db97750`): unsloth's UD-Q4_K_XL with 13 of its
   731 tensors rewritten. No mmproj in the repo: unsloth's.
-- `muse-glimmer-oblit`: OBLITERATUS's [OBLITERATED](https://huggingface.co/OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED) (commit `9d40e2d`), `Q4_K_M`. Its mmproj holds the same
-  tensors as unsloth's, so setup uses unsloth's. This file writes its message headers without the recipient, so a
-  tool call seldom comes back as a call (0 of 6 requests here; llama.cpp gives the same text).
 
-The three files with refusals edited out take Meta's INT4 drafter with `--dflash` too (1.88 GB; 256 greedy tokens,
+The two files with refusals edited out take Meta's INT4 drafter with `--dflash` too (1.88 GB; 256 greedy tokens,
 code / an explanation / Japanese: Uncensored Q4_K_M 151 / 153 / 150 tok/s against 82-85 with the n-gram drafts,
-CHiPS 173 / 173 / 107 against 87-90, OBLITERATED 126 / 124 / 119 against 78-80; the same tokens). What such a model
+CHiPS 173 / 173 / 107 against 87-90; the same tokens). What such a model
 writes is the user's responsibility.
 
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)

@@ -3126,7 +3126,7 @@ class MuseGlimmer(unittest.TestCase):
 
 
 class MuseGlimmerVariants(unittest.TestCase):
-    """--model muse-glimmer-meta / -unc / -chips / -oblit (Muse-Glimmer-1.5-30B from Meta and three other makers, one
+    """--model muse-glimmer-meta / -unc / -chips (Muse-Glimmer-1.5-30B from Meta and two other makers, one
     file a quant at each repo's top level, each repo pinned to a commit): the entries and their pinned files, the image
     encoder and the drafter each key takes, setup through a plain mirror, the config."""
     WANT = {
@@ -3145,10 +3145,6 @@ class MuseGlimmerVariants(unittest.TestCase):
                                "muse-glimmer-1.5-30b-chips-abliterated", {
                                    "UD-Q4_K_XL": ("Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf", 15686273120,
                                                   "a88ad0ccadd5717d4ae8f3fb6bfa00ab637ff9685d4470f2c94cead00754d08c")}),
-        "muse-glimmer-oblit": ("OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED", "9d40e2d19ba2e7c7b5f6ced4a3f445bba8afea05",
-                               "Q4_K_M", "muse-glimmer-1.5-30b-obliterated", {
-                                   "Q4_K_M": ("Muse-Glimmer-1.5-30B-OBLITERATED-Q4_K_M.gguf", 17282030400,
-                                              "2f202be400ae7fb7c7dedf02b54e7e2b93123a389256bcb744be50b5d754b6e5")}),
     }
 
     def test_the_entries(self):
@@ -3173,12 +3169,11 @@ class MuseGlimmerVariants(unittest.TestCase):
     def test_the_image_encoder_and_the_drafter_of_each_key(self):
         meta = A.MODELS["muse-glimmer-meta"]
         self.assertEqual(A.MUSE_MMPROJ_BY_KEY, {"muse-glimmer": A.MUSE_MMPROJ, "muse-glimmer-meta": A.MUSE_META_MMPROJ,
-                                                "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
-                                                "muse-glimmer-oblit": A.MUSE_MMPROJ})
+                                                "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ})
         self.assertEqual((A.MUSE_META_MMPROJ["repo"], A.MUSE_META_MMPROJ["revision"]), (meta["repo"], meta["revision"]))
         self.assertEqual(A.MUSE_META_MMPROJ["file"], ("mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", 1664293760,
                                                       "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827"))
-        # unsloth's drafter for unsloth's files; Meta's INT4 one for its own file and the three edited ones
+        # unsloth's drafter for unsloth's files; Meta's INT4 one for its own file and the two edited ones
         self.assertEqual(A.MUSE_DFLASH_BY_KEY, {"muse-glimmer": A.MUSE_DFLASH, **{k: A.MUSE_META_DFLASH for k in self.WANT}})
         self.assertEqual((A.MUSE_META_DFLASH["repo"], A.MUSE_META_DFLASH["rev"], A.MUSE_META_DFLASH["folder"]),
                          (meta["repo"], meta["revision"], ""))
@@ -3240,7 +3235,7 @@ class MuseGlimmerVariants(unittest.TestCase):
             for q in files:
                 got = self.setup_run(key, [] if q == quant else ["--quant", q], 32.0, q)
                 self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {}, key)
-                self.assertTrue(self.resident, key)        # (15.2-17.3 GB + the encoder + the room on a 32 GB card)
+                self.assertTrue(self.resident, key)        # (15.2-16.9 GB + the encoder + the room on a 32 GB card)
                 self.assertTrue(self.dflash_fits, key)
                 self.assertEqual("USAGE_POLICY.md" in self.said, key == "muse-glimmer-meta", key)
 
@@ -3251,10 +3246,18 @@ class MuseGlimmerVariants(unittest.TestCase):
 
     def test_unknown_quant(self):
         for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
-                           ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-oblit", "IQ4_XS")):
+                           ("muse-glimmer-chips", "Q4_K_M")):
             with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 A.main()
+
+    def test_obliteratus_file_is_not_offered(self):
+        # (OBLITERATUS's OBLITERATED was measured for v1.3.284 but is not registered: no key, no pinned file)
+        self.assertNotIn("muse-glimmer-oblit", A.MODELS)
+        self.assertFalse(any("OBLITERATUS" in str(m.get("repo", "")) for m in A.MODELS.values()))
+        with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "muse-glimmer-oblit"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            A.main()
 
     def test_nvidia_only(self):
         for key in self.WANT:
