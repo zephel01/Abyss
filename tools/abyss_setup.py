@@ -2901,8 +2901,10 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
     name, size, sha = pin["file"]
     sub = pin["folder"] + "/" if pin["folder"] else ""   # (unsloth's in the repo's dflash/ folder, Meta's at the top)
     dst = data / "models" / pin["repo"] / sub / name
-    S.say(f"  {name}, {size / 1e9:.2f} GB -> {dst.parent}")
-    S.download(DSPARK_URL.format(repo=pin["repo"], rev=pin["rev"], file=sub + name), dst, name)
+    if not (dst.exists() and dst.stat().st_size == size):   # (one already there - a plain mirror of the repo, Meta's
+        # model folder for muse-glimmer-meta - is checked below, not fetched or asked about again)
+        S.say(f"  {name}, {size / 1e9:.2f} GB -> {dst.parent}")
+        S.download(DSPARK_URL.format(repo=pin["repo"], rev=pin["rev"], file=sub + name), dst, name)
     if dst.stat().st_size != size or not verified(dst, sha):
         S.fail(f"{dst.name} does not match Hugging Face's size and SHA-256", "delete it and run again")
     env["STRATA_MUSE_DFLASH"] = str(dst)
