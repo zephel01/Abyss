@@ -31,6 +31,11 @@ bool supported(int ggml_type);
 /// supported(type) and a [rows, cols] matrix of it fits the kernels' tiles (cols a multiple of 256 - of 128 for the
 /// types of 32- and 64-value blocks -, rows of 16).
 bool usable(int ggml_type, int64_t rows, int64_t cols);
+/// A down product (Context::down) of a [rows, cols] matrix whose cols are whole 32-value blocks but not a multiple of
+/// 128 (Nemotron-H's experts: 1,856): MXFP4, IQ4_NL, Q4_0, Q5_0, Q8_0 on the NVIDIA backend, at least 256 cols.  The
+/// activations: quantize(.., cols rounded up to 128, .., cols_src = cols) - act_bytes of the rounded cols.  The
+/// kernels read up to 3 blocks past the matrix's last row: those bytes must be readable and zero.
+bool usable_tail(int ggml_type, int64_t rows, int64_t cols);
 
 /// Bytes of `rows` activation rows of `cols` values in the kernels' form: an int8 plane [rows][cols], then a float
 /// plane [rows][cols / 32] (the blocks' scales) and - `sums` - another of that shape (the blocks' sums).  cols a multiple of 128.  (The int8 plane is in the kernels' own
@@ -43,8 +48,9 @@ bool needs_sums(int ggml_type);
 /// (tests: false = the kernels that read a matrix on a multiple of 2 only, also for one on a multiple of 4)
 void test_align4(bool on);
 /// Row i of the output is row ids[i] of x (row i when ids is null); x has `ld` floats a row.  xq: 16-byte aligned.
+/// cols_src (0: cols): the row's own values, a multiple of 4 - the cols behind them are written as zeros (usable_tail).
 void quantize(const float* x, const int32_t* ids, void* xq, int64_t cols, int64_t ld, int64_t rows, void* stream,
-              bool sums = false);
+              bool sums = false, int64_t cols_src = 0);
 
 /// STRATA_INK_FP4ACT (opt-in, lossy): NVFP4 weights times FP4 activations on the block-scaled FP4 tensor cores (CUDA
 /// sm_120a, moe_fp4.cuh).  The current device runs them (an sm_120 GPU, a binary with sm_120a code); false on HIP.
@@ -95,6 +101,7 @@ public:
     /// h in its first n_ff floats.
     void gate_up(const Set& s, int type, int64_t n_ff, int64_t n_embd, size_t up_off, float limit, void* stream);
     /// Down [n_embd, n_ff] of `type`, `down_off` bytes into the blob: dst row r gets n_embd floats.
+    /// (usable_tail: n_ff as it is - the activations' planes are n_ff rounded up to 128 wide.)
     /// (Any plain product: a [rows, K] matrix `off` bytes into the blob as (type, rows, K, off) - a gate or an up
     /// matrix alone, a dense layer's projection with one "expert" whose rows are the tokens.)
     void down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t down_off, void* stream);

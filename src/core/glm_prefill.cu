@@ -459,6 +459,9 @@ size_t act_bytes(int64_t rows, int64_t cols) {
     // (the block sums' plane only where the model has a matrix of a type that reads them on the own GEMM
     // (own_sums_model): the buffers - and with them the chunk plan - stay as MMQ's otherwise)
     if (cols % 128 == 0) n = std::max(n, own::act_bytes(rows, cols, own_sums_model()));
+    // (a down matrix with a tail - own::usable_tail, nemotron_h's 1,856: the planes of the cols rounded up to 128;
+    // never above MMQ's bytes of the cols rounded up to 512)
+    else if (cols % 32 == 0) n = std::max(n, own::act_bytes(rows, (cols + 127) / 128 * 128, false));
 #endif
     return n;
 }
@@ -1201,8 +1204,21 @@ template <class L> static bool own_gu_split(const L& Ly, const Glm5Geometry& g) 
     return false;
 #endif
 }
+// (nemotron_h: its experts are 1,856 wide - 14 chunks of 128 and a half; the own GEMM takes the tail
+// (own::usable_tail) where MMQ would take an MXFP4 down's activations to FP4 on Blackwell.  STRATA_NH_OWN_TAIL=0: MMQ)
+static bool own_down_tail(int d_type, const Glm5Geometry& g) {
+#if defined(STRATA_MOE_OWN)
+    static const bool on = [] { const char* v = getenv("STRATA_NH_OWN_TAIL"); return v == nullptr || std::atoi(v) != 0; }();
+    return g.nh && on && own_type_l(d_type, g) && own::usable_tail(d_type, g.n_embd, g.n_ff_exp) &&
+           glmfast::mmq_down_over(d_type, g.n_ff_exp) >= 3 * strata::qt::type_size((strata::qt::Type) d_type);
+#else
+    (void) d_type; (void) g;
+    return false;
+#endif
+}
 template <class L> static bool own_down(const L& Ly, const Glm5Geometry& g) {
 #if defined(STRATA_MOE_OWN)
+    if (own_down_tail(Ly.d_type, g)) return true;
     return own_type_l(Ly.d_type, g) && own::usable(Ly.d_type, g.n_embd, g.n_ff_exp);
 #else
     (void) Ly; (void) g;
@@ -6740,7 +6756,18 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     if (own_dn) {
                         if (f4 > 0)
                             own::fp4_quantize(GU, nullptr, M.Hq, M.Hs, nff, 2 * nff, nrows, f4, s);
-                        else
+                        else if (own_down_tail(Ly.d_type, g)) {
+                            // (n_ff with a tail: zeros behind the rows' n_ff values up to the next 128, and behind
+                            // each down matrix - the kernel's last chunk reads past the rows, see own::usable_tail)
+                            own::quantize(GU, nullptr, M.Hq, (nff + 127) / 128 * 128, 2 * nff, nrows, s, false, nff);
+                            if (dn_end + (size_t) dn_over > stride) {
+                                static bool said = false;
+                                if (!said) std::fprintf(stderr, "glm prefill: a down matrix's over-read passes its slot (stride %zu)\n", stride);
+                                said = true;
+                            } else
+                                zero_tails<<<i1 - i0, 128, 0, s>>>(const_cast<uint8_t*>(wbase) + (size_t) i0 * stride, stride,
+                                                                   dn_end, dn_over, d_bounds + i0);
+                        } else
                             own::quantize(GU, nullptr, M.Hq, nff, 2 * nff, nrows, s, own::needs_sums(Ly.d_type));
                         S->mark("x_quant", s);
                         os.xq = M.Hq;
