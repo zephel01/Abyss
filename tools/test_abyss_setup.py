@@ -3145,6 +3145,12 @@ class MuseGlimmerVariants(unittest.TestCase):
                                "muse-glimmer-1.5-30b-chips-abliterated", {
                                    "UD-Q4_K_XL": ("Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf", 15686273120,
                                                   "a88ad0ccadd5717d4ae8f3fb6bfa00ab637ff9685d4470f2c94cead00754d08c")}),
+        "muse-glimmer-abl": ("orcarouter/Muse-Glimmer-1.5-30B-abliterated-GGUF",
+                             "0b338279be2651a266a42f470bd71a278ab0371c", "Mix-18G", "muse-glimmer-1.5-30b-abliterated", {
+                                 "Mix-18G": ("Muse-Glimmer-1.5-30B-abliterated-Mix-18G.gguf", 17962908416,
+                                             "21d5602a58d5b7672508ed73b660c95b3c4437f7935d130b51dcd3cc88c3106c"),
+                                 "Mix-12G": ("Muse-Glimmer-1.5-30B-abliterated-Mix-12G.gguf", 11964754176,
+                                             "a52fbd72b9dc5a95f344181398c102c875eb45efb1b97cd39827cb3d8e1f85f8")}),
     }
 
     def test_the_entries(self):
@@ -3169,7 +3175,13 @@ class MuseGlimmerVariants(unittest.TestCase):
     def test_the_image_encoder_and_the_drafter_of_each_key(self):
         meta = A.MODELS["muse-glimmer-meta"]
         self.assertEqual(A.MUSE_MMPROJ_BY_KEY, {"muse-glimmer": A.MUSE_MMPROJ, "muse-glimmer-meta": A.MUSE_META_MMPROJ,
-                                                "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ})
+                                                "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
+                                                "muse-glimmer-abl": A.MUSE_ABL_MMPROJ})
+        # orcarouter's own Q8_0 mmproj, at the commit its entry is pinned to
+        abl = A.MODELS["muse-glimmer-abl"]
+        self.assertEqual((A.MUSE_ABL_MMPROJ["repo"], A.MUSE_ABL_MMPROJ["revision"]), (abl["repo"], abl["revision"]))
+        self.assertEqual(A.MUSE_ABL_MMPROJ["file"], ("mmproj-Muse-Glimmer-1.5-30B-abliterated-Q8_0.gguf", 2055298080,
+                                                     "ee80aa388049941cda3c4a062614874c40b65ef6fd14c22ed0607ba7506fbcd0"))
         self.assertEqual((A.MUSE_META_MMPROJ["repo"], A.MUSE_META_MMPROJ["revision"]), (meta["repo"], meta["revision"]))
         self.assertEqual(A.MUSE_META_MMPROJ["file"], ("mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", 1664293760,
                                                       "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827"))
@@ -3181,6 +3193,8 @@ class MuseGlimmerVariants(unittest.TestCase):
                                                       "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"))
         self.assertIn("USAGE_POLICY.md", A.MUSE_META_LICENSE)
         self.assertIn("Apache-2.0", A.MUSE_META_LICENSE)
+        for w in ("USAGE_POLICY.md", "Apache-2.0", "gated"):
+            self.assertIn(w, A.MUSE_ABL_LICENSE)
 
     def setup_run(self, key, argv, vram, quant):
         repo, _, _, model_name, files = self.WANT[key]
@@ -3235,9 +3249,12 @@ class MuseGlimmerVariants(unittest.TestCase):
             for q in files:
                 got = self.setup_run(key, [] if q == quant else ["--quant", q], 32.0, q)
                 self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {}, key)
-                self.assertTrue(self.resident, key)        # (15.2-16.9 GB + the encoder + the room on a 32 GB card)
+                self.assertTrue(self.resident, key)        # (12.0-18.0 GB + the encoder + the room on a 32 GB card)
                 self.assertTrue(self.dflash_fits, key)
-                self.assertEqual("USAGE_POLICY.md" in self.said, key == "muse-glimmer-meta", key)
+                self.assertEqual("USAGE_POLICY.md" in self.said, key in ("muse-glimmer-meta", "muse-glimmer-abl"), key)
+                self.assertEqual("gated" in self.said, key == "muse-glimmer-abl", key)
+                # (Mix-12G: its maker's caveat said at setup)
+                self.assertEqual("long reasoning and math" in self.said, q == "Mix-12G", (key, q))
 
     def test_the_encoder_goes_to_the_cpu_on_a_small_card(self):
         for key in self.WANT:
@@ -3246,7 +3263,7 @@ class MuseGlimmerVariants(unittest.TestCase):
 
     def test_unknown_quant(self):
         for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
-                           ("muse-glimmer-chips", "Q4_K_M")):
+                           ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-abl", "Mix-16G")):
             with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 A.main()
