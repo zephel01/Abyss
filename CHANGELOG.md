@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.284 - unreleased (draft)
+## v1.3.284 - 2026-12-20
 
 **Muse-Glimmer-1.5-30B from three more repos: Meta's own INT4 file and two with refusals edited out by their makers.**
 - `./setup-deepseek.sh --model muse-glimmer-meta`: Meta's own GGUF (meta-models/Muse-Glimmer-1.5-30B-GGUF at commit
@@ -48,6 +48,10 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   Decode on the Q4_K / Q6_K mix and on IQ4_XS is 2-4% behind llama.cpp.
 - Through the server (temperature 0): a Japanese answer, reasoning at effort low / high, a tool round trip, a JSON
   schema and a picture pass on Meta's file (with its mmproj and drafter), both Uncensored files and CHiPS-Abliterated.
+- Fixed: `--model muse-glimmer --dflash` (and `--no-dflash`) stopped at the option check with "the DFlash 2 drafters
+  are Qwen3.8-Flash-Next's ..." since the drafter step came in (v1.3.282): the check let the flags through for Qwen's
+  keys only, so the drafter could not be set up from setup. It now takes them for every Muse-Glimmer key, and a
+  drafter file already in place (size and SHA-256 right) is not fetched again.
 - No change to the files set up before: Muse-Glimmer UD-Q4_K_XL (with and without unsloth's drafter),
   NemoChonk-Nano and Cascade-3 give the same greedy tokens as v1.3.283 (`STRATA_DETERMINISTIC=1`).
 
