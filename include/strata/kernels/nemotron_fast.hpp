@@ -31,11 +31,12 @@ void conv_silu_rows(const float* x, int ldx, const float* state, const float* w,
                     int T, float* out, cudaStream_t s);
 /// The conv's state after T rows of x: a channel's last d_conv - 1 inputs.
 void conv_state_rows(const float* x, int ldx, int C, int d_conv, int T, float* state, cudaStream_t s);
-/// The selective scan over T rows in order.  xbc [T][C]: the conv's rows (x | B | C); z / dt: row t at z + t * ldz
-/// (inner values) and dt + t * ldz (heads values); dt_bias, A, D [heads]; state [kState][inner] (c outermost),
-/// updated; y [T][inner] = (scan + x D) silu(z).
-void scan_rows(const float* xbc, int C, const float* z, const float* dt, int ldz, const float* dt_bias, const float* A,
-               const float* D, int inner, int heads, int groups, int T, float* state, float* y, cudaStream_t s);
+/// The selective scan over T rows in order.  xbc [T][C]: the conv's rows (x | B | C); zx: ssm_in's rows (z | xBC | dt,
+/// row t at zx + t * ldz) - z and dt are read, the xBC and dt slots overwritten (the rows' decays: the conv has read
+/// xBC by then); dt_bias, A, D [heads]; state [kState][inner] (c outermost), updated; y [T][inner] = (scan + x D)
+/// silu(z).  inner / groups a multiple of 32.
+void scan_rows(const float* xbc, int C, float* zx, int ldz, const float* dt_bias, const float* A, const float* D,
+               int inner, int heads, int groups, int T, float* state, float* y, cudaStream_t s);
 /// out[t] = y[t] rsqrt(mean_group(y[t]^2) + eps) w, a group inner / groups values (<= 1024); in place allowed.
 void group_norm_rows(const float* y, const float* w, float eps, int inner, int groups, int T, float* out,
                      cudaStream_t s);

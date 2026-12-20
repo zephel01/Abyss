@@ -76,39 +76,86 @@ __global__ void conv_state_rows_kernel(const float* __restrict__ x, int ldx, int
     for (int k = 0; k < h; ++k) state[(size_t) c * h + k] = v[k];
 }
 
-// a warp a value i of the inner width (head i / hd, group head / (heads / groups)): a lane holds 4 of its kState
-// states (c = 4 lane + k) in registers over the T rows, the row's sum over the warp.  state [kState][inner]
-__global__ void __launch_bounds__(256) scan_rows_kernel(const float* __restrict__ xbc, int C,
-                                                        const float* __restrict__ z, const float* __restrict__ dt,
-                                                        int ldz, const float* __restrict__ dt_bias,
-                                                        const float* __restrict__ A, const float* __restrict__ D,
-                                                        int inner, int heads, int groups, int T,
-                                                        float* __restrict__ state, float* __restrict__ y) {
-    const int i = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
-    if (i >= inner) return;
-    const int h = i / (inner / heads), g = h / (heads / groups);
-    const float a = A[h], d = D[h], db = dt_bias[h];
-    float S[4];
+// The rows' scan in three launches.
+// scan_decay_kernel, a thread a (row, head): dt' = softplus(dt + dt_bias) into the row's dt slot, dA = exp(dt' A) into
+// the row's xBC slot (the conv has read it)
+__global__ void scan_decay_kernel(float* __restrict__ zx, int ldz, const float* __restrict__ dt_bias,
+                                  const float* __restrict__ A, int inner, int C, int heads, int T) {
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= T * heads) return;
+    const int t = idx / heads, h = idx % heads;
+    float* zr = zx + (size_t) t * ldz;
+    const float dsp = softplus(zr[inner + C + h] + dt_bias[h]);
+    zr[inner + C + h] = dsp;
+    zr[inner + h] = expf(dsp * A[h]);
+}
+// scan_rows_kernel, a block 32 values of the inner width (one group: inner / groups a multiple of 32), a warp a
+// value: a lane holds 4 of its kState states (c = 4 lane + k) in registers over the T rows; a row's sum over the warp
+// (y: the raw sum).  The rows in tiles of kScanTile: the tile's B / C rows, decays and x dt' into shared memory first
+// (the loads go out back to back), then its rows from there - a warp reading a row's operands from the conv's rows as
+// it went waited a cache miss a row (1.2 us: 5 ms a layer for 4K rows).  state [kState][inner]
+constexpr int kScanTile = 32, kScanSt = kState / 32;
+__global__ void __launch_bounds__(1024) scan_rows_kernel(const float* __restrict__ xbc, int C,
+                                                         const float* __restrict__ zx, int ldz, int inner, int heads,
+                                                         int groups, int T, float* __restrict__ state,
+                                                         float* __restrict__ y) {
+    __shared__ float s_B[kScanTile][kState], s_C[kScanTile][kState], s_xdt[kScanTile][32], s_dA[kScanTile][32];
+    const int tid = threadIdx.x, lane = tid & 31, v = tid >> 5;
+    const int i0 = blockIdx.x * 32, i = i0 + v, hd = inner / heads;
+    const int g = (i0 / hd) / (heads / groups), c0 = lane * kScanSt;
+    const bool live = i < inner;
+    float S[kScanSt];
 #pragma unroll
-    for (int k = 0; k < 4; ++k) S[k] = state[(size_t) (lane * 4 + k) * inner + i];
-    for (int t = 0; t < T; ++t) {
-        const float* row = xbc + (size_t) t * C;
-        const float* Bg = row + inner + (size_t) g * kState + lane * 4;
-        const float* Cg = row + inner + (size_t) (groups + g) * kState + lane * 4;
-        const float dsp = softplus(dt[(size_t) t * ldz + h] + db);
-        const float dA = expf(dsp * a);
-        const float xv = row[i], xdt = xv * dsp;
-        float sum = 0.0f;
+    for (int k = 0; k < kScanSt; ++k) S[k] = live ? state[(size_t) (c0 + k) * inner + i] : 0.0f;
+    // thread tid: column col of B (col < kState) or of C over 8 of the tile's rows; the (row lane, value v) decay
+    const int col = tid & 255, rq = (tid >> 8) * 8;
+    const int bc_off = inner + (col < kState ? g * kState + col : (groups + g) * kState + (col - kState));
+    const int hh = live ? i / hd : 0;
+    for (int t0 = 0; t0 < T; t0 += kScanTile) {
+        const int tn = T - t0 < kScanTile ? T - t0 : kScanTile;
+        {
+            float tmp[8];
 #pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            S[k] = __fmaf_rn(S[k], dA, Bg[k] * xdt);
-            sum = __fmaf_rn(S[k], Cg[k], sum);
+            for (int q = 0; q < 8; ++q) tmp[q] = rq + q < tn ? xbc[(size_t) (t0 + rq + q) * C + bc_off] : 0.0f;
+            float da = 0.0f, xd = 0.0f;
+            if (lane < tn && live) {
+                const float* zr = zx + (size_t) (t0 + lane) * ldz;
+                da = zr[inner + hh];
+                xd = xbc[(size_t) (t0 + lane) * C + i] * zr[inner + C + hh];
+            }
+#pragma unroll
+            for (int q = 0; q < 8; ++q) {
+                if (col < kState) s_B[rq + q][col] = tmp[q];
+                else s_C[rq + q][col - kState] = tmp[q];
+            }
+            s_dA[lane][v] = da;
+            s_xdt[lane][v] = xd;
         }
-        sum = warp_sum(sum);
-        if (lane == 0) y[(size_t) t * inner + i] = (sum + xv * d) * silu(z[(size_t) t * ldz + i]);
-    }
+        __syncthreads();
+        for (int r = 0; r < tn; ++r) {
+            const float dA = s_dA[r][v], xdt = s_xdt[r][v];
+            float sum = 0.0f;
 #pragma unroll
-    for (int k = 0; k < 4; ++k) state[(size_t) (lane * 4 + k) * inner + i] = S[k];
+            for (int k = 0; k < kScanSt; ++k) {
+                S[k] = __fmaf_rn(S[k], dA, s_B[r][c0 + k] * xdt);
+                sum = __fmaf_rn(S[k], s_C[r][c0 + k], sum);
+            }
+            sum = warp_sum(sum);
+            if (lane == 0 && live) y[(size_t) (t0 + r) * inner + i] = sum;
+        }
+        __syncthreads();
+    }
+    if (!live) return;
+#pragma unroll
+    for (int k = 0; k < kScanSt; ++k) state[(size_t) (c0 + k) * inner + i] = S[k];
+}
+// scan_finish_kernel, a thread a (row, value): y = (sum + x D) silu(z)
+__global__ void scan_finish_kernel(const float* __restrict__ xbc, int C, const float* __restrict__ zx, int ldz,
+                                   const float* __restrict__ D, int inner, int heads, int T, float* __restrict__ y) {
+    const size_t idx = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= (size_t) T * inner) return;
+    const int t = (int) (idx / inner), i = (int) (idx % inner);
+    y[idx] = (y[idx] + xbc[(size_t) t * C + i] * D[i / (inner / heads)]) * silu(zx[(size_t) t * ldz + i]);
 }
 
 // The token's mixer between the projections in two launches.
@@ -262,12 +309,16 @@ void conv_state_rows(const float* x, int ldx, int C, int d_conv, int T, float* s
     check("conv_state_rows");
 }
 
-void scan_rows(const float* xbc, int C, const float* z, const float* dt, int ldz, const float* dt_bias, const float* A,
-               const float* D, int inner, int heads, int groups, int T, float* state, float* y, cudaStream_t s) {
+void scan_rows(const float* xbc, int C, float* zx, int ldz, const float* dt_bias, const float* A, const float* D,
+               int inner, int heads, int groups, int T, float* state, float* y, cudaStream_t s) {
     if (T <= 0) return;
-    scan_rows_kernel<<<(inner + 7) / 8, 256, 0, s>>>(xbc, C, z, dt, ldz, dt_bias, A, D, inner, heads, groups, T, state,
-                                                     y);
+    const size_t nd = (size_t) T * heads, ny = (size_t) T * inner;
+    scan_decay_kernel<<<(unsigned) ((nd + 255) / 256), 256, 0, s>>>(zx, ldz, dt_bias, A, inner, C, heads, T);
+    check("scan_decay");
+    scan_rows_kernel<<<(inner + 31) / 32, 1024, 0, s>>>(xbc, C, zx, ldz, inner, heads, groups, T, state, y);
     check("scan_rows");
+    scan_finish_kernel<<<(unsigned) ((ny + 255) / 256), 256, 0, s>>>(xbc, C, zx, ldz, D, inner, heads, T, y);
+    check("scan_finish");
 }
 
 void group_norm_rows(const float* y, const float* w, float eps, int inner, int groups, int T, float* out,

@@ -2163,10 +2163,11 @@ bool Glm5Geometry::from_gguf_nemotron_h(const strata::GgufFile& g, Glm5Geometry&
     }
     if (out.ssm_state != 128 || out.d_conv < 2 || out.d_conv > 8 || out.nh_groups <= 0 || out.nh_heads <= 0 ||
         out.nh_heads % out.nh_groups != 0 || out.nh_inner % out.nh_heads != 0 || out.nh_inner % out.ssm_state != 0 ||
-        out.nh_inner % 32 != 0 || out.nh_inner / out.nh_groups > 1024 || out.head_dim != 128 || v_len != out.head_dim ||
+        (out.nh_inner / out.nh_groups) % 32 != 0 || out.nh_inner / out.nh_groups > 1024 || out.head_dim != 128 ||
+        v_len != out.head_dim ||
         out.n_head <= 0 || out.n_head % out.attn_head_kv != 0) {
-        err = "nemotron_h_moe: the kernels take ssm state 128, heads in whole groups of at most 1024 values, attention "
-              "heads of 128 (k = v)";
+        err = "nemotron_h_moe: the kernels take ssm state 128, heads in whole groups of at most 1024 values (in 32s), "
+              "attention heads of 128 (k = v)";
         return false;
     }
     out.indexer_full.assign((size_t) out.n_layers, 1);

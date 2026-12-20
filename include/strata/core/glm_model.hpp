@@ -1136,6 +1136,14 @@ public:
     void nh_bind(int il, std::string& missing);
     bool nh_alloc(std::string& err);
     bool fast_nh_layers(int64_t p, std::string& err);
+    // the prompt path (nemotron_prefill.cu; prefill_half's nh branches): nh_prompt_ok - every projection has an FP16
+    // decode; nh_prompt_mixer - a Mamba-2 / attention layer over a sub-batch's rows (x16: the normed rows' FP16; out:
+    // the layer's output rows); nh_prompt_shared - a MoE layer's shared expert over the chunk's rows (into sh)
+    bool nh_prompt_ok(std::string& why);
+    void nh_prompt_warm(void* blas);   // (cuBLAS's first FP16 GEMM, at load)
+    bool nh_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* out, bool skip_output,
+                         const Hy4PromptIo& io, std::string& err);
+    bool nh_prompt_shared(int il, int T, int sub, float* sh, const Hy4PromptIo& io, std::string& err);
     void nh_free();
     float* nh_buf_ = nullptr;      // the scratch (nh_alloc carves it)
     // nc_mtp_rows - the block's K / V and indexer-key rows of positions p0 .. p0 + n - 1 from their head inputs
@@ -1861,6 +1869,7 @@ size_t glm_prefill_lend_bytes(const Glm5Geometry& g, size_t T, bool has_kda, boo
 /// gigachat4: the scratch its mixers take for a sub-batch of T rows (src/core/giga_prefill.cu; the chunk's union).
 size_t giga_prompt_bytes(const Glm5Geometry& g, size_t T);
 size_t nc_prompt_bytes(const Glm5Geometry& g, size_t T);
+size_t nh_prompt_bytes(const Glm5Geometry& g, size_t T);   // (nemotron_prefill.cu: a sub-batch's scratch)
 /// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
 size_t ds32_prompt_bytes(const Glm5Geometry& g, size_t T);
 

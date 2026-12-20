@@ -1821,7 +1821,7 @@ __global__ void swiglu_f16_kernel(const float* __restrict__ gate, const float* _
     }
     if (limit == -3.5f) {   // (Nemotron-H's ReLU^2: glm_fast.cu's relu2_plain - gate alone, up is not read)
         const float t = fmaxf(gate[i], 0.0f);
-        h[i] = __float2half(t * t);
+        h[i] = __float2half(fminf(t * t, 65504.0f));   // (no clamp in the model: FP16's largest, not inf)
         return;
     }
     if (limit == -3.0f) {   // (NemoChonk's ReLU^2: glm_fast.cu's relu2_clamp - gate alone, up is not read)

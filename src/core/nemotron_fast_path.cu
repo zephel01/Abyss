@@ -203,8 +203,8 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
                                  g.norm_eps, DI, H, G, g.d_conv, Ly.gdn_state, F->q35_y, qy ? F->q35_yq : nullptr, s)) {
                 hk::conv_silu_rows(zx + DI, DP, Ly.gdn_conv, Ly.conv[0], Ly.conv[1], C, g.d_conv, 1, F->q35_h, s);
                 hk::conv_state_rows(zx + DI, DP, C, g.d_conv, 1, Ly.gdn_conv, s);
-                hk::scan_rows(F->q35_h, C, zx, zx + DI + C, DP, Ly.dt_bias, Ly.ssm_a, Ly.nh_d, DI, H, G, 1,
-                              Ly.gdn_state, F->q35_y, s);
+                hk::scan_rows(F->q35_h, C, zx, DP, Ly.dt_bias, Ly.ssm_a, Ly.nh_d, DI, H, G, 1, Ly.gdn_state, F->q35_y,
+                              s);
                 hk::group_norm_rows(F->q35_y, Ly.ssm_norm, g.norm_eps, DI, G, 1, F->q35_y, s);
                 if (qy) gf::quantize_q8_1(F->q35_y, F->q35_yq, DI, s);
             }
