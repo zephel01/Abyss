@@ -15,16 +15,29 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   and `--glm-pack`: the token path, the batched prompt path, the model's ChatML template with `<think>` (thinking on
   by default, `enable_thinking: false` turns it off) and its `<tool_call><function=...>` calls through the server.
   The prompt starts with the BOS as llama.cpp's does (the pack's `add_bos_token`).
-- Measured on a community Q4_0 file (experts Q4_0, the rest Q8_0; 18.9 GB, all in the VRAM of an RTX 5090) against
-  llama.cpp on the same file and GPU: prompts of 512 / 2,048 / 8,192 tokens at 5,860 / 13,950 / 18,330 tok/s
-  (llama-bench: 7,780 / 11,510 / 11,760), decode 349 tok/s over 128 tokens (342).
-- KL against llama.cpp's GPU logits over 5,110 positions: mean 0.016 on the token path, 0.018 on the prompt path, the
-  same top token at 94.3% / 93.0%. That is this model's noise floor, not a difference in the arithmetic: llama.cpp's
-  CPU and GPU runs of the same file differ by 0.024 (4 chunks; 93.6%), and against an exact float reference of
-  the file the prompt path is at 0.0025-0.0029 where llama.cpp's GPU run is at 0.0095-0.017 (2 chunks). The attention
-  layers' scores reach +-746, so rounding in a layer before them moves the output.
+- Experts in Q4_0, IQ4_NL, MXFP4, Q5_0 and Q5_1 with the rest in Q8_0 (the routed experts are 1,856 wide, so only
+  the 32-value block types fit them), and the Mamba-2 projections in BF16 or Q8_0. With IQ4_NL or MXFP4 experts the
+  prompt path runs the down product on its own int8 GEMM as it does gate / up (a row of 14 chunks of 128 and a
+  half; MMQ took an MXFP4 matrix's activations to FP4 there; `STRATA_NH_OWN_TAIL=0`: MMQ as before). Q5_1 experts
+  have no int8 product on the prompt path - decoded to FP16, 710 / 2,530 / 6,880 tok/s at 512 / 2,048 / 8,192 tokens.
+- The token path multiplies the dense Q8_0 projections (Mamba-2 in / out, the attention's, the shared expert's) by
+  the float activations instead of their q8_1 rounding (`STRATA_NH_Q8F`, a bit a group; `0`: q8_1 as llama.cpp's).
+  This model's attention scores reach +-746, so a rounding before them moves the output: against an exact FP64
+  evaluation of the same file (IQ4_NL experts, 5,110 positions) the token path was at KL 0.0173 and is at 0.0051 -
+  the prompt path's 0.0053 - at the same decode speed.
+- Measured on our own conversion with IQ4_NL experts and an importance matrix (18.9 GB, all in the VRAM of an RTX
+  5090) against llama.cpp on the same file and GPU: prompts of 512 / 2,048 / 8,192 tokens at 6,340 / 14,830 / 18,660
+  tok/s (llama-bench: 14,390 / 14,090 / 13,520 - a short prompt is slower here: about 60 ms of a prompt do not
+  depend on its length), decode 348 tok/s over 128 tokens (342). On the community Q4_0 file of the same size:
+  6,010 / 14,100 / 18,450 (14,820 / 14,290 / 13,770), decode 358 (345).
+- KL against the BF16 model evaluated exactly, 5,110 positions: the IQ4_NL file 0.0270 on the token path and 0.0264
+  on the prompt path (the file's own loss: 0.0260; llama.cpp's GPU run of it: 0.0348), the community Q4_0 file
+  0.0501 / 0.0503 (0.0506; 0.0488), Q5_0 experts (22.6 GB) 0.0159 / 0.0160 (0.0158; 0.0259), MXFP4 experts
+  (18.0 GB) 0.0546 / 0.0539 (0.0534; 0.0611). Against llama.cpp's GPU logits of the same file the paths are at
+  0.016-0.021: its q8_1 rounding of the activations, not a difference in the weights' arithmetic.
 - Not there yet: the experts in RAM (the CPU lane) and a second GPU, conversation slots, and files whose experts are
-  Q5_0 / Q8_0 (the kernels exist; not measured). `response_format`'s schema is not written into this template's prompt.
+  Q8_0 (33.6 GB: the kernels exist; not measured). `response_format`'s schema is not written into this template's
+  prompt.
 - Other models are unchanged: with `STRATA_DETERMINISTIC=1` Muse-Glimmer UD-Q4_K_XL and NemoChonk-Nano Q4_K_M give the
   same 128 greedy tokens as v1.3.282 on two prompts each.
 
