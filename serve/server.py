@@ -5605,6 +5605,7 @@ def main() -> int:
     eos = tok.tokens[eos_id] if isinstance(eos_id, int) and 0 <= eos_id < len(tok.tokens) else ""
     template = ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja", bos_token=bos, dsml41=dsml41,
                             eos_token=eos)
+    template.add_bos = bool(getattr(tok, "add_bos", False)) and tpl.exists()   # (a tekken pack: the prompt starts with BOS)
     # which template the prompts are built with (#78: a pack without its own falls back to serve/'s, and a reader of
     # that file took it for the model's) - the file, and whether a V4.1 pack's tool markup was respelled in it
     print(f"[abyss] chat template: {tpl if tpl.exists() else ROOT / 'serve/chat_template.jinja'}"

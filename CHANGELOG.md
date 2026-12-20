@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.283 - unreleased (draft)
+
+**A new architecture: `nemotron_h_moe` (NVIDIA Nemotron-Labs Cascade-3-30B-A3B) - text, on one GPU.**
+- The engine reads the model's GGUF (52 layers: 23 Mamba-2 mixers, 23 MoE layers of 128 experts with top-6 routing
+  and a shared expert, 6 attention layers without positions; the `tekken` tokenizer) through `tools/iq_pack.py`
+  and `--glm-pack`: the token path, the batched prompt path, the model's ChatML template with `<think>` (thinking on
+  by default, `enable_thinking: false` turns it off) and its `<tool_call><function=...>` calls through the server.
+  The prompt starts with the BOS as llama.cpp's does (the pack's `add_bos_token`).
+- Measured on a community Q4_0 file (experts Q4_0, the rest Q8_0; 18.9 GB, all in the VRAM of an RTX 5090) against
+  llama.cpp on the same file and GPU: prompts of 512 / 2,048 / 8,192 tokens at 5,860 / 13,950 / 18,330 tok/s
+  (llama-bench: 7,780 / 11,510 / 11,760), decode 349 tok/s over 128 tokens (342).
+- KL against llama.cpp's GPU logits over 5,110 positions: mean 0.016 on the token path, 0.018 on the prompt path, the
+  same top token at 94.3% / 93.0%. That is this model's noise floor, not a difference in the arithmetic: llama.cpp's
+  CPU and GPU runs of the same file differ by 0.024 (4 chunks; 93.6%), and against an exact float reference of
+  the file the prompt path is at 0.0025-0.0029 where llama.cpp's GPU run is at 0.0095-0.017 (2 chunks). The attention
+  layers' scores reach +-746, so rounding in a layer before them moves the output.
+- Not there yet: the experts in RAM (the CPU lane) and a second GPU, conversation slots, and files whose experts are
+  Q5_0 / Q8_0 (the kernels exist; not measured). `response_format`'s schema is not written into this template's prompt.
+- Other models are unchanged: with `STRATA_DETERMINISTIC=1` Muse-Glimmer UD-Q4_K_XL and NemoChonk-Nano Q4_K_M give the
+  same 128 greedy tokens as v1.3.282 on two prompts each.
+
 ## v1.3.282 - 2026-12-20
 
 **NemoChonk-Nano: a 131,072-token context from setup, 262,144 with `--context`; MTP drafts no longer halve decode.**

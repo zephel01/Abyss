@@ -96,6 +96,10 @@ class ChatTemplate:
         self.dsml41 = dsml41 and respell_dsml41(tree)
         self.template = env.from_string(tree)
         self.bos_token = bos_token
+        # a pack whose tokenizer.json sets add_bos_token (Nemotron-H / Cascade-3: a ChatML template without a BOS, and
+        # llama.cpp starts its prompt with <s>): render() writes the BOS first when the template did not (the server
+        # sets it from the tokenizer)
+        self.add_bos = False
         self.eos_token = eos_token
         # DeepSeek V4 (the DSML tool-call template): thinking is the template's `thinking` (off unless asked), with
         # reasoning_effort "high" / "max" on top.  The server's levels map to: none -> off, low -> thinking,
@@ -286,6 +290,8 @@ class ChatTemplate:
                                    **kwargs)
         if off and add_generation_prompt and out.endswith("<think>"):
             out += "</think>"
+        if self.add_bos and self.bos_token and not out.startswith(self.bos_token):
+            out = self.bos_token + out
         if self.gemma4 and add_generation_prompt and not kwargs.get("enable_thinking") and out.endswith("<tool_response|>"):
             # (Gemma 4 after a tool's result, thinking off: the template adds nothing there, and the model then opens a
             # thought channel it does not close - the answer went into it.  The empty, closed channel a fresh turn has)
