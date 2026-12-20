@@ -39,6 +39,15 @@ void scan_rows(const float* xbc, int C, const float* z, const float* dt, int ldz
 /// out[t] = y[t] rsqrt(mean_group(y[t]^2) + eps) w, a group inner / groups values (<= 1024); in place allowed.
 void group_norm_rows(const float* y, const float* w, float eps, int inner, int groups, int T, float* out,
                      cudaStream_t s);
+/// The token path's mixer between ssm_in and ssm_out in two launches (T = 1: conv_silu_rows + conv_state_rows +
+/// scan_rows, a block a head, the scan's sum in 8 parts; then group_norm_rows with y's q8_1 row - yq non-null,
+/// quantize_q8_1's bits).  zx: ssm_in's row (z | xBC | dt).  false: a shape the kernels do not take (a head over 128
+/// values, a group over 1024, either not a multiple of 32) - the caller runs the rows kernels.
+bool mamba_token(const float* zx, float* conv_state, const float* w, const float* b, const float* dt_bias,
+                 const float* A, const float* D, const float* norm_w, float eps, int inner, int heads, int groups,
+                 int d_conv, float* state, float* y, void* yq, cudaStream_t s);
+/// out[i] = relu(in[i])^2 and its q8_1 row (quantize_q8_1's bits; n a multiple of 32; in place allowed).
+void relu2_q8(const float* in, float* out, void* q, int n, cudaStream_t s);
 /// out[i] = relu(in[i])^2 (in place allowed).
 void relu2(const float* in, float* out, int n, cudaStream_t s);
 /// Launch failures since the process started (the kernels print each).

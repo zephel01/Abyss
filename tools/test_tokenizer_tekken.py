@@ -27,5 +27,22 @@ class TekkenNum3(unittest.TestCase):
             st.Tokenizer(["a"], [], pre="tekken-num4")
 
 
+class Tekken(unittest.TestCase):
+    """tekken (Nemotron-H / Cascade-3): tekken-num3's splits with every digit its own piece."""
+    def split(self, text):
+        return [m.group(0) for m in regex.finditer(st.TEKKEN_PATTERNS[0], text)]
+
+    def test_digits_alone(self):
+        self.assertEqual(self.split("1234"), ["1", "2", "3", "4"])
+        self.assertEqual(self.split("x 42"), ["x", " ", "4", "2"])
+
+    def test_cased_runs(self):
+        self.assertEqual(self.split("CamelCase word"), ["Camel", "Case", " word"])
+
+    def test_known(self):
+        t = st.Tokenizer(["a", "b"], [], pre="tekken")
+        self.assertTrue(t.ignore_merges)
+
+
 if __name__ == "__main__":
     unittest.main()
