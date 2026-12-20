@@ -272,6 +272,15 @@ NEMOCHONK_F32 = ("attn_norm.weight", "ffn_norm.weight", "ffn_pre_exp_norm.weight
                  "indexer.proj.weight", "indexer.k_norm.weight", "indexer.k_norm.bias",
                  "indexer.q_norm.weight", "indexer.q_norm.bias",
                  "nextn.enorm.weight", "nextn.hnorm.weight", "nextn.shared_head_norm.weight")
+# nemotron_h_moe (NVIDIA Nemotron-H MoE / Nemotron-Labs Cascade-3-30B-A3B): every quantized matrix served as stored
+# (the Mamba-2 in / out projections, the attention projections, the shared expert, the embedding, the head); the F32
+# rows - norms, the conv's taps and bias, the SSM's A / D / dt bias, the router and its bias - into dense.bin as F32.
+# The routed experts are up / down only (ReLU^2, no gate), read in place as nemochonk's (nemochonk_experts)
+NEMOTRON_H_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+                        "ssm_in.weight", "ssm_out.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
+                        "token_embd.weight", "output.weight")
+NEMOTRON_H_F32 = ("attn_norm.weight", "output_norm.weight", "ssm_norm.weight", "ssm_a", "ssm_d", "ssm_dt.bias",
+                  "ssm_conv1d.weight", "ssm_conv1d.bias", "exp_probs_b.bias", "ffn_gate_inp.weight")
 # muse-glimmer (Muse-Glimmer-1.5-30B): a dense model - every matrix served as stored (the attention projections and its
 # per-channel output gate, the dense FFN, the embedding, the head); the F32 norms into dense.bin.  No experts
 MUSE_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_gate.weight",
@@ -279,7 +288,7 @@ MUSE_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_outpu
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
                  "gigachat4", "ernie5_5", "gemma4", "deepseek32", "nemochonk",
-                 "muse-glimmer")   # unsloth spells glm5-next without the hyphen
+                 "muse-glimmer", "nemotron_h_moe")   # unsloth spells glm5-next without the hyphen
 
 
 def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
@@ -296,7 +305,8 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk", "muse-glimmer"):
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk", "muse-glimmer",
+                "nemotron_h_moe"):
         return False
     if name in BF16_OUTPUT:
         return True
@@ -458,7 +468,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             # a trailing ne3 of 1 adds no bytes: some converters write glm5-next's conv weights as
             # [4, 1, 8192, 1] instead of [4, 1, 8192], and index_shape packs both as (4, 8192)
             dims = len(t.shape) - (len(t.shape) == 4 and int(t.shape[3]) == 1)
-            if arch in ("nemochonk", "muse-glimmer"):
+            if arch in ("nemochonk", "muse-glimmer", "nemotron_h_moe"):
                 # (the third-party files - llama-quantize's output - write every re-typed tensor with 4 dimensions,
                 # [3, 1, 1, 1] for a [3]: the trailing 1s add no bytes and the row records the shape without them)
                 while len(t.shape) > 1 and int(t.shape[-1]) == 1:
@@ -487,6 +497,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                                   and name.startswith("blk.") and name.endswith(INKLING_Q8_TO_F32))
             # nemochonk: the rows read as F32 (NEMOCHONK_F32) written as F32 whatever the file stores them in
             widen_q = widen_q or (arch == "nemochonk" and t.type_name != "F32" and name.endswith(NEMOCHONK_F32))
+            # nemotron_h_moe: the same for its F32 rows (NEMOTRON_H_F32)
+            widen_q = widen_q or (arch == "nemotron_h_moe" and t.type_name != "F32" and name.endswith(NEMOTRON_H_F32))
+            if arch == "nemotron_h_moe" and t.type_name in ("F16", "BF16") and not widen_q:
+                print("%s is %s: not one of the tensors the nemotron_h layers read as F32 (NEMOTRON_H_F32), and the "
+                      "matrices are served quantized; refusing to pack it silently" % (t.name, t.type_name))
+                return 1
             if arch == "nemochonk" and t.type_name == "F16" and not widen_q:
                 print("%s is F16: not one of the tensors the nemochonk layers read as F32 (NEMOCHONK_F32), and the "
                       "matrices are served as BF16 or quantized; refusing to pack it silently" % t.name)
@@ -568,6 +584,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             elif arch == "nemochonk" and not name.endswith(NEMOCHONK_NATIVE_OK):
                 print("%s is %s: not on the nemochonk native set (NEMOCHONK_NATIVE_OK) nor read as F32 "
                       "(NEMOCHONK_F32); refusing to pack it silently" % (t.name, t.type_name))
+                return 1
+            elif arch == "nemotron_h_moe" and not name.endswith(NEMOTRON_H_NATIVE_OK):
+                print("%s is %s: not on the nemotron_h_moe native set (NEMOTRON_H_NATIVE_OK) nor read as F32 "
+                      "(NEMOTRON_H_F32); refusing to pack it silently" % (t.name, t.type_name))
                 return 1
             elif arch == "muse-glimmer" and not name.endswith(MUSE_NATIVE_OK):
                 print("%s is %s: not on the muse-glimmer native set (MUSE_NATIVE_OK); refusing to pack it silently"
@@ -1132,6 +1152,10 @@ def main() -> int:
         print("nemochonk: packing for the Glm5Model runner's qwen35moe path, nemochonk layers (every matrix served as "
               "stored, the F32 rows written as F32; the up/down experts read in place, no gate role; the MTP block "
               "dropped)")
+    if arch == "nemotron_h_moe":
+        prefix = "nemotron_h_moe."
+        print("nemotron_h_moe: packing for the Glm5Model runner's qwen35moe path, nemotron_h layers (every matrix "
+              "served as stored, the F32 rows written as F32; the up/down experts read in place, no gate role)")
     if arch == "muse-glimmer":
         prefix = "muse-glimmer."
         print("muse-glimmer: packing for the Glm5Model runner's qwen35moe path, laguna layers as a dense model (every "
@@ -1145,7 +1169,7 @@ def main() -> int:
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
                 "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
-                "deepseek32", "qwen4exp", "nemochonk", "muse-glimmer"):
+                "deepseek32", "qwen4exp", "nemochonk", "muse-glimmer", "nemotron_h_moe"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None and arch == "qwen4exp":   # (no NextN block to tell apart: the whole file is the trunk)
             pass
@@ -1273,7 +1297,7 @@ def main() -> int:
                   % (arch, dropped_experts, trunk, trunk - 1))
     else:
         n_layers = 1 + max(int(n.split(".")[1]) for n in T if n.startswith("blk.") and n.endswith("_exps.weight"))
-    if arch == "nemochonk":
+    if arch in ("nemochonk", "nemotron_h_moe"):   # (nemotron_h_moe: the same up / down rows, ReLU^2 without the clamp)
         return nemochonk_experts(out, src, model, T, n_layers)
     # the MoE layers only: the leading dense blocks ship no router and no experts
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "laguna", "hy_v4_flash", "inkling2_loop",

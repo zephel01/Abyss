@@ -136,8 +136,18 @@ __device__ __forceinline__ float relu2_clamp(float g) {
     const float t = fmaxf(16.0f * tanhf(g * 0.0625f), 0.0f);
     return t * t;
 }
+// Nemotron-H's ReLU^2 (NVIDIA Cascade-3: the experts' and the shared expert's, no gate role either), selected by
+// kRelu2PlainLimit (-3.5; Glm5Geometry::kRelu2PlainLimit): relu(g)^2, no clamp.  relu2_lim: either ReLU^2 - the gate
+// rows alone, no up rows read
+constexpr float kRelu2PlainLimit = -3.5f;
+__device__ __forceinline__ float relu2_plain(float g) {
+    const float t = fmaxf(g, 0.0f);
+    return t * t;
+}
+__device__ __forceinline__ bool relu2_lim(float limit) { return limit == kRelu2Limit || limit == kRelu2PlainLimit; }
 __device__ __forceinline__ float neg_act(float limit, float g, float u) {
-    return limit == kGeluLimit ? gelu_glu(g, u) : limit == kRelu2Limit ? relu2_clamp(g) : situ_act(g, u);
+    return limit == kGeluLimit ? gelu_glu(g, u) : limit == kRelu2Limit ? relu2_clamp(g)
+           : limit == kRelu2PlainLimit ? relu2_plain(g) : situ_act(g, u);
 }
 // Ling's clamped SwiGLU (llama.cpp's bailingmoe3 form, the model's own): min(silu(g), l) * clamp(u, -l, l), selected
 // by a limit of -(kLlamaClamp + l) (Glm5Geometry::lim_at; below SITU's negative limits)
@@ -4753,7 +4763,7 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
         rows_dot_rdna<TG, 2 * RPW>(rows, xq, n_embd, lane, tab, s_sign, s, DIRECT, WIDE);
     } else
 #endif
-    if (limit == kRelu2Limit) {   // (nemochonk: no up role in the blob [up-as-gate | down] - the gate rows alone)
+    if (relu2_lim(limit)) {   // (nemochonk, nemotron_h: no up role in the blob [up-as-gate | down] - the gate rows alone)
         rows_dot<TG, RPW>(rows, xq, n_embd, lane, tab, s);
 #pragma unroll
         for (int j = 0; j < RPW; ++j) s[RPW + j] = 0.0f;
@@ -5437,7 +5447,8 @@ bool mv_supported(int type) { return mv_type_ok(type) != 0; }
 bool moe_supported(int type) {   // moe_gate_up's and moe_down's instantiations
     return type == 10 || type == 11 || type == 12 || type == 13 || type == 14 || type == 16 || type == 17 ||
            type == 18 || type == 19 || type == 20 || type == 21 || type == 22 || type == 23 || type == 29 || type == 39 ||
-           type == 7 || type == 6 || type == 8 || type == 42 || type == 40;   // (40: NVFP4, its scale_2 in MoeDev::nv_scale)   // (Qwen3.8 GGUFs: unsloth's Q5_1 / Q5_0 / Q8_0, ISTA's Q2_0 down experts)
+           type == 7 || type == 6 || type == 8 || type == 42 || type == 40 || type == 2;   // (2: Q4_0 - Cascade-3's experts)
+    //   // (40: NVFP4, its scale_2 in MoeDev::nv_scale)   // (Qwen3.8 GGUFs: unsloth's Q5_1 / Q5_0 / Q8_0, ISTA's Q2_0 down experts)
 }
 
 int launch_errors() { return g_launch_errors.load(std::memory_order_relaxed) + exl3::launch_errors(); }
@@ -6910,7 +6921,7 @@ void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, flo
                                                                      n_ff_sh, sh_out, mc.ca, mc.xq_cs, mc.hq_cs,      \
                                                                      mc.shq_cs, mc.out_cs, cf); break;
         GLMF_GU(16) GLMF_GU(18) GLMF_GU(19) GLMF_GU(23) GLMF_GU(10) GLMF_GU(11) GLMF_GU(17) GLMF_GU(22) GLMF_GU(21) GLMF_GU(29)
-        GLMF_GU(12) GLMF_GU(13) GLMF_GU(14) GLMF_GU(39) GLMF_GU(20) GLMF_GU(7) GLMF_GU(6) GLMF_GU(8) GLMF_GU(42) GLMF_GU(40)
+        GLMF_GU(12) GLMF_GU(13) GLMF_GU(14) GLMF_GU(39) GLMF_GU(20) GLMF_GU(7) GLMF_GU(6) GLMF_GU(8) GLMF_GU(42) GLMF_GU(40) GLMF_GU(2)
 #undef GLMF_GU
         default: std::fprintf(stderr, "glm_fast moe_gate_up: type %d unsupported\n", gu_type); return;
     }
@@ -7095,7 +7106,7 @@ __global__ void __launch_bounds__(GU_WARPS * 32) xrows_gate_up_kernel(const uint
 #pragma unroll
         for (int t = 0; t < XT; ++t) xs[t] = xq + (size_t) row_tok[R0 + t0 + min(t, nt - 1)] * nblk;
         float acc[4][XT];
-        xrows_dot<TG>(rows, limit == kRelu2Limit ? RPW : 2 * RPW, xs, nt, n_embd, lane, s_tab, acc);   // (relu2: no up rows)
+        xrows_dot<TG>(rows, relu2_lim(limit) ? RPW : 2 * RPW, xs, nt, n_embd, lane, s_tab, acc);   // (relu2: no up rows)
         if (lane == 0)
 #pragma unroll
             for (int j = 0; j < RPW; ++j)
@@ -7231,7 +7242,7 @@ void down_impl(int d_type, const MoeDev& d, int k, int n_embd, int n_ff, size_t 
         case T: pdl_launch(moe_down_kernel<T>, grid, 256, 0, s, d, k, n_embd, n_ff, down_off, H, sh_out, out, mc.ca, mc.hq_cs, \
                                                          mc.out_cs, cf); break;
         GLMF_DN(16) GLMF_DN(18) GLMF_DN(19) GLMF_DN(23) GLMF_DN(10) GLMF_DN(11) GLMF_DN(17) GLMF_DN(22) GLMF_DN(21) GLMF_DN(29)
-        GLMF_DN(12) GLMF_DN(13) GLMF_DN(14) GLMF_DN(39) GLMF_DN(20) GLMF_DN(7) GLMF_DN(6) GLMF_DN(8) GLMF_DN(42) GLMF_DN(40)
+        GLMF_DN(12) GLMF_DN(13) GLMF_DN(14) GLMF_DN(39) GLMF_DN(20) GLMF_DN(7) GLMF_DN(6) GLMF_DN(8) GLMF_DN(42) GLMF_DN(40) GLMF_DN(2)
 #undef GLMF_DN
         default: std::fprintf(stderr, "glm_fast moe_down: type %d unsupported\n", d_type); return;
     }

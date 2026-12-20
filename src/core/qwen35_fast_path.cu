@@ -62,6 +62,10 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         raon_bind(il, missing);
         return;
     }
+    if (g.nh) {   // (nemotron_h: Mamba-2 / attention / the MoE, a sublayer a layer - nemotron_fast_path.cu)
+        nh_bind(il, missing);
+        return;
+    }
     if (g.nc) {   // (nemochonk: GDP / MQA / static hyper-connections / the latent MoE - nemochonk_fast_path.cu)
         nc_bind(il, missing);
         return;
@@ -459,7 +463,8 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
                  q35_kv_ == 1 ? ", q4_0" : q35_kv_ == 2 ? ", int8" : q35_kv_ == 3 ? ", k8v4" : "");
     if (g.ling && !ling_alloc(err)) return false;
     if (g.raon && !raon_alloc(err)) return false;
-    if (g.nc && !nc_alloc(err)) return false;
+    if (g.nc && !g.nh && !nc_alloc(err)) return false;
+    if (g.nh && !nh_alloc(err)) return false;
     if (g.giga && !giga_alloc(err)) return false;
     if (g.ds32 && !ds32_alloc(err)) return false;
     if (g.memt && !memt_alloc(err)) return false;
@@ -2236,6 +2241,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     if (g.loop) return fast_loop_layers(p, err);
     if (g.ink) return fast_ink_layers(p, err);
     if (g.raon) return fast_raon_layers(p, err);
+    if (g.nh) return fast_nh_layers(p, err);
     if (g.nc) return fast_nc_layers(p, err);
     if (g.giga) return fast_giga_layers(p, err);
     if (g.gem4) return fast_gem4_layers(p, err);

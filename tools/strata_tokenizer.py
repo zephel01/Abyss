@@ -182,6 +182,13 @@ TEKKEN_NUM3_PATTERNS = (
     r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 )
+# The `tekken` pre-tokenizer (Mistral Nemo's tokenizer - NVIDIA's Nemotron-H / Cascade models use it;
+# LLAMA_VOCAB_PRE_TYPE_TEKKEN): tokenizer.json's pattern verbatim - tekken-num3's with every digit its own piece.
+TEKKEN_PATTERNS = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?"
+    r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
 GEMMA4_SPACE = "\u2581"
 GEMMA4_SPLIT = r"[^\n]+|[\n]+"
 
@@ -222,16 +229,16 @@ class Tokenizer:
         if pre in ("deepseek3", "deepseek-v3"):   # (peasantsmith's DeepSeek V4.1 Maya GGUFs: llama-vocab.cpp gives DeepSeek
             pre = self.pre = "joyai-llm"           # V3's pre the same three expressions as joyai-llm, no clean_spaces)
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
-                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3"):
+                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3", "tekken"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
-                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3"
+                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3, tekken"
                              % pre)
         # gemma4: SentencePiece-style BPE over characters (GEMMA4_SPLIT above), no byte-level alphabet
         self.spm = pre == "gemma4"
         self.nfc = pre == "raon"   # (its tokenizer.json's NFC normalizer, on the text between special tokens)
         # glm4/glm5 and inkling2 set ignore_merges: an exact vocab hit emits the whole pre-token piece (Inkling 2's
         # tokenizer.json sets it; its o200k vocabulary has entries the merges cannot build - chffff, Aleksandr, VBORw)
-        self.ignore_merges = pre in ("glm4", "glm5", "inkling2", "tekken-num3")
+        self.ignore_merges = pre in ("glm4", "glm5", "inkling2", "tekken-num3", "tekken")
         self.token_types = token_types
         self.special_ids = special_ids or {}
         self.ids = {t: i for i, t in enumerate(tokens)}
@@ -255,7 +262,8 @@ class Tokenizer:
                else GPT4O_PATTERNS if pre == "inkling2" else BAILINGMOE_PATTERNS if pre == "bailingmoe2"
                else RAON_PATTERNS if pre == "raon" else GIGACHAT4_PATTERNS if pre == "gigachat4"
                else ERNIE55_PATTERNS if pre == "ernie55" else (GEMMA4_SPLIT,) if pre == "gemma4"
-               else LLAMA3_PATTERNS if pre == "llama-bpe" else TEKKEN_NUM3_PATTERNS if pre == "tekken-num3" else None)
+               else LLAMA3_PATTERNS if pre == "llama-bpe" else TEKKEN_NUM3_PATTERNS if pre == "tekken-num3"
+               else TEKKEN_PATTERNS if pre == "tekken" else None)
         self._seq = [regex.compile(x) for x in seq] if seq else None
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,

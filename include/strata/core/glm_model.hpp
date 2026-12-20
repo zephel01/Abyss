@@ -414,6 +414,29 @@ struct Glm5Geometry {
         return il >= dense_lead;
     }
 
+    // ---- nh (NVIDIA Nemotron-H MoE: Nemotron-Labs Cascade-3-30B-A3B, GGUF arch nemotron_h_moe;
+    // src/core/nemotron_fast_path.cu, kernels/nemotron_fast.hpp; llama.cpp src/models/nemotron-h.cpp): nc's family
+    // (nc stays set: the layers' kinds by layer, up / down experts without a gate role, the blob [up | down]) with nh
+    // set.  One residual stream (hc 1); a layer is ONE sublayer on rms(R) * attn_norm, added back to R - by nh_kind:
+    //   0  Mamba-2: zxBCdt = ssm_in x -> z (nh_inner) | xBC (nh_inner + 2 nh_groups ssm_state) | dt (nh_heads); a
+    //      causal conv of d_conv taps + bias + SiLU over xBC; the selective scan with a scalar decay a head (state
+    //      [nh_inner][ssm_state]); + D x; x SiLU(z); an RMS norm a group (nh_inner / nh_groups values); ssm_out
+    //   1  attention: n_head q heads of head_dim over attn_head_kv KV heads, no RoPE, no norms, scale 1 / sqrt(head_dim)
+    //   2  the MoE: a sigmoid router with exp_probs_b (the choice by probs + bias), the top n_exp_used normalised x
+    //      w_scale; the experts up (n_embd -> n_ff_exp) / down with a plain ReLU^2 (kRelu2PlainLimit; no latent); plus
+    //      the shared expert (ReLU^2, n_ff_shexp), all on the same normed read
+    // The qwen35 fields size qwen35_alloc's rows as the Mamba state needs them: ssm_state x ssm_v_heads x ssm_state =
+    // nh_inner x ssm_state floats, ssm_conv_dim() = the conv's channels.  n_head_kv is 0 on a Mamba and on a MoE layer
+    // (no KV cache).  No NextN block is served
+    bool nh = false;
+    std::vector<char> nh_kind;         // per layer: 0 Mamba-2, 1 attention, 2 MoE
+    int nh_inner = 4096, nh_heads = 64, nh_groups = 8;
+    int nh_conv_ch() const { return nh_inner + 2 * nh_groups * ssm_state; }
+    int nh_in_proj() const { return 2 * nh_inner + 2 * nh_groups * ssm_state + nh_heads; }
+    static constexpr float kRelu2PlainLimit = -3.5f;   // (glm_fast.cu's relu2_plain: relu(x)^2, no clamp)
+    static bool relu2_limit(float lim) { return lim == kRelu2Limit || lim == kRelu2PlainLimit; }
+    static bool from_gguf_nemotron_h(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+
     int d_inner() const { return kda_head_dim * n_head; }
     int top_pools_max() const { return idx_top_k / idx_kpool; }
     int n_sel_max() const { return idx_top_k + (idx_select_tail ? idx_kpool - 1 : 0); }
@@ -1108,6 +1131,13 @@ public:
                         std::string& err);
     bool nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err, bool win = false);
     // the MTP block (blk.<n_layers>, load_mtp) as the drafter behind qwen35_fast_path.cu's q35_mtp_* hooks:
+    // ---- nh (nemotron_fast_path.cu): a layer's Mamba-2 / attention / shared-expert weights (from qwen35_bind), the
+    // scratch, the layers of one token
+    void nh_bind(int il, std::string& missing);
+    bool nh_alloc(std::string& err);
+    bool fast_nh_layers(int64_t p, std::string& err);
+    void nh_free();
+    float* nh_buf_ = nullptr;      // the scratch (nh_alloc carves it)
     // nc_mtp_rows - the block's K / V and indexer-key rows of positions p0 .. p0 + n - 1 from their head inputs
     // (read(hc_head_read, output_norm), h_stride floats apart) and next tokens; nc_mtp_step - the block whole at p
     // (its row written on the way), the head, the argmax and its probability, F->head_x its normed output

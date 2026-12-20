@@ -108,6 +108,10 @@ static inline float situ_host(float g, float u) {
 }
 // ... or Gemma 4's GELU-tanh GLU at its limit (-2, Glm5Geometry::kGeluLimit; glm_fast.cu's gelu_glu)
 static inline float neg_host(float lim, float g, float u) {
+    if (lim == Glm5Geometry::kRelu2PlainLimit) {   // (Nemotron-H's ReLU^2: glm_fast.cu's relu2_plain, the gate alone)
+        const float t = std::fmax(g, 0.0f);
+        return t * t;
+    }
     if (lim == Glm5Geometry::kRelu2Limit) {   // (NemoChonk's ReLU^2: glm_fast.cu's relu2_clamp, the gate alone)
         const float t = std::fmax(16.0f * std::tanh(g * 0.0625f), 0.0f);
         return t * t;
@@ -1364,6 +1368,10 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     }
     // nemochonk: its reads / writes, mixers, dense FFNs and the latent MoE's ends are nemochonk_prefill.cu's
     // (nc_prompt_ok); the routed experts here.  STRATA_NC_PREFILL=0: the token path reads the prompt
+    if (g.nh) {   // (nemotron_h: no batched prompt path yet)
+        std::fprintf(stderr, "glm prefill: CUDA%d nemotron_h has no prompt path yet - token by token\n", dev_);
+        return true;
+    }
     if (g.nc) {
         std::string hw;
         const char* pe = getenv("STRATA_NC_PREFILL");

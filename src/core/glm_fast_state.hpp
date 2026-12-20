@@ -571,6 +571,11 @@ struct Glm5Model::FastState {
         const float* nc_wr[2] = {nullptr, nullptr};
         const float *nc_pre_norm = nullptr, *nc_routed_norm = nullptr;
         int nc_ffn = 0;
+        // ---- nh (nemotron_fast_path.cu).  nh_kind 0 Mamba-2: q = ssm_in (n_embd -> nh_in_proj), out = ssm_out,
+        // conv[0] / conv[1] the conv's taps [channels][d_conv] and bias, dt_bias, ssm_a, nh_d (ssm_d), ssm_norm;
+        // 1 attention: aq / ak / av / out; 2 the MoE: nc_sh_up / nc_sh_down (the router and the experts: fast_setup's)
+        int nh_kind = 0;
+        const float* nh_d = nullptr;
         WSlot rn_fa, rn_fb, rn_rda, rn_qa, rn_qb;
         const float *rn_apos = nullptr, *rn_qan = nullptr, *rn_steer = nullptr;
         const uint16_t* rn_hc_fn[2] = {nullptr, nullptr};

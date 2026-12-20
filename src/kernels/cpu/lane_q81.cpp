@@ -872,12 +872,15 @@ void lane_q81_gu_rows(int gate_type, int up_type, const uint8_t* gate_base, size
     }
     lane_q81_rows(gate_type, gate_base + (size_t) r0 * gate_row, gate_row, n, act, nt, go.data(), 0, nr);
     // (NemoChonk's ReLU^2, limit -3 - glm_fast.cu's relu2_clamp: no up role, the gate rows' dot alone)
-    const bool relu2 = limit == -3.0f;
+    // (Nemotron-H's, limit -3.5 - relu2_plain: the same rows, no clamp)
+    const bool relu2p = limit == -3.5f;
+    const bool relu2 = limit == -3.0f || relu2p;
     if (!relu2) lane_q81_rows(up_type, up_base + (size_t) r0 * up_row, up_row, n, act, nt, uo.data(), 0, nr);
     for (int t = 0; t < nt; ++t)
         for (int r = 0; r < nr; ++r) {
             if (relu2) {
-                const float v = std::fmax(16.0f * std::tanh(scale * go[(size_t) t][r] * 0.0625f), 0.0f);
+                const float v = relu2p ? std::fmax(scale * go[(size_t) t][r], 0.0f)
+                                       : std::fmax(16.0f * std::tanh(scale * go[(size_t) t][r] * 0.0625f), 0.0f);
                 ff[t][r0 + r] = v * v;
                 continue;
             }

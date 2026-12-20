@@ -1785,6 +1785,11 @@ __global__ void swiglu_rows_kernel(const float* gu, float* h, int rows, int n_ff
         h[r * ld_h + c] = 0.5f * gs * (1.0f + tanhf(0.7978845608028654f * (gs + 0.044715f * gs * gs * gs))) * us;
         return;
     }
+    if (limit == -3.5f) {   // (Nemotron-H's ReLU^2: glm_fast.cu's relu2_plain - the gate half alone, no clamp)
+        const float t = fmaxf(row[c], 0.0f);
+        h[r * ld_h + c] = t * t;
+        return;
+    }
     if (limit == -3.0f) {   // (NemoChonk's ReLU^2: glm_fast.cu's relu2_clamp - the gate half alone)
         const float t = fmaxf(16.0f * tanhf(row[c] * 0.0625f), 0.0f);
         h[r * ld_h + c] = t * t;
@@ -1812,6 +1817,11 @@ __global__ void swiglu_f16_kernel(const float* __restrict__ gate, const float* _
     if (limit == -2.0f) {   // (Gemma 4's GELU-tanh GLU: glm_fast.cu's gelu_glu)
         const float gs = gate[i], us = up[i];
         h[i] = __float2half(0.5f * gs * (1.0f + tanhf(0.7978845608028654f * (gs + 0.044715f * gs * gs * gs))) * us);
+        return;
+    }
+    if (limit == -3.5f) {   // (Nemotron-H's ReLU^2: glm_fast.cu's relu2_plain - gate alone, up is not read)
+        const float t = fmaxf(gate[i], 0.0f);
+        h[i] = __float2half(t * t);
         return;
     }
     if (limit == -3.0f) {   // (NemoChonk's ReLU^2: glm_fast.cu's relu2_clamp - gate alone, up is not read)
