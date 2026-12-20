@@ -254,6 +254,15 @@ Meta の Muse-Glimmer-1.5-30B（ベータ、NVIDIA、GPU 1 枚、v1.3.279 から
 ./setup-deepseek.sh --model muse-glimmer --download-model   # Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf（15.7 GB）
 ```
 
+NVIDIA の Nemotron-Labs Cascade-3-30B-A3B（ベータ、NVIDIA、GPU 1 枚、テキストのみ、v1.3.283。
+[Nemotron-Labs Cascade-3-30B-A3B](#nemotron-labs-cascade-3-30b-a3bベータ)）: ファイル全体を VRAM に置く私たちの IQ4_NL。
+24〜32 GB の GPU 向け（`--quant Q4_0` で 18.9 GB、`--quant Q5_0` で 22.6 GB、こちらは 32 GB の GPU）。サンプリングは NVIDIA の
+推奨値（temperature 1.0、top_p 0.95）。**ライセンス: OpenMDW-1.1**（寛容なライセンス。ライセンスと NVIDIA の表示は残します）:
+
+```sh
+./setup-deepseek.sh --model cascade3 --download-model   # Cascade-3-30B-A3B-E_IQ4_NL-R_Q8_0-18.9G.gguf（18.9 GB）
+```
+
 Inkling 2 Small（Thinking Machines、594B の MoE。ベータ、NVIDIA、GPU 1 枚、テキストだけ。[docs/inkling](inkling/README.ja.md)）:
 peasantsmith の IQ2_XXS-mix（4 分割、150.0 GB、llama.cpp PR #32187 のレイアウト）を GPU 32 GB + RAM 96〜128 GB 向けに。
 入らない専門家は SSD から読みます。RTX 5090 + RAM 123 GB（RAM 層 89 GB）、文脈 64K: decode は 4K のプロンプトの後 31.2 tok/s、
@@ -2265,6 +2274,43 @@ UD-Q4_K_XL、貪欲 128〜512 トークンで 114〜209 tok/s（コードが速�
 **サーバー。** `reasoning_effort` は low / medium / high / xhigh（既定は xhigh、テンプレート自身の既定）。思考はオフにできません。
 モデルはメッセージごとに宛先を書きます: `self` は思考（`reasoning_content`）、`commentary` と `user` は回答。モデルの `atem`
 形式のツール呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの: 会話スロット。
+
+## Nemotron-Labs Cascade-3-30B-A3B（ベータ）
+
+エンジンは NVIDIA の Nemotron-Labs Cascade-3-30B-A3B（OpenMDW-1.1。GGUF のアーキテクチャ `nemotron_h_moe`）を、トークンの経路と
+まとめて読むプロンプトの経路で動かします。エージェント的なコーディング向けの 30B の MoE（1 トークンに約 3B）で、52 層のうち
+Mamba-2 のミキサー（畳み込み、selective scan、グループごとの RMS ノルム）が 23 層、MoE が 23 層（ルーティングされる
+エキスパート 128 からシグモイドのルーターで top 6 + 共有エキスパート。ReLU^2）、位置を持たない attention が 6 層
+（クエリのヘッド 32、KV のヘッド 2、幅 128）です。`./setup-deepseek.sh --model cascade3` で私たちの
+[zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF](https://huggingface.co/zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF)
+（コミット `5ef65e7`）の `IQ4_NL`（18.9 GB、既定）、`--quant Q4_0`（18.9 GB）か `--quant Q5_0`（22.6 GB）を入れ（ルーティング
+されるエキスパートがその型で独自の imatrix つき、ほかの行列は全部 Q8_0。SHA-256 で確かめます）、パックし、コンテキスト
+65,536 と NVIDIA のサンプリング（temperature 1.0、top_p 0.95）で `abyss-cascade3-iq4_nl.json` を書きます。**ライセンス:**
+OpenMDW-1.1（リポジトリの `LICENSE`）。商用も含めて使える寛容なライセンスで、ライセンスと NVIDIA の表示は残します。
+NVIDIA だけ（CUDA。AMD の GPU ではまだ動かしていません）、GPU 1 枚、テキストのみ。
+
+**ファイル全体を VRAM に。** このモデルのエキスパートの CPU レーンはまだないので、ファイルとコンテキストとプロンプトの経路の
+余地が 1 枚の GPU に入る必要があります。IQ4_NL か Q4_0、コンテキスト 64K で約 21.8 GB（24 GB の GPU）、Q5_0 で 25.5 GB
+（32 GB の GPU）。セットアップは最初の手順でこれを確かめ、GPU が小さいときは何も落とす前に止まり、入るファイルを示します。
+リポジトリの Q8_0（33.6 GB）はセットアップしません。32 GB の GPU に入りません。24 GB の GPU ではエキスパートは全部 VRAM に
+収まります。長いプロンプトはエキスパートのプールの一部を借りるので、しばらくいくつかが押し出されます（VRAM を 22〜23.6 GB に
+制限して: 生成 286〜336 tok/s、17K トークンのプロンプトの直後の回答だけ 173〜215。32 GB の RTX 5090 では 348）。
+
+**速度と品質。** RTX 5090、全部 VRAM。512 / 2,048 / 8,192 トークンのプロンプトと 128 トークンの生成の tok/s。llama.cpp は同じ
+ファイルの llama-bench。短いプロンプトはこちらが遅いです（プロンプトのうち約 60 ms は長さによらない）。KL は厳密に計算した
+BF16 のモデルとの値（5,110 位置、トークンの経路 / プロンプトの経路。括弧内は同じファイルを llama.cpp が GPU で動かしたとき）:
+
+| ファイル | プロンプト 512 / 2,048 / 8,192（Abyss） | llama.cpp | 生成 Abyss / llama.cpp | KL |
+| --- | ---: | ---: | ---: | ---: |
+| `IQ4_NL` | 6,344 / 14,830 / 18,661 | 14,394 / 14,089 / 13,522 | 348 / 342 | 0.0270 / 0.0264（0.0348） |
+| `Q4_0` | 5,947 / 14,105 / 18,221 | 14,855 / 14,277 / 13,751 | 354 / 345 | 0.0453 / 0.0449（0.0485） |
+| `Q5_0` | 5,858 / 13,885 / 18,172 | 13,373 / 12,914 / 12,507 | 339 / 334 | 0.0159 / 0.0160（0.0259） |
+
+**サーバー。** チャットテンプレートは GGUF 自身のもの（`<think>` つきの ChatML。プロンプトは llama.cpp と同じく BOS から始まります）。
+思考は既定でオン。`chat_template_kwargs: {"enable_thinking": false}` でオフ。モデルの Qwen3-Coder 形式のツール呼び出し
+（`<tool_call><function=...>`）は OpenAI / Anthropic のツール呼び出しとして返ります。`response_format` のスキーマはこの
+テンプレートのプロンプトに書かれません。回答はスキーマどおりになりません。ファイルにドラフターはありません。まだのもの:
+RAM のエキスパート（CPU レーン）、2 枚目の GPU、会話スロット。
 
 ## Xing4.1-Preview（ベータ）
 

@@ -253,6 +253,15 @@ unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM)
 ./setup-deepseek.sh --model muse-glimmer --download-model   # Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf (15.7 GB)
 ```
 
+NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (beta, NVIDIA, one GPU, text only, v1.3.283;
+[Nemotron-Labs Cascade-3-30B-A3B](#nemotron-labs-cascade-3-30b-a3b-beta)): our IQ4_NL with the whole file in VRAM, for a
+24-32 GB GPU (`--quant Q4_0`: 18.9 GB; `--quant Q5_0`: 22.6 GB, a 32 GB GPU), with NVIDIA's sampling (temperature 1.0,
+top_p 0.95). **License: OpenMDW-1.1** (permissive; keep the license and NVIDIA's notices):
+
+```sh
+./setup-deepseek.sh --model cascade3 --download-model   # Cascade-3-30B-A3B-E_IQ4_NL-R_Q8_0-18.9G.gguf (18.9 GB)
+```
+
 Inkling 2 Small (Thinking Machines, 594B MoE; beta, NVIDIA, one GPU, text only; [docs/inkling](inkling/README.md)):
 peasantsmith's IQ2_XXS-mix (4 shards, 150.0 GB, llama.cpp PR #32187's layout) for a 32 GB GPU + 96-128 GB RAM, the
 experts that do not fit read from the SSD. RTX 5090 + 123 GB RAM (RAM tier 89 GB), 64K context: decode 31.2 tok/s
@@ -2388,6 +2397,45 @@ bits, 12-21% faster at 5-8 columns) and the drafter's output head runs on the in
 **Server.** `reasoning_effort` low / medium / high / xhigh (default xhigh, the template's own); thinking cannot be turned
 off. The model addresses each message: `self` is the reasoning (`reasoning_content`), `commentary` and `user` the answer.
 Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: conversation slots.
+
+## Nemotron-Labs Cascade-3-30B-A3B (beta)
+
+The engine runs NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (OpenMDW-1.1; GGUF architecture `nemotron_h_moe`), a 30B MoE
+with about 3B active built for agentic coding: 52 layers - 23 Mamba-2 mixers (conv, the selective scan, a group RMS
+norm), 23 MoE layers (128 routed experts, top 6 behind a sigmoid router, plus a shared expert; ReLU^2) and 6 attention
+layers without positions (32 query heads, 2 KV heads of 128) - on the token path and the batched prompt path.
+`./setup-deepseek.sh --model cascade3` sets up our
+[zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF](https://huggingface.co/zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF)
+at commit `5ef65e7` - `IQ4_NL` (18.9 GB, the default), `--quant Q4_0` (18.9 GB) or `--quant Q5_0` (22.6 GB): the routed
+experts in that type with our importance matrix, every other matrix Q8_0 - checked against the SHA-256, the pack, and
+`abyss-cascade3-iq4_nl.json` with a 65,536 context and NVIDIA's sampling (temperature 1.0, top_p 0.95). **License:**
+OpenMDW-1.1 (`LICENSE` in the repo): permissive, commercial use included; keep the license and NVIDIA's notices.
+NVIDIA only (CUDA; it has not run on an AMD GPU), one GPU, text only.
+
+**The whole file in VRAM.** The engine has no CPU lane for this model's experts yet, so the file, the context and the
+prompt path's room have to fit one GPU: about 21.8 GB with IQ4_NL or Q4_0 and a 64K context (a 24 GB card), 25.5 GB
+with Q5_0 (a 32 GB card). Setup checks it in its first step and stops before anything is downloaded when the GPU is
+smaller, naming the file that fits. The repo's Q8_0 file (33.6 GB) is not set up: it does not fit a 32 GB GPU. On a 24
+GB card every expert stays in VRAM; a long prompt borrows part of the expert pool and pushes a few out for a while
+(VRAM held to 22-23.6 GB: decode 286-336 tok/s, 173-215 on the first answer after a 17K-token prompt; 348 on a 32 GB
+RTX 5090).
+
+**Speed and quality.** RTX 5090, all in VRAM; prompts of 512 / 2,048 / 8,192 tokens and decode over 128 tokens, tok/s;
+llama.cpp is llama-bench on the same file. A short prompt is slower here: about 60 ms of a prompt do not depend on its
+length. KL against the BF16 model evaluated exactly (5,110 positions, the token path / the prompt path; llama.cpp's
+GPU run of the same file in brackets):
+
+| file | prompt 512 / 2,048 / 8,192, Abyss | llama.cpp | decode, Abyss / llama.cpp | KL |
+| --- | ---: | ---: | ---: | ---: |
+| `IQ4_NL` | 6,344 / 14,830 / 18,661 | 14,394 / 14,089 / 13,522 | 348 / 342 | 0.0270 / 0.0264 (0.0348) |
+| `Q4_0` | 5,947 / 14,105 / 18,221 | 14,855 / 14,277 / 13,751 | 354 / 345 | 0.0453 / 0.0449 (0.0485) |
+| `Q5_0` | 5,858 / 13,885 / 18,172 | 13,373 / 12,914 / 12,507 | 339 / 334 | 0.0159 / 0.0160 (0.0259) |
+
+**Server.** The chat template is the GGUF's own (ChatML with `<think>`; the prompt starts with the BOS, as llama.cpp's
+does). Thinking is on by default; `chat_template_kwargs: {"enable_thinking": false}` turns it off. Tool calls (the
+model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenAI / Anthropic tool calls. A
+`response_format` schema is not written into this template's prompt: the answer is not held to the schema. No drafter
+in the files. Not yet: the experts in RAM (the CPU lane), a second GPU, conversation slots.
 
 ## Xing4.1-Preview (beta)
 

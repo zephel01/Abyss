@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.283 - unreleased (draft)
+## v1.3.283 - 2026-12-20
 
 **A new architecture: `nemotron_h_moe` (NVIDIA Nemotron-Labs Cascade-3-30B-A3B) - text, on one GPU.**
 - The engine reads the model's GGUF (52 layers: 23 Mamba-2 mixers, 23 MoE layers of 128 experts with top-6 routing
@@ -35,6 +35,19 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   0.0501 / 0.0503 (0.0506; 0.0488), Q5_0 experts (22.6 GB) 0.0159 / 0.0160 (0.0158; 0.0259), MXFP4 experts
   (18.0 GB) 0.0546 / 0.0539 (0.0534; 0.0611). Against llama.cpp's GPU logits of the same file the paths are at
   0.016-0.021: its q8_1 rounding of the activations, not a difference in the weights' arithmetic.
+- Setup: `./setup-deepseek.sh --model cascade3` sets up our own GGUFs
+  ([zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF](https://huggingface.co/zephel01/Nemotron-Labs-Cascade-3-30B-A3B-GGUF),
+  pinned to commit `5ef65e7`, checked against the SHA-256): `IQ4_NL` (18.9 GB, the default), `--quant Q4_0` (18.9 GB)
+  or `--quant Q5_0` (22.6 GB) - the routed experts in that type with our importance matrix, the rest Q8_0 - the pack
+  and a config with a 65,536 context and NVIDIA's sampling (temperature 1.0, top_p 0.95); license OpenMDW-1.1. The
+  whole file has to be in one GPU's VRAM (about 21.8 GB with IQ4_NL / Q4_0 and a 64K context, 25.5 GB with Q5_0):
+  setup checks it in its first step and stops before any download on a smaller GPU, naming the file that fits; the
+  repo's Q8_0 file (33.6 GB) is not offered. With the VRAM held to 22 and 23.6 GB (a 24 GB card) every IQ4_NL expert
+  stays in VRAM; a long prompt pushes a few out for a while (decode 286-336 tok/s). Our Q4_0 file: prompts 5,947 /
+  14,105 / 18,221 tok/s, decode 354 (llama.cpp 14,855 / 14,277 / 13,751, 345), KL 0.0453 / 0.0449 (0.0485); Q5_0:
+  5,858 / 13,885 / 18,172, decode 339 (13,373 / 12,914 / 12,507, 334). Through the server: a Japanese answer, thinking
+  on and off, a tool round trip. [MANUAL](docs/MANUAL.md#nemotron-labs-cascade-3-30b-a3b-beta),
+  [MODELS](docs/MODELS.md#nemotron-labs-cascade-3-30b-a3b-beta).
 - Not there yet: the experts in RAM (the CPU lane) and a second GPU, conversation slots, and files whose experts are
   Q8_0 (33.6 GB: the kernels exist; not measured). `response_format`'s schema is not written into this template's
   prompt.
