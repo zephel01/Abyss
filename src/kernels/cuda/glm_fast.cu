@@ -1338,6 +1338,7 @@ __device__ __forceinline__ float any_row_dot(int type, const void* w, int row, c
     switch (type) {
         case kTypeF32: return row_dot_f32((const float*) w + (size_t) row * n_in, xf, n_in, lane);
         case kTypeBF16: return row_dot_bf16((const uint16_t*) w + (size_t) row * n_in, xf, n_in, lane);
+        case kTypeQ8F: return row_dot_q8_0f((const uint8_t*) w + (size_t) row * (n_in / 32) * 34, xf, n_in, lane);
 #define GF_CASE(T) case T: return row_dot<T>((const uint8_t*) w + (size_t) row * rbytes<T>(n_in), (const block_q8_1*) xq, n_in, lane);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
         GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
@@ -1351,6 +1352,7 @@ __device__ __forceinline__ size_t any_row_bytes(int type, int n_in) {
     switch (type) {
         case kTypeF32: return (size_t) n_in * 4;
         case kTypeBF16: return (size_t) n_in * 2;
+        case kTypeQ8F: return (size_t) (n_in / 32) * 34;
 #define GF_CASE(T) case T: return rbytes<T>(n_in);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
         GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
@@ -1399,6 +1401,17 @@ __device__ __forceinline__ float any_row_dot_part(int type, const void* w, int r
                      __uint_as_float(v.y << 16) * a.z + __uint_as_float(v.y & 0xffff0000u) * a.w +
                      __uint_as_float(v.z << 16) * b.x + __uint_as_float(v.z & 0xffff0000u) * b.y +
                      __uint_as_float(v.w << 16) * b.z + __uint_as_float(v.w & 0xffff0000u) * b.w;
+            }
+            return s;
+        }
+        case kTypeQ8F: {
+            const uint8_t* r = (const uint8_t*) w + (size_t) row * (n_in / 32) * 34;
+            const float4* x4 = (const float4*) xf;
+            const int n4 = n_in / 4;
+            float s = 0.0f;
+            for (int k = n4 * p / split + lane; k < n4 * (p + 1) / split; k += 32) {
+                const float4 a = q8_0_at4(r, (size_t) k), b = x4[k];
+                s += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
             }
             return s;
         }
@@ -5420,6 +5433,7 @@ int mv_type_ok(int t) {
         case kTypeF32: case kTypeBF16: case 12: case 13: case 14: case 8: case 16: case 18: case 19: case 23: case 10: case 11:
         case 17: case 22: case 21: case 29: case 20: case 7: case 42: case 2: case 3: case 143: return 1;
         case exl3::kTypeEXL3: return 1;   // forwarded to the EXL3 kernels (mv below)
+        case kTypeQ8F: return 2;          // mv() only, and no file's type (mv_supported: false)
         default: return 0;
     }
 }
@@ -5442,7 +5456,7 @@ void launch_check(const char* what) {
 
 }  // namespace
 
-bool mv_supported(int type) { return mv_type_ok(type) != 0; }
+bool mv_supported(int type) { return mv_type_ok(type) == 1; }
 
 bool moe_supported(int type) {   // moe_gate_up's and moe_down's instantiations
     return type == 10 || type == 11 || type == 12 || type == 13 || type == 14 || type == 16 || type == 17 ||

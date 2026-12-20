@@ -40,7 +40,7 @@ namespace hk = strata::kernels::nh;
 namespace lk = strata::kernels::lag;
 
 namespace {
-bool quantized(int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32; }
+bool quantized(int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32 && type != gf::kTypeQ8F; }
 size_t al64(size_t f) { return (f + 63u) & ~(size_t) 63u; }
 
 // the scratch (floats): the Mamba projection's row, the attention's partials, the shared expert's hidden and its q8_1
@@ -183,6 +183,18 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
     void* shq = (void*) (nh_buf_ + c.shq);
     if (p < 0 || p >= max_ctx_) { err = "nemotron_h: a position past the context"; return false; }
     if (F->prof_on) F->mark("start");
+    // STRATA_NH_Q8F: which Q8_0 projections take their input as floats (gf::kTypeQ8F - the stored weights, no q8_1
+    // rounding of the activations): 1 ssm_in, 2 ssm_out, 4 the attention's q / k / v, 8 attn_output, 16 the shared
+    // expert's up, 32 its down.  Default 63, all of them: this model's attention scores amplify a rounding in the
+    // layers before them, and against an exact (FP64) evaluation of the same file the token path with every product
+    // on q8_1 - llama.cpp's arithmetic - is at KL 0.017 (Cascade-3 with IQ4_NL experts, 1,533 positions), 0.0083 with
+    // the Mamba-2 projections' inputs exact (3), 0.0042 with the attention's too (15) and 0.0041 with all (63) - the
+    // prompt path's level; the decode speed is the same.  0: every product against q8_1.  The routed experts' products
+    // stay on q8_1
+    static const int q8f = [] { const char* v = getenv("STRATA_NH_Q8F"); return v ? std::atoi(v) : 63; }();
+    const auto ty = [&](int type, int n_in, int bit) {
+        return type == 8 && (q8f & bit) != 0 && n_in % 32 == 0 ? (int) gf::kTypeQ8F : type;
+    };
     const float* add = nullptr;   // the layer before's output: joins R in the next norm's launch
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -193,11 +205,12 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
             nh_dump(s, "attn_norm", il, F->x, E);
         }
         if (Ly.nh_kind == 0) {
-            gf::MvJob in = {Ly.q.q, F->xq, F->x, zx, nullptr, 1.0f, Ly.q.type, E, DP};
+            gf::MvJob in = {Ly.q.q, F->xq, F->x, zx, nullptr, 1.0f, ty(Ly.q.type, E, 1), E, DP};
             if (!gf::mv(&in, 1, s)) { err = "nemotron_h: ssm_in"; return false; }
             if (F->prof_on) F->mark("nh_ssm_in");
             // z = zx[0, DI), xBC = zx[DI, DI + C), dt = zx[DI + C, DP)
-            const bool qy = quantized(Ly.out.type);
+            const int out_type = ty(Ly.out.type, DI, 2);
+            const bool qy = quantized(out_type);
             const void* yq = qy ? F->q35_yq : nullptr;
             if (!hk::mamba_token(zx, Ly.gdn_conv, Ly.conv[0], Ly.conv[1], Ly.dt_bias, Ly.ssm_a, Ly.nh_d, Ly.ssm_norm,
                                  g.norm_eps, DI, H, G, g.d_conv, Ly.gdn_state, F->q35_y, qy ? F->q35_yq : nullptr, s)) {
@@ -210,15 +223,15 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
             }
             if (F->prof_on) F->mark("nh_scan");
             if (dumps) nh_dump(s, "mamba_y", il, F->q35_y, DI);
-            gf::MvJob o = {Ly.out.q, yq, F->q35_y, F->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
+            gf::MvJob o = {Ly.out.q, yq, F->q35_y, F->mixer, nullptr, 1.0f, out_type, DI, E};
             if (!gf::mv(&o, 1, s)) { err = "nemotron_h: ssm_out"; return false; }
             if (F->prof_on) F->mark("nh_ssm_out");
             add = F->mixer;
         } else if (Ly.nh_kind == 1) {
             gf::MvJob j[3];
-            j[0] = {Ly.aq.q, F->xq, F->x, F->q35_q, nullptr, 1.0f, Ly.aq.type, E, HD};
-            j[1] = {Ly.ak.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.ak.type, E, KV};
-            j[2] = {Ly.av.q, F->xq, F->x, F->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
+            j[0] = {Ly.aq.q, F->xq, F->x, F->q35_q, nullptr, 1.0f, ty(Ly.aq.type, E, 4), E, HD};
+            j[1] = {Ly.ak.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, ty(Ly.ak.type, E, 4), E, KV};
+            j[2] = {Ly.av.q, F->xq, F->x, F->q35_v, nullptr, 1.0f, ty(Ly.av.type, E, 4), E, KV};
             if (!gf::mv(j, 3, s)) { err = "nemotron_h: the attention projections"; return false; }
             if (F->prof_on) F->mark("nh_attn_mv");
             nk::kv_store(F->q35_k, F->q35_v, KV, Ly.kc + (size_t) p * KV, Ly.vc + (size_t) p * KV, s);
@@ -230,11 +243,12 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
             if (F->prof_on) F->mark("nh_attend");
             if (dumps) nh_dump(s, "kqv_out", il, F->q35_ao, HD);
             const void* aq = nullptr;
-            if (quantized(Ly.out.type)) {
+            const int ao_type = ty(Ly.out.type, HD, 8);
+            if (quantized(ao_type)) {
                 gf::quantize_q8_1(F->q35_ao, F->q35_aoq, HD, s);
                 aq = F->q35_aoq;
             }
-            gf::MvJob o = {Ly.out.q, aq, F->q35_ao, F->mixer, nullptr, 1.0f, Ly.out.type, HD, E};
+            gf::MvJob o = {Ly.out.q, aq, F->q35_ao, F->mixer, nullptr, 1.0f, ao_type, HD, E};
             if (!gf::mv(&o, 1, s)) { err = "nemotron_h: attn_output"; return false; }
             if (F->prof_on) F->mark("nh_attn_out");
             add = F->mixer;
@@ -242,7 +256,7 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
             // the router and the shared expert's up, both on x
             gf::MvJob j[2];
             j[0] = {Ly.router, F->xq, F->x, F->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
-            j[1] = {Ly.nc_sh_up.q, F->xq, F->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
+            j[1] = {Ly.nc_sh_up.q, F->xq, F->x, sh, nullptr, 1.0f, ty(Ly.nc_sh_up.type, E, 16), E, FS};
             if (!gf::mv(j, 2, s)) { err = "nemotron_h: the router / shared expert projections"; return false; }
             if (F->prof_on) F->mark("nh_moe_mv");
             if (dumps) nh_dump(s, "ffn_moe_logits", il, F->rlog, NE);
@@ -265,13 +279,14 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
             if (F->bg_moe > 0 && !F->kda_graph_on) F->bg_drain(s, F->bg_moe, F->bg_moe_mask);
             // the shared expert while the fetches run: ReLU^2, its down -> sh_out
             const void* shq_in = nullptr;
-            if (quantized(Ly.nc_sh_down.type) && FS % 32 == 0) {
+            const int sd_type = ty(Ly.nc_sh_down.type, FS, 32);
+            if (quantized(sd_type) && FS % 32 == 0) {
                 hk::relu2_q8(sh, sh, shq, FS, s);
                 shq_in = shq;
             } else {
                 hk::relu2(sh, sh, FS, s);
             }
-            gf::MvJob sd = {Ly.nc_sh_down.q, shq_in, sh, F->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
+            gf::MvJob sd = {Ly.nc_sh_down.q, shq_in, sh, F->sh_out, nullptr, 1.0f, sd_type, FS, E};
             if (!gf::mv(&sd, 1, s)) { err = "nemotron_h: the shared expert's down"; return false; }
             if (F->prof_on) F->mark("nh_shexp");
             gf::moe_wait(md, E, s);

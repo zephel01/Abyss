@@ -19,6 +19,9 @@ namespace strata::kernels::glmf {
 
 constexpr int kTypeF32 = 0;
 constexpr int kTypeBF16 = 30;
+/// mv() only: Q8_0 rows (the GGUF's 34-byte blocks) against the FLOAT activations `xf` - the weights as stored, no
+/// q8_1 rounding of the input (nemotron_h's Mamba-2 projections).  n_in a multiple of 32, xf 16-byte aligned.
+constexpr int kTypeQ8F = 1008;
 
 /// y[r] = alpha * (W_r . x) + (bias ? bias[r] : 0) for r in [0, n_out).  Quantized types read
 /// `xq` (q8_1, n_in / 32 blocks); F32 / BF16 weights read `xf`.

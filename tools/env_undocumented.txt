@@ -242,6 +242,7 @@ STRATA_NC_MTP_TRACE  # src/core/nemochonk_fast_path.cu
 STRATA_NC_PREFILL  # src/core/glm_prefill.cu
 STRATA_NC_PREFILL_CPU  # src/core/glm_prefill.cu
 STRATA_NH_OWN_TAIL  # src/core/glm_prefill.cu
+STRATA_NH_Q8F  # src/core/nemotron_fast_path.cu
 STRATA_NH_PREFILL  # src/core/glm_prefill.cu
 STRATA_NC_WIN_COLS  # src/core/dsv4_verify.cu
 STRATA_NC_WIN_LANE  # src/core/nemochonk_fast_path.cu
