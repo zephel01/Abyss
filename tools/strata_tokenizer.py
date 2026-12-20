@@ -350,6 +350,11 @@ class Tokenizer:
             # (Xylolabs' ERNIE-5.5 GGUFs, llama.cpp PR #31925's name: the same vocabulary and merges as ours, checked
             # token by token - worklog 2026-11-28_ernie55-xylolabs.md)
             pre = "ernie55"
+        if md.get("general.architecture") == "muse-glimmer" and pre == "llama4":
+            # (Muse-Glimmer-1.5 GGUFs made by an older converter name the pre-tokenizer "llama4" - AtomicChat's
+            # Uncensored, OBLITERATUS's: the vocabulary, merges and token types are Meta's file's, which names
+            # "inkling2" - the same GPT-4o splits with ignore_merges, as the model's tokenizer.json sets it)
+            pre = "inkling2"
         tk = cls(tokens, list(md["tokenizer.ggml.merges"]), types, pre, special)
         tk.gguf_add_bos = bool(md.get("tokenizer.ggml.add_bos_token"))   # (extract: a tekken pack's add_bos_token)
         return tk
