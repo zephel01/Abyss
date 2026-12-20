@@ -473,6 +473,34 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | --- | ---: | --- | ---: | ---: | --- |
 | `UD-Q4_K_XL`（unsloth。既定） | 15.7 GB | KL 0.00037、top-1 一致 99.3% | 87（llama.cpp 85） | 4,427 / 4,283 / 3,920（llama.cpp 4,223 / 4,006 / 3,738） | 16〜32 GB の NVIDIA GPU + RAM 32 GB |
 | `Q8_0`（unsloth） | 29.6 GB | KL 0.00046、top-1 一致 98.6% | 53（llama.cpp 53） | 4,229 / 4,053 / 3,812（llama.cpp 4,104 / 3,918 / 3,665） | 32 GB の NVIDIA GPU（DFlash-2 ドラフターの入る余地なし） |
+| `INT4-Q4_K`（Meta 自身。`--model muse-glimmer-meta`） | 15.7 GB | KL 0.00037、top-1 一致 99.0% | 87（llama.cpp 87） | 2K で 4,486（llama.cpp 4,220） | UD-Q4_K_XL と同じ。Meta のファイル、画像エンコーダー、ドラフター |
+| `Q4_K_M`（AtomicChat の Uncensored。`--model muse-glimmer-unc`） | 16.9 GB | KL 0.00048、top-1 一致 98.8% | 79（llama.cpp 82） | 2K で 4,247（llama.cpp 3,998） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
+| `IQ4_XS`（AtomicChat の Uncensored。`--quant IQ4_XS`） | 15.2 GB | KL 0.00049、top-1 一致 99.1% | 88（llama.cpp 91） | 2K で 4,401（llama.cpp 4,511） | 同じ。いちばん小さいファイル |
+| `UD-Q4_K_XL`（Kujirachan の CHiPS-Abliterated。`--model muse-glimmer-chips`） | 15.7 GB | KL 0.00042、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,464（llama.cpp 4,208） | UD-Q4_K_XL と同じ。作者が拒否を減らしたもの |
+| `Q4_K_M`（OBLITERATUS の OBLITERATED。`--model muse-glimmer-oblit`） | 17.3 GB | KL 0.00047、top-1 一致 98.8% | 79（llama.cpp 81） | 2K で 4,227（llama.cpp 3,923） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの。ツール呼び出しはほとんど使えません |
+
+**ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 4 つ増えました。どれもコミットに固定し、
+大きさと SHA-256 を確かめます。エンジンの経路、テンプレート、サンプリングは同じです。2026-12-20 に上の行と同じ方法で
+測りました（KL はトークンごとの経路。プロンプトの経路との差は 0.00003 以内）。
+- `muse-glimmer-meta`: Meta 自身の [GGUF](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF)（コミット `916bf4e`）。量子化を意識した学習の INT4 の重みを Q4_K として
+  入れたものです。画像はこのリポジトリの mmproj（`mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`、1.66 GB。行列は Q4_1 / Q8_0。
+  常駐するエンコーダーの VRAM は 4.6 GiB ではなく 2.5 GiB）、`--dflash` はこのリポジトリの INT4 のドラフター（1.88 GB。
+  139〜200 tok/s、出力は同じ）を使います。Apache-2.0。リポジトリには Meta の利用ポリシー（`USAGE_POLICY.md`）もあるので、
+  使う前に読んでください。
+- `muse-glimmer-unc`: AtomicChat の [Uncensored](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)（コミット `8ef2a4b`）。`Q4_K_M` か `--quant IQ4_XS`。mmproj は
+  unsloth のものと 1 バイトも違わないので、セットアップは unsloth のものを使います。測った 4,599 位置のうち 1 か所で、
+  このモデルの出力は 2 つの答えの間で入れ替わります（llama.cpp どうしでも、バッチの大きさを変えるとそこで KL が
+  11〜12 動きます）。上の KL はその 1 か所を除いた値です（含めると、その位置が当たる経路の平均は 0.0030）。
+- `muse-glimmer-chips`: Kujirachan の [CHiPS-Abliterated](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF)（コミット `db97750`）。unsloth の UD-Q4_K_XL の 731 個の
+  テンソルのうち 13 個を書き換えたものです。リポジトリに mmproj が無いので unsloth のものを使います。
+- `muse-glimmer-oblit`: OBLITERATUS の [OBLITERATED](https://huggingface.co/OBLITERATUS/Muse-Glimmer-1.5-30B-OBLITERATED)（コミット `9d40e2d`）。`Q4_K_M`。mmproj のテンソルは unsloth の
+  ものと同じなので、セットアップは unsloth のものを使います。このファイルはメッセージの見出しに宛先を書かないため、
+  ツール呼び出しはほとんど呼び出しとして返りません（ここでは 6 回のうち 0 回。llama.cpp でも同じ文字列になります）。
+
+拒否を編集した 3 つのファイルでも、`--dflash` で Meta の INT4 のドラフター（1.88 GB）が使えます（貪欲 256 トークン、
+コード / 説明 / 日本語: Uncensored の Q4_K_M は 151 / 153 / 150 tok/s（n-gram のドラフトでは 82〜85）、CHiPS は
+173 / 173 / 107（87〜90）、OBLITERATED は 126 / 124 / 119（78〜80）。トークンは同じ）。こうしたモデルが書く内容は
+使う人の責任です。
 
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
