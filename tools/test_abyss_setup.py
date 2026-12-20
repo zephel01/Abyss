@@ -698,6 +698,24 @@ class MuseDflashStep(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.run_step(dflash=True)
 
+    def test_a_drafter_already_there_is_checked_not_fetched(self):
+        # (a plain mirror of the repo - Meta's drafter sits in muse-glimmer-meta's own model folder): no download, not
+        # even the server's HEAD request
+        self.dst.parent.mkdir(parents=True)
+        self.dst.write_bytes(b"GGUF dflash" * 100)
+        with mock.patch.object(A.S, "download", side_effect=AssertionError("fetched again")):
+            self.assertEqual(self.run_step(dflash=True)["STRATA_MUSE_DFLASH"], str(self.dst))
+
+    def test_every_muse_key_takes_the_flags(self):
+        # (setup's option check let --dflash / --no-dflash through for Qwen's keys only: muse-glimmer --dflash stopped
+        # there before its drafter step was reached)
+        for key in A.MUSE_KEYS:
+            for flag in ("--dflash", "--no-dflash"):
+                with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, flag]), \
+                        mock.patch.object(A.S, "step", side_effect=RuntimeError("past the option check")), \
+                        self.assertRaisesRegex(RuntimeError, "past the option check"):
+                    A.main()
+
     def test_the_pin(self):
         name, size, sha = self.PINNED["file"]
         self.assertEqual((name, self.PINNED["folder"]), ("dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf", "dflash"))

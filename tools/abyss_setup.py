@@ -3760,9 +3760,10 @@ def main() -> int:
                      (f"; {model['repo']} has {', '.join(any_found['names'])} (--quant list)" if any_found else ""))
     if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
-    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS:
-        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's and "
-                 "Qwen4-35B-A3B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b and its derivatives)")
+    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS + MUSE_KEYS:
+        ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's, "
+                 "Qwen4-35B-A3B's and Muse-Glimmer-1.5-30B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b "
+                 "and its derivatives / muse-glimmer and its other makers' files)")
     if a.mtp and a.no_mtp:
         ap.error("--mtp and --no-mtp together")
     if a.no_repair and not model.get("repair_lora"):
