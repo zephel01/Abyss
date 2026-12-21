@@ -112,7 +112,11 @@
                                              measured, as fast as -ud)
     ./setup-deepseek.sh --model nemochonk-nano-ud  the same, unsloth's UD-Q4_K_XL (53.4 GB, 2 shards: the experts in
                                              Mistral's own MXFP4, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM) - the
-                                             recommended, measured file. Images on every key: unsloth's mmproj (3.4 GB)
+                                             measured file closest to the original
+    ./setup-deepseek.sh --model nemochonk-nano-q6  the same, zephel01's Q6_K-MXFP4 (54.2 GB, 2 shards: Mistral's
+                                             MXFP4 experts, the rest Q6_K; a 24-32 GB GPU + 64 GB RAM) - the
+                                             recommended file: ~10% faster than -ud (171-173 tok/s on an RTX 5090),
+                                             KL 0.0034 (-ud 0.0014). Images on every key: unsloth's mmproj (3.4 GB)
     ./setup-deepseek.sh --model memt-flash   MemT-1.0-Flash (MemTensor, DeepSeek V4 Flash 0731 with a native memory; BETA,
                                              NVIDIA only): zephel01's 9.3 GB overlay over the v4 --quant 32G96G (L97)
                                              shards, which it sets up too (kept when already there), for a 32 GB GPU +
@@ -484,7 +488,7 @@ NEMOCHONK_LICENSE = ("License: Mistral 5 Ecosystem Open-Weight License (LICENSE.
 # the experts' bytes in each file, in GB (tools/iq_pack.py's native_experts.txt total, 28 MoE layers x 512 experts):
 # what VRAM + the RAM tier hold between them; the rest of a file (~5-7 GB, served as stored) and the caches are VRAM's
 NEMOCHONK_EXPERTS_GB = {"IQ2_XXS": 23.5, "Q4_K_M": 55.7, "IQ2_M": 29.8, "MXFP4_MOE": 47.9, "MXFP4": 47.9,
-                        "UD-Q4_K_XL": 47.9}
+                        "UD-Q4_K_XL": 47.9, "Q6_K-MXFP4": 47.9}
 # the model's own chat template (Mistral's, tokenizer v15: tools, [THINK] reasoning, [MODEL_SETTINGS] reasoning_effort
 # low / high / max, high when absent - the one ggml-org's and lmstudio-community's files carry, 4,959 bytes).
 # AtomicChat's files carry a simplified one (787 bytes: system / user / assistant text only - no tools, no [THINK],
@@ -528,6 +532,11 @@ NEMOCHONK_FILES = {
                         "acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d"),
                        ("UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf", 3858659584,
                         "c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4"))},
+    "nemochonk-nano-q6": {
+        "Q6_K-MXFP4": (("Q6_K-MXFP4/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4-54G-00001-of-00002.gguf", 47676783488,
+                        "603450499bcdced0591b677d210ed433592ae3441f2b6fc03f464c965275038d"),
+                       ("Q6_K-MXFP4/NemoChonk-Nano-95B-A7B-Preview-Q6_K-MXFP4-54G-00002-of-00002.gguf", 6482822752,
+                        "f474ab689da60052ee20f6d889f2062a8e39adc3eed91af481aaf1c0cd24a216"))},
 }
 
 
@@ -1714,6 +1723,14 @@ MODELS = {
     #                        Mistral's own MXFP4, every other matrix Q8_0, no MTP block in the file - the repo has it
     #                        apart, mtp/, not taken; unsloth's chat template is its own text (10,060 bytes) and renders
     #                        the 35 golden requests of tools/fixtures/nemochonk_chat_golden.json as Mistral's does)
+    #   nemochonk-nano-q6    zephel01's Q6_K-MXFP4 (54.2 GB, 2 shards in the repo's Q6_K-MXFP4/ folder; 2026-12-21):
+    #                        our BF16 + MXFP4 conversion with every dense matrix requantized to Q6_K (token embedding
+    #                        Q8_0, output Q6_K, no imatrix), the experts Mistral's own MXFP4 as released.  The dense
+    #                        weights are read whole for every token: 3.45 GB instead of 4.28 at Q8_0.  RTX 5090, RAM
+    #                        tier 60, a 128K context, plain decode: 171-173 tok/s (UD-Q4_K_XL 156); against llama.cpp
+    #                        on our BF16 + MXFP4 file (8-bit activations, 9 chunks): KL 0.0034, same top-1 96.2%, PPL
+    #                        11.739 (UD-Q4_K_XL on the same base: KL 0.0014, 97.8%, 11.723; the base 11.716).  Dense
+    #                        Q4_K was measured too (181-184 tok/s, KL 0.0196, 91.9%) and not published
     # The engine in this version (2026-12-19): a batched prompt path (chunked gated delta product, the DSA indexer, the
     # lend shadow), decode with the CPU lane on by default (the RAM tier's experts computed on the CPU; off:
     # STRATA_NC_CPU_LANE=0), context NEMOCHONK_CONTEXT, MTP drafts opt-in only (STRATA_NC_MTP=1, unsloth's mtp/ folder
@@ -1748,6 +1765,9 @@ MODELS = {
     "nemochonk-nano-ud": nemochonk_entry(
         "nemochonk-nano-ud", "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
         "25d0e9572ce7fec24a70273d1b1e745f5f052290", "UD-Q4_K_XL", "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
+    "nemochonk-nano-q6": nemochonk_entry(
+        "nemochonk-nano-q6", "zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "2816f1b2a7e0baa8a59c586b270874e23462e1df", "Q6_K-MXFP4",
+        "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
 }
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
@@ -3699,10 +3719,12 @@ def main() -> int:
                     "(AtomicChat's, refusals edited out by its maker: IQ2_XXS or Q4_K_M), nemochonk-nano-ggml: the same, "
                     "ggml-org's IQ2_M (a 32 GB GPU + 32 GB RAM; or MXFP4), nemochonk-nano-lms: the same, lmstudio-community's "
                     "MXFP4_MOE (a 24-32 GB GPU + 64 GB RAM), nemochonk-nano-ud: the same, unsloth's UD-Q4_K_XL (MXFP4 "
-                    "experts, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM - the recommended, measured file)")
+                    "experts, the rest Q8_0; a 24-32 GB GPU + 64 GB RAM - measured, the closest to the original), "
+                    "nemochonk-nano-q6: the same, zephel01's Q6_K-MXFP4 (MXFP4 experts, the rest Q6_K; a 24-32 GB GPU + "
+                    "64 GB RAM - the recommended file, ~10%% faster than nemochonk-nano-ud)")
     ap.add_argument("--quant", help="list: the quants --model takes (v41-1214-ud: every set of the repo, verified or "
                     "not), and nothing else is done; v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
-                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; muse-glimmer-meta: INT4-Q4_K; muse-glimmer-unc: Q4_K_M (default) or IQ4_XS; muse-glimmer-chips: UD-Q4_K_XL; muse-glimmer-abl: Mix-18G (default) or Mix-12G; cascade3: IQ4_NL (default), Q4_0 or Q5_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
+                    "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; muse-glimmer-meta: INT4-Q4_K; muse-glimmer-unc: Q4_K_M (default) or IQ4_XS; muse-glimmer-chips: UD-Q4_K_XL; muse-glimmer-abl: Mix-18G (default) or Mix-12G; cascade3: IQ4_NL (default), Q4_0 or Q5_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL; nemochonk-nano-q6: Q6_K-MXFP4.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
@@ -3973,8 +3995,8 @@ def main() -> int:
         S.say(f"  {model['title']} is new in this version (BETA): a context of {NEMOCHONK_CONTEXT:,} tokens, "
               "images too (unsloth's mmproj), "
               "the RAM tier's experts computed on the CPU lane; MTP drafts opt-in (STRATA_NC_MTP=1: faster on code and short answers, even on long prose)")
-        S.say("  Measured on an RTX 5090 + RAM tier 60 GB: unsloth's UD-Q4_K_XL (--model nemochonk-nano-ud, the tested "
-              "file) decodes 156-159 tok/s, lmstudio's MXFP4_MOE 157-160, ggml-org's MXFP4 116-117; the other files load but "
+        S.say("  Measured on an RTX 5090 + RAM tier 60 GB: zephel01's Q6_K-MXFP4 (--model nemochonk-nano-q6, the "
+              "recommended file) decodes 171-173 tok/s, unsloth's UD-Q4_K_XL (--model nemochonk-nano-ud) 156-159, lmstudio's MXFP4_MOE 157-160, ggml-org's MXFP4 116-117; the other files load but "
               "are not fully measured (their sizes are computed)")
         S.say("  " + NEMOCHONK_LICENSE)
         if model.get("chat_template"):
