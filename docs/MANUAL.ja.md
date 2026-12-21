@@ -230,6 +230,7 @@ Open-Weight License**（モデルをサービスとして他者に提供する�
 
 ```sh
 ./setup-deepseek.sh --model nemochonk-nano-q6 --download-model                   # zephel01 の Q6_K-MXFP4（2 分割、54.2 GB。推奨）
+./setup-deepseek.sh --model nemochonk-nano-q4 --download-model                   # zephel01 の Q4_K-MXFP4（2 分割、53.4 GB。約 6% 速く、元からは遠い）
 ./setup-deepseek.sh --model nemochonk-nano-ud --download-model                   # unsloth の UD-Q4_K_XL（2 分割、53.4 GB。元に最も近い）
 ./setup-deepseek.sh --model nemochonk-nano --download-model                      # AtomicChat の IQ2_XXS（28.9 GB）
 ./setup-deepseek.sh --model nemochonk-nano --quant Q4_K_M --download-model       # AtomicChat の Q4_K_M（2 分割、59.1 GB）
@@ -2171,8 +2172,10 @@ DSpark のヘッドがありません）、OpenAI / Anthropic のツール呼び
 1 つのリポジトリに 2 つあるものは `--quant` で選びます。どのファイルもコミットを固定し、SHA-256 で確かめます。
 **推奨は zephel01 の Q6_K-MXFP4（`--model nemochonk-nano-q6`）です**。エキスパートは Mistral 自身の MXFP4 のままで、
 エキスパート以外の行列を Q6_K にしたものです。この部分は 1 トークンごとに全部読むので、Q8_0 のファイルより約 1 割速くなります
-（RTX 5090、128K: 171〜173 tok/s。UD-Q4_K_XL は 156）。その分、元からのずれ（llama.cpp で BF16 を動かしたものとの KL）は
-0.0034 で、UD-Q4_K_XL の 0.0014 より大きくなります。元に最も近いものがほしいときは UD-Q4_K_XL を使ってください。
+（RTX 5090、128K: 168〜173 tok/s。UD-Q4_K_XL は 156）。その分、元からのずれ（llama.cpp で BF16 を動かしたものとの KL）は
+0.0028 で（v1.3.287 から。imatrix を使って作り直しました。前は 0.0034）、UD-Q4_K_XL の 0.0014 より大きくなります。
+元に最も近いものがほしいときは UD-Q4_K_XL を使ってください。エキスパート以外を Q4_K にした Q4_K-MXFP4
+（`--model nemochonk-nano-q4`、v1.3.287）は、さらに約 6% 速く（180〜184 tok/s）、KL は 0.0154 です。
 これと unsloth の UD-Q4_K_XL、lmstudio-community の MXFP4_MOE（UD と同じ速さ）、
 ggml-org の MXFP4（BF16。llama.cpp に最も近く、デコード約 117 tok/s）は測ってあります。ほかのファイルは読み込めますが、
 十分には測っていません:
@@ -2180,6 +2183,7 @@ ggml-org の MXFP4（BF16。llama.cpp に最も近く、デコード約 117 tok/
 | `--model` | ファイル | サイズ | エキスパート | 向き |
 | --- | --- | ---: | --- | --- |
 | `nemochonk-nano-q6` | [zephel01](https://huggingface.co/zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF) の `Q6_K-MXFP4`（2 分割。**推奨、測定済み**） | 54.2 GB | 47.9 GB、Mistral 自身の MXFP4。残りは Q6_K | 24〜32 GB の GPU + RAM 64 GB |
+| `nemochonk-nano-q4` | zephel01 の `Q4_K-MXFP4`（2 分割。測定済み、速いが元からは遠い） | 53.4 GB | 47.9 GB、Mistral 自身の MXFP4。残りは Q4_K | 24〜32 GB の GPU + RAM 64 GB |
 | `nemochonk-nano-ud` | [unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) の `UD-Q4_K_XL`（2 分割。測定済み、元に最も近い） | 53.4 GB | 47.9 GB、Mistral 自身の MXFP4。残りは Q8_0 | 24〜32 GB の GPU + RAM 64 GB |
 | `nemochonk-nano` | [AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF) の `IQ2_XXS`（既定） | 28.9 GB | 23.5 GB、IQ2_XXS（2 層の down は Q2_K） | 32 GB の GPU: 全部 VRAM |
 | `nemochonk-nano --quant Q4_K_M` | AtomicChat の `Q4_K_M`（2 分割） | 59.1 GB | 55.7 GB、Q4_K / Q6_K | 24〜32 GB の GPU + RAM 64 GB |
@@ -2189,7 +2193,7 @@ ggml-org の MXFP4（BF16。llama.cpp に最も近く、デコード約 117 tok/
 | `nemochonk-nano-ggml --quant MXFP4` | ggml-org の `MXFP4`（ほかの行列は BF16） | 59.9 GB | 47.9 GB、Mistral 自身の MXFP4 | 32 GB の GPU + RAM 64 GB |
 | `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF) の `MXFP4_MOE`（2 分割） | 55.2 GB | 47.9 GB、Mistral 自身の MXFP4 | 24〜32 GB の GPU + RAM 64 GB |
 
-設定ファイルは `abyss-nemochonk-nano-q6-q6_k-mxfp4.json`、`abyss-nemochonk-nano-ud-q4_k_xl.json`、`abyss-nemochonk-nano-iq2_xxs.json`、
+設定ファイルは `abyss-nemochonk-nano-q6-q6_k-mxfp4.json`、`abyss-nemochonk-nano-q4-q4_k-mxfp4.json`、`abyss-nemochonk-nano-ud-q4_k_xl.json`、`abyss-nemochonk-nano-iq2_xxs.json`、
 `abyss-nemochonk-nano-q4_k_m.json`、`abyss-nemochonk-nano-unc-iq2_xxs.json`、`abyss-nemochonk-nano-unc-q4_k_m.json`、
 `abyss-nemochonk-nano-ggml-iq2_m.json`、`abyss-nemochonk-nano-ggml-mxfp4.json`、`abyss-nemochonk-nano-lms-mxfp4_moe.json` で、サンプリングはモデルカードの値（temperature 1.0、top_p 1.0、min_p 0.005）です。
 GPU に入らないエキスパートは RAM 層に置きます。セットアップは PC の RAM に合わせて `STRATA_GLM_RAM_GB` を決めます（32 GB なら

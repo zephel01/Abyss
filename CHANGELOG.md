@@ -7,6 +7,28 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.287 - 2026-12-22
+
+**NemoChonk-Nano: zephel01's Q6_K-MXFP4 remade with an importance matrix (closer to the original, same speed), and a
+lighter Q4_K-MXFP4: `--model nemochonk-nano-q4`.**
+- `--model nemochonk-nano-q6` now takes zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF at commit `c2e03b4`: the
+  `Q6_K-MXFP4` files remade with llama.cpp's importance matrix (`-imat-` in their names; 400 x 512 tokens of mixed
+  calibration text, not the text KL is measured on). Same size and layout (54.2 GB, 2 shards, MXFP4 experts as
+  Mistral released them). The first upload (no imatrix) stays in the repo's history at `2816f1b`.
+- New `--model nemochonk-nano-q4`: the same repo's `Q4_K-MXFP4` (53.4 GB, 2 shards): the dense weights in Q4_K with the
+  same imatrix - ~6% faster, further from the original.
+- Setup: when a pack was made from another file of the same folder (the earlier Q6_K upload), it is kept as
+  `pack.old` and the new file is packed; it was reused before. The old `-54G-` shards can be deleted by hand.
+- Measured (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60, a 128K context, plain decode, 256 tokens; KL against
+  llama.cpp on our BF16 + MXFP4 file with 8-bit activations, 4,599 positions; base perplexity 11.716):
+
+  | file | decode | KL | same top token | perplexity |
+  | --- | ---: | ---: | ---: | ---: |
+  | Q6_K-MXFP4, imatrix (`nemochonk-nano-q6`, recommended) | 168-173 tok/s | 0.0028 | 97.1% | 11.718 |
+  | Q4_K-MXFP4, imatrix (`nemochonk-nano-q4`) | 180-184 tok/s | 0.0154 | 93.2% | 11.878 |
+  | Q6_K-MXFP4 without imatrix (v1.3.286) | 171-173 tok/s | 0.0034 | 96.2% | 11.739 |
+  | unsloth UD-Q4_K_XL (`nemochonk-nano-ud`) | 156 tok/s | 0.0014 | 97.8% | 11.723 |
+
 ## v1.3.286 - 2026-12-21
 
 **NemoChonk-Nano: zephel01's Q6_K-MXFP4, ~10% faster decode - the new recommended file: `--model nemochonk-nano-q6`.**

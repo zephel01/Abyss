@@ -228,6 +228,7 @@ more than $1B of yearly revenue, needs a commercial license from Mistral):
 
 ```sh
 ./setup-deepseek.sh --model nemochonk-nano-q6 --download-model                   # zephel01's Q6_K-MXFP4 (2 shards, 54.2 GB; recommended)
+./setup-deepseek.sh --model nemochonk-nano-q4 --download-model                   # zephel01's Q4_K-MXFP4 (2 shards, 53.4 GB; ~6% faster, further from the original)
 ./setup-deepseek.sh --model nemochonk-nano-ud --download-model                   # unsloth's UD-Q4_K_XL (2 shards, 53.4 GB; closest to the original)
 ./setup-deepseek.sh --model nemochonk-nano --download-model                      # AtomicChat's IQ2_XXS (28.9 GB)
 ./setup-deepseek.sh --model nemochonk-nano --quant Q4_K_M --download-model       # AtomicChat's Q4_K_M (2 shards, 59.1 GB)
@@ -2284,14 +2285,17 @@ latent MoE of 512 experts, top 10, in 28 blocks) from third-party GGUFs, as thei
 `--model`, with `--quant` where a repo has two files set up; every file is pinned to a commit and checked against its
 SHA-256. **zephel01's Q6_K-MXFP4 (`--model nemochonk-nano-q6`) is the recommended file**: the experts in Mistral's own MXFP4 as
 released, every other matrix Q6_K. Those are read whole for every token, so it decodes ~10% faster than the Q8_0 files
-(RTX 5090, 128K: 171-173 tok/s; UD-Q4_K_XL 156), and it is a little further from the original (KL against llama.cpp
-on BF16: 0.0034; UD-Q4_K_XL 0.0014) - take UD-Q4_K_XL for the closest file. It, unsloth's UD-Q4_K_XL,
+(RTX 5090, 128K: 168-173 tok/s; UD-Q4_K_XL 156), and it is a little further from the original (KL against llama.cpp
+on BF16: 0.0028 since v1.3.287, remade with an importance matrix - 0.0034 before; UD-Q4_K_XL 0.0014) - take UD-Q4_K_XL
+for the closest file. Its Q4_K-MXFP4 (`--model nemochonk-nano-q4`, v1.3.287) has the dense weights in Q4_K: ~6% faster
+again (180-184 tok/s), KL 0.0154. It, unsloth's UD-Q4_K_XL,
 lmstudio-community's MXFP4_MOE (as fast as UD) and ggml-org's MXFP4 (BF16, closest to llama.cpp, ~117 tok/s decode) are measured; the others load, but are
 not fully measured:
 
 | `--model` | file | size | experts | for |
 | --- | --- | ---: | --- | --- |
 | `nemochonk-nano-q6` | [zephel01](https://huggingface.co/zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `Q6_K-MXFP4` (2 shards; **recommended, measured**) | 54.2 GB | 47.9 GB, Mistral's own MXFP4; the rest Q6_K | a 24-32 GB GPU + 64 GB RAM |
+| `nemochonk-nano-q4` | zephel01's `Q4_K-MXFP4` (2 shards; measured, faster, further from the original) | 53.4 GB | 47.9 GB, Mistral's own MXFP4; the rest Q4_K | a 24-32 GB GPU + 64 GB RAM |
 | `nemochonk-nano-ud` | [unsloth](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `UD-Q4_K_XL` (2 shards; measured, closest to the original) | 53.4 GB | 47.9 GB, Mistral's own MXFP4; the rest Q8_0 | a 24-32 GB GPU + 64 GB RAM |
 | `nemochonk-nano` | [AtomicChat](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-GGUF)'s `IQ2_XXS` (the default) | 28.9 GB | 23.5 GB, IQ2_XXS (Q2_K down in 2 layers) | a 32 GB GPU: all in VRAM |
 | `nemochonk-nano --quant Q4_K_M` | AtomicChat's `Q4_K_M` (2 shards) | 59.1 GB | 55.7 GB, Q4_K / Q6_K | a 24-32 GB GPU + 64 GB RAM |
@@ -2301,7 +2305,7 @@ not fully measured:
 | `nemochonk-nano-ggml --quant MXFP4` | ggml-org's `MXFP4` (every other matrix BF16) | 59.9 GB | 47.9 GB, Mistral's own MXFP4 | a 32 GB GPU + 64 GB RAM |
 | `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `MXFP4_MOE` (2 shards) | 55.2 GB | 47.9 GB, Mistral's own MXFP4 | a 24-32 GB GPU + 64 GB RAM |
 
-The configs are `abyss-nemochonk-nano-q6-q6_k-mxfp4.json`, `abyss-nemochonk-nano-ud-q4_k_xl.json`, `abyss-nemochonk-nano-iq2_xxs.json`,
+The configs are `abyss-nemochonk-nano-q6-q6_k-mxfp4.json`, `abyss-nemochonk-nano-q4-q4_k-mxfp4.json`, `abyss-nemochonk-nano-ud-q4_k_xl.json`, `abyss-nemochonk-nano-iq2_xxs.json`,
 `abyss-nemochonk-nano-q4_k_m.json`, `abyss-nemochonk-nano-unc-iq2_xxs.json`, `abyss-nemochonk-nano-unc-q4_k_m.json`,
 `abyss-nemochonk-nano-ggml-iq2_m.json`, `abyss-nemochonk-nano-ggml-mxfp4.json` and
 `abyss-nemochonk-nano-lms-mxfp4_moe.json`, with the model card's sampling (temperature 1.0, top_p 1.0, min_p 0.005).
