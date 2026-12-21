@@ -2443,14 +2443,16 @@ class NemoChonk(unittest.TestCase):
 
     def test_the_entries(self):
         self.assertEqual(A.NEMOCHONK_KEYS, ("nemochonk-nano", "nemochonk-nano-unc", "nemochonk-nano-ggml",
-                                            "nemochonk-nano-lms", "nemochonk-nano-ud"))
+                                            "nemochonk-nano-lms", "nemochonk-nano-ud",
+                                            "nemochonk-nano-q6"))
         want = {"nemochonk-nano": ("AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "IQ2_XXS", ("IQ2_XXS", "Q4_K_M")),
                 "nemochonk-nano-unc": ("AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF", "IQ2_XXS",
                                        ("IQ2_XXS", "Q4_K_M")),
                 "nemochonk-nano-ggml": ("ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF", "IQ2_M", ("IQ2_M", "MXFP4")),
                 "nemochonk-nano-lms": ("lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF", "MXFP4_MOE",
                                        ("MXFP4_MOE",)),
-                "nemochonk-nano-ud": ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "UD-Q4_K_XL", ("UD-Q4_K_XL",))}
+                "nemochonk-nano-ud": ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "UD-Q4_K_XL", ("UD-Q4_K_XL",)),
+                "nemochonk-nano-q6": ("zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "Q6_K-MXFP4", ("Q6_K-MXFP4",))}
         for key, (repo, quant, quants) in want.items():
             m = A.MODELS[key]
             self.assertEqual((m["repo"], m["quant"], m["quants"], m["prefix"]), (repo, quant, quants, key), key)
@@ -2478,9 +2480,10 @@ class NemoChonk(unittest.TestCase):
                                 ("nemochonk-nano-ggml", "IQ2_M"): 37037981248,
                                 ("nemochonk-nano-ggml", "MXFP4"): 59897383776,
                                 ("nemochonk-nano-lms", "MXFP4_MOE"): 55182539680,
-                                ("nemochonk-nano-ud", "UD-Q4_K_XL"): 53382844864})
+                                ("nemochonk-nano-ud", "UD-Q4_K_XL"): 53382844864,
+                                ("nemochonk-nano-q6", "Q6_K-MXFP4"): 54159606240})
         # AtomicChat's files: Mistral's template goes into the pack; the two others carry it
-        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True, False, False, False])
+        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True, False, False, False, False])
 
     def test_the_download_urls_are_pinned(self):
         m = A.MODELS["nemochonk-nano"]

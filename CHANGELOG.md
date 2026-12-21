@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.286 - 2026-12-21 (draft)
+
+**NemoChonk-Nano: zephel01's Q6_K-MXFP4, ~10% faster decode - the new recommended file: `--model nemochonk-nano-q6`.**
+- `./setup-deepseek.sh --model nemochonk-nano-q6`: zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF at commit `2816f1b`,
+  `Q6_K-MXFP4` (54.2 GB, 2 shards, size and SHA-256 pinned). The experts are Mistral's own MXFP4 as released; every
+  other matrix is Q6_K (token embedding Q8_0), requantized from our BF16 + MXFP4 conversion without an imatrix.
+- Why: the dense weights are read whole for every token (4.28 GB at Q8_0, 3.45 GB at Q6_K), and on an RTX 5090 they
+  were the largest part of a decode step. No engine change: the engine already serves Q6_K dense weights as stored.
+- Measured (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60, a 128K context, plain decode, 256 tokens; KL against
+  llama.cpp on our BF16 + MXFP4 file with 8-bit activations, 4,599 positions; base perplexity 11.716):
+
+  | file | decode | KL | same top token | perplexity |
+  | --- | ---: | ---: | ---: | ---: |
+  | Q6_K-MXFP4 (`nemochonk-nano-q6`, recommended) | 171-173 tok/s | 0.0034 | 96.2% | 11.739 |
+  | unsloth UD-Q4_K_XL (`nemochonk-nano-ud`) | 156 tok/s | 0.0014 | 97.8% | 11.723 |
+  | dense Q4_K (not published) | 181-184 tok/s | 0.0196 | 91.9% | 11.859 |
+
+  UD-Q4_K_XL stays set up and measured: take it for the file closest to the original. llama.cpp reads the new file
+  too (`nemochonk` builds).
+
 ## v1.3.285 - 2026-12-21
 
 **Muse-Glimmer-1.5-30B abliterated by orcarouter: `--model muse-glimmer-abl`.**
