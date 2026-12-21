@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.286 - 2026-12-21 (draft)
+## v1.3.286 - 2026-12-21
 
 **NemoChonk-Nano: zephel01's Q6_K-MXFP4, ~10% faster decode - the new recommended file: `--model nemochonk-nano-q6`.**
 - `./setup-deepseek.sh --model nemochonk-nano-q6`: zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF at commit `2816f1b`,
