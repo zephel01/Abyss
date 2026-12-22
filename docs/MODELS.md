@@ -502,6 +502,8 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `Mix-12G` (orcarouter's abliterated; `--quant Mix-12G`) | 12.0 GB | KL 0.00056, top-1 98.8% | 94 (llama.cpp 98) | 4,131 (llama.cpp 4,004) at 2K | the same; its maker: long reasoning and math clearly degrade |
 | `IQ3_XXS` (ISTA-DASLab's GSQ-RCO; `--model muse-glimmer-gsq`) | 12.6 GB | KL 0.00041, top-1 99.0% | 102 (llama.cpp 107) | 3,027 (llama.cpp 3,707) at 2K | a 12-16 GB NVIDIA GPU (~10 GB on the GPU) |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S` (the same; `--quant`) | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96 (llama.cpp 119 / 113 / 102) | 2,868 / 3,028 / 3,131 (llama.cpp 3,598 / 3,560 / 3,816) at 2K | the same |
+| `3.1bpw` (Ora Computing's; `--model muse-glimmer-ora`) | 10.7 GB | KL 0.00049, top-1 98.8% | 100 (llama.cpp 102) | 3,748 (llama.cpp 3,858) at 2K | a 12-16 GB NVIDIA GPU |
+| `2.5bpw` (the same; `--quant 2.5bpw`) | 8.9 GB | KL 0.00057, top-1 98.6% | 114 (llama.cpp 115) | 4,004 (llama.cpp 3,893) at 2K | the same |
 
 **Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
 with its size and SHA-256, on the same engine path, template and sampling; measured 2026-12-20 the same way as the
@@ -544,6 +546,17 @@ default; the maker's AIME25 / GPQA-Diamond / LiveCodeBench v6 average is 99.7% o
 103 / 106 / 100 with the n-gram drafts; the same tokens). Measured 2026-12-22 as above (the prompt path
 0.00043-0.00048). Decode is 4-5% behind llama.cpp, and a 2K prompt ~20% behind: these files' i-quant matrices take
 a slower prompt path than the K-quant files above.
+
+**Ora Computing's GGUFs (v1.3.290).** `muse-glimmer-ora`: Ora Computing's [GGUFs](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF)
+(commit `58f7004`; Apache-2.0). Meta's weights: the maker measures each layer's sensitivity, gives each layer a stock
+llama.cpp type under a size budget, then quantizes on calibration data. `3.1bpw` (10.7 GB, default; the maker's
+average over eight benchmarks is 100.1% of the original's, KL 0.050 against it) and `2.5bpw` (8.9 GB, 98.9%).
+llama.cpp's perplexity on our text: 12.51 / 14.96 (GSQ-RCO IQ3_XXS, 12.6 GB: 12.67; IQ2_XS, 11.0 GB: 14.16). Images
+use unsloth's mmproj (the repo has none); the repo's drafter is Meta's INT4 one byte for byte, so `--dflash` sets that
+up (3.1bpw: 153 / 134 / 95 tok/s on code / an explanation / Japanese against 103 / 104 / 98 with the n-gram drafts;
+the same tokens). Measured 2026-12-23 as above (the prompt path 0.00048 / 0.00056). Unlike the GSQ-RCO files, the
+prompt runs at llama.cpp's speed (2.5bpw a little faster). On the server checks one 2.5bpw Japanese answer repeated a
+sentence; 3.1bpw's did not.
 
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)
 

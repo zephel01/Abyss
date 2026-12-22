@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.290 - 2026-12-23
+
+**Muse-Glimmer-1.5-30B: Ora Computing's GGUFs, `--model muse-glimmer-ora` - 10.7 GB at the original's benchmark
+average (the maker's tests), with the prompt at llama.cpp's speed.**
+- New `--model muse-glimmer-ora`: [oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF)
+  at commit `58f7004` (Apache-2.0). Meta's weights with a stock llama.cpp type per layer, chosen by measured
+  sensitivity under a size budget. `3.1bpw` by default (10.7 GB; the maker's tests: 100.1% of the original's average
+  over eight benchmarks) or `--quant 2.5bpw` (8.9 GB, 98.9%). Images with unsloth's image encoder; the repo's drafter
+  is Meta's INT4 one byte for byte, so `--dflash` uses that. No engine change.
+- Measured (RTX 5090, all in VRAM; KL against llama.cpp on the same file, 4,599 positions):
+
+  | file | decode (llama.cpp) | 2K prompt (llama.cpp) | KL | same top token | llama.cpp perplexity |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 3.1bpw (default) | 100 tok/s (102) | 3,748 tok/s (3,858) | 0.00049 | 98.8% | 12.51 |
+  | 2.5bpw | 114 (115) | 4,004 (3,893) | 0.00057 | 98.6% | 14.96 |
+
+  For comparison, ISTA-DASLab's GSQ-RCO IQ3_XXS (12.6 GB) has a perplexity of 12.67 and its 2K prompt runs ~20% behind
+  llama.cpp. `--dflash` on 3.1bpw: 95-158 tok/s. The server checks (Japanese, reasoning effort low / high, tool calls,
+  a JSON schema; images on 3.1bpw) pass on both. One 2.5bpw Japanese answer repeated a sentence.
+
 ## v1.3.289 - 2026-12-22
 
 **DeepSeek V4.1 Flash 1214: huihui-ai's abliterated GGUF, `--model v41-1214-huihui` - refusals 1.2% at unsloth's

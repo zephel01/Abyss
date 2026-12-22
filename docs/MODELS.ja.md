@@ -483,6 +483,8 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | `Mix-12G`（orcarouter の abliterated。`--quant Mix-12G`） | 12.0 GB | KL 0.00056、top-1 一致 98.8% | 94（llama.cpp 98） | 2K で 4,131（llama.cpp 4,004） | 同じ。作者によると長い推論と数学がはっきり落ちる |
 | `IQ3_XXS`（ISTA-DASLab の GSQ-RCO。`--model muse-glimmer-gsq`） | 12.6 GB | KL 0.00041、top-1 一致 99.0% | 102（llama.cpp 107） | 2K で 3,027（llama.cpp 3,707） | 12〜16 GB の NVIDIA GPU（GPU には約 10 GB） |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S`（同じ。`--quant`） | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96（llama.cpp 119 / 113 / 102） | 2K で 2,868 / 3,028 / 3,131（llama.cpp 3,598 / 3,560 / 3,816） | 同じ |
+| `3.1bpw`（Ora Computing。`--model muse-glimmer-ora`） | 10.7 GB | KL 0.00049、top-1 一致 98.8% | 100（llama.cpp 102） | 2K で 3,748（llama.cpp 3,858） | 12〜16 GB の NVIDIA GPU |
+| `2.5bpw`（同じ。`--quant 2.5bpw`） | 8.9 GB | KL 0.00057、top-1 一致 98.6% | 114（llama.cpp 115） | 2K で 4,004（llama.cpp 3,893） | 同じ |
 
 **ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 3 つ増えました。どれもコミットに固定し、
 大きさと SHA-256 を確かめます。エンジンの経路、テンプレート、サンプリングは同じです。2026-12-20 に上の行と同じ方法で
@@ -524,6 +526,16 @@ LiveCodeBench v6 の平均でベースモデルの 99.7%）、`IQ2_XS`（2.50、
 Meta の INT4 のドラフター（IQ3_XXS: 144 / 132 / 106 tok/s。n-gram のドラフトでは 103 / 106 / 100。トークンは同じ）。
 2026-12-22 に上と同じ方法で測りました（プロンプトの経路は 0.00043〜0.00048）。生成は llama.cpp より 4〜5%、2K の
 プロンプトは約 20% 遅くなります。これらのファイルの i-quant の行列は、上の K 系のファイルより遅いプロンプトの経路を通ります。
+
+**Ora Computing の GGUF（v1.3.290）。** `muse-glimmer-ora`: Ora Computing の [GGUF](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF)（コミット `58f7004`。
+Apache-2.0）。Meta の重みについて、作者が層ごとに量子化の影響の大きさを測り、容量の予算の中で llama.cpp の標準の型を
+層ごとに割り当て、キャリブレーションのデータで量子化したものです。`3.1bpw`（10.7 GB、既定。作者の 8 つのベンチの平均で
+元のモデルの 100.1%、元との KL 0.050）と `2.5bpw`（8.9 GB、98.9%）。こちらのテキストでの llama.cpp のパープレキシティ:
+12.51 / 14.96（GSQ-RCO の IQ3_XXS 12.6 GB は 12.67、IQ2_XS 11.0 GB は 14.16）。画像は unsloth の mmproj（リポジトリには無い）。
+リポジトリのドラフターは Meta の INT4 のものとバイト単位で同じなので、`--dflash` はそれを使います（3.1bpw: コード / 説明 /
+日本語で 153 / 134 / 95 tok/s。n-gram のドラフトでは 103 / 104 / 98。トークンは同じ）。2026-12-23 に上と同じ方法で
+測りました（プロンプトの経路は 0.00048 / 0.00056）。GSQ-RCO と違い、プロンプトは llama.cpp と同じ速さです（2.5bpw は
+少し速い）。サーバーの確認では、2.5bpw の日本語の答えで 1 文の繰り返しが 1 回ありました（3.1bpw は無し）。
 
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
