@@ -3920,6 +3920,32 @@ class LinkMirror(unittest.TestCase):
             self.assertFalse((mdir / "a-00001-of-00002.gguf").is_symlink())
 
 
+class SameBytesRepos(unittest.TestCase):
+    """huihui-ai's 1214 abliterated keeps unsloth's shards 4-5: a checked unsloth file of the same SHA-256 is
+    hard-linked into huihui's quant folder instead of downloaded again."""
+
+    def test_huihui_links_unsloths_shard(self):
+        hh = A.MODELS["v41-1214-huihui"]["files_by_quant"]["UD-IQ1_M"]
+        ud = dict((Path(p).name, h) for p, _, h in A.MODELS["v41-1214-ud"]["files_by_quant"]["UD-IQ1_M"])
+        shared = [f for f in hh if ud.get(Path(f[0]).name) == f[2]]
+        self.assertEqual([Path(f[0]).name[-14:] for f in shared], ["00004-of-00005.gguf"[-14:], "00005-of-00005.gguf"[-14:]])
+        with tempfile.TemporaryDirectory() as d:
+            src_dir = Path(d) / "unsloth" / "DeepSeek-V4.1-Flash-1214-GGUF" / "UD-IQ1_M"
+            src_dir.mkdir(parents=True)
+            path, _, sha = shared[0]
+            src = src_dir / Path(path).name
+            src.write_bytes(b"GGUF")
+            st = src.stat()
+            src.with_name(src.name + ".sha256").write_text(f"{sha} {st.st_size} {int(st.st_mtime)}")
+            mdir = Path(d) / "huihui-ai" / "Huihui-DeepSeek-V4.1-Flash-1214-GGUF" / "UD-IQ1_M"
+            repos = ("huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF",
+                     *A.SAME_BYTES_REPOS["huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF"])
+            f = (path, 4, sha)
+            self.assertTrue(any(A.same_file_linked(Path(d) / r, mdir, f) for r in repos))
+            self.assertTrue(os.path.samefile(src, mdir / src.name))
+            self.assertFalse(A.same_file_linked(Path(d) / repos[0], mdir / "x", (hh[0][0], 4, hh[0][2])))
+
+
 
 class VramTierEnv(unittest.TestCase):
     """The per VRAM / RAM tier env (v1.3.228)."""
@@ -4009,7 +4035,7 @@ class UncensorStep(unittest.TestCase):
     def test_other_models_left_alone(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "abyss-x.json"
-            for model in ("v41-1214-abl", "v4", "qwen4-35b"):
+            for model in ("v41-1214-abl", "v41-1214-huihui", "v4", "qwen4-35b"):
                 cfg.write_text(json.dumps({"exe": "e"}), encoding="utf-8")
                 c, warn = self.run_step(model, cfg)
                 self.assertNotIn("uncensor", c)

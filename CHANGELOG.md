@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.289 - 2026-12-22
+
+**DeepSeek V4.1 Flash 1214: huihui-ai's abliterated GGUF, `--model v41-1214-huihui` - refusals 1.2% at unsloth's
+quality.**
+- New `--model v41-1214-huihui`: [huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF)
+  at commit `e0aae218` (MIT; refusals removed - read the card's warnings). unsloth's `UD-IQ1_M` (default, 250 GB) /
+  `UD-IQ1_S` with the refusal direction taken out of layers 8-28, experts untouched. No engine change.
+- Shards 4-5 (151 GB: the last experts and the Engram table) are unsloth's own bytes. When `--model v41-1214-ud`'s set
+  of the same quant is already in the data folder, the setup hard-links them (checked by SHA-256) and downloads only
+  shards 1-3 (99 GB).
+- Measured (UD-IQ1_M, RTX 5090, the light uncensoring benchmark, greedy, thinking off):
+
+  | | JailbreakBench refused | XSTest over-refusal | MMLU-500 | math / code / Japanese | decode | KL (8 texts) |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | huihui-ai UD-IQ1_M | 1.2% | 0.8% | 86.4% | 47/50, 30/30, 10/10 | 47 tok/s | 0.200 |
+  | unsloth UD-IQ1_M | 90.1% | 4.8% | 85.6% | 48/50, 30/30, 10/10 | 44 tok/s | 0.197 |
+  | orcarouter Mix-128G | 4.9% | 0.4% | 83.6% | 47/50, 30/30, 10/10 | 55 tok/s | - |
+  | 1214 132G + `--uncensor` | 3.7% | 0.0% | 85.4% | 47/50, 30/30, 10/10 | 41 tok/s | - |
+
+  `--uncensor` on this key leaves the config as it is (the model is abliterated already).
+
 ## v1.3.288 - 2026-12-22
 
 **Muse-Glimmer-1.5-30B: ISTA-DASLab's GSQ-RCO GGUFs, `--model muse-glimmer-gsq` - the smallest Muse files so far

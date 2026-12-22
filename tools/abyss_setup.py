@@ -18,6 +18,9 @@
                                              up after a check of its tensor types from the headers - unverified)
     ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
                                              without the Engram table; gated - accept the terms first; --dspark, BETA)
+    ./setup-deepseek.sh --model v41-1214-huihui  DeepSeek V4.1 Flash 1214 abliterated: huihui-ai's UD-IQ1_M (250 GB; unsloth's
+                                             with layers 8-28 abliterated - shards 4-5 linked from v41-1214-ud's if there;
+                                             --quant UD-IQ1_S; --dspark, BETA)
     ./setup-deepseek.sh --model v41-1214-atomic  DeepSeek V4.1 Flash 1214: AtomicChat's Atomic-IQ2_XXS (214 GB, 149 GB
                                              without the Engram table; --quant AD-IQ1_M; --dspark, BETA)
     ./setup-deepseek.sh --model v41-1214-maya    DeepSeek V4.1 Flash 1214: peasantsmith's Maya-XS (278 GB, 117 GB without
@@ -814,6 +817,44 @@ MODELS = {
                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                              "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                      "gb": 125},
+    # huihui-ai's DeepSeek V4.1 Flash 1214 abliterated (MIT, 2026-12-22; refusals removed - the card's warnings apply):
+    # unsloth's UD-IQ1_M / UD-IQ1_S with the refusal direction taken out of layers 8-28, experts untouched.  Shards 4
+    # and 5 (the last experts and the Engram table, 151 GB) are unsloth's own bytes (the same SHA-256): a setup that has
+    # --model v41-1214-ud's set of the same quant hard-links them (SAME_BYTES_REPOS) and downloads shards 1-3 (99 GB)
+    "v41-1214-huihui": {"repo": "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF", "quant": "UD-IQ1_M",
+                        "quants": ("UD-IQ1_M", "UD-IQ1_S"),
+                        "revision": "e0aae218a84052ca00acb463398ef09f28c11b2a",
+                        "files_by_quant": {
+        "UD-IQ1_M": (
+            ("unsloth/UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00001-of-00005.gguf", 5782368,
+             "4bd4af9b01e1852ef25163f3b5915749976cd4710d695146ea9531f5c35b7ad8"),
+            ("unsloth/UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00002-of-00005.gguf", 49707334496,
+             "cfbf61b24a392840a9f843da897a7438622b5a062c73f262697972e7989acc41"),
+            ("unsloth/UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00003-of-00005.gguf", 49292779488,
+             "298770be1b9b7660e5551e6ffd9ef7d1c458a5b3273e6101efcfcf2478196a1a"),
+            ("unsloth/UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00004-of-00005.gguf", 40803169120,
+             "0d67a5048cb6c18923149553d6690c5baf0b7fa4870aaf356b88d43ffd06e751"),
+            ("unsloth/UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00005-of-00005.gguf", 110595290592,
+             "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"),
+        ),
+        "UD-IQ1_S": (
+            ("unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782368,
+             "334a8fc65f282a19b6e9b1eaae0e87e2f4752f1455c2f819e6566b04d4bacef3"),
+            ("unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf", 49120286048,
+             "a6a5889f11afa63fd6aecd173cdfbce7e792a924cdbd6dc83edcd47dcc9584f2"),
+            ("unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf", 48899708320,
+             "50b4586dd6dbcc10325223c60519cde77e3e93ebed400f4b49113e27ea921c64"),
+            ("unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf", 24358546240,
+             "389ee98fcaa99d103585c9bd869b8fbf9469b968697466a9b74333a79948481c"),
+            ("unsloth/UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf", 110595290592,
+             "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"),
+        ),
+                        },
+                        "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-{q}-", "model_name": "deepseek-v4.1-flash-1214-abliterated",
+                        "prefix": "dsv41-1214-hh", "title": "DeepSeek V4.1 Flash 1214 abliterated (huihui-ai)",
+                        "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                                "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                        "gb": 140, "gb_by_quant": {"UD-IQ1_S": 122}},
     # AtomicChat's DeepSeek V4.1 Flash 1214 GGUFs (MIT, 2026-12-14): the repo beside GSQ-RCO.  Atomic-IQ2_XXS (213.5 GB:
     # the Engram table in shard 3, 64.5 GB) and AD-IQ1_M (261.5 GB: shard 3 the Engram table, 110.6 GB, its own bytes).
     # The local folder is the quant's name (the repo's IQ2_XXS/ is Atomic-IQ2_XXS here).  Pinned to the commit checked
@@ -1824,9 +1865,9 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")
+V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # the nemochonk models (one engine path)
-DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
+DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
 # mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
 # weight cosine ~0.996): the 1214 keys take 1214's.  Checked against llama.cpp's own mtmd (full-precision attention:
@@ -2197,6 +2238,11 @@ def link_file(src: Path, dst: Path) -> str:
     return "copy"
 
 
+# Repos whose files are partly another repo's own bytes: a file of the second, set up before and checked against the
+# same SHA-256, is hard-linked instead of downloaded (huihui-ai's 1214 abliterated keeps unsloth's shards 4-5)
+SAME_BYTES_REPOS = {"huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF": ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF",)}
+
+
 def same_file_linked(repo_dir: Path, mdir: Path, f) -> bool:
     """A file another quant folder of the same repo already holds - checked against this SHA-256 before (its .sha256
     mark) - is hard-linked here (with its mark) instead of downloaded again: AtomicChat's V4.1 1214 quants share one
@@ -2231,7 +2277,8 @@ def fetch_files(a, data: Path, groups) -> None:
         S.say(f"  {repo}: {len(files)} file{'s' if len(files) != 1 else ''}, {total / 1e9:.1f} GB -> {mdir}")
         missing = [f for f in files if not (mdir / Path(f[0]).name).exists()]
         if missing:
-            missing = [f for f in missing if not same_file_linked(data / "models" / repo, mdir, f)]
+            missing = [f for f in missing if not any(same_file_linked(data / "models" / r, mdir, f)
+                                                     for r in (repo, *SAME_BYTES_REPOS.get(repo, ())))]
         if missing and link_mirror(data / "models" / repo, mdir, [f[0] for f in missing]):
             S.ok(f"the files are in {data / 'models' / repo} (a mirror of the repo): linked into {mdir}")
             missing = []
@@ -2625,7 +2672,7 @@ def uncensor_step(a, cfg: Path) -> None:
     f = ABL_FILES.get(a.model)
     if f is None:
         S.warn("--uncensor: Abyss ships the edit for DeepSeek V4.1 1017 and 1214 only (" +
-               ("this one is abliterated already" if a.model == "v41-1214-abl" else
+               ("this one is abliterated already" if a.model in ("v41-1214-abl", "v41-1214-huihui") else
                 "for this model make one with --abl-build: docs/UNCENSOR.md") + "); the config stays as it is")
         return
     c["uncensor"] = str(ROOT / "data" / "abl" / f)
