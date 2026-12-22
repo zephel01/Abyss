@@ -7,6 +7,28 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.288 - 2026-12-22
+
+**Muse-Glimmer-1.5-30B: ISTA-DASLab's GSQ-RCO GGUFs, `--model muse-glimmer-gsq` - the smallest Muse files so far
+(~10 GB on the GPU), for a 12-16 GB GPU.**
+- New `--model muse-glimmer-gsq`: [ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF)
+  at commit `50d3ef7` (Apache-2.0 and Meta's use policy). Meta's weights with each matrix given its own type
+  (IQ1_S to Q6_K) by a size-budgeted search; the token embedding stays BF16 and is read on the host. `IQ3_XXS` by
+  default (12.6 GB; the maker's tests: 99.7% of the base model's task average), `--quant IQ2_XS` (11.0 GB), `IQ2_S`
+  (11.8 GB) or `IQ3_S` (13.4 GB). Images with unsloth's image encoder, `--dflash` with Meta's drafter. These files run
+  on the engine as they are - no engine change.
+- Measured (RTX 5090, all in VRAM; KL against llama.cpp on the same file, 4,599 positions):
+
+  | file | decode (llama.cpp) | 2K prompt (llama.cpp) | KL | same top token |
+  | --- | ---: | ---: | ---: | ---: |
+  | IQ3_XXS (default) | 102 tok/s (107) | 3,027 tok/s (3,707) | 0.00041 | 99.0% |
+  | IQ2_XS | 114 (119) | 2,868 (3,598) | 0.00041 | 99.1% |
+  | IQ2_S | 108 (113) | 3,028 (3,560) | 0.00042 | 99.0% |
+  | IQ3_S | 96 (102) | 3,131 (3,816) | 0.00040 | 99.2% |
+
+  `--dflash` on IQ3_XXS: 106-144 tok/s. The server checks (Japanese, reasoning effort low / high, tool calls, a JSON
+  schema; images on IQ3_XXS) pass on all four. Decode is ~5% and a 2K prompt ~20% behind llama.cpp on these files.
+
 ## v1.3.287 - 2026-12-22
 
 **NemoChonk-Nano: zephel01's Q6_K-MXFP4 remade with an importance matrix (closer to the original, same speed), and a

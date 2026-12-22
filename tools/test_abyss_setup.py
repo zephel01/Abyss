@@ -3171,6 +3171,16 @@ class MuseGlimmerVariants(unittest.TestCase):
                                              "21d5602a58d5b7672508ed73b660c95b3c4437f7935d130b51dcd3cc88c3106c"),
                                  "Mix-12G": ("Muse-Glimmer-1.5-30B-abliterated-Mix-12G.gguf", 11964754176,
                                              "a52fbd72b9dc5a95f344181398c102c875eb45efb1b97cd39827cb3d8e1f85f8")}),
+        "muse-glimmer-gsq": ("ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF",
+                             "50d3ef7c9a9df569ab7ada95cb9bd816bb9279e1", "IQ3_XXS", "muse-glimmer-1.5-30b-gsq-rco", {
+                                 "IQ3_XXS": ("Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", 12627774976,
+                                             "744d7b43e7b256047920671588dc3e6ad6fb23b99f5cc68e512cfc856c620762"),
+                                 "IQ2_XS": ("Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", 10989277440,
+                                            "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484"),
+                                 "IQ2_S": ("Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_S.gguf", 11805729024,
+                                           "fe871ecf9420538c62023caaa024f77c023e8df0509a75ae6e57b7282d2281d0"),
+                                 "IQ3_S": ("Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf", 13442362880,
+                                           "646f88d3fc5837a5d1c2a5e698c26669c800ca3a693ad069301708849ea984a5")}),
     }
 
     def test_the_entries(self):
@@ -3196,7 +3206,7 @@ class MuseGlimmerVariants(unittest.TestCase):
         meta = A.MODELS["muse-glimmer-meta"]
         self.assertEqual(A.MUSE_MMPROJ_BY_KEY, {"muse-glimmer": A.MUSE_MMPROJ, "muse-glimmer-meta": A.MUSE_META_MMPROJ,
                                                 "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
-                                                "muse-glimmer-abl": A.MUSE_ABL_MMPROJ})
+                                                "muse-glimmer-abl": A.MUSE_ABL_MMPROJ, "muse-glimmer-gsq": A.MUSE_MMPROJ})
         # orcarouter's own Q8_0 mmproj, at the commit its entry is pinned to
         abl = A.MODELS["muse-glimmer-abl"]
         self.assertEqual((A.MUSE_ABL_MMPROJ["repo"], A.MUSE_ABL_MMPROJ["revision"]), (abl["repo"], abl["revision"]))
@@ -3279,11 +3289,15 @@ class MuseGlimmerVariants(unittest.TestCase):
     def test_the_encoder_goes_to_the_cpu_on_a_small_card(self):
         for key in self.WANT:
             self.setup_run(key, [], 24.0, self.WANT[key][2])
-            self.assertFalse(self.resident, key)
+            # (ISTA-DASLab's IQ3_XXS, ~10 GB on the GPU, keeps the encoder resident on a 24 GB card; on 16 GB it goes)
+            self.assertEqual(self.resident, key == "muse-glimmer-gsq", key)
+        self.setup_run("muse-glimmer-gsq", [], 16.0, "IQ3_XXS")
+        self.assertFalse(self.resident)
 
     def test_unknown_quant(self):
         for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
-                           ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-abl", "Mix-16G")):
+                           ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-abl", "Mix-16G"),
+                           ("muse-glimmer-gsq", "IQ2_M")):
             with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 A.main()

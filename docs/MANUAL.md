@@ -257,6 +257,7 @@ unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM)
 ./setup-deepseek.sh --model muse-glimmer-unc --download-model     # AtomicChat's Uncensored Q4_K_M (16.9 GB)
 ./setup-deepseek.sh --model muse-glimmer-chips --download-model   # Kujirachan's CHiPS-Abliterated UD-Q4_K_XL (15.7 GB)
 ./setup-deepseek.sh --model muse-glimmer-abl --download-model     # orcarouter's abliterated Mix-18G (18.0 GB; gated), v1.3.285
+./setup-deepseek.sh --model muse-glimmer-gsq --download-model     # ISTA-DASLab's GSQ-RCO IQ3_XXS (12.6 GB), v1.3.288
 ```
 
 NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (beta, NVIDIA, one GPU, text only, v1.3.283;
@@ -2418,6 +2419,10 @@ size and SHA-256 checked, the same engine path, template, sampling and server; i
 | `muse-glimmer-chips` | Kujirachan's [CHiPS-Abliterated](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF) UD-Q4_K_XL (commit `db97750`) | 15.7 GB | 87 / 87 | 4,464 / 4,208 | 0.00042 | 107-173 |
 | `muse-glimmer-abl` | orcarouter's [abliterated](https://huggingface.co/orcarouter/Muse-Glimmer-1.5-30B-abliterated-GGUF) Mix-18G (commit `0b33827`; v1.3.285) | 18.0 GB | 74 / 78 | 3,913 / 3,928 | 0.00049 | 109-140 |
 | | the same, `--quant Mix-12G` | 12.0 GB | 94 / 98 | 4,131 / 4,004 | 0.00056 | 129-163 |
+| `muse-glimmer-gsq` | ISTA-DASLab's [GSQ-RCO](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) IQ3_XXS (commit `50d3ef7`; v1.3.288) | 12.6 GB | 102 / 107 | 3,027 / 3,707 | 0.00041 | 106-144 |
+| | the same, `--quant IQ2_XS` | 11.0 GB | 114 / 119 | 2,868 / 3,598 | 0.00041 | - |
+| | the same, `--quant IQ2_S` | 11.8 GB | 108 / 113 | 3,028 / 3,560 | 0.00042 | - |
+| | the same, `--quant IQ3_S` | 13.4 GB | 96 / 102 | 3,131 / 3,816 | 0.00040 | - |
 
 - **Meta's file** holds the INT4 weights of its quantization-aware training, stored as Q4_K. Setup takes the repo's own
   image encoder (`mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`, 1.66 GB) and, with `--dflash`, its INT4 drafter

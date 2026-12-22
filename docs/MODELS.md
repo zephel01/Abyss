@@ -500,6 +500,8 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `UD-Q4_K_XL` (Kujirachan's CHiPS-Abliterated; `--model muse-glimmer-chips`) | 15.7 GB | KL 0.00042, top-1 98.9% | 87 (llama.cpp 87) | 4,464 (llama.cpp 4,208) at 2K | as UD-Q4_K_XL; refusals reduced by its maker |
 | `Mix-18G` (orcarouter's abliterated; `--model muse-glimmer-abl`) | 18.0 GB | KL 0.00049, top-1 98.7% | 74 (llama.cpp 78) | 3,913 (llama.cpp 3,928) at 2K | as UD-Q4_K_XL; refusals removed by its maker; gated |
 | `Mix-12G` (orcarouter's abliterated; `--quant Mix-12G`) | 12.0 GB | KL 0.00056, top-1 98.8% | 94 (llama.cpp 98) | 4,131 (llama.cpp 4,004) at 2K | the same; its maker: long reasoning and math clearly degrade |
+| `IQ3_XXS` (ISTA-DASLab's GSQ-RCO; `--model muse-glimmer-gsq`) | 12.6 GB | KL 0.00041, top-1 99.0% | 102 (llama.cpp 107) | 3,027 (llama.cpp 3,707) at 2K | a 12-16 GB NVIDIA GPU (~10 GB on the GPU) |
+| `IQ2_XS` / `IQ2_S` / `IQ3_S` (the same; `--quant`) | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96 (llama.cpp 119 / 113 / 102) | 2,868 / 3,028 / 3,131 (llama.cpp 3,598 / 3,560 / 3,816) at 2K | the same |
 
 **Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
 with its size and SHA-256, on the same engine path, template and sampling; measured 2026-12-20 the same way as the
@@ -531,6 +533,17 @@ Mix-12G). Images use the repo's own Q8_0 mmproj (2.06 GB; 2.9 GiB resident; its 
 byte), `--dflash` Meta's INT4 drafter: Mix-18G 134 / 140 / 109 tok/s against 76 / 79 / 74 with the n-gram drafts,
 Mix-12G 160 / 163 / 129 against 97 / 100 / 94 (the same tokens). Measured 2026-12-21 as above (KL over the token
 path; the prompt path 0.00048 / 0.00056). Decode is 4-5% behind llama.cpp on both.
+
+**ISTA-DASLab's GSQ-RCO (v1.3.288).** `muse-glimmer-gsq`: ISTA-DASLab's [GSQ-RCO GGUFs](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) (commit `50d3ef7`;
+Apache-2.0 and Meta's use policy). Meta's weights with each of the 313 searched matrices given its own type of 14
+(IQ1_S to Q6_K, Q2_0 among them): GSQ rounds each matrix, RCO picks the types under a size budget. attn_k / attn_v
+are Q8_0 and the token embedding BF16 (2.69 GB, read on the host, so the GPU holds ~8-11 GB). `IQ3_XXS` (3.00 bpw,
+default; the maker's AIME25 / GPQA-Diamond / LiveCodeBench v6 average is 99.7% of the base model's), `IQ2_XS` (2.50,
+95.9%), `IQ2_S` (2.75, 98.1%), `IQ3_S` (3.24, 98.8%). llama.cpp's perplexity on our text: 12.67 / 14.16 / 13.17 /
+12.29. Images use unsloth's mmproj, `--dflash` Meta's INT4 drafter (IQ3_XXS: 144 / 132 / 106 tok/s against
+103 / 106 / 100 with the n-gram drafts; the same tokens). Measured 2026-12-22 as above (the prompt path
+0.00043-0.00048). Decode is 4-5% behind llama.cpp, and a 2K prompt ~20% behind: these files' i-quant matrices take
+a slower prompt path than the K-quant files above.
 
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)
 

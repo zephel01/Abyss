@@ -481,6 +481,8 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | `UD-Q4_K_XL`（Kujirachan の CHiPS-Abliterated。`--model muse-glimmer-chips`） | 15.7 GB | KL 0.00042、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,464（llama.cpp 4,208） | UD-Q4_K_XL と同じ。作者が拒否を減らしたもの |
 | `Mix-18G`（orcarouter の abliterated。`--model muse-glimmer-abl`） | 18.0 GB | KL 0.00049、top-1 一致 98.7% | 74（llama.cpp 78） | 2K で 3,913（llama.cpp 3,928） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの。ゲート付き |
 | `Mix-12G`（orcarouter の abliterated。`--quant Mix-12G`） | 12.0 GB | KL 0.00056、top-1 一致 98.8% | 94（llama.cpp 98） | 2K で 4,131（llama.cpp 4,004） | 同じ。作者によると長い推論と数学がはっきり落ちる |
+| `IQ3_XXS`（ISTA-DASLab の GSQ-RCO。`--model muse-glimmer-gsq`） | 12.6 GB | KL 0.00041、top-1 一致 99.0% | 102（llama.cpp 107） | 2K で 3,027（llama.cpp 3,707） | 12〜16 GB の NVIDIA GPU（GPU には約 10 GB） |
+| `IQ2_XS` / `IQ2_S` / `IQ3_S`（同じ。`--quant`） | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96（llama.cpp 119 / 113 / 102） | 2K で 2,868 / 3,028 / 3,131（llama.cpp 3,598 / 3,560 / 3,816） | 同じ |
 
 **ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 3 つ増えました。どれもコミットに固定し、
 大きさと SHA-256 を確かめます。エンジンの経路、テンプレート、サンプリングは同じです。2026-12-20 に上の行と同じ方法で
@@ -512,6 +514,16 @@ Mix-12G 12.29）。画像はこのリポジトリの Q8_0 の mmproj（2.06 GB�
 1 バイトも違いません）、`--dflash` は Meta の INT4 のドラフター: Mix-18G は 134 / 140 / 109 tok/s（n-gram のドラフト
 では 76 / 79 / 74）、Mix-12G は 160 / 163 / 129（97 / 100 / 94）。トークンは同じ。2026-12-21 に上と同じ方法で測りました
 （KL はトークンごとの経路。プロンプトの経路は 0.00048 / 0.00056）。生成はどちらも llama.cpp より 4〜5% 遅くなります。
+
+**ISTA-DASLab の GSQ-RCO（v1.3.288）。** `muse-glimmer-gsq`: ISTA-DASLab の [GSQ-RCO の GGUF](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF)（コミット `50d3ef7`。
+Apache-2.0 と Meta の利用ポリシー）。Meta の重みの行列 313 個それぞれに、14 種類（IQ1_S〜Q6_K。Q2_0 も含む）から型を
+選んだものです。GSQ で行列ごとに丸め、RCO が容量の予算の中で型を選びます。attn_k / attn_v は Q8_0、埋め込みは BF16
+（2.69 GB。ホスト側で読むので、GPU に載るのは約 8〜11 GB）。`IQ3_XXS`（3.00 bpw、既定。作者の AIME25 / GPQA-Diamond /
+LiveCodeBench v6 の平均でベースモデルの 99.7%）、`IQ2_XS`（2.50、95.9%）、`IQ2_S`（2.75、98.1%）、`IQ3_S`（3.24、98.8%）。
+こちらのテキストでの llama.cpp のパープレキシティ: 12.67 / 14.16 / 13.17 / 12.29。画像は unsloth の mmproj、`--dflash` は
+Meta の INT4 のドラフター（IQ3_XXS: 144 / 132 / 106 tok/s。n-gram のドラフトでは 103 / 106 / 100。トークンは同じ）。
+2026-12-22 に上と同じ方法で測りました（プロンプトの経路は 0.00043〜0.00048）。生成は llama.cpp より 4〜5%、2K の
+プロンプトは約 20% 遅くなります。これらのファイルの i-quant の行列は、上の K 系のファイルより遅いプロンプトの経路を通ります。
 
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
