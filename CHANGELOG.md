@@ -7,6 +7,33 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.291 - 2026-12-23
+
+**DeepSeek V4.1 Flash 1017: ISTA-DASLab's GSQ-RCO GGUFs in the setup, `--model v41-gsq` (the 1017 speed pick) and
+`--model v41-coder`; Muse-Glimmer GSQ-RCO's prompt at llama.cpp's speed.**
+- New `--model v41-gsq`: [ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)
+  at commit `5c1f0ffd` (MIT). `IQ2_XXS` by default (138 GB + the 110.6 GB IQ4_NL Engram table, read from the SSD) or
+  `--quant IQ1_M` / `IQ2_XS` (121 / 155 GB + the table). The Engram table is a separate GGUF in this repository; the
+  setup links it in as shard 6, so the pack builder reads it like any shard.
+- New `--model v41-coder`: [ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF)
+  at commit `dbc771c5` (MIT): 192 of 384 experts, kept for code and agents (72 GB + the same Engram table; with
+  `v41-gsq` installed it is linked, not downloaded again). Both take images with unsloth's 1017 image encoder, as `v41`.
+- Measured (RTX 5090, 60 GB RAM tier, NVMe, the setup's config, no drafter; a 3.6K-token prompt and 512 generated
+  tokens, mean of runs 2-3; review = 100 ProcessBench / BIG-Bench Mistake items, thinking off):
+
+  | | size (+ Engram) | decode | 3.6K prompt | review | MMLU-500 | Japanese QA |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | our 1017 132G (`--model v41`) | 132 GB | 54.4 tok/s | 342 tok/s | **87%** | **86.0%** | 10/10 |
+  | ISTA GSQ-RCO IQ2_XXS (`v41-gsq`) | 138 GB | **61.1** | 379 | 84% | 84.4% | 10/10 |
+  | ISTA GSQ-RCO Coder (`v41-coder`) | 72 GB | 72.0 | 1,047 | 80% | 77.4% | 3/10 |
+  | AtomicChat 1214 GSQ-RCO IQ1_M (`v41-1214-gsq`, its drafter on) | 121 GB | 67.6 | 501 | 83% | 84.6% | 10/10 |
+
+  `v41-gsq` decodes ~12% faster than our 132G for a few points of review and MMLU (MMLU p 0.17, within noise). The
+  Coder keeps code (30/30) and math (49/50) but answers Japanese in kanji runs and loops: English code and agents only.
+- Prompt: IQ1_M dense matrices now take the own GEMM path (MMQ has no IQ1_M, so they fell to FP16 cuBLAS).
+  ISTA-DASLab's Muse-Glimmer GSQ-RCO has 13 such matrices: a 2K prompt 674 -> 540 ms on IQ3_XXS (707 -> 547 on IQ2_XS),
+  level with Ora's GGUF and llama.cpp; KL against llama.cpp 0.000481 -> 0.000472. IQ1_M experts are unchanged.
+
 ## v1.3.290 - 2026-12-23
 
 **Muse-Glimmer-1.5-30B: Ora Computing's GGUFs, `--model muse-glimmer-ora` - 10.7 GB at the original's benchmark

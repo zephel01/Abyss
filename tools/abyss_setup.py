@@ -7,6 +7,10 @@
     ./setup-deepseek.sh --model v41          DeepSeek V4.1 Flash 1017: zephel01's LDLQ GGUF for a 32 GB GPU + 96 GB RAM
                                              (--quant 132G, the default: speed; --quant 139G: quality); every V4.1 key
                                              below reads images too (NVIDIA, one GPU: unsloth's mmproj, asked)
+    ./setup-deepseek.sh --model v41-gsq      DeepSeek V4.1 Flash 1017: ISTA-DASLab's GSQ-RCO IQ2_XXS (249 GB, 138 GB without
+                                             the Engram table read from the SSD; --quant IQ1_M / IQ2_XS)
+    ./setup-deepseek.sh --model v41-coder    DeepSeek V4.1 Flash 1017: ISTA-DASLab's GSQ-RCO Coder, 192 of 384 experts kept
+                                             for code and agents (183 GB, 72 GB without the Engram table)
     ./setup-deepseek.sh --model v41-1214     DeepSeek V4.1 Flash 1214: zephel01's LDLQ GGUF made from DeepSeek's weights
                                              (--quant 132G, the default: speed; --quant 139G: quality; --dspark; BETA)
     ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
@@ -670,6 +674,82 @@ MODELS = {
                  "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                          "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                  "gb": 141, "gb_by_quant": {"139G": 148}},
+    # ISTA-DASLab's DeepSeek V4.1 Flash 1017 GSQ-RCO GGUFs (MIT): per-tensor types searched by RCO, GSQ scalar quants.
+    # 5 backbone shards a quant (shard 1 metadata) + the Engram table as one file, DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
+    # (110.6 GB, the same for every quant and for the Coder below - setup links it from a folder set up before), which
+    # llama.cpp and iq_pack.py read as shard 6: setup hard-links it under that name (ENGRAM_SHARD6).  IQ2_XXS is the
+    # default (ISTA's pick: level with the base on AIME25 / GPQA-D / LCB v6); IQ1_M 121 GB, IQ2_XS 155 GB.  Pinned 2026-12-23.
+    "v41-gsq": {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF", "quant": "IQ2_XXS",
+                "quants": ("IQ2_XXS", "IQ1_M", "IQ2_XS"),
+                "revision": "5c1f0ffd567c6c02d73f3165fb8402ff4bf2829a",
+                "files_by_quant": {
+        "IQ2_XXS": (("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00006.gguf", 5780704,
+                 "f356f198561f56df36f7ab92d7238a926646d76de992c34f15bcb939a5f529b9"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00006.gguf", 39535781184,
+                 "25af3785ccf925f54137e1ead4c481a8952315dc0b1af6519a99407f67bce8f3"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00006.gguf", 39736712000,
+                 "8168d0998fc494def2e1952d83c131425a108660aae9d29190f5a8670ab62b48"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00006.gguf", 39036908384,
+                 "9eb9b4de1968f150dfc207eb31c27be9cd9b5666a9a6246bde8a22b184b4bee0"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00005-of-00006.gguf", 19923784832,
+                 "7e35f6b4e6fc46f6c4b152b593d84d683c5ece695ae6ad734f556198c041bec1"),
+                ("DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf", 110595290816,
+                 "3dac4c54893ad7aa89103c0028500eadc78e74112cef3a2930a97e67dc9fb4f3")),
+        "IQ1_M": (("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00001-of-00006.gguf", 5780704,
+                 "3e8ddd11441edd4bc19bacaef5dbe38818af2cbdf0820fb70f1d2d851fcc192a"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00002-of-00006.gguf", 39340012896,
+                 "be4ceb1caf1bed28e886860cf6a52adc8f5ca9eb0d2098ade39bb4179d48b323"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00003-of-00006.gguf", 38698805888,
+                 "758c66ba65236e8ce0820c21a7b6f9b2947681df8cc509f672a77722e8191b9a"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00004-of-00006.gguf", 39707055008,
+                 "04a5bea2b38eb576f49efc19c0a677768d6e2a8ea5772d72fb6cb79e1733a212"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ1_M-00005-of-00006.gguf", 2969539840,
+                 "7c8dbee99890f05dbc420eba6f44393f5228d06248fe61e1ae8ed002449c7549"),
+                ("DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf", 110595290816,
+                 "3dac4c54893ad7aa89103c0028500eadc78e74112cef3a2930a97e67dc9fb4f3")),
+        "IQ2_XS": (("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00001-of-00006.gguf", 5780704,
+                 "0182a2a1f42d319a0dbc6e34aa82a063880c069fe3aafbbea86018f386e64e5f"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00002-of-00006.gguf", 39581533600,
+                 "5c88039fa640460a9fc3465a6dfcd162a4083dd738d55e5b52e025be14555a08"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00003-of-00006.gguf", 39417972640,
+                 "0fddebfd05f0a36cfd107ba5dfd2547e64df61adbab39560a5a5f5521ca099a5"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00004-of-00006.gguf", 39079187648,
+                 "c577a43c6e6e615838a1655a0b162541edeac6f36542f08c4a9593a70dcaf500"),
+                ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-00005-of-00006.gguf", 37141423776,
+                 "851d8605bf504962054d17ea8a0d9e2e0a228d085d396bd865a4de9f16d90fbd"),
+                ("DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf", 110595290816,
+                 "3dac4c54893ad7aa89103c0028500eadc78e74112cef3a2930a97e67dc9fb4f3")),
+                },
+                "prefix_tmpl": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-{q}-", "model_name": "deepseek-v4.1-flash-1017-gsq-rco",
+                "prefix": "dsv41-gsq", "title": "DeepSeek V4.1 Flash 1017 GSQ-RCO (ISTA-DASLab)",
+                "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                        "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                "gb": 138, "gb_by_quant": {"IQ1_M": 121, "IQ2_XS": 155}},
+    # ISTA-DASLab's 1017 GSQ-RCO Coder (MIT): the IQ2_XXS build with 192 of each layer's 384 experts kept (RCO's pick
+    # for code, tool use, long context and images), 72.1 GB + the same Engram file as shard 6.  Pinned 2026-12-23.
+    "v41-coder": {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF", "quant": "IQ2_XXS",
+                  "quants": ("IQ2_XXS",),
+                  "revision": "dbc771c5553d03c9539037bba2fd7805ad8c4501",
+                  "files_by_quant": {
+        "IQ2_XXS": (("IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00001-of-00006.gguf", 5780704,
+                 "108e63d27240da2d99846250727a7b282e05a7fdf2448435e81904b9a98d8a4a"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00002-of-00006.gguf", 19776064960,
+                 "75079999eb3a492ad695f3466fd6a068a1cf1920980eac1c7f51406363fadf7a"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00003-of-00006.gguf", 19939989696,
+                 "ea964e525922f36d3b984299c1a5bb8d896f50b9c2942364cd221c37863331f2"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00004-of-00006.gguf", 19682533472,
+                 "2d95806d186597cb0ea32635c92f0b66a9a6afae1a399ff74b13aebaa4ac7a52"),
+                ("IQ2_XXS/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-IQ2_XXS-00005-of-00006.gguf", 12719198624,
+                 "3665b48c3bd46330780caf286ee40a087ac11499e5b7df8c943b098d10f426d4"),
+                ("DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf", 110595290816,
+                 "3dac4c54893ad7aa89103c0028500eadc78e74112cef3a2930a97e67dc9fb4f3")),
+                  },
+                  "prefix_tmpl": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-{q}-", "model_name": "deepseek-v4.1-flash-1017-gsq-rco-coder",
+                  "prefix": "dsv41-coder", "title": "DeepSeek V4.1 Flash 1017 GSQ-RCO Coder (ISTA-DASLab)",
+                  "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                          "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                  "gb": 72},
+
     # AtomicChat's DeepSeek V4.1 Flash 1214 GSQ-RCO GGUFs (MIT; 2026-12-14): ISTA-DASLab's 1017 RCO per-tensor layouts
     # moved to the 1214 checkpoint, GSQ for the output layer.  7 shards a quant: shard 3 the Engram table alone (IQ4_NL,
     # 110.6 GB, the same bytes in every quant - setup links it from a quant set up before), the rest ~121 GB (IQ1_M) /
@@ -1880,7 +1960,8 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")
+V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")
+V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # the nemochonk models (one engine path)
 DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
@@ -2259,7 +2340,12 @@ def link_file(src: Path, dst: Path) -> str:
 
 # Repos whose files are partly another repo's own bytes: a file of the second, set up before and checked against the
 # same SHA-256, is hard-linked instead of downloaded (huihui-ai's 1214 abliterated keeps unsloth's shards 4-5)
-SAME_BYTES_REPOS = {"huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF": ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF",)}
+# repos whose Engram table is one file the GGUF names as its last shard: hard-linked as <stem>-0000N-of-0000N.gguf
+ENGRAM_SHARD6 = {"ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF": "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
+                 "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF": "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"}
+SAME_BYTES_REPOS = {"ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",),
+                    "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",),
+                    "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF": ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF",)}
 
 
 def same_file_linked(repo_dir: Path, mdir: Path, f) -> bool:
@@ -2325,8 +2411,28 @@ def fetch_files(a, data: Path, groups) -> None:
                 # an earlier upload of the same file, downloaded before the repo replaced it: it still runs
                 S.warn(f"{dst.name} is the earlier upload ({SUPERSEDED_NOTE.get(sha, 'superseded')}); it is kept - "
                        "delete it and run setup again for the current one")
-        S.check_shards([mdir / Path(f[0]).name for f in files])
+        S.check_shards([mdir / Path(f[0]).name for f in files] + engram_shard_link(repo, mdir, files))
     S.ok("every file checked")
+
+
+def engram_shard_link(repo: str, mdir: Path, files) -> list[Path]:
+    """ISTA-DASLab's V4.1 1017 builds: the Engram file, the GGUF's last shard, hard-linked under that shard's name
+    (<stem>-00006-of-00006.gguf beside shard 1) - the name iq_pack.py and the engine open.  [] for other repos."""
+    eng = ENGRAM_SHARD6.get(repo)
+    if not eng:
+        return []
+    m = next((m for m in (re.search(r"^(.*)-00001-of-(\d{5})\.gguf$", Path(f[0]).name) for f in files) if m), None)
+    if m is None:
+        S.fail(f"{repo}: no shard 1 among the files", "run setup again after `git pull`")
+    n = int(m.group(2))
+    dst, src = mdir / f"{m.group(1)}-{n:05d}-of-{n:05d}.gguf", mdir / eng
+    if not dst.exists():
+        try:
+            os.link(src, dst)
+        except OSError:
+            dst.symlink_to(src.name)
+        S.ok(f"{dst.name}: the Engram table ({eng}), linked as shard {n}")
+    return [dst]
 
 
 def overlay_links(mdir: Path, first: str, base_dir: Path, base_files) -> list[Path]:
@@ -4356,7 +4462,7 @@ def main() -> int:
     if a.model in V41_KEYS:   # (strata-vision with the checkpoint's own tower; full-precision attention: fp16 K / V
         # moved a few rows of a page of text to cosine 0.63 vs llama.cpp's mtmd on 1017's tower, 0.9995 without)
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend,
-                       DS41_MMPROJ["1017" if a.model == "v41" else "1214"], "dsv41", model["title"],
+                       DS41_MMPROJ["1017" if a.model in V41_1017_KEYS else "1214"], "dsv41", model["title"],
                        {"no_flash_attn": True})
     if a.model == "hy4":   # (strata-vision's hy4v tower; the rows on the M-RoPE grid, as GENI places them)
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, HY4_MMPROJ, "hy4",

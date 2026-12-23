@@ -332,6 +332,31 @@ and texts as below (AI PRO R9700 + 8060S lane, 60 GB RAM tier, Lexar NM790 SSD, 
   --out <ISTA>/pack-iq2xxs --compat-bf16 --engram <unsloth>/UD-IQ1_S/DeepSeek-V4.1-Flash-1017-UD-IQ1_S-00005-of-00005.gguf
 ```
 
+**`--model v41-gsq` / `--model v41-coder`** (v1.3.291): the setup now installs both ISTA-DASLab repositories at a
+pinned commit (`5c1f0ffd` / `dbc771c5`, MIT), checks every file's SHA-256 and links the Engram GGUF in as shard 6, so the
+pack builder reads it like any shard. The Coder (192 of 384 experts kept for code and agents) uses the same Engram
+file: with both installed it is one file on the SSD. Images use unsloth's 1017 `mmproj-BF16.gguf`, as `v41` does.
+
+```bash
+./setup-deepseek.sh --model v41-gsq --download-model     # IQ2_XXS (249 GB: 138 + the 110.6 GB Engram table); --quant IQ1_M / IQ2_XS
+./setup-deepseek.sh --model v41-coder --download-model   # Coder IQ2_XXS (183 GB: 72 + the same table)
+```
+
+Measured on the RTX 5090 box (60 GB RAM tier, NVMe, the setup's config, no drafter; a 3.6K-token prompt and 512 generated
+tokens, the mean of runs 2-3 after a warm-up; review = 100 ProcessBench / BIG-Bench Mistake items, thinking off; MMLU-500
+and Japanese QA from the light benchmark):
+
+| | size (+ Engram) | decode | 3.6K prompt | review | MMLU-500 | Japanese QA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| our 1017 132G (`--model v41`) | 132 GB | 54.4 tok/s | 342 tok/s | **87%** | **86.0%** | 10/10 |
+| ISTA GSQ-RCO IQ2_XXS (`v41-gsq`) | 138 GB | **61.1** | 379 | 84% | 84.4% | 10/10 |
+| ISTA GSQ-RCO Coder (`v41-coder`) | 72 GB | 72.0 | 1,047 | 80% | 77.4% | 3/10 |
+| AtomicChat 1214 GSQ-RCO IQ1_M (`v41-1214-gsq`, its drafter on) | 121 GB | 67.6 | 501 | 83% | 84.6% | 10/10 |
+
+`v41-gsq` is the 1017 pick for speed: ~12% faster to decode than our 132G for a few points of review and MMLU (MMLU
+p 0.17 - within noise). The Coder keeps code (30/30) and math (49/50) but answers Japanese in kanji runs and loops:
+for English code and agent work only.
+
 **The DSpark drafter** (v1.3.53, opt-in): Lucebox's DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf
 (`deepseek41-dflash-draft`, 4.9 GB; its Hugging Face repository is no longer there, so the setup does not install it -
 v1.3.100 - and a copy you already have is set by hand) proposes up to five tokens; the model verifies them, so it does not change what is

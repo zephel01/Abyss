@@ -544,8 +544,8 @@ default; the maker's AIME25 / GPQA-Diamond / LiveCodeBench v6 average is 99.7% o
 95.9%), `IQ2_S` (2.75, 98.1%), `IQ3_S` (3.24, 98.8%). llama.cpp's perplexity on our text: 12.67 / 14.16 / 13.17 /
 12.29. Images use unsloth's mmproj, `--dflash` Meta's INT4 drafter (IQ3_XXS: 144 / 132 / 106 tok/s against
 103 / 106 / 100 with the n-gram drafts; the same tokens). Measured 2026-12-22 as above (the prompt path
-0.00043-0.00048). Decode is 4-5% behind llama.cpp, and a 2K prompt ~20% behind: these files' i-quant matrices take
-a slower prompt path than the K-quant files above.
+0.00043-0.00048). Decode is 4-5% behind llama.cpp. A 2K prompt was ~20% behind until v1.3.291, which moved the files' 13 IQ1_M
+matrices off the FP16 path: 674 -> 540 ms on IQ3_XXS, level with llama.cpp.
 
 **Ora Computing's GGUFs (v1.3.290).** `muse-glimmer-ora`: Ora Computing's [GGUFs](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF)
 (commit `58f7004`; Apache-2.0). Meta's weights: the maker measures each layer's sensitivity, gives each layer a stock

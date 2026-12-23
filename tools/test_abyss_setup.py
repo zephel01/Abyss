@@ -3810,7 +3810,7 @@ class TierCVision(unittest.TestCase):
     def test_the_setup_asks_for_images(self):
         src = Path(A.__file__).read_text(encoding="utf-8")
         self.assertIn("if a.model in V41_KEYS:   # (strata-vision", src)
-        self.assertIn('DS41_MMPROJ["1017" if a.model == "v41" else "1214"]', src)
+        self.assertIn('DS41_MMPROJ["1017" if a.model in V41_1017_KEYS else "1214"]', src)
         self.assertIn('if a.model == "hy4":   # (strata-vision', src)
         self.assertIn("sensenova-loop-9b", A.QWEN35_MMPROJ)
         self.assertIn("dsv41v_patch.py", (Path(A.__file__).parent.parent / "abyss.py").read_text(encoding="utf-8"))
@@ -3953,6 +3953,44 @@ class SameBytesRepos(unittest.TestCase):
             self.assertTrue(any(A.same_file_linked(Path(d) / r, mdir, f) for r in repos))
             self.assertTrue(os.path.samefile(src, mdir / src.name))
             self.assertFalse(A.same_file_linked(Path(d) / repos[0], mdir / "x", (hh[0][0], 4, hh[0][2])))
+
+
+class IstaEngramShard(unittest.TestCase):
+    """ISTA-DASLab's V4.1 1017 GSQ-RCO and its Coder: 5 backbone shards + one Engram file (the same SHA-256 in both
+    repos and every quant) that setup hard-links as shard 6, the name iq_pack.py opens."""
+
+    def test_entries(self):
+        eng = {}
+        for key in ("v41-gsq", "v41-coder"):
+            m = A.MODELS[key]
+            self.assertIn(key, A.V41_KEYS)
+            self.assertIn(key, A.V41_1017_KEYS)
+            self.assertNotIn(key, A.DSPARK_1214_KEYS)
+            for q in m["quants"]:
+                files = m["files_by_quant"][q]
+                self.assertEqual(len(files), 6)
+                self.assertTrue(all(len(h) == 64 for _, _, h in files))
+                self.assertTrue(Path(files[0][0]).name.endswith("-00001-of-00006.gguf"))
+                e = [f for f in files if Path(f[0]).name == A.ENGRAM_SHARD6[m["repo"]]]
+                self.assertEqual(len(e), 1)
+                eng[(key, q)] = e[0][2]
+        self.assertEqual(len(set(eng.values())), 1)
+
+    def test_link_as_shard6(self):
+        repo = "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF"
+        files = A.MODELS["v41-gsq"]["files_by_quant"]["IQ2_XXS"]
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d)
+            (mdir / A.ENGRAM_SHARD6[repo]).write_bytes(b"GGUF")
+            got = A.engram_shard_link(repo, mdir, files)
+            self.assertEqual([p.name for p in got], ["DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00006-of-00006.gguf"])
+            self.assertTrue(os.path.samefile(got[0], mdir / A.ENGRAM_SHARD6[repo]))
+            self.assertEqual(A.engram_shard_link(repo, mdir, files), got)   # (again: kept)
+        self.assertEqual(A.engram_shard_link("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", Path("/nonexistent"), files), [])
+
+    def test_coder_takes_the_engram_of_the_unpruned_repo(self):
+        self.assertIn("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
+                      A.SAME_BYTES_REPOS["ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"])
 
 
 
