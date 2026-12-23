@@ -1432,6 +1432,158 @@ bool Glm5Model::fast_dsv41_attn(int il, int64_t p64, std::string& err) {
     return true;
 }
 
+// ---------------------------------------------------------------- conversation slots (strata/program/conv_slots.hpp)
+// A conversation set aside while others run.  What a conversation of n positions holds: the snapshot (dsv4_snap_runs:
+// what later positions overwrite - the window rings, the pending pairs), the four KV slots' compressed rows and index
+// keys of its complete pairs (written at their position's row only, read after) and Engram's history (V41Engram::hist).
+// The HC lag, the index selection and the candidate mask are per token, and the DSpark drafter's context starts over
+// on any restore (snapshot_restore: dspark_reset) - so the model is then exactly as after the conversation's own
+// snapshot was restored.  The buffer: a header (magic, n, a hash of the layout, the snapshot's size), the snapshot, the
+// rows' runs, the history.
+namespace {
+constexpr uint64_t kV41SlotMagic = 0x31304C5331345644ull;   // "DV41SL01"
+constexpr size_t kV41SlotHdr = 4 * 8;
+}  // namespace
+
+bool Glm5Model::dsv41_slot_supported(std::string& why) const {
+    if (!g_.v41 || fast_ == nullptr || dsv41_state_ == nullptr || v41_eng_ == nullptr) {
+        why = "not the deepseek41 fast path";
+        return false;
+    }
+    if (split_next_ != nullptr || l0_ != 0 || l1_ != g_.n_layers) {
+        why = "the model is split across GPUs";
+        return false;
+    }
+    return true;
+}
+
+void Glm5Model::dsv41_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& out) const {
+    const FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    out.clear();
+    for (int il = 0; il < g.n_layers; ++il) {
+        if (!g.kv_src[(size_t) il]) continue;
+        const int s = g.kv_slot[(size_t) il];
+        const size_t rows = (size_t) n / (size_t) g.ratio(il);   // (a ratio-2 slot's half pair is in the snapshot)
+        out.push_back({(void*) F->v41_comp[s], rows * (size_t) g.head_dim * 2});
+        out.push_back({(void*) F->v41_idx[s], rows * (size_t) g.idx_key * 2});
+    }
+}
+
+uint64_t Glm5Model::dsv41_slot_bytes(int64_t n) const {
+    std::string why;
+    if (n <= 0 || n > max_ctx_ || !dsv41_slot_supported(why)) return 0;
+    std::vector<std::pair<void*, size_t>> runs;
+    uint64_t b = kV41SlotHdr + (uint64_t) n * sizeof(int32_t);
+    dsv4_snap_runs(runs);
+    for (const auto& r : runs) b += r.second;
+    dsv41_slot_runs(n, runs);
+    for (const auto& r : runs) b += r.second;
+    return b;
+}
+
+namespace {
+// what a slot must match: the sizes of the snapshot's runs and of the rows' at 4096 positions
+uint64_t v41_layout_hash(const std::vector<std::pair<void*, size_t>>& snap,
+                         const std::vector<std::pair<void*, size_t>>& rows4096) {
+    uint64_t h = 1469598103934665603ull;
+    for (const auto* v : {&snap, &rows4096}) {
+        h = (h ^ (uint64_t) v->size()) * 1099511628211ull;
+        for (const auto& r : *v) h = (h ^ (uint64_t) r.second) * 1099511628211ull;
+    }
+    return h;
+}
+}  // namespace
+
+bool Glm5Model::dsv41_slot_save(uint8_t* dst, uint64_t bytes, std::string& err) {
+    const int64_t n = snap_pos_;
+    if (n <= 0 || dsv4_snap_ == nullptr) { err = "no snapshot to save"; return false; }
+    if (bytes == 0 || bytes != dsv41_slot_bytes(n)) { err = "the slot's size differs from this model's"; return false; }
+    const auto* E = (const V41Engram*) v41_eng_;
+    if ((size_t) n > E->hist.size()) { err = "the snapshot is past Engram's history"; return false; }
+    FastState* F = fast_;
+    cudaSetDevice(dev_);
+    cudaDeviceSynchronize();   // (every write of the rows done: the prompt's and the verify windows' streams)
+    std::vector<std::pair<void*, size_t>> snap, runs;
+    dsv4_snap_runs(snap);
+    dsv41_slot_runs(4096, runs);
+    const uint64_t hash = v41_layout_hash(snap, runs);
+    size_t snap_b = 0;
+    for (const auto& r : snap) snap_b += r.second;
+    const uint64_t hdr[4] = {kV41SlotMagic, (uint64_t) n, hash, (uint64_t) snap_b};
+    std::memcpy(dst, hdr, kV41SlotHdr);
+    uint8_t* at = dst + kV41SlotHdr;
+    dsv41_slot_runs(n, runs);
+    runs.insert(runs.begin(), {dsv4_snap_, snap_b});
+    bool ok = true;
+    for (const auto& r : runs) {
+        if (r.second > 0) ok = ok && cudaMemcpyAsync(at, r.first, r.second, cudaMemcpyDeviceToHost, F->cs) == cudaSuccess;
+        at += r.second;
+    }
+    ok = cudaStreamSynchronize(F->cs) == cudaSuccess && ok;
+    if (!ok) {
+        cudaGetLastError();
+        err = "the caches did not copy back";
+        return false;
+    }
+    std::memcpy(at, E->hist.data(), (size_t) n * sizeof(int32_t));
+    return true;
+}
+
+bool Glm5Model::dsv41_slot_load(const uint8_t* src, uint64_t bytes, int64_t n, std::string& err) {
+    if (!dsv41_slot_supported(err)) return false;
+    auto* E = (V41Engram*) v41_eng_;
+    std::vector<std::pair<void*, size_t>> snap, runs;
+    dsv4_snap_runs(snap);
+    dsv41_slot_runs(4096, runs);
+    const uint64_t hash = v41_layout_hash(snap, runs);
+    size_t snap_b = 0;
+    for (const auto& r : snap) snap_b += r.second;
+    uint64_t hdr[4] = {};
+    if (bytes >= kV41SlotHdr) std::memcpy(hdr, src, kV41SlotHdr);
+    if (hdr[0] != kV41SlotMagic || n <= 0 || n > max_ctx_ || (size_t) n > E->hist.size() || hdr[1] != (uint64_t) n ||
+        hdr[2] != hash || hdr[3] != (uint64_t) snap_b || bytes != dsv41_slot_bytes(n)) {
+        err = "not a slot of this model";
+        return false;
+    }
+    FastState* F = fast_;
+    cudaSetDevice(dev_);
+    snap_pos_ = -1;   // (from here on the model's own conversation is gone, whatever comes)
+    if (!engram_sync(*E, err)) return false;
+    engram_pf_stop(*E);
+    if (E->s_cur || E->s_next) engram_store_drop(*E);   // (rows read ahead for the conversation set aside)
+    cudaDeviceSynchronize();
+    if (dsv4_snap_ == nullptr && cudaMalloc(&dsv4_snap_, snap_b) != cudaSuccess) {
+        cudaGetLastError();
+        dsv4_snap_ = nullptr;
+        err = "the snapshot did not allocate";
+        return false;
+    }
+    dsv41_slot_runs(n, runs);
+    runs.insert(runs.begin(), {dsv4_snap_, snap_b});
+    const uint8_t* at = src + kV41SlotHdr;
+    bool ok = true;
+    for (const auto& r : runs) {
+        if (r.second > 0) ok = ok && cudaMemcpyAsync(r.first, at, r.second, cudaMemcpyHostToDevice, F->cs) == cudaSuccess;
+        at += r.second;
+    }
+    ok = cudaStreamSynchronize(F->cs) == cudaSuccess && ok;
+    if (!ok) {
+        cudaGetLastError();
+        err = "the slot did not read back";
+        return false;
+    }
+    std::memcpy(E->hist.data(), at, (size_t) n * sizeof(int32_t));
+    std::fill(E->hist.begin() + (std::ptrdiff_t) n, E->hist.end(), kEngDead);
+    snap_pos_ = n;
+    if (!snapshot_restore()) {   // (the snapshot into the live state; the position and the drafter's context with it)
+        snap_pos_ = -1;
+        err = "the snapshot did not restore";
+        return false;
+    }
+    return true;
+}
+
 bool Glm5Model::dsv41_head(std::string& err) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;

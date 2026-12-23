@@ -328,15 +328,11 @@ bool Glm5Model::fast_dsv4_attn(int il, int64_t p64, std::string& err) {
     return true;
 }
 
-bool Glm5Model::dsv4_snap_copy(bool restore) {
-    FastState* F = fast_;
+void Glm5Model::dsv4_snap_runs(std::vector<std::pair<void*, size_t>>& runs) const {
+    const FastState* F = fast_;
     const Glm5Geometry& g = g_;
     const size_t D = (size_t) g.head_dim;
-    struct Run {
-        void* p;
-        size_t bytes;
-    };
-    std::vector<Run> runs;
+    runs.clear();
     if (g.v41) {
         // deepseek41: what later positions OVERWRITE - each layer's window ring and the four KV slots' pending even
         // row (ratio 2: a snapshot at an odd position holds half a pair).  The slots' compressed / index-key rows are
@@ -359,8 +355,14 @@ bool Glm5Model::dsv4_snap_copy(bool restore) {
             runs.push_back({Ly.ring_sc, (size_t) ds::ring_rows(128) * D * 4});
         }
     }
+}
+
+bool Glm5Model::dsv4_snap_copy(bool restore) {
+    FastState* F = fast_;
+    std::vector<std::pair<void*, size_t>> runs;
+    dsv4_snap_runs(runs);
     size_t total = 0;
-    for (const auto& r : runs) total += r.bytes;
+    for (const auto& r : runs) total += r.second;
     if (dsv4_snap_ == nullptr && cudaMalloc(&dsv4_snap_, total) != cudaSuccess) {
         cudaGetLastError();
         dsv4_snap_ = nullptr;
@@ -368,8 +370,8 @@ bool Glm5Model::dsv4_snap_copy(bool restore) {
     }
     uint8_t* at = (uint8_t*) dsv4_snap_;
     for (const auto& r : runs) {
-        cudaMemcpyAsync(restore ? r.p : at, restore ? at : r.p, r.bytes, cudaMemcpyDeviceToDevice, F->cs);
-        at += r.bytes;
+        cudaMemcpyAsync(restore ? r.first : at, restore ? at : r.first, r.second, cudaMemcpyDeviceToDevice, F->cs);
+        at += r.second;
     }
     return true;
 }

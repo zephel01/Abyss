@@ -18,8 +18,8 @@
 //     read back when the slot is taken.  Config::disk_cap bounds the files, and nothing is written with less than
 //     8 GB free on the drive.
 //
-// GLM-5.3's slots (disk only, the files written since v1.3.x) and the qwen35 path's (RAM first, then disk) are two
-// configurations of this store; DeepSeek V4 / V4.1 can use it once their models write and read slot bytes.
+// GLM-5.3's slots (disk only, the files written since v1.3.x) and the qwen35 path's and DeepSeek V4.1's (RAM first, then
+// disk) are two configurations of this store; DeepSeek V4 can use it once its model writes and reads slot bytes.
 #pragma once
 
 #include <algorithm>
