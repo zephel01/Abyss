@@ -642,6 +642,26 @@ cd ~/llm/apps/Abyss
 `--compat-bf16` は、GGUF に F32 で入っているハイパーコネクションの行列を、エンジンが読む BF16 に丸める。数秒で終わる。
 エキスパートは GGUF のまま使う。
 
+### LoRA を GGUF に合成する（v1.3.293）
+
+Abyss は実行時の LoRA を持ちません。`tools/q4_lora_merge.py` は、llama.cpp 形式の LoRA（GGUF）を重みに 1 回だけ足し込み、
+ふつうの GGUF として書き出します。`--split` を付けると、分割された GGUF の全シャードを読み、変わるシャードだけを新しい
+フォルダに書き、残りはハードリンクします。元のファイルは変わりません。
+
+```sh
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00004.gguf <adapter>.gguf <out> --split --check   # 変わる重みの一覧だけ
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00004.gguf <adapter>.gguf <out> --split
+.venv/bin/python tools/iq_pack.py --gguf <out>/<base>-00001-of-00004.gguf --out <out>/pack --compat-bf16  # パックは GGUF と同じフォルダに
+```
+
+- 対象は 2 次元の重み（注意層、密な層と共有エキスパートの FFN、出力層）です。3 次元の重み（エキスパート、GLM-5.3-Flash の
+  `attn_k_b` / `attn_v_b`）も含む LoRA は、何も書かずに断ります。
+- 合成した重みは、元が F32 / F16 / BF16 でなければ Q8_0 になります。小さな変化を Q4_K や i-quant に書き戻すと、丸めで消える
+  ためです（GLM-5.3-Flash で重みの 1% の変化は、約 1% しか残らない。Q8_0 ならすべて残る）。
+- GLM-5.3-Flash 32G96G に、乱数で作った rank 16 の LoRA で試しました（RTX 5090。学習した LoRA と AMD では未確認）。llama.cpp の
+  `--lora` との KL は 0.0328 で、計算のゆらぎ 0.0327 と同じです（LoRA なしでは 0.0561）。316 個の重みが対象のとき、VRAM は
+  +3.3 GB、生成は 55.0 → 45.8 tok/s です。
+
 ### 軽い dense pack（attention の射影を Q6_K か Q5_K に）
 
 decode は 1 トークンごとに dense の重み全部（UD-Q2_K_XL で 6.6 GB）を読み、そのうち 4.6 GB が各層の Q8_0 の 3 つ

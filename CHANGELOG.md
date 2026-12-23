@@ -7,6 +7,18 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.293 - 2026-12-23
+
+**A LoRA adapter merged into a split GGUF: `tools/q4_lora_merge.py --split` (#85).** No engine change.
+- The merge tool read one GGUF file; `--split` reads every shard, writes the shards the adapter changes into a new folder
+  and hard-links the others. `--check` only lists what would change. Attention, dense / shared-expert FFN and output-head
+  tensors; an adapter over stacked 3-D tensors (the routed experts, `attn_k_b` / `attn_v_b`) is refused before writing.
+- Merged tensors are Q8_0 (F32 / F16 / BF16 stay): written back into Q4_K or IQ2_XXS, a delta of 1% of the weights keeps
+  only ~1% of itself.
+- Tried on GLM-5.3-Flash 32G96G with synthetic rank-16 adapters (RTX 5090; no trained adapter, no AMD run): llama.cpp on
+  the merged file against `--lora` KL 0.0328, the run-to-run floor 0.0327 (without the adapter 0.0561). It loads and runs
+  in Abyss; with 316 tensors covered, +3.3 GB of VRAM and decode 55.0 -> 45.8 tok/s.
+
 ## v1.3.292 - 2026-12-23
 
 **DeepSeek V4.1: conversation slots - two chats (or an agent and its subagent) that take turns are not read again

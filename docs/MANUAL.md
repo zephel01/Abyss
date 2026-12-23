@@ -643,6 +643,26 @@ cd ~/llm/apps/Abyss
 `--compat-bf16` rounds the hyper-connection matrices (stored F32 in the GGUF) to BF16, the form the engine reads. A
 few seconds; the experts stay in the GGUF files.
 
+### A LoRA adapter merged into a GGUF (v1.3.293)
+
+Abyss has no run-time LoRA. `tools/q4_lora_merge.py` adds a llama.cpp LoRA adapter (GGUF) into the weights once, and
+the result is an ordinary GGUF. `--split` reads every shard of a split base, writes the changed ones into a new folder
+and hard-links the rest; the base is not touched.
+
+```sh
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00004.gguf <adapter>.gguf <out> --split --check   # only lists what would change
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00004.gguf <adapter>.gguf <out> --split
+.venv/bin/python tools/iq_pack.py --gguf <out>/<base>-00001-of-00004.gguf --out <out>/pack --compat-bf16  # the pack goes beside the GGUF
+```
+
+- Covered: 2-D tensors (attention, dense and shared-expert FFN, the output head). An adapter that also covers a stacked
+  3-D tensor (the routed experts, GLM-5.3-Flash's `attn_k_b` / `attn_v_b`) is refused before anything is written.
+- A merged tensor is Q8_0 unless the base has it in F32 / F16 / BF16: a small delta written back into Q4_K or an i-quant
+  is rounded away (GLM-5.3-Flash, a delta of 1% of the weights: ~1% of it is left; Q8_0 keeps all of it).
+- Tried on GLM-5.3-Flash 32G96G with synthetic rank-16 adapters (RTX 5090; no trained adapter and no AMD run yet). Against
+  llama.cpp's `--lora`: KL 0.0328, its run-to-run floor 0.0327 (without the adapter 0.0561). With 316 tensors covered:
+  +3.3 GB of VRAM, decode 55.0 -> 45.8 tok/s.
+
 ### A lighter dense pack (the attention projections at Q6_K or Q5_K)
 
 Every decoded token reads all of the dense weights (6.6 GB in UD-Q2_K_XL), and 4.6 GB of that is three Q8_0 tensors a
