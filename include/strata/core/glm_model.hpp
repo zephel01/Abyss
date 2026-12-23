@@ -580,6 +580,13 @@ public:
     uint64_t q35_slot_bytes(int64_t n) const;
     bool q35_slot_save(uint8_t* dst, uint64_t bytes, std::string& err);
     bool q35_slot_load(const uint8_t* src, uint64_t bytes, int64_t n, std::string& err);
+    /// Conversation slots on DeepSeek V4.1 (dsv41_fast_path.cu), the same contract as q35_slot_*: the snapshot (dsv4_snap_:
+    /// the window rings and the KV slots' pending pairs), the KV slots' compressed rows and index keys of the positions
+    /// 0 .. n-1 and Engram's history of them, in one host buffer of dsv41_slot_bytes(n).
+    bool dsv41_slot_supported(std::string& why) const;
+    uint64_t dsv41_slot_bytes(int64_t n) const;
+    bool dsv41_slot_save(uint8_t* dst, uint64_t bytes, std::string& err);
+    bool dsv41_slot_load(const uint8_t* src, uint64_t bytes, int64_t n, std::string& err);
     /// The machine's available memory (MemAvailable; 0 unknown) and pinned host buffers (null: none) for the slots.
     static int64_t host_mem_available();
     static void* host_pinned_alloc(size_t bytes);
@@ -1522,6 +1529,8 @@ public:
     // restores them, as glm5-next's DSA caches)
     void* dsv4_snap_ = nullptr;
     bool dsv4_snap_copy(bool restore);
+    void dsv4_snap_runs(std::vector<std::pair<void*, size_t>>& out) const;   // what the snapshot copies, in order
+    void dsv41_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& out) const;   // the KV slots' rows below n
     // the prompt path's attention mixer over a sub-batch of tn tokens at positions p0.. (glm_prefill.cu)
     bool prefill_ds4_mixer(int il, int64_t p0, int tn, const uint16_t* x16, const float* xs, float* mixer,
                            bool skip_output, void* uni, std::string& err);
