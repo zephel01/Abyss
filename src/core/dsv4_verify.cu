@@ -1580,7 +1580,7 @@ bool Glm5Model::verify_part_v41(const std::vector<int32_t>& toks, int64_t p0, st
         Rc[(size_t) t] = V->R + (size_t) t * 2 * HCE;
         Ro[(size_t) t] = Rc[(size_t) t] + HCE;
     }
-    const auto hc_read = [&](int il, int t, const float* block_out, bool attn, cudaStream_t hs) {
+    const auto hc_args = [&](int il, int t, const float* block_out, bool attn) {
         const auto& Ly = F->L[(size_t) il];
         float* pp = V->v41_pre + (size_t) t * 8;   // [0, 4) the attention side's pre, [4, 8) the FFN side's
         gf::HcArgs h;
@@ -1610,27 +1610,40 @@ bool Glm5Model::verify_part_v41(const std::vector<int32_t>& toks, int64_t p0, st
             h.cpu_ans = V->md[(size_t) t].cpu_ans;
             V->hc_cpu[t] = false;
         }
-        gf::hc(h, hs);
-        if (block_out != nullptr) std::swap(Rc[(size_t) t], Ro[(size_t) t]);
-        if (attn && V->bg_after[t]) {
-            V->bg_after[t] = false;
-            F->bg_drain(hs, F->bg_pace);
+        return h;
+    };
+    // columns [c0, c0 + nc)'s reads in one launch (gf::hc_cols); out: each column's block output (row t), or null
+    const auto hc_read = [&](int il, int c0, int nc, const float* out, bool attn, cudaStream_t hs) {
+        for (int a = c0; a < c0 + nc; a += gf::kHcCols) {
+            const int n = std::min(gf::kHcCols, c0 + nc - a);
+            gf::HcArgs h[gf::kHcCols];
+            for (int i = 0; i < n; ++i) h[i] = hc_args(il, a + i, out != nullptr ? out + (size_t) (a + i) * E : nullptr, attn);
+            gf::hc_cols(h, n, hs);
+        }
+        for (int t = c0; t < c0 + nc; ++t) {
+            if (out != nullptr) std::swap(Rc[(size_t) t], Ro[(size_t) t]);
+            if (attn && V->bg_after[t]) {
+                V->bg_after[t] = false;
+                F->bg_drain(hs, F->bg_pace);
+            }
         }
     };
-    // an Engram layer's add for column t (the previous FFN written alone first), then the attention side's read
-    const auto attn_in = [&](int il, int t, cudaStream_t hs) -> bool {
+    // an Engram layer's adds (the previous FFN written alone first), then the attention side's reads
+    const auto attn_in = [&](int il, int c0, int nc, cudaStream_t hs) -> bool {
         bool wrote = il != l0_;
         if (F->L[(size_t) il].eng >= 0) {
-            if (il != l0_) {   // (verify_moe leaves no answer for a read before an Engram layer)
-                gf::hc_post(V->ffn + (size_t) t * E, Rc[(size_t) t], V->post + (size_t) t * 8, V->comb + (size_t) t * 16,
-                            g.n_embd, Ro[(size_t) t], hs);
-                std::swap(Rc[(size_t) t], Ro[(size_t) t]);
-                wrote = false;
+            for (int t = c0; t < c0 + nc; ++t) {
+                if (il != l0_) {   // (verify_moe leaves no answer for a read before an Engram layer)
+                    gf::hc_post(V->ffn + (size_t) t * E, Rc[(size_t) t], V->post + (size_t) t * 8, V->comb + (size_t) t * 16,
+                                g.n_embd, Ro[(size_t) t], hs);
+                    std::swap(Rc[(size_t) t], Ro[(size_t) t]);
+                }
+                if (!dsv41_engram_window_add(il, t, Rc[(size_t) t], err, hs)) return false;
+                abl_res(Rc[(size_t) t], g.hc, g.n_embd, hs);   // (Engram's rows are a residual write too)
             }
-            if (!dsv41_engram_window_add(il, t, Rc[(size_t) t], err, hs)) return false;
-            abl_res(Rc[(size_t) t], g.hc, g.n_embd, hs);   // (Engram's rows are a residual write too)
+            wrote = false;
         }
-        hc_read(il, t, wrote ? V->ffn + (size_t) t * E : nullptr, true, hs);
+        hc_read(il, c0, nc, wrote ? V->ffn : nullptr, true, hs);
         return true;
     };
     // the pipelined window (verify's choice, V->pipe_now; not with PROF), as verify_part's: the columns in groups on
@@ -1668,28 +1681,26 @@ bool Glm5Model::verify_part_v41(const std::vector<int32_t>& toks, int64_t p0, st
                 const int c0 = gi * grp, nc = std::min(grp, T - c0);
                 cudaStream_t st = pipe_env1 ? s : V->st[gi];
                 if (gi > 0) cudaStreamWaitEvent(st, V->ev_attn[gi - 1], 0);
-                for (int t = c0; t < c0 + nc; ++t)
-                    if (!attn_in(il, t, st)) return false;
+                if (!attn_in(il, c0, nc, st)) return false;
                 if (!verify_attn_v41(il, p0, c0, nc, st, err)) return false;
                 cudaEventRecord(V->ev_attn[gi], st);
                 if (dsp_ != nullptr && il > l0_)
                     for (int t = c0; t < c0 + nc; ++t) dspark_capture(il - 1, Rc[(size_t) t], t, st);
                 abl_out(il, 0, V->mixer + (size_t) c0 * E, nc, (int) E, st);
-                for (int t = c0; t < c0 + nc; ++t) hc_read(il, t, V->mixer + (size_t) t * E, false, st);
+                hc_read(il, c0, nc, V->mixer, false, st);
                 cudaEvent_t after = gi > 0 ? V->ev_route[gi - 1] : il > l0_ ? V->ev_route[n_grp - 1] : nullptr;
                 if (!verify_moe(il, c0, nc, toks, st, after, V->ev_route[gi], err)) return false;
             }
     } else {
         for (int il = l0_; il < l1_; ++il) {
-            for (int t = 0; t < T; ++t)
-                if (!attn_in(il, t, s)) return false;
+            if (!attn_in(il, 0, T, s)) return false;
             mark(0);
             if (!verify_attn_v41(il, p0, 0, T, s, err)) return false;
             mark(1);
             if (dsp_ != nullptr && il > l0_)   // DSpark's features: the layer before's output, each column's
                 for (int t = 0; t < T; ++t) dspark_capture(il - 1, Rc[(size_t) t], t, s);
             abl_out(il, 0, V->mixer, T, (int) E, s);
-            for (int t = 0; t < T; ++t) hc_read(il, t, V->mixer + (size_t) t * E, false, s);
+            hc_read(il, 0, T, V->mixer, false, s);
             mark(2);
             if (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err)) return false;
             mark(3);

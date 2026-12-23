@@ -2167,7 +2167,8 @@ __device__ __forceinline__ void grid_barrier(unsigned long long* ctr, unsigned i
     __syncthreads();
 }
 
-__global__ void __launch_bounds__(HC_THREADS) hc2_kernel(const __grid_constant__ HcArgs a) {
+// (the grid's x is one residual's blocks; hc2_cols_kernel's y the window's columns, each with its own counter)
+__device__ __forceinline__ void hc2_body(const HcArgs& a) {
     const int hc = 4;
     const int n_embd = a.n_embd;
     const int hc_dim = hc * n_embd;
@@ -2280,6 +2281,13 @@ __global__ void __launch_bounds__(HC_THREADS) hc2_kernel(const __grid_constant__
         q8_1_store_warp(xv, (block_q8_1*) a.xq + e / 32, lane);
     }
 }
+
+__global__ void __launch_bounds__(HC_THREADS) hc2_kernel(const __grid_constant__ HcArgs a) { hc2_body(a); }
+
+// a verify window's columns in one launch: column y is hc2_kernel on c.a[y] (its own barrier: a column waits for its own
+// blocks only), so the same bits as a launch a column, whose 40 blocks (n_embd 5120) leave half of a big GPU idle
+struct HcCols { HcArgs a[kHcCols]; };
+__global__ void __launch_bounds__(HC_THREADS) hc2_cols_kernel(const __grid_constant__ HcCols c) { hc2_body(c.a[blockIdx.y]); }
 
 // ---- hc, take three: hc2's arithmetic with the latency taken out - every block issues its 24 weight rows' loads
 // (8 bf16 per lane per stream segment, uint4) BEFORE it computes its R values, the partial sums are reduced by whole
@@ -6089,13 +6097,13 @@ static int hc_mode(int n_embd) {
 // this device drops to the barrier-free hc_kernel for the rest of the run.  On HIP a stream capture skips it (a
 // refused hipLaunchCooperativeKernel would end the capture): hc_kernel there.  The idea from Project Maya
 // (e9e838ae, be78325f; MIT), written for this file.
-static bool hc_coop_launch(const void* fn, int blocks, HcArgs* a, cudaStream_t s, const char* who) {
+static bool hc_coop_launch(const void* fn, dim3 blocks, void* a, cudaStream_t s, const char* who) {
 #if defined(STRATA_USE_HIP)
     cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(s, &cap) != cudaSuccess || cap != cudaStreamCaptureStatusNone) return false;
 #endif
     void* args[] = {a};
-    const cudaError_t e = cudaLaunchCooperativeKernel(fn, dim3(blocks), dim3(HC_THREADS), args, 0, s);
+    const cudaError_t e = cudaLaunchCooperativeKernel(fn, blocks, dim3(HC_THREADS), args, 0, s);
     if (e == cudaSuccess) return true;
     (void) cudaGetLastError();
     const int dev = hc_cur_dev();
@@ -6155,6 +6163,43 @@ void hc(const HcArgs& a, cudaStream_t s) {
     const int blocks = 4 * a.n_embd / HC_CHUNK;
     hc_kernel<<<blocks, HC_THREADS, 0, s>>>(a);
     launch_check("hc");
+}
+
+void hc_cols(const HcArgs* a, int n, cudaStream_t s) {
+    static const bool on = [] { const char* v = getenv("STRATA_GLM_HC_COLS"); return v == nullptr || std::atoi(v) != 0; }();
+    const int nb = n > 0 ? a[0].n_embd / HC2_EB : 0;
+    bool cols = on && n > 1 && n <= kHcCols && a[0].n_embd % HC2_EB == 0 && hc_mode(a[0].n_embd) == 2;
+    for (int t = 1; t < n && cols; ++t) cols = a[t].n_embd == a[0].n_embd;
+    if (cols) {   // (every block of the launch must be resident at once: a small GPU keeps a launch a column)
+        static std::atomic<int> room[kHcDevs];   // per device: the blocks it can hold (0 = not asked yet)
+        const int dev = hc_cur_dev();
+        int r = dev >= 0 && dev < kHcDevs ? room[dev].load(std::memory_order_relaxed) : -1;
+        if (r == 0) {
+            int sms = 0, per = 0;
+            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, hc2_cols_kernel, HC_THREADS, 0);
+            r = std::max(1, sms * per);
+            room[dev].store(r, std::memory_order_relaxed);
+        }
+        cols = r >= nb * n;
+    }
+    if (cols) {
+        HcCols c;
+        for (int t = 0; t < n; ++t) {
+            c.a[t] = a[t];
+            if (a[t].cpu_seq != nullptr && a[t].block_out != nullptr) {   // the CPU lane's answer first, as hc()
+                MoeDev d;
+                d.cpu_seq = (unsigned int*) a[t].cpu_seq;
+                d.cpu_ans = a[t].cpu_ans;
+                moe_cpu_wait(d, a[t].n_embd, (float*) a[t].block_out, s);
+            }
+            c.a[t].cpu_seq = nullptr;
+        }
+        if (hc_coop_launch((const void*) hc2_cols_kernel, dim3(nb, n), &c, s, "hc2_cols")) return;
+        for (int t = 0; t < n; ++t) hc_plain(c.a[t], s);
+        return;
+    }
+    for (int t = 0; t < n; ++t) hc(a[t], s);
 }
 
 void hc_post(const float* block_out, const float* R_old, const float* post, const float* comb, int n_embd,

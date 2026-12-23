@@ -123,6 +123,10 @@ struct HcArgs {
     int eps_out = 0;                  // ERNIE-5.5: the mixes' RMS factor 1 / (sqrt(mean) + norm_eps) (0: rsqrt(mean + norm_eps))
 };
 void hc(const HcArgs& a, cudaStream_t s);
+/// hc() for n columns of a verify window (n <= kHcCols; each its own part / counter): one launch where hc() would run
+/// hc2 a column - the same bits - else a launch a column.  STRATA_GLM_HC_COLS=0: always a launch a column.
+constexpr int kHcCols = 8;
+void hc_cols(const HcArgs* a, int n, cudaStream_t s);
 /// hc() runs hc3 for this width (the kernel that can take HcArgs::cpu_seq itself; the others wait in moe_cpu_wait's
 /// kernel first)
 bool hc_fuses_cpu(int n_embd);
