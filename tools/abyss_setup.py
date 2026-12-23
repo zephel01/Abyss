@@ -22,6 +22,11 @@
                                              up after a check of its tensor types from the headers - unverified)
     ./setup-deepseek.sh --model v41-1214-abl DeepSeek V4.1 Flash 1214 abliterated: orcarouter's Mix-128G (225 GB, 114 GB
                                              without the Engram table; gated - accept the terms first; --dspark, BETA)
+    ./setup-deepseek.sh --model v41-1214-gsq-unc  DeepSeek V4.1 Flash 1214 Uncensored: AtomicChat's GSQ-RCO IQ1_M (231 GB; shards
+                                             1-3, 111 GB, linked from v41-1214-gsq when there; --quant IQ2_XXS / IQ2_XS /
+                                             Q2_K-Fast; --dspark, BETA)
+    ./setup-deepseek.sh --model v41-1214-gsq-hh  v41-1214-gsq's IQ1_M with huihui-ai's abliterated layers 8-28 (their 5.4 GB
+                                             patch; 97 GB more on the disk; --dspark, BETA)
     ./setup-deepseek.sh --model v41-1214-huihui  DeepSeek V4.1 Flash 1214 abliterated: huihui-ai's UD-IQ1_M (250 GB; unsloth's
                                              with layers 8-28 abliterated - shards 4-5 linked from v41-1214-ud's if there;
                                              --quant UD-IQ1_S; --dspark, BETA)
@@ -904,6 +909,108 @@ MODELS = {
                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                              "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                      "gb": 125},
+    # AtomicChat's DeepSeek V4.1 Flash 1214 Uncensored GSQ-RCO (MIT, 2026-12; refusals edited out by its maker): v41-1214-gsq's
+    # files with a rank-1 edit merged into 82 dense tensors (attn_output_b, ffn_down_shexp, 2 engram_kv), experts untouched.
+    # Shards 1-3 (the Engram table, 111 GB) are v41-1214-gsq's own bytes, linked when that quant is set up (SAME_BYTES_REPOS);
+    # shards 4-7 have the same names and sizes but other bytes.  The two builds with a Q2_K / Q3_K Engram table are left out
+    "v41-1214-gsq-unc": {"repo": "AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF", "quant": "IQ1_M",
+                         "quants": ("IQ1_M", "IQ2_XXS", "IQ2_XS", "Q2_K-Fast"),
+                         "revision": "53ad6e0c5b747e9e882e6855289c1d16af5b6812",
+                         "files_by_quant": {
+        "IQ1_M": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00007.gguf", 5779232,
+             "30c77997638e5dcff515f7653ea112e469901ee284594a60ca10a05bc6335e5c"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00007.gguf", 455086304,
+             "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00007.gguf", 110595290592,
+             "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00007.gguf", 32985007296,
+             "faf348fcb2dda1b101a780c2278fb1297585b3439a881180a0870598a3204b06"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00005-of-00007.gguf", 32221841856,
+             "eb027d6e37d6fd3a5b3e519f4dc8e2de710e69e04b1017f5503a963df105f953"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00006-of-00007.gguf", 32085238592,
+             "0843c487f980fb6c8a5e8ddb983c652ad231a5ea4791d198a847292b065eaef1"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00007-of-00007.gguf", 23125526112,
+             "0f7983dccf0135fa46d888d04777cd3a1b4739da66f5de981eafa60370eecf5e"),
+        ),
+        "IQ2_XXS": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf", 5779232,
+             "6dc8ea53ac8d2a3db43aee954b80b13f6e43c3cc2ed6f33d0bdf8fad1c7f8fff"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00007.gguf", 455086304,
+             "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00007.gguf", 110595290592,
+             "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00007.gguf", 37857465952,
+             "39ce17dfcb4b96aa4d7cc4d46fd5f8d42545f154943b234008bb1589006746c2"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00007.gguf", 37282531776,
+             "4ea768091908ab3cd2109fb72da2a551401ad1560dd4bfce8b5ed41beaef1346"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00006-of-00007.gguf", 36755743168,
+             "c1d54cb8c09d764cd831525adc0e3511c79c3cc2f0e181a1ad2cb1849cfcd6fa"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00007-of-00007.gguf", 26039645760,
+             "36fc2ac30d44eee1025c250cd19218ffeaf12418dd17d5704fe05ff27bf70acd"),
+        ),
+        "IQ2_XS": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00001-of-00007.gguf", 5779232,
+             "5ef51ba8a14107cb4d9f331f2cc2aa6135c35804747b59e8c71d39bf2e4182fa"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00002-of-00007.gguf", 455086304,
+             "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00003-of-00007.gguf", 110595290592,
+             "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00004-of-00007.gguf", 48206071360,
+             "5ed8039e0d981727731e417130c085fda9417e2a9b532cf5196f514b101af30d"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00005-of-00007.gguf", 48308041888,
+             "9bad3325918997991598b67483e225a7f2d2fedf3dde526aaad1505c7372b805"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00006-of-00007.gguf", 47699866560,
+             "2f6c5fcc35608e2f1589746d87f60aa27820a12433beeb08e46ad3f70ea709cc"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XS-00007-of-00007.gguf", 36896523616,
+             "0ed2ca84572b5dfa27ae46d089b3c70d6ec94ac556963da5f58fd04ccc3df8d8"),
+        ),
+        "Q2_K-Fast": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00001-of-00007.gguf", 5779232,
+             "ae90552d2c00f310c0488c5fb4dc6819c1773b27c51b0fe40c9bf9ccec58b41c"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00002-of-00007.gguf", 455086304,
+             "88b0e2a33ccf45dc836aeeba101f00b66af255c675dcece7e72c59fad96d0c84"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00003-of-00007.gguf", 110595290592,
+             "b3540b5769fe93263ecaad4d231cfc66cc68bc777b9f333193ba228578530b93"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00004-of-00007.gguf", 48968643904,
+             "215d0a7dae6c7b23c65f34e57a9a931a40621eb466936c13bf5ad5df1a6b4c6f"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00005-of-00007.gguf", 48874817440,
+             "27741c24e91591ed201affdede433ed9183a9cd0f62c0afd8e7c99acce370f8f"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00006-of-00007.gguf", 48209663168,
+             "700221b44746a0ab7c95b4d3f8c8f7b0e5a1b40fe4bdfa434a40bbe39d25feb0"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-Q2_K-Fast-00007-of-00007.gguf", 46594336416,
+             "fc1c5a98e17d045da8035c3be72424f8dce8d22fc9d205f1ace8f23170e67654"),
+        ),
+                         },
+                         "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-{q}-",
+                         "model_name": "deepseek-v4.1-flash-1214-uncensored-gsq-rco",
+                         "prefix": "dsv41-1214-gsq-unc", "title": "DeepSeek V4.1 Flash 1214 Uncensored GSQ-RCO (AtomicChat)",
+                         "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                                 "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                         "gb": 121, "gb_by_quant": {"IQ2_XXS": 138, "IQ2_XS": 182, "Q2_K-Fast": 193}},
+    # The same GSQ-RCO IQ1_M with huihui-ai's abliterated attn_output_b / ffn_down_shexp in layers 8-28 (42 tensors, the
+    # layers of their own UD-IQ1_M): their 5.4 GB patch over v41-1214-gsq's files, by tools/gguf_tensor_patch.py into
+    # <quant>-huihui/ (3 shards written, 97 GB; the others linked).  The decoded patch is byte for byte the tensors of
+    # huihui-ai's finished UD-IQ1_M (2026-12-24); the 3 results are pinned
+    "v41-1214-gsq-hh": {"repo": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "quant": "IQ1_M", "quants": ("IQ1_M",),
+                        "revision": "1b39521753a0e10f9af9f232a2b3c9ce842c4a37",
+                        "tensor_patch": {
+                            "repo": "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF",
+                            "revision": "7b26e8940a3041b479f1d328ab4450b42e79fd92",
+                            "file": ("patch-unsloth/patch-unsloth-Q8/Huihui-DeepSeek-V4.1-Flash-1214-patch-Q8.gguf", 5399315776,
+                                     "01acd7dfd80434f4a6c53aba135ff8fc7f499dc4a002f7a54bafcc47f392c480"),
+                            "key": ("patch-unsloth/patch-unsloth-Q8/Huihui-DeepSeek-V4.1-Flash-1214-patch-Q8.gguf.key", 64,
+                                    "fb479f77ad98a6f1c6765516111b421bc68bcc71c03b540b9019addf7f5e012f"),
+                            "blocks": "8-28", "suffix": "-huihui",
+                            "out": {4: "1eec70e4aab1f21b169291aea0ac94265e200358362eae6a77c29dc78ed37d20",
+                                    5: "bc0ff36e27b06308020d7ab375b60da7f4594881d572a62b0b7d9ea0f9ef3b08",
+                                    6: "d05ee6aa7be4983105dd3a5ef0f45cfdc8b4dbf4a735869549cd332b0a16c978"}},
+                        "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-{q}-",
+                        "model_name": "deepseek-v4.1-flash-1214-abliterated-gsq-rco",
+                        "prefix": "dsv41-1214-gsq-hh", "title": "DeepSeek V4.1 Flash 1214 GSQ-RCO (AtomicChat) + huihui-ai's abliteration",
+                        "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
+                                "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                        "gb": 121},
     # huihui-ai's DeepSeek V4.1 Flash 1214 abliterated (MIT, 2026-12-22; refusals removed - the card's warnings apply):
     # unsloth's UD-IQ1_M / UD-IQ1_S with the refusal direction taken out of layers 8-28, experts untouched.  Shards 4
     # and 5 (the last experts and the Engram table, 151 GB) are unsloth's own bytes (the same SHA-256): a setup that has
@@ -1960,10 +2067,10 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")
+V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")
 V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # the nemochonk models (one engine path)
-DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
+DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
 # mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
 # weight cosine ~0.996): the 1214 keys take 1214's.  Checked against llama.cpp's own mtmd (full-precision attention:
@@ -2095,6 +2202,9 @@ MUSE_META_LICENSE = ("License: Apache-2.0; Meta's repo also carries a use policy
 MUSE_ABL_LICENSE = ("License: Apache-2.0; the repo also carries Meta's use policy (USAGE_POLICY.md, the same as Meta's "
                     "repo's) - read it before you use the model.  The repo is gated: accept its terms on Hugging Face "
                     "with the account of your token first")
+# (huihui-ai's patch goes over v41-1214-gsq's own files)
+MODELS["v41-1214-gsq-hh"]["files_by_quant"] = {"IQ1_M": MODELS["v41-1214-gsq"]["files_by_quant"]["IQ1_M"]}
+
 # a repo whose files setup takes at a fixed commit (a model entry's "revision"; its "files" pin the sizes and SHA-256)
 REVISIONS = {m["repo"]: m["revision"] for m in MODELS.values() if m.get("revision")}
 # (a quant from another repo - "quant_repo": Inkling 2 Mini's IQ4_NL from ggml-org - at its own pinned commit)
@@ -2338,14 +2448,16 @@ def link_file(src: Path, dst: Path) -> str:
     return "copy"
 
 
-# Repos whose files are partly another repo's own bytes: a file of the second, set up before and checked against the
-# same SHA-256, is hard-linked instead of downloaded (huihui-ai's 1214 abliterated keeps unsloth's shards 4-5)
-# repos whose Engram table is one file the GGUF names as its last shard: hard-linked as <stem>-0000N-of-0000N.gguf
+# Repos whose Engram table is one file the GGUF names as its last shard: hard-linked as <stem>-0000N-of-0000N.gguf
 ENGRAM_SHARD6 = {"ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF": "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf",
                  "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF": "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf"}
+# Repos whose files are partly another repo's own bytes: a file of the second, set up before and checked against the
+# same SHA-256, is hard-linked instead of downloaded (huihui-ai's 1214 abliterated keeps unsloth's shards 4-5)
 SAME_BYTES_REPOS = {"ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",),
                     "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF": ("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",),
-                    "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF": ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF",)}
+                    "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF": ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF",),
+                    "AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF":
+                        ("AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF",)}
 
 
 def same_file_linked(repo_dir: Path, mdir: Path, f) -> bool:
@@ -2519,6 +2631,35 @@ def repair_step(a, data: Path, model: dict, mdir: Path, files: list) -> tuple[Pa
         link_file(mdir / Path(p).name, rdir / Path(p).name)
     S.ok(f"{first}: the Repair LoRA merged ({rdir}; --no-repair: the file as it is)")
     return rdir, [(first, 0, "")] + [(Path(p).name, s_, h) for p, s_, h in files[1:]]
+
+
+def tensor_patch_step(a, data: Path, model: dict, mdir: Path, files: list) -> tuple[Path, list]:
+    """A maker's patch GGUF (whole tensors) over another maker's set: the shards it changes written into
+    <quant><suffix>/ by tools/gguf_tensor_patch.py and checked against the pinned results, the others linked there; the
+    base's own folder is not touched.  Returns the folder and the file list the pack reads."""
+    tp = model["tensor_patch"]
+    pdir = data / "models" / tp["repo"]
+    patch, key = (side_file(a, tp["repo"], tp[k][0], pdir, f"{tp['repo']}'s {what}", tp[k], tp["revision"])
+                  for k, what in (("file", "patch"), ("key", "patch key")))
+    rdir = mdir.with_name(mdir.name + tp["suffix"])
+    rdir.mkdir(parents=True, exist_ok=True)
+    names = [Path(f[0]).name for f in files]
+    todo = [i for i in tp["out"] if not (rdir / names[i - 1]).exists()]
+    if todo:
+        need, free = sum(files[i - 1][1] for i in todo), shutil.disk_usage(rdir).free
+        if free < need * 1.02:
+            S.fail(f"the patched shards need {need / 1e9:.0f} GB, {free / 1e9:.0f} GB free in {rdir}", "free some space and run again")
+        S.say(f"  writing {len(todo)} patched shards, {need / 1e9:.0f} GB, into {rdir} ...")
+        S.run([sys.executable, ROOT / "tools" / "gguf_tensor_patch.py", patch, key, rdir,
+               *(mdir / names[i - 1] for i in todo), f"--blocks={tp['blocks']}"], quiet=True)
+    for i, n in enumerate(names, 1):
+        if i not in tp["out"]:
+            link_file(mdir / n, rdir / n)
+        elif not verified(rdir / n, tp["out"][i]):
+            S.fail(f"{rdir / n} is not the file this patch makes (SHA-256)", "delete it and run again")
+    S.check_shards([rdir / n for n in names])
+    S.ok(f"{model['title']}: layers {tp['blocks']} patched ({rdir})")
+    return rdir, [(names[0], 0, "")] + [(n, f[1], "") for n, f in zip(names[1:], files[1:])]
 
 
 def sha256_of(path: Path) -> str:
@@ -2797,7 +2938,8 @@ def uncensor_step(a, cfg: Path) -> None:
     f = ABL_FILES.get(a.model)
     if f is None:
         S.warn("--uncensor: Abyss ships the edit for DeepSeek V4.1 1017 and 1214 only (" +
-               ("this one is abliterated already" if a.model in ("v41-1214-abl", "v41-1214-huihui") else
+               ("this one is abliterated already" if a.model in ("v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc",
+                                                                       "v41-1214-gsq-hh") else
                 "for this model make one with --abl-build: docs/UNCENSOR.md") + "); the config stays as it is")
         return
     c["uncensor"] = str(ROOT / "data" / "abl" / f)
@@ -4313,6 +4455,8 @@ def main() -> int:
         overlay_links(mdir, Path(files[0][0]).name, bdir, bfiles)
     if model.get("repair_lora") and not a.no_repair:
         mdir, files = repair_step(a, data, model, mdir, files)
+    if model.get("tensor_patch"):
+        mdir, files = tensor_patch_step(a, data, model, mdir, files)
     mtp = None
     if (model.get("quant_gb") or {}).get(quant, (0, True))[1] is False:
         mtp = side_file(a, repo, DENSE27_MTP, mdir, "the NextN draft block (this file has none)")

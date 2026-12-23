@@ -3933,6 +3933,43 @@ class SameBytesRepos(unittest.TestCase):
     """huihui-ai's 1214 abliterated keeps unsloth's shards 4-5: a checked unsloth file of the same SHA-256 is
     hard-linked into huihui's quant folder instead of downloaded again."""
 
+    def test_huihuis_patch_over_gsq(self):
+        m, g = A.MODELS["v41-1214-gsq-hh"], A.MODELS["v41-1214-gsq"]
+        self.assertEqual((m["repo"], m["revision"]), (g["repo"], g["revision"]))
+        self.assertTrue(all("v41-1214-gsq-hh" in k for k in (A.V41_KEYS, A.DSPARK_1214_KEYS)))
+        files = [(p, 4, h) for p, _, h in m["files_by_quant"]["IQ1_M"]]
+        names = [Path(f[0]).name for f in files]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "side_file", side_effect=lambda a, r, p, *x: Path(p)) as sf, \
+                mock.patch.object(A.S, "run") as run, mock.patch.object(A.S, "check_shards"), \
+                mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), mock.patch.object(A, "verified", return_value=True) as ver:
+            mdir = Path(d) / "models" / m["repo"] / "IQ1_M"
+            mdir.mkdir(parents=True)
+            for n in names:
+                (mdir / n).write_bytes(b"base")
+            run.side_effect = lambda cmd, **k: [(Path(cmd[4]) / Path(c).name).write_bytes(b"hhhh") for c in cmd[5:-1]]
+            rdir, got = A.tensor_patch_step(Namespace(), Path(d), m, mdir, files)
+            self.assertEqual(rdir, mdir.with_name("IQ1_M-huihui"))
+            self.assertEqual([(rdir / n).read_bytes() for n in names], [b"base"] * 3 + [b"hhhh"] * 3 + [b"base"])
+            self.assertTrue(all((mdir / n).read_bytes() == b"base" for n in names))
+            self.assertEqual([f[0] for f in got], names)
+            self.assertEqual({c[0][6] for c in sf.call_args_list}, {m["tensor_patch"]["revision"]})
+            A.tensor_patch_step(Namespace(), Path(d), m, mdir, files)
+            self.assertEqual(run.call_count, 1)   # (written once)
+            ver.return_value = False
+            with self.assertRaises(SystemExit):
+                A.tensor_patch_step(Namespace(), Path(d), m, mdir, files)
+
+    def test_atomics_uncensored_keeps_the_gsq_shards_1_to_3(self):
+        m, g = A.MODELS["v41-1214-gsq-unc"], A.MODELS["v41-1214-gsq"]
+        self.assertEqual(A.SAME_BYTES_REPOS[m["repo"]], (g["repo"],))
+        self.assertTrue(all(m["repo"] != g["repo"] and "v41-1214-gsq-unc" in k for k in (A.V41_KEYS, A.DSPARK_1214_KEYS)))
+        self.assertNotIn("v41-1214-gsq-unc", A.ABL_FILES)
+        for q in m["quants"]:
+            pairs = list(zip(m["files_by_quant"][q], g["files_by_quant"][q]))
+            self.assertEqual(len(pairs), 7)
+            self.assertTrue(all(Path(x[0]).name == Path(y[0]).name and len(x[2]) == 64 for x, y in pairs))
+            self.assertEqual([x[2] == y[2] for x, y in pairs], [True] * 3 + [False] * 4)
+
     def test_huihui_links_unsloths_shard(self):
         hh = A.MODELS["v41-1214-huihui"]["files_by_quant"]["UD-IQ1_M"]
         ud = dict((Path(p).name, h) for p, _, h in A.MODELS["v41-1214-ud"]["files_by_quant"]["UD-IQ1_M"])
@@ -4082,7 +4119,7 @@ class UncensorStep(unittest.TestCase):
     def test_other_models_left_alone(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "abyss-x.json"
-            for model in ("v41-1214-abl", "v41-1214-huihui", "v4", "qwen4-35b"):
+            for model in ("v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v4", "qwen4-35b"):
                 cfg.write_text(json.dumps({"exe": "e"}), encoding="utf-8")
                 c, warn = self.run_step(model, cfg)
                 self.assertNotIn("uncensor", c)

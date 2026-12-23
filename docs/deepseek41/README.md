@@ -85,6 +85,8 @@ Other people's 1214 GGUFs:
 ./setup-deepseek.sh --model v41-1214-ud --download-model --dspark    # unsloth UD-IQ1_M (250 GB)
 ./setup-deepseek.sh --model v41-1214-abl --download-model --dspark   # orcarouter abliterated Mix-128G (225 GB)
 ./setup-deepseek.sh --model v41-1214-huihui --download-model --dspark   # huihui-ai abliterated UD-IQ1_M (250 GB, v1.3.289)
+./setup-deepseek.sh --model v41-1214-gsq-unc --download-model --dspark  # AtomicChat Uncensored GSQ-RCO IQ1_M (231 GB, v1.3.294)
+./setup-deepseek.sh --model v41-1214-gsq-hh --download-model --dspark   # GSQ-RCO IQ1_M + huihui-ai's abliterated layers 8-28 (231 GB, v1.3.294)
 ```
 
 - **unsloth** ([unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF),
@@ -107,7 +109,24 @@ Other people's 1214 GGUFs:
   [UNCENSOR](../UNCENSOR.md) beside unsloth's own UD-IQ1_M): JailbreakBench refused 1.2% (unsloth 90.1%, orcarouter
   4.9%, the 1214 132G with `--uncensor` 3.7%), XSTest over-refusal 0.8%, MMLU 86.4% (unsloth 85.6%), math 47/50, code
   30/30, Japanese 10/10, 47 tok/s decode; KL on the 8 texts 0.200 (unsloth 0.197) - the abliteration costs almost
-  nothing here. Not measured on the review items above.
+  nothing here. On 100 of the review items above: 83%.
+- **AtomicChat Uncensored GSQ-RCO** ([AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF),
+  revision `53ad6e0c`, MIT, v1.3.294): `v41-1214-gsq`'s files with a rank-1 refusal edit merged by the maker into 82 dense
+  tensors of all 40 layers (`attn_output_b`, `ffn_down_shexp`, two `engram_kv`), the experts left as they are. `IQ1_M` by
+  default; `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (not run here). Shards 1-3 (111 GB, the Engram table) are
+  `v41-1214-gsq`'s own bytes, linked when that quant is there; shards 4-7 have the same names and sizes but other bytes
+  (120 GB on IQ1_M). The two builds with a Q2_K / Q3_K Engram table are not in the setup. Measured (IQ1_M, RTX 5090, the
+  drafter on, the light benchmark): JailbreakBench refused 9.9% (plain GSQ-RCO 91.4%, huihui-ai 1.2%), XSTest
+  over-refusal 1.2% (6.0%), MMLU 84.2% (84.6%), math 47/50, code 30/30, Japanese 10/10, review items 81% (83%), 55 tok/s
+  decode, KL on the 8 texts 0.346 (0.340).
+- **GSQ-RCO + huihui-ai's abliteration** (`v41-1214-gsq-hh`, v1.3.294): `v41-1214-gsq`'s IQ1_M with `attn_output_b` and
+  `ffn_down_shexp` of layers 8-28 (42 tensors) replaced by huihui-ai's abliterated ones, the layers of their own UD-IQ1_M.
+  They come from the 5.4 GB patch in their repository (`patch-unsloth/`, revision `7b26e894`): whole tensors in the same
+  Q5_K, so the size does not change. The setup downloads the patch, writes the 3 shards that change into `IQ1_M-huihui/`
+  with `tools/gguf_tensor_patch.py` (97 GB) and links the other 4; `v41-1214-gsq`'s folder is not touched, and the results
+  are checked against pinned SHA-256s. The patch's 42 tensors are byte for byte those of huihui-ai's finished UD-IQ1_M.
+  Measured as above: JailbreakBench refused **0%** (0 of 81), XSTest over-refusal 0.8%, MMLU 84.0%, math 48/50, code
+  30/30, Japanese 10/10, review items 83%, 54 tok/s decode, KL 0.342.
 - **KL on 1214** (2026-12-15, Abyss engine, 8 held-out sequences x 1,023 tokens, against the base of zephel01's 1214
   build: DeepSeek's MXFP4 experts unchanged, Q8_0 / Q6_K dense, Q5_K Engram table): unsloth UD-IQ1_M **0.197** (same top
   token 80.6%), AtomicChat GSQ-RCO IQ1_M (121 GB) **0.340** (75.5%), zephel01's 1214 132G 0.196 (80.4%) and 139G 0.182 (81.1%); unsloth UD-IQ2_XXS (300 GB: 165 GB + the table; added
@@ -194,7 +213,7 @@ the 139G and Maya-XS: 7.4% and 2.5% refused. ([UNCENSOR](../UNCENSOR.md))
 | [Lucebox ROCMFP](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF) | the DSpark drafters | ROCMFP23S / ROCMFP2S (their own expert types 104 / 107, as for 1017) |
 | [peasantsmith Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) | Maya-XS: shards 1, 2, 4, 5 checked (IQ1_S / IQ2_XXS experts, per-layer Q6_K Engram tables); shard 3 still uploading on 12-15 | - |
 | [orcarouter abliterated](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF) | Mix-128G (in the setup; Mix-256G not checked) | - |
-| [huihui-ai abliterated](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_M, UD-IQ1_S (in the setup; more quants still uploading on 12-22) | - |
+| [huihui-ai abliterated](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_M, UD-IQ1_S (in the setup); on 12-23 also UD-IQ2_XXS to UD-Q4_K_XL, ISTA-DASLab's GSQ-RCO IQ1_S / IQ1_M / IQ2_XXS and a 5.4 GB patch (not in the setup) | - |
 
 Pack one of these by hand as for 1017 (`tools/iq_pack.py --gguf <shard 1> --out <folder>/pack --compat-bf16`, below)
 and copy a V4.1 config.

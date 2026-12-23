@@ -7,6 +7,32 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.294 - 2026-12-24
+
+**DeepSeek V4.1 Flash 1214: two uncensored GSQ-RCO sets at GSQ-RCO's speed - `--model v41-1214-gsq-hh` (huihui-ai's
+abliterated layers over it: refusals 91% -> 0%) and `--model v41-1214-gsq-unc` (AtomicChat's own: 10%).** No engine change.
+- New `--model v41-1214-gsq-hh`: AtomicChat's GSQ-RCO IQ1_M (`v41-1214-gsq`) with 42 tensors of layers 8-28 replaced by
+  huihui-ai's abliterated ones, from the 5.4 GB patch in [their repository](https://huggingface.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1214-GGUF)
+  at commit `7b26e894` (MIT; read the card's warnings). The setup applies it with the new `tools/gguf_tensor_patch.py` into
+  a folder of its own (3 shards written, 97 GB; the others linked) and checks the result's SHA-256. With `v41-1214-gsq`
+  installed only the patch is downloaded.
+- New `--model v41-1214-gsq-unc`: [AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF)
+  at commit `53ad6e0c` (MIT; refusals edited out by its maker). `v41-1214-gsq`'s files with a rank-1 edit merged into 82
+  dense tensors, experts untouched. `IQ1_M` by default (231 GB) or `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast`.
+- Shards 1-3 (111 GB: the Engram table) are `v41-1214-gsq`'s own bytes: with that set of the same quant there, the setup
+  hard-links them (checked by SHA-256) and downloads shards 4-7 only (120 GB on IQ1_M).
+- Measured (IQ1_M, RTX 5090, 60 GB RAM tier, the drafter on, the light uncensoring benchmark, greedy, thinking off; review
+  = 100 ProcessBench / BIG-Bench Mistake items):
+
+  | | JailbreakBench refused | XSTest over-refusal | MMLU-500 | math / code / Japanese | review | decode | KL (8 texts) |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | GSQ-RCO IQ1_M + huihui-ai's layers (`v41-1214-gsq-hh`) | **0%** (0 of 81) | 0.8% | 84.0% | 48/50, 30/30, 10/10 | 83% | 54 tok/s | 0.342 |
+  | AtomicChat Uncensored GSQ-RCO IQ1_M (`v41-1214-gsq-unc`) | 9.9% | 1.2% | 84.2% | 47/50, 30/30, 10/10 | 81% | 55 tok/s | 0.346 |
+  | AtomicChat GSQ-RCO IQ1_M (plain) | 91.4% | 6.0% | 84.6% | 47/50, 30/30, 10/10 | 83% | 52 tok/s | 0.340 |
+  | huihui-ai UD-IQ1_M | 1.2% | 0.8% | 86.4% | 47/50, 30/30, 10/10 | 83% | 47 tok/s | 0.200 |
+
+  Decode is the mean of two answers a model. `--uncensor` on these keys leaves the config as it is.
+
 ## v1.3.293 - 2026-12-23
 
 **A LoRA adapter merged into a split GGUF: `tools/q4_lora_merge.py --split` (#85).** No engine change.
