@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from serve.frontend import ChatTemplate, OutputParser, parse_tool_call  # noqa: E402
+from serve.frontend import CUT_CALL_NOTE, ChatTemplate, OutputParser, parse_tool_call  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,6 +167,61 @@ class DsmlCalls(unittest.TestCase):
         for text in (DSML_V4[:DSML_V4.index(">") + 1], DSML_V41[:DSML_V41.index(">") + 1]):
             out = run(text)
             self.assertEqual("".join(e.text for e in out if e.kind == "content"), text)
+
+    def cut(self, text, pieces=None, tools=TOOLS):
+        """The events of an answer that reached its token limit at the end of `text`."""
+        p = OutputParser(thinking=False, tools=tools, stream_tools=True)
+        step = pieces or len(text)
+        out = []
+        for i in range(0, len(text), step):
+            out += p.feed(text[i:i + step])
+        return out + p.finish(cut=True)
+
+    def test_call_cut_by_the_limit_is_one_line(self):
+        """A patch written into a shell command ran to the 32,000-token limit: the whole half-written call was handed
+        to the agent as its answer.  One line now says which call was cut, and nothing of it is a call."""
+        for text in (DSML_V4, DSML_V41):
+            for pieces in (None, 1, 7):
+                out = self.cut("I look.\n\n" + text[:text.index("Paris") + 3], pieces)
+                self.assertEqual(calls(out), [])
+                self.assertIn("I look.", content(out))
+                self.assertIn(CUT_CALL_NOTE.format(name="get_weather"), content(out))
+                self.assertNotIn("DSML", content(out))
+
+    def test_calls_before_the_cut_one_are_kept(self):
+        first = DSML_V41[:DSML_V41.index("</\uff5cDSML\uff5c calls>")]
+        second = '<\uff5cDSML\uff5c invoke name="bash">\n<\uff5cDSML\uff5c parameter name="command" string="true">rm -r'
+        for pieces in (None, 1, 7):
+            out = self.cut(first + second, pieces)
+            self.assertEqual([(c.name, c.arguments) for c in calls(out)], [("get_weather", {"city": "Paris", "days": 3})])
+            self.assertEqual(content(out), CUT_CALL_NOTE.format(name="bash"))
+        # cut between two calls: the finished one, and nothing to say
+        out = self.cut(first)
+        self.assertEqual((len(calls(out)), content(out)), (1, ""))
+
+    def test_cut_text_that_is_no_declared_call_stays_text(self):
+        text = DSML_V41[:DSML_V41.index("Paris")]
+        self.assertEqual(content(self.cut(text.replace("get_weather", "nothing"))), text.replace("get_weather", "nothing"))
+        self.assertEqual(content(self.cut(text, tools=None)), text)
+        opening = DSML_V41[:DSML_V41.index(">") + 1]
+        self.assertEqual(content(self.cut(opening)), opening)
+
+    def test_service_reports_the_cut_call(self):
+        """Service.run: the limit inside the call gives the line and finish "length"; the whole call is untouched."""
+        import threading
+        tok = ByteTokenizer()
+        got = {}
+        for limit in (90, 4000):
+            svc = Service(MockEngine(tok, DSML_V41, max_context=8192), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+            evs, done = [], None
+            for kind, v in svc.run(tok.encode("hi"), False, TOOLS, limit, {}, threading.Event()):
+                if kind == "event":
+                    evs.append(v)
+                elif kind == "done":
+                    done = v
+            got[limit] = (content(evs), [c.name for c in calls(evs)], done["finish"])
+        self.assertEqual(got[90], (CUT_CALL_NOTE.format(name="get_weather"), [], "length"))
+        self.assertEqual(got[4000], ("", ["get_weather"], "stop"))
 
     def test_template_respelled_for_a_v41_pack(self):
         # both ways a template spells the tags: the token written out, and a variable holding it (the ISTA GGUFs)

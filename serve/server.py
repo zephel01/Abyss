@@ -3762,7 +3762,8 @@ class Service:
                 if memt is not None and memt.get("commit") and finish in ("stop", "length") and not cancel.is_set():
                     memt_done = self._memt_commit(memt, list(memt["replay"]) + raw_ids)
                 self.status["busy"] = self.fifo.active > 1   # (--parallel: the others still run)
-        for ev in note_route((ink_calls.finish() if ink_calls is not None else []) + parser.finish()) + note_out():
+        for ev in note_route((ink_calls.finish() if ink_calls is not None else []) +
+                             parser.finish(cut=finish == "length")) + note_out():
             yield "event", ev
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "stop_sequence": matched if finish == "stop" else None}
