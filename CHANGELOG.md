@@ -7,6 +7,23 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.292 - 2026-12-23
+
+**DeepSeek V4.1: conversation slots - two chats (or an agent and its subagent) that take turns are not read again
+(a switch back 16-24 s -> 1.2-1.9 s at 20-52K tokens); a verify window's mHC reads in one launch.** Both are
+contributions (#86, #84).
+- Conversation slots on DeepSeek V4.1 (one GPU, #86): the engine keeps one conversation; a request that does not
+  continue it now sets it aside (the snapshot, the KV slots' compressed rows and index keys, Engram's history: 3,204
+  bytes a token) and takes back the slot it continues, RAM first, then files, as on Qwen3.8. 8 slots by default;
+  `STRATA_GLM_SLOTS=0` turns them off. Still off for DeepSeek V4, a V4.1 model split across GPUs and conversations with
+  images. Measured (RTX 5090, 1214 GSQ-RCO IQ1_M, the drafter on, 60 GB RAM tier): two conversations of 51.6K and
+  20.3K tokens taking turns, time to first token on a switch back 16-24 s -> 1.2-1.9 s; the two slots held 0.24 GB
+  of RAM.
+- Verify windows (#84): `gf::hc_cols()` runs a window's columns' mHC reads (the residual write, the gates and
+  Sinkhorn, the collapse and its norm) in one cooperative launch instead of a launch a column - the same bits
+  (`hc_cols_parity`). RTX 3090: +5.8% decode (the contributor's measurement); RTX 5090: 8 columns 123 -> 23 us, decode
+  unchanged (67.2 / 66.4 tok/s, within noise). `STRATA_GLM_HC_COLS=0` launches a column at a time as before.
+
 ## v1.3.291 - 2026-12-23
 
 **DeepSeek V4.1 Flash 1017: ISTA-DASLab's GSQ-RCO GGUFs in the setup, `--model v41-gsq` (the 1017 speed pick) and
