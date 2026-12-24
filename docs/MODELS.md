@@ -192,23 +192,23 @@ newspaper's headline and date, a photo in English and Japanese). Tool calls work
 Long prompts (RTX 5090, RAM tier 60 GB, a 64K context): 2,100-3,000 tok/s from 10K tokens, a planted passcode found in 12 of 12
 prompts of 10K-59K tokens (English and Japanese, at 10-90% of the text), decode after them 45-50 tok/s.
 
-We also made a file of our own (92.9 GB, Hy4-flash `32G96G`'s layout) and measured both before choosing. **The Xylolabs column is
-their file of 2026-12-24 morning (UTC): they replaced shard 1 the same day** (same size and types; by their card KL 0.182 -> 0.160), and
-the new one, which the setup downloads, has not been through this table yet. RTX 5090 (PCIe Gen4 x4),
+We also made a file of our own (92.9 GB, Hy4-flash `32G96G`'s layout) and measured both before choosing. Xylolabs replaced
+shard 1 on 2026-12-24 (same size and types; by their card KL 0.182 -> 0.160). **The setup downloads the file of the "current" column**,
+measured on 2026-12-25 with v1.3.297. RTX 5090 (PCIe Gen4 x4),
 RAM tier 60 GB, thinking off:
 
-| | Xylolabs `IQ2_M` (before the replacement) | ours (not published) |
-| --- | --- | --- |
-| KL against Q8_0, 8 x 2,048 tokens | **0.465** | 0.517 |
-| of it Japanese / English | 0.375 / 0.293 | 0.346 / 0.357 |
-| Japanese facts, temp 0.9 / temp 0 | 183 of 198 / 95 of 99 | 185 of 198 / 95 of 99 |
-| answers with stray English (of 60) | 17 | 10 |
-| code review, 100 questions | 83% | 81% |
-| MMLU, 500 questions | 84.2% | 86.0% |
-| decode, short prompts | 59-62 tok/s | 60-63 tok/s |
+| | Xylolabs `IQ2_M` (current) | the same, before the replacement | ours (not published) |
+| --- | --- | --- | --- |
+| KL against Q8_0, 8 x 2,048 tokens | **0.440** | 0.465 | 0.517 |
+| of it Japanese / English | 0.334 / 0.280 | 0.375 / 0.293 | 0.346 / 0.357 |
+| Japanese facts, temp 0.9 / temp 0 | 186 of 198 / 94 of 99 | 183 of 198 / 95 of 99 | 185 of 198 / 95 of 99 |
+| answers with stray English (of 60) | 21 | 17 | 10 |
+| code review, 100 questions | 83% | 83% | 81% |
+| MMLU, 500 questions | 84.8% | 84.2% | 86.0% |
+| decode, short prompts | 58-60 tok/s | 58-62 tok/s | 60-63 tok/s |
 
-The use tests are within noise of each other. The KL's reference is Q8_0 with the Engram table in IQ4_NL (both files have the same
-table type), not the BF16 weights, and its Japanese part is unrelated web sentences: compare the two columns, not other tables.
+The use tests are within noise of each other, but stray English words in Japanese answers are more frequent than in ours. The KL's reference is Q8_0 with the Engram table in IQ4_NL (every file here has the same
+table type), not the BF16 weights, and its Japanese part is unrelated web sentences: compare the columns with each other, not other tables.
 
 ### Inkling 2 Mini (v1.3.183)
 

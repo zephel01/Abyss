@@ -21,8 +21,9 @@ family: tool calls, and long prompts on files with a quantized indexer.**
   required `tool_choice`.
 - Setup: when a maker's pinned commit no longer exists, the same file (by SHA-256) is taken from the repo's current state; a replaced
   file stops the setup with the reason.
-- Measured (RTX 5090, 60 GB RAM tier): prompts 2,100-3,000 tok/s from 10K tokens. Quality was compared on Xylolabs' previous file, replaced
-  on 2026-12-24 ([MODELS](docs/MODELS.md#hy41-flash-beta)); the new one's benchmarks follow.
+- Measured (RTX 5090, 60 GB RAM tier): prompts 2,100-3,000 tok/s from 10K tokens. The file the setup downloads
+  (Xylolabs replaced it on 2026-12-24), measured on 2026-12-25: MMLU 84.8% (500 questions), code review 83% (100), Japanese facts 186 of
+  198, KL 0.440 against Q8_0, 58-60 tok/s on short prompts ([MODELS](docs/MODELS.md#hy41-flash-beta)).
 
 ## v1.3.296 - 2026-12-24
 
