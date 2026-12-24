@@ -2078,6 +2078,12 @@ RTX 5090（Gen4 x4）+ RAM 段 60 GB、iGPU レーンなし、459 トークン�
 `python tools/vision/hy4v_ref.py vocab --gguf <1 本目の分割ファイル> --out <dir>/hy4-vocab.gguf` で作る語彙だけの GGUF を指定します。
 まだのもの: MTP ドラフター、AMD（HIP）。
 
+## Hy4.1-flash（ベータ）
+
+`./setup-deepseek.sh --model hy41`（Xylolabs の IQ2_M、91.9 GB）は、[Hy4-flash](#hy4-flashベータ) と同じ設定で `abyss-hy41-iq2_m.json` を
+書きます: 文脈 65,536、temperature 0.9、top_p 1.0、`STRATA_GLM_RAM_GB` = RAM − 34 GB。エンジンの経路と `STRATA_HY4_*` の設定も
+Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚、ドラフトなし。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
+
 ## Raon-1 mini（ベータ、v1.3.211）
 
 エンジンは KRAFTON の Raon-1 mini（GGUF のアーキテクチャ `raon1`: 残差 4 本、RDA 線形 attention、NoPE のゲート付き MLA、

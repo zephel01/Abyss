@@ -2187,6 +2187,12 @@ path: a newspaper's headline and date read right, a photo described in English a
 (`mmproj-Hy4-Flash-Maya-XS.gguf`, the same tower) runs the same way with a vocab-only GGUF from
 `python tools/vision/hy4v_ref.py vocab --gguf <shard 1> --out <dir>/hy4-vocab.gguf` as its `"model"`. Not yet: the MTP drafter, AMD (HIP).
 
+## Hy4.1-flash (beta)
+
+`./setup-deepseek.sh --model hy41` (Xylolabs' IQ2_M, 91.9 GB) writes `abyss-hy41-iq2_m.json` with [Hy4-flash](#hy4-flash-beta)'s
+settings: a 65,536 context, temperature 0.9, top_p 1.0, `STRATA_GLM_RAM_GB` = RAM - 34 GB. The engine path and its `STRATA_HY4_*`
+settings are Hy4-flash's. Images are asked for as there, with Hy4.1's own encoder. NVIDIA only, one GPU, no drafts. What was measured: [MODELS](MODELS.md#hy41-flash-beta).
+
 ## Raon-1 mini (beta, v1.3.211)
 
 The engine runs KRAFTON's Raon-1 mini (GGUF architecture `raon1`: 4 residual streams, RDA linear attention, NoPE gated

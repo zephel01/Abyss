@@ -1391,6 +1391,10 @@ bool Glm5Model::hy4_prompt_ok(std::string& why) const {
         ck(Y.kv_a, il, "attn_kv_a_mqa");
         ck(Y.gate, il, "attn_gate");
         ck(Y.out, il, "attn_output");
+        if (!Y.swa) {
+            ck(Y.ik, il, "indexer.attn_k");
+            ck(Y.iqb, il, "indexer.attn_q_b");
+        }
         if (!Y.kb_f32 && !strata::kernels::dequant_bf16_supported(8)) bad += "attn_k_b (Q8_0) ";
         if (!Y.vb_f32 && !strata::kernels::dequant_bf16_supported(Y.vb_type)) bad += "attn_v_b (Q6_K / Q8_0) ";
         if (Y.eng >= 0) ck(Y.ekv, il, "engram_kv");
@@ -1670,7 +1674,13 @@ bool Glm5Model::hy4_prompt_layer(int il, int64_t p0, int T, bool skip_output, co
         bool indexed = false;
         if (!Y.swa) {
             // the indexer: the rows' token keys, the groups they close pooled, the selection where it applies
-            if (!gemm32(io, Y.ik.q ? (const float*) Y.ik.q : Y.ik.f32, g.idx_key, D, xf, A.tk, tn, err)) return false;
+            // (attn_k / attn_q_b: F32 in some converters' files, Q8_0 in others' - nace-ai's, Xylolabs' Hy4.1. Up to
+            // v1.3.296 a quantized one was read as floats here: garbage selections past the dense span)
+            const auto ix = [&](const WSlot& w, int N, int Kd, const float* xq, const uint16_t* xq16, float* y) {
+                return w.type == gf::kTypeF32 ? gemm32(io, (const float*) w.q, N, Kd, xq, y, tn, err)
+                                              : gemm16(io, w, N, Kd, xq16, Kd, y, N, tn, 0.0f, s, err);
+            };
+            if (!ix(Y.ik, g.idx_key, D, xf, x16, A.tk)) return false;
             hk::rms_rows(A.tk, Y.ik_norm, g.norm_eps, g.idx_key, A.tk, tn, s);
             hk::idx_pool_rows(A.tk, pt0, tn, Y.tk4, Y.cv, Y.cg, Y.ape, Y.cnorm, g.norm_eps, K.pos + t0, g.rope_base,
                               Y.pooled, s);
@@ -1678,7 +1688,7 @@ bool Glm5Model::hy4_prompt_layer(int il, int64_t p0, int T, bool skip_output, co
             indexed = !skip_output && pt0 + tn > g.idx_top_k;   // (a row past the dense span)
             if (indexed) {
                 if (!gemm32(io, (const float*) Y.iproj.q, g.idx_heads, D, xf, A.iw, tn, err) ||
-                    !gemm32(io, (const float*) Y.iqb.q, g.idx_heads * g.idx_key, g.q_lora, A.qr, A.iq, tn, err))
+                    !ix(Y.iqb, g.idx_heads * g.idx_key, g.q_lora, A.qr, A.qr16, A.iq))
                     return false;
                 hk::idx_query_rows(A.iq, g.idx_heads, A.iw, K.pos + 3 + t0, g.rope_base, tn, s);
                 M("hy4_ix_q");

@@ -8,6 +8,7 @@ engine's lib_dirs.  No GPU, no network.
 """
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -21,6 +22,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abyss_setup as A  # noqa: E402
+
+
+LIVE_URL = A.live_url   # (asks Hugging Face: its own test calls it, every other one gets the URL as it is)
+
+
+def setUpModule():
+    A.live_url = lambda url, sha: url
+
+
+def tearDownModule():
+    A.live_url = LIVE_URL
 
 
 class AbyssTools(unittest.TestCase):
@@ -2057,6 +2069,58 @@ class Hy4(unittest.TestCase):
             A.main()
         self.assertIn("no layer split for Hy4", fail.call_args.args[0])
 
+    def test_hy41_the_entry(self):
+        m, old = A.MODELS["hy41"], A.MODELS["hy4"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["gb"], m["model_name"]),
+                         ("Xylolabs/Hy4.1-flash-GGUF", "IQ2_M", ("IQ2_M",), 92, "hy4.1-flash"))
+        self.assertEqual(len(m["revision"]), 40)
+        fs = m["files_by_quant"]["IQ2_M"]
+        self.assertEqual([f[0] for f in fs], [f"Hy4.1-flash-IQ2_M-0000{i}-of-00002.gguf" for i in (1, 2)])
+        self.assertTrue(all(len(f[2]) == 64 for f in fs))
+        self.assertEqual(m["gb"], math.ceil(sum(f[1] for f in fs) / 1e9))
+        for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why"):   # (the same architecture: hy4's settings)
+            self.assertEqual(m[k], old[k])
+        self.assertNotIn("context", m)
+        # (images: its own encoder, not Hy4's - the weights were retrained)
+        self.assertEqual((A.HY41_MMPROJ["repo"], A.HY41_MMPROJ["revision"]), (m["repo"], m["revision"]))
+        self.assertNotEqual(A.HY41_MMPROJ["file"][2], A.HY4_MMPROJ["file"][2])
+
+    def test_a_pinned_commit_that_is_gone(self):
+        """live_url: the pinned commit while it answers; after a squash main's file if its SHA-256 is the pinned one,
+        else setup stops"""
+        url, main = (f"https://huggingface.co/a/b/resolve/{r}/d/x.gguf" for r in ("0" * 40, "main"))
+        gone = A.urllib.error.HTTPError(url, 404, "gone", {}, None)
+
+        def hub(there, oid):
+            def opened(req, timeout=0):
+                if req.get_method() == "HEAD":
+                    if not there:
+                        raise gone
+                    return mock.MagicMock()
+                self.assertIn("/api/models/a/b/tree/main/d", req.full_url)
+                return io.BytesIO(json.dumps([{"path": "d/x.gguf", "lfs": {"oid": oid}}]).encode())
+            return mock.patch.object(A.urllib.request, "urlopen", side_effect=opened)
+        with mock.patch.object(A.S, "hf_headers", return_value={}), mock.patch.object(A.S, "say"), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail:
+            with hub(True, "s"):
+                self.assertEqual(LIVE_URL(url, "s"), url)
+            with hub(False, "s"):
+                self.assertEqual(LIVE_URL(url, "s"), main)
+            with hub(False, "other"), self.assertRaises(SystemExit):
+                LIVE_URL(url, "s")
+            self.assertIn("no longer has", fail.call_args.args[0])
+            with mock.patch.object(A.urllib.request, "urlopen", side_effect=AssertionError("nothing to look up")):
+                self.assertEqual(LIVE_URL(main, "s"), main)
+
+    def test_hy41_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "hy41", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("Hy4.1-flash runs on NVIDIA GPUs only", fail.call_args.args[0])
+        self.assertNotIn("memory", fail.call_args.args[1])
+
 
 class Xing41(unittest.TestCase):
     """--model xing41 (XingChen-AGI's Xing4.1-Preview, zephel01's 32G96G GGUF, BETA): the entry, the two shards by their
@@ -3848,7 +3912,7 @@ class TierCVision(unittest.TestCase):
         src = Path(A.__file__).read_text(encoding="utf-8")
         self.assertIn("if a.model in V41_KEYS:   # (strata-vision", src)
         self.assertIn('DS41_MMPROJ["1017" if a.model in V41_1017_KEYS else "1214"]', src)
-        self.assertIn('if a.model == "hy4":   # (strata-vision', src)
+        self.assertIn('if a.model in ("hy4", "hy41"):   # (strata-vision', src)
         self.assertIn("sensenova-loop-9b", A.QWEN35_MMPROJ)
         self.assertIn("dsv41v_patch.py", (Path(A.__file__).parent.parent / "abyss.py").read_text(encoding="utf-8"))
 

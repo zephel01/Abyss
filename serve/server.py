@@ -2258,8 +2258,17 @@ class Service:
         self.stop_order = turn_end + sorted(self.stop_ids - set(turn_end))
         # the tool call's argument tags as one token each (GLM-5.3), else none: the engine's loop guard closes a looping
         # argument with the second (GEN key arg_ids=)
-        arg_open, arg_close = _special_ids("<arg_value>"), _special_ids("</arg_value>")
+        arg_open = _special_ids("<arg_value>") or _special_ids("<arg_value:opensource>")      # (Hy4-flash's spelling)
+        arg_close = _special_ids("</arg_value>") or _special_ids("</arg_value:opensource>")
         self.arg_ids = arg_open + arg_close if arg_open and arg_close else []
+        # Hy4-flash / Hy4.1-flash write a call in GLM's form with their own tags, one token each: <tool_calls:opensource>
+        # <tool_call:opensource>NAME<arg_key:opensource>.. - read as GLM's (the parser's), the list's tags not at all.
+        # On ids: the same text typed in an answer stays text
+        self.tag_text = {}
+        for tag in ("tool_call", "arg_key", "arg_value", "tool_calls"):
+            for sl in ("", "/"):
+                for i in _special_ids(f"<{sl}{tag}:opensource>"):
+                    self.tag_text[i] = (f"<{sl}{tag}:opensource>", "" if tag == "tool_calls" else f"<{sl}{tag}>")
         # ... and a model that spells a role marker out of ordinary pieces ('<|', 'user', '|>') has ended its turn just
         # the same: the text stops there.  Only markers that are special tokens in this vocabulary count.
         self.stop_texts = [s for s in ("<|user|>", "<|observation|>", "<|endoftext|>") if _special_ids(s)]
@@ -2746,9 +2755,11 @@ class Service:
             prompt += prefill
         elif force is not None and tools:
             # GLM's form opens with the tool's name, Qwen's with <function=NAME>
-            glm_calls = "<arg_key>" in self.template.source
+            hy4_calls = "<tool_call{}>" in self.template.source and bool(getattr(self, "tag_text", None))
+            glm_calls = "<arg_key>" in self.template.source or hy4_calls
             prefill = CALL_START + (force if glm_calls else "\n" + (f"<function={force}>\n" if force else ""))
-            prompt += prefill
+            # (Hy4-flash: its own spelling in the prompt, GLM's for the parser - see tag_text)
+            prompt += "<tool_calls:opensource><tool_call:opensource>" + force if hy4_calls else prefill
         if tail_out is not None:
             tail_out[:] = self._gen_tail(messages, shown, kwargs, prompt)
         if getattr(self.template, "ling", False):   # (the sentinels hide a message's own markers: these are the template's)
@@ -3562,6 +3573,8 @@ class Service:
                             if note_hold is not None and not in_reasoning:
                                 note_tokens += 1
                             text, stopped = detok.push(t), False
+                            if t in self.tag_text:
+                                text = text.replace(*self.tag_text[t])
                             if getattr(self, "ink_ids", None) is not None and t == self.ink_ids[3]:
                                 text = ""                   # (Inkling: the reasoning's end marker is not text)
                             elif muse is not None and t == muse[2]:

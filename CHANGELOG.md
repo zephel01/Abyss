@@ -7,6 +7,23 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.297 - 2026-12-25
+
+**Hy4.1-flash (Tencent, beta): `--model hy41` - 48-64 tok/s on one RTX 5090 and a 60 GB RAM tier, images and tools. Fixed for the Hy4
+family: tool calls, and long prompts on files with a quantized indexer.**
+- New `--model hy41`: [Xylolabs/Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF) `IQ2_M` (91.9 GB) at commit `0cfc1717`
+  (Tencent Hy License 1.0). NVIDIA, one GPU, a 64K context, no drafter. Images with Hy4.1's own encoder (1.04 GB, asked at setup):
+  Hy4's layout, retrained weights.
+- Fixed: on Hy4 files that keep `indexer.attn_k` / `indexer.attn_q_b` in Q8_0 (Xylolabs' Hy4.1-flash, nace-ai's Hy4-flash) the batched prompt
+  path read those weights as floats, so past 2,048 tokens a prompt's attention looked at the wrong places: a passcode planted past ~3K
+  tokens was not found. Now 12 of 12 up to 59K tokens. Files with them in F32 (our `--model hy4`) were not affected.
+- Fixed: Hy4-flash and Hy4.1-flash tool calls came out as text (`<tool_call:opensource>...`): they are calls now, also streamed and with a
+  required `tool_choice`.
+- Setup: when a maker's pinned commit no longer exists, the same file (by SHA-256) is taken from the repo's current state; a replaced
+  file stops the setup with the reason.
+- Measured (RTX 5090, 60 GB RAM tier): prompts 2,100-3,000 tok/s from 10K tokens. Quality was compared on Xylolabs' previous file, replaced
+  on 2026-12-24 ([MODELS](docs/MODELS.md#hy41-flash-beta)); the new one's benchmarks follow.
+
 ## v1.3.296 - 2026-12-24
 
 **GLM-5.4 (Z.ai, 754B, beta): `--model glm54` and `--model glm54-unc` (AtomicChat's GSQ-RCO IQ1_M, plain and uncensored) - slow:
