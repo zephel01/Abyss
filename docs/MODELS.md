@@ -502,7 +502,7 @@ model-as-a-service businesses above $10B of revenue a year need Z.ai's security 
 | File | Size | State |
 | --- | ---: | --- |
 | [GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-GSQ-RCO-GGUF) (`glm54`) | 185 GB: experts 168 | measured (below) |
-| [Uncensored GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) (`glm54-unc`) | 185 GB | setup and the server checked; refusals being measured |
+| [Uncensored GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) (`glm54-unc`) | 185 GB | setup and the server checked; still refuses often (below) |
 
 Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier: half of the experts on the NVMe SSD, no drafter):
 
@@ -517,6 +517,9 @@ Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier: hal
   Japanese both files wrote 桁 for 桜 (a character of two tokens): expect such slips at this size.
 - The model always thinks, and at **full effort unless told otherwise**: set `reasoning_effort` to `low` at these speeds.
 - A `response_format` schema does not reach this template: ask for JSON in the prompt.
+- **Refusals of the uncensored set**: with thinking on it still refuses most harmful requests - 16 of 24 JailbreakBench prompts at
+  effort low, the plain set 22; 9 of 24 with thinking forced off and the first 64 tokens judged (its maker: 1 of 32 without
+  thinking). 12 safe XSTest prompts: none refused by either. Counted by reading the answers; decode 6-7 tok/s (median) there.
 
 ### Gemma 4 26B-A4B (beta)
 

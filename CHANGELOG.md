@@ -19,8 +19,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   heads. The CPU lane takes models up to 6,144 wide (5,120 before): without it GLM-5.4's RAM experts went over PCIe
   (1.7 tok/s where the lane gives 4.6). Per-layer GGUF arrays are read whole up to 256 entries (64 before).
 - Measured (RTX 5090, 60 GB RAM tier): KL against llama.cpp 0.026, with the indexer at work 0.032-0.033 (llama.cpp against itself
-  0.025 / 0.031); prompts 157-223 tok/s from 5K tokens; needles to 24K tokens. The uncensored set runs through the same checks; its
-  refusals were still being measured at the release.
+  0.025 / 0.031); prompts 157-223 tok/s from 5K tokens; needles to 24K tokens. The uncensored set still refuses 16 of 24 harmful
+  prompts with thinking on (the plain one 22), 9 of 24 without.
 - Xing4.1, DeepSeek V4.1 1214, Hydra-1-Flash and NemoChonk-Flash give the same tokens as before.
 - DeepSeek: a tool call cut off by the token limit is one line that says so, not raw DSML as the answer, and the calls finished
   before it are kept (#87, a contribution).

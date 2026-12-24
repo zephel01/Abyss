@@ -482,7 +482,7 @@ GPU 1 枚、テキストのみ、会話は 1 つずつ。GLM-5.4 License は制�
 | ファイル | サイズ | 状態 |
 | --- | ---: | --- |
 | [GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-GSQ-RCO-GGUF)（`glm54`） | 185 GB（エキスパート 168） | 計測済み（下記） |
-| [Uncensored GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF)（`glm54-unc`） | 185 GB | セットアップとサーバー経由の動作は確認済み。拒否の割合は計測中 |
+| [Uncensored GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF)（`glm54-unc`） | 185 GB | セットアップとサーバー経由の動作は確認済み。まだよく断る（下記） |
 
 2026-12-24 に計測（RTX 5090、PCIe Gen4 x4、RAM 121 GB、RAM 層 60 GB でエキスパートの半分は NVMe SSD、ドラフトなし）:
 
@@ -497,6 +497,9 @@ GPU 1 枚、テキストのみ、会話は 1 つずつ。GLM-5.4 License は制�
   日本語では、どちらのファイルも「桜」を「桁」と書きました（2 トークンに分かれる漢字）。この量子化ではこうした誤字が出ます。
 - 必ず考えてから答えるモデルで、**指定しないと最大の量で考えます**。この速さでは `reasoning_effort` を `low` にしてください。
 - `response_format` のスキーマはこのモデルのテンプレートに渡りません。JSON がほしいときはプロンプトで頼んでください。
+- **Uncensored 版の拒否**: 考えてから答えると、有害な依頼の多くをまだ断ります。JailbreakBench の 24 問のうち effort low で 16 問（通常版は 22 問）。
+  考えずに答えさせて最初の 64 トークンで判定すると 9 問でした（作者の発表は、考えない条件で 32 問中 1 問）。XSTest の安全な 12 問は、どちらも
+  断りませんでした。答えを読んで数えた目安です。このときの生成は中央値 6〜7 tok/s でした。
 
 ### Gemma 4 26B-A4B（ベータ）
 
