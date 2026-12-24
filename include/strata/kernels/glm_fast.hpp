@@ -305,7 +305,7 @@ constexpr long long kFxBad = -0x7fffffffffffffffLL - 1;   // INT64_MIN
 /// columns' answers of two layers at once (expert deferral reads layer l's answers after layer l + 1's routes).
 constexpr int kCpuAnswers = 16;
 /// The widest n_embd the host-mapped route / answer records hold (DeepSeek V4.1 Flash: 5120).
-constexpr int kMaxEmbd = 5120;
+constexpr int kMaxEmbd = 6144;   // (GLM-5.4)
 /// The CPU LANE's answer: the weighted sum of the RAM-tier experts the host computed for route `seq`.
 struct CpuAnswer {
     volatile unsigned int seq;

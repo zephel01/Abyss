@@ -2489,6 +2489,20 @@ class NemoChonk(unittest.TestCase):
         # zephel01's two files: one repo, one pinned commit (the imatrix remake, 2026-12-22)
         self.assertEqual(A.MODELS["nemochonk-nano-q6"]["revision"], A.MODELS["nemochonk-nano-q4"]["revision"])
 
+    def test_glm54(self):
+        for key, repo in (("glm54", "AtomicChat/GLM-5.4-GSQ-RCO-GGUF"), ("glm54-unc", "AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF")):
+            m = A.MODELS[key]
+            self.assertEqual((m["repo"], m["quant"], m["gb"], m["context"]), (repo, "IQ1_M", 185, 32768))
+            self.assertEqual(len(m["revision"]), 40)
+            fs = m["files_by_quant"]["IQ1_M"]
+            self.assertEqual(len(fs), 5)
+            self.assertTrue(all(len(f[2]) == 64 for f in fs))
+            self.assertEqual(m["env"]["STRATA_GLM_TAIL_SKIP"], "3")
+        # the same sizes, no shard in common (the edited tensors are in every one)
+        p, u = (A.GLM54_FILES[k]["IQ1_M"] for k in ("glm54", "glm54-unc"))
+        self.assertEqual([f[1] for f in p], [f[1] for f in u])
+        self.assertFalse({f[2] for f in p} & {f[2] for f in u})
+
     def test_flash(self):
         m = A.MODELS["nemochonk-flash"]
         self.assertEqual(A.NEMOCHONK_FLASH_KEYS, ("nemochonk-flash",))

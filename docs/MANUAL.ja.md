@@ -2391,6 +2391,14 @@ BF16 のモデルとの値（5,110 位置、トークンの経路 / プロンプ
 テンプレートのプロンプトに書かれません。回答はスキーマどおりになりません。ファイルにドラフターはありません。まだのもの:
 RAM のエキスパート（CPU レーン）、2 枚目の GPU、会話スロット。
 
+## GLM-5.4（ベータ）
+
+`./setup-deepseek.sh --model glm54`（AtomicChat の GSQ-RCO IQ1_M、185 GB）または `--model glm54-unc`（同じく Uncensored 版）で、
+`abyss-glm54-iq1_m.json` / `abyss-glm54-unc-iq1_m.json` を作ります。コンテキスト 32,768、temperature 1.0、top_p 0.95、disk tail skip は 3 です。
+遅いモデルで、RTX 5090 + RAM 層 60 GB では 4〜5 tok/s です。RAM 192 GB の PC 向けです。`"reasoning_effort": "low"` を付けないと、
+最大の量で考えます。会話は 1 つずつ、テキストのみ、ドラフトなし、NVIDIA のみ。計測の結果と、飛ばす設定の影響は
+[MODELS](MODELS.ja.md#glm-54ベータ) にあります。
+
 ## Xing4.1-Preview（ベータ）
 
 エンジンは XingChen-AGI の [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview)（Apache-2.0、全体 285B・動くのは

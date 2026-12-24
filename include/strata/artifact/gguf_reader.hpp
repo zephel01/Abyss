@@ -330,10 +330,11 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0, bool keep_all 
         v.elem = (MetaType)c.read<uint32_t>();
         v.count = c.read<uint64_t>();
         if (v.count > (1u << 24)) throw std::runtime_error("GGUF: implausible array length");
-        v.items.reserve((size_t)std::min<uint64_t>(v.count, keep_all ? v.count : 64));
+        const uint64_t keep = keep_all || v.count <= 256 ? v.count : 64;   // (a per-layer array whole)
+        v.items.reserve((size_t) keep);
         for (uint64_t i = 0; i < v.count; ++i) {
             MetaValue e = read_value(c, v.elem, depth + 1);
-            if (keep_all || i < 64) v.items.push_back(std::move(e)); // keep a sample; the count is what matters
+            if (i < keep) v.items.push_back(std::move(e)); // keep a sample; the count is what matters
         }
         break;
     }

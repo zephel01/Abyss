@@ -85,10 +85,11 @@ void idx_score_rows(const float* iq, const float* w, const uint16_t* keys, int64
 void idx_topk_rows(const float* score, int64_t ld, int64_t p0, int rows, int k, int* sel, cudaStream_t s);
 /// The prompt's MLA attention on tensor cores (raon_fast's mla_prompt_attn; scale on q): row t at position p0 + t reads
 /// cache rows [0, p0 + t], or - past k positions, sel given - the k rows of sel + (t - sel_row0) * k.  qabs
-/// [T][n_head][kLat] in, ctx the same shape out (apart), q rows of ldq floats.  prompt_attn_ok false: not here
+/// [T][n_head][kLat] in, ctx the same shape out (apart), q rows of ldq floats.  prompt_attn_ok false: not here.
+/// cnt (glm-loop): row t reads the first cnt[t] rows of its sel row instead (cache rows apart from `cache` too)
 bool prompt_attn_ok();
 void mla_prompt_attn(const float* qabs, float* ctx, const float* q, int ldq, const uint16_t* cache, int64_t p0, int T,
-                     int n_head, float scale, const int* sel, int k, int sel_row0, cudaStream_t s);
+                     int n_head, float scale, const int* sel, int k, int sel_row0, cudaStream_t s, const int* cnt = nullptr);
 /// launches that failed (all giga kernels)
 int launch_errors();
 

@@ -629,6 +629,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
     if (g.get("bailingmoe3.block_count")) return from_gguf_ling(g, out, err) && eog_from_gguf(g, out);
     if (g.get("raon1.block_count")) return from_gguf_raon(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gigachat4.block_count")) return from_gguf_giga(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("glm-loop.block_count")) return from_gguf_ds32(g, out, err) && eog_from_gguf(g, out);
     if (g.get("deepseek32.block_count")) return from_gguf_ds32(g, out, err) && eog_from_gguf(g, out);
     if (g.get("gemma4.block_count")) return from_gguf_gemma4(g, out, err) && eog_from_gguf(g, out);
     if (g.get("nemochonk.block_count")) return from_gguf_nemochonk(g, out, err) && eog_from_gguf(g, out);
@@ -1838,7 +1839,8 @@ bool Glm5Geometry::from_gguf_giga(const strata::GgufFile& g, Glm5Geometry& out, 
 // the MLA cache rows (576 FP16, one KV head), no delta-net layers.  The NextN block (nextn_predict_layers) counts in
 // block_count and is not served
 bool Glm5Geometry::from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
-    const std::string p = "deepseek32.";
+    const bool wide = g.get("glm-loop.block_count") != nullptr;   // (GLM-5.4)
+    const std::string p = wide ? "glm-loop." : "deepseek32.";
     const auto num = [&](const std::string& key, double def) -> double {
         const auto* v = g.get(p + key);
         if (!v) return def;
@@ -1906,6 +1908,31 @@ bool Glm5Geometry::from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, 
     if (out.n_ff_shexp != out.n_ff_exp) {
         err = "deepseek32: the shared expert's width differs from the experts' (not supported)";
         return false;
+    }
+    if (wide) {
+        out.ds32_wide = true;
+        out.ds32_lat_eps = out.norm_eps;   // (llama.cpp's build_norm: every RMS norm at layer_norm_rms_epsilon)
+        out.gl_lo = (int) num("loop.start", 0);
+        out.gl_hi = (int) num("loop.end", 0);
+        out.gl_win = (int) num("attention.sliding_window", 0);
+        out.comp_ratio.assign((size_t) out.n_layers, 0);
+        out.indexer_full.assign((size_t) out.n_layers, 1);
+        const auto* v = g.get(p + "attention.indexer.types");
+        if (v == nullptr || v->type != strata::MetaType::ARRAY || (int) v->items.size() < out.n_layers) {
+            err = "glm-loop: attention.indexer.types is missing";
+            return false;
+        }
+        for (int i = 0; i < out.n_layers; ++i) out.indexer_full[(size_t) i] = v->items[(size_t) i].num() != 0 ? 1 : 0;
+        if (out.kv_lora != 512 || out.ling_rope != 64 || out.ling_qk_nope != 192 || out.ling_v != 256 ||
+            out.q_lora % 32 != 0 || out.q_lora > 4096 || out.idx_key != 128 || out.idx_heads != 32 || out.idx_top_k < 1 ||
+            out.n_head % 32 != 0 || out.yarn_factor > 1.0f || (int) num("loop.count", 0) != 2 || out.gl_lo < 1 ||
+            out.gl_lo >= out.gl_hi || out.gl_hi >= out.n_layers || out.gl_win < 1 || out.gl_win > 128 ||
+            out.indexer_full[0] == 0 || out.indexer_full[(size_t) out.gl_lo] == 0 || out.indexer_full[(size_t) out.gl_hi] == 0) {
+            err = "glm-loop: the kernels take kv_lora 512, rope 64, qk_nope 192, v 256, 32 indexer heads of 128, a loop of two "
+                  "passes that starts and is left at a layer with an indexer, a window of at most 128";
+            return false;
+        }
+        return true;
     }
     if (out.kv_lora != 512 || out.ling_rope != 64 || out.ling_qk_nope != 128 || out.ling_v != 128 || out.q_lora % 32 != 0 ||
         out.q_lora > 4096 || out.idx_key != 128 || out.idx_heads != 64 || out.idx_top_k < 1 || out.n_head % 8 != 0) {

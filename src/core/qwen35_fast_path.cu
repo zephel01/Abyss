@@ -1011,7 +1011,7 @@ size_t Glm5Model::q35_snap_bytes() const {
     const size_t pend_b = F->q35_pend_h != nullptr ? (size_t) (g.q4x ? g.hc : 1) * g.n_embd * 4 : 0;
     const size_t ple_b = F->ple_hist != nullptr ? (size_t) strata::kernels::NG_HIST * g.hc * g.n_embd * 4 : 0;
     const size_t tail_b = (size_t) 3 * g.idx_key * sizeof(float);
-    size_t total = pend_b + ple_b;
+    size_t total = pend_b + ple_b + ds32_ring_.size() * ds32_ring_bytes();   // (glm-loop: the second pass' rings)
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (Ly.recr) total += state_b + conv_b;
@@ -1083,6 +1083,8 @@ bool Glm5Model::q35_snap_copy(bool restore) {
         run(Ly.gdn_state, state_b);
         run(Ly.gdn_conv, conv_b);
     }
+    for (uint16_t* r : ds32_ring_)   // (glm-loop: the rows written so far)
+        run(r, ds32_ring_bytes(), (size_t) std::min<int64_t>(restore ? snap_pos_ : pos_, ds32_ring_rows_) * 576 * 2);
     if (pend_b > 0) run(F->q35_pend_h, pend_b);
     if (ple_b > 0) run(F->ple_hist, ple_b);   // (qwen4exp: the PLE conv's history)
     if (restore) {
@@ -1147,7 +1149,7 @@ bool Glm5Model::q35_slot_supported(std::string& why) const {
         why = "gigachat4's slots are not covered yet";
         return false;
     }
-    if (g_.ds32) {   // (its indexer keys are not in the snapshot yet)
+    if (g_.ds32) {   // (its indexer keys - and glm-loop's rings - are not in the slots yet)
         why = "deepseek32's slots are not covered yet";
         return false;
     }
@@ -2249,27 +2251,33 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     // muse: its post norms inside the next norm's launch (gf::rms_q8_post) - not with the refusal edit (abl_out works
     // between them) nor the dumps (they show the normed outputs)
     const bool mfuse = g.muse && !dumps && (F->abl_r == 0 || !F->abl_full);
-    for (int il = l0_; il < l1_; ++il) {
+    // (glm-loop: the layers' applications in order, app_phys - the looped block runs twice; the others: the layers)
+    const int n_app = g.gl_hi > 0 ? g.n_apps() : l1_;
+    for (int ia = l0_; ia < n_app; ++ia) {
+        const int il = g.app_phys(ia), pass = g.app_pass(ia);
+        bool gated = false;
+        if (g.gl_hi > 0 && !ds32_loop_gate(ia, state_, g.n_embd, F->ffn, 1, ds32_keep_, g.n_embd, ds32_beta_, 1, gated, err))
+            return false;
         const auto& Ly = F->L[(size_t) il];
         // the residual R (state_) takes the last FFN's output, then x = rms(R) * attn_norm (and its q8_1)
         if (mfuse && il > l0_)
             gf::rms_q8_post(state_, 0, F->ffn, 0, F->L[(size_t) il - 1].mu_post_f, g.muse_post_eps, Ly.attn_norm,
                             g.norm_eps, g.n_embd, F->x, 0, F->xq, 0, 1, s);
         else
-        gf::rms_q8(state_, il == l0_ ? nullptr : F->ffn, Ly.attn_norm, g.norm_eps, g.n_embd, F->x, F->xq, s);
+        gf::rms_q8(state_, ia == l0_ || gated ? nullptr : F->ffn, Ly.attn_norm, g.norm_eps, g.n_embd, F->x, F->xq, s);
         if (prism_l(il) && !prism_in(F->x, g.n_embd, 1, g.n_embd, F->xq, nullptr, 0, s)) { err = "prism: the mixer's input"; return false; }
         abl_cap(il, state_, 1, s);
         if (dfl_ != nullptr) dflash_capture(il, state_, 1, 0, false, s);   // (DFlash 2's features: the 27B's)
         if (F->prof_on) F->mark("q35_norm");
         if (dumps) {
-            if (il > l0_) q35_dump(s, "l_out", il - 1, state_, g.n_embd);
+            if (ia > l0_) q35_dump(s, "l_out", ia - 1, state_, g.n_embd);
             else q35_dump(s, "inp_embd", il, state_, g.n_embd);
             q35_dump(s, "attn_norm", il, F->x, g.n_embd);
         }
         if (g.ling) {
             if (!(Ly.recr ? fast_ling_kda(il, err) : fast_ling_mla(il, p, err))) return false;
         } else if (g.ds32) {
-            if (!fast_ds32_mla(il, p, err)) return false;
+            if (!fast_ds32_mla(il, p, err, pass)) return false;
         } else if (g.laguna) {
             if (!fast_laguna_attn(il, p, err)) return false;
         } else if (Ly.recr) {

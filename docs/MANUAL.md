@@ -2515,6 +2515,14 @@ model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenA
 `response_format` schema is not written into this template's prompt: the answer is not held to the schema. No drafter
 in the files. Not yet: the experts in RAM (the CPU lane), a second GPU, conversation slots.
 
+## GLM-5.4 (beta)
+
+`./setup-deepseek.sh --model glm54` (AtomicChat's GSQ-RCO IQ1_M, 185 GB) or `--model glm54-unc` (their uncensored one) writes
+`abyss-glm54-iq1_m.json` / `abyss-glm54-unc-iq1_m.json`: a 32,768 context, temperature 1.0, top_p 0.95, the disk tail skip at 3.
+It is slow - 4-5 tok/s on an RTX 5090 with a 60 GB RAM tier - and made for 192 GB of RAM; send `"reasoning_effort": "low"`, or it
+thinks at full effort. One conversation at a time, text only, no drafts, NVIDIA only. What was measured, and the skip's cost:
+[MODELS](MODELS.md#glm-54-beta).
+
 ## Xing4.1-Preview (beta)
 
 The engine runs XingChen-AGI's [Xing4.1-Preview](https://huggingface.co/XingChen-AGI/Xing4.1-Preview) (Apache-2.0,

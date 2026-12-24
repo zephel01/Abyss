@@ -7,6 +7,24 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.296 - 2026-12-24
+
+**GLM-5.4 (Z.ai, 754B, beta): `--model glm54` and `--model glm54-unc` (AtomicChat's GSQ-RCO IQ1_M, plain and uncensored) - slow:
+4-5 tok/s with half of the experts on the SSD, made for 192 GB of RAM.**
+- New `--model glm54`: [AtomicChat/GLM-5.4-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/GLM-5.4-GSQ-RCO-GGUF) at commit `2779be73`, and
+  `--model glm54-unc`: [their uncensored one](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) at `d58ff8c1` (185 GB each,
+  GLM-5.4 License). NVIDIA, one GPU, text only, a 32K context.
+- Engine: the `glm-loop` architecture on the DeepSeek V3.2 path - layers 26-53 run twice with a gate a pass, the second pass
+  attending the first one's rows and its own last 128 positions; layers that reuse an earlier layer's indexer choice; wider
+  heads. The CPU lane takes models up to 6,144 wide (5,120 before): without it GLM-5.4's RAM experts went over PCIe
+  (1.7 tok/s where the lane gives 4.6). Per-layer GGUF arrays are read whole up to 256 entries (64 before).
+- Measured (RTX 5090, 60 GB RAM tier): KL against llama.cpp 0.026, with the indexer at work 0.032-0.033 (llama.cpp against itself
+  0.025 / 0.031); prompts 157-223 tok/s from 5K tokens; needles to 24K tokens. The uncensored set runs through the same checks; its
+  refusals were still being measured at the release.
+- Xing4.1, DeepSeek V4.1 1214, Hydra-1-Flash and NemoChonk-Flash give the same tokens as before.
+- DeepSeek: a tool call cut off by the token limit is one line that says so, not raw DSML as the answer, and the calls finished
+  before it are kept (#87, a contribution).
+
 ## v1.3.295 - 2026-12-24
 
 **NemoChonk-Flash-422B-A24B (Mistral 5 Flash, beta): `--model nemochonk-flash` - a 422B model at 51-56 tok/s on one RTX 5090

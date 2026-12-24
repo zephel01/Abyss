@@ -111,6 +111,8 @@
     ./setup-deepseek.sh --model nemochonk-flash  NemoChonk-Flash-422B-A24B-Preview (Mistral 5 Flash; BETA, NVIDIA only,
                                              images too): Xylolabs' GSQ-RCO IQ2_XXS (124.7 GB; a 32 GB GPU + 96 GB RAM or
                                              more; decode 51-56 tok/s on an RTX 5090; --quant IQ2_XS: 138 GB, not measured)
+    ./setup-deepseek.sh --model glm54            GLM-5.4 (754B; BETA, NVIDIA only, text only): AtomicChat's GSQ-RCO IQ1_M,
+                                               185 GB; slow under 192 GB of RAM (--model glm54-unc: their uncensored one)
     ./setup-deepseek.sh --model nemochonk-nano  NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, images
                                              too, a 131,072-token context in this version; Mistral 5 Ecosystem Open-Weight
                                              License; tested: --model nemochonk-nano-ud below, -lms and -ggml --quant
@@ -606,6 +608,59 @@ NEMOCHONK_FLASH_FILES = {
         ),
     },
 }
+
+
+# GLM-5.4 (754B, 256 experts top 8 on 75 of 78 layers, layers 26-53 run twice): AtomicChat's GSQ-RCO IQ1_M, plain and
+# with the refusals edited out (153 dense tensors differ), the commits of 2026-12-23
+GLM54_FILES = {
+    "glm54": {
+        "IQ1_M": (
+            ("IQ1_M/GLM-5.4-GSQ-RCO-IQ1_M-00001-of-00005.gguf", 39978083040,
+             "86892bdca33c46aceb0fb36fe06439b14a1100ad4f39446c638c363e10fe2269"),
+            ("IQ1_M/GLM-5.4-GSQ-RCO-IQ1_M-00002-of-00005.gguf", 39617992864,
+             "91886cf374108b11bee6400ee46025f680c191698db8b47616cfac1f03b80cf2"),
+            ("IQ1_M/GLM-5.4-GSQ-RCO-IQ1_M-00003-of-00005.gguf", 39265825312,
+             "b52e435f6f253a4e5efa39d7cd195972a51bd82dc434131b486cbed4c80e94f1"),
+            ("IQ1_M/GLM-5.4-GSQ-RCO-IQ1_M-00004-of-00005.gguf", 39934980480,
+             "34e36724f86b37987c00be58b96a8883d17fb6bc0bbb83feedfd4af506407468"),
+            ("IQ1_M/GLM-5.4-GSQ-RCO-IQ1_M-00005-of-00005.gguf", 26199785280,
+             "cef6aae6e53e78d2eb6300e7b25fc9764f52f4f241f36d01b8e8a2f0b53a09fd"),
+        ),
+    },
+    "glm54-unc": {
+        "IQ1_M": (
+            ("GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00001-of-00005.gguf", 39978083040,
+             "23a22501f794a41ab0651faed6746fde5ac731f352b108e2b0cf01e022737fab"),
+            ("GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00002-of-00005.gguf", 39617992864,
+             "875e517b05c0f8dcf075ce0f020eee8afe81779ac81f3f427266c43a50fa4585"),
+            ("GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00003-of-00005.gguf", 39265825312,
+             "b6afb5bcc5d97c0053dda0b373369a691fa57960cb694d4a4154102deb62d12f"),
+            ("GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00004-of-00005.gguf", 39934980480,
+             "4e270147a52c64d3aca7cb4ee26dbf92e3a8d37142e3130c2d4493dc6ffa596a"),
+            ("GLM-5.4-Uncensored-GSQ-RCO-IQ1_M-00005-of-00005.gguf", 26199785280,
+             "581cad285a73341711f46e703f07048b19b2b0a98a46065623b4a3c06035ebd4"),
+        ),
+    },
+}
+GLM54_EXPERTS_GB = 168.0
+GLM54_CONTEXT = 32768
+# (2026-12-24, through the server; 8.8 on a prompt run again and again)
+GLM54_SPEED_NOTE = ("  Measured: RTX 5090 (PCIe Gen4 x4), RAM tier 60 GB, half of the experts on the SSD: decode 4-5 tok/s in "
+                    "chats, prompts 160-220 tok/s from 5K tokens. It thinks at full effort unless a request says "
+                    "reasoning_effort low")
+
+
+def glm54_entry(key: str, repo: str, revision: str, title: str, model_name: str) -> dict:
+    """One GLM-5.4 entry of MODELS: AtomicChat's pinned files (GLM54_FILES[key]), the model's own sampling, the disk tail
+    skip (the 4th-8th experts of a route left out when only the SSD has them), NVIDIA only, one GPU."""
+    files = GLM54_FILES[key]
+    return {"repo": repo, "revision": revision, "quant": "IQ1_M", "quants": tuple(files), "files_by_quant": files,
+            "folder": "", "model_name": model_name, "prefix": key, "title": title,
+            "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "3", "STRATA_GLM_TAIL_SKIP_DISK": "1"},
+            "gb": math.ceil(sum(f[1] for f in files["IQ1_M"]) / 1e9), "pack_args": [], "context": GLM54_CONTEXT,
+            "sampling": {"temperature": 1.0, "top_p": 0.95}, "nvidia_only": True,
+            "nvidia_why": "GLM-5.4 runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD GPU)",
+            "one_gpu_why": "the engine has no layer split for GLM-5.4 (glm-loop)"}
 
 
 def nemochonk_entry(key: str, repo: str, revision: str, quant: str, title: str, model_name: str, **more) -> dict:
@@ -2087,6 +2142,11 @@ MODELS = {
         chat_template=NEMOCHONK_TEMPLATE,
         env={"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1"},
         nvidia_why="NemoChonk-Flash runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD GPU)"),
+    # Z.ai's GLM-5.4 (BETA, text only): ~7.2 GB of experts a token, so slow wherever they are not in RAM
+    "glm54": glm54_entry("glm54", "AtomicChat/GLM-5.4-GSQ-RCO-GGUF", "2779be73fd2c6dbd188cd04635d0fcd39867277a",
+                         "GLM-5.4", "glm-5.4"),
+    "glm54-unc": glm54_entry("glm54-unc", "AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF",
+                             "d58ff8c1ef297a4dc7328c0249effa51aa1068a2", "GLM-5.4 Uncensored", "glm-5.4-uncensored"),
 }
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 
@@ -2111,6 +2171,7 @@ V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214
 V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # NemoChonk-Nano's files (one engine path)
 NEMOCHONK_FLASH_KEYS = tuple(NEMOCHONK_FLASH_FILES)   # NemoChonk-Flash's: the same path, larger than GPU + RAM on most PCs
+GLM54_KEYS = tuple(GLM54_FILES)
 DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
 # mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
@@ -4253,7 +4314,7 @@ def main() -> int:
         S.fail(model.get("nvidia_why") or
                f"{model['title']}'s native memory runs on NVIDIA GPUs only in this version (CUDA; on AMD it is untested)",
                "an NVIDIA GPU (RTX 30 / 40 / 50); on AMD, DeepSeek V4 Flash 0731 (--model v4 --quant 32G96G) or "
-               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS) else " without the memory"))
+               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS, *GLM54_KEYS) else " without the memory"))
     hip_extra = None
     if backend == "hip":
         gpus, hip_extra = hip_engine(a)
@@ -4454,6 +4515,17 @@ def main() -> int:
         if exp - max(0.0, vram - 14.0) > nemochonk_flash_ram_tier(S.ram_gb(), exp) + 40:
             S.warn(f"{quant}: {exp:.0f} GB of experts are far more than this GPU and RAM hold - many are read from the SSD for "
                    "every token (slow; not measured)")
+    elif a.model in GLM54_KEYS:
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB, {GLM54_EXPERTS_GB:.0f} GB of it experts: what the "
+             "GPU and RAM do not hold is read from the SSD - keep the model on a fast NVMe)")
+        S.say(f"  {model['title']} (754B) is new in this version (BETA): text only, one conversation, a context of "
+              f"{GLM54_CONTEXT:,} tokens; no drafts yet")
+        S.say(GLM54_SPEED_NOTE)
+        if S.ram_gb() < 180:
+            S.warn(f"{model['title']}: {GLM54_EXPERTS_GB:.0f} GB of experts do not fit this PC's RAM: many are read from the SSD "
+                   "for every token (slow)")
+        if ((gpus[0].get("vram_gb") or 0.0) if gpus else 0.0) < 30:
+            S.warn(f"{model['title']} is measured on a 32 GB GPU only: ~18 GB of it stay on the GPU beside the experts' cache")
     elif a.model == "ernie55":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB: the experts that do not fit the GPU go to RAM, "
              "the rest are read from the SSD - keep the model on a fast NVMe)")
@@ -4599,6 +4671,8 @@ def main() -> int:
     if a.model in NEMOCHONK_FLASH_KEYS:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(
             nemochonk_flash_ram_tier(S.ram_gb(), NEMOCHONK_FLASH_EXPERTS_GB[quant]))
+    if a.model in GLM54_KEYS:
+        extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(min(math.ceil(GLM54_EXPERTS_GB), v41_ram_tier(S.ram_gb())))
     if a.model in (*V41_KEYS, "hy4", "xing41", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
@@ -4677,6 +4751,7 @@ def main() -> int:
                    " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1 - faster on code, even on long prose: docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
              else " (NemoChonk-Flash: no drafter yet)" if a.model in NEMOCHONK_FLASH_KEYS
+             else f" ({model['title']}: no draft block in the files)" if a.model in GLM54_KEYS
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")
              else ""))

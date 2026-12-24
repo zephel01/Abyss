@@ -486,7 +486,8 @@ __global__ void layout_probe_kernel(int* bad) {
 __global__ void __launch_bounds__(256) mla_prompt_kernel(const float* __restrict__ qabs, float* __restrict__ ctx,
                                                          const float* __restrict__ q, int ldq,
                                                          const uint16_t* __restrict__ cache, int64_t p0, int n_head,
-                                                         float scale, const int* __restrict__ sel, int k, int sel_row0) {
+                                                         float scale, const int* __restrict__ sel, int k, int sel_row0,
+                                                         const int* __restrict__ cnt) {
     extern __shared__ __align__(16) unsigned char smem[];
     __half* sQ = (__half*) smem;
     __half* sK = sQ + kPaH * kPaLd;
@@ -498,9 +499,9 @@ __global__ void __launch_bounds__(256) mla_prompt_kernel(const float* __restrict
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const int h0 = min((int) blockIdx.y * kPaH, n_head - kPaH);
     const int64_t p = p0 + t;
-    const bool pick = sel != nullptr && p + 1 > (int64_t) k;
+    const bool pick = cnt != nullptr || (sel != nullptr && p + 1 > (int64_t) k);
     const int* ps = pick ? sel + (size_t) (t - sel_row0) * k : nullptr;
-    const int64_t n_att = pick ? (int64_t) k : p + 1;   // (the rows this one attends)
+    const int64_t n_att = cnt != nullptr ? (int64_t) cnt[t] : pick ? (int64_t) k : p + 1;   // (the rows this one attends)
     const float* qin = qabs + ((size_t) t * n_head + h0) * kLat;
     float* qout = ctx + ((size_t) t * n_head + h0) * kLat;
     for (int i = tid; i < kPaH * kRow; i += 256) {
@@ -624,15 +625,15 @@ bool prompt_attn_ok() {
 }
 
 void mla_prompt_attn(const float* qabs, float* ctx, const float* q, int ldq, const uint16_t* cache, int64_t p0, int T,
-                     int n_head, float scale, const int* sel, int k, int sel_row0, cudaStream_t s) {
+                     int n_head, float scale, const int* sel, int k, int sel_row0, cudaStream_t s, const int* cnt) {
 #if STRATA_GIGA_PA
     if (T <= 0 || n_head < kPaH) { g_errors.fetch_add(T > 0 ? 1 : 0); return; }
     mla_prompt_kernel<<<dim3(T, (n_head + kPaH - 1) / kPaH), 256, kPaSmem, s>>>(qabs, ctx, q, ldq, cache, p0, n_head, scale,
-                                                                              sel, k, sel_row0);
+                                                                              sel, k, sel_row0, cnt);
     check("mla_prompt_attn");
 #else
     (void) qabs; (void) ctx; (void) q; (void) ldq; (void) cache; (void) p0; (void) T; (void) n_head; (void) scale;
-    (void) sel; (void) k; (void) sel_row0; (void) s;
+    (void) sel; (void) k; (void) sel_row0; (void) s; (void) cnt;
     g_errors.fetch_add(1);
 #endif
 }

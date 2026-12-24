@@ -291,7 +291,7 @@ MUSE_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_outpu
                   "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "token_embd.weight", "output.weight")
 ARCHITECTURES = ("qwen4exp", "glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna",
                  "sensenova_loop", "hy_v4_flash", "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3",
-                 "gigachat4", "ernie5_5", "gemma4", "deepseek32", "nemochonk",
+                 "gigachat4", "ernie5_5", "gemma4", "deepseek32", "glm-loop", "nemochonk",
                  "muse-glimmer", "nemotron_h_moe")   # unsloth spells glm5-next without the hyphen
 
 
@@ -309,7 +309,7 @@ def needs_bf16(name: str, type_name: str, arch: str = "qwen4exp") -> bool:
         # as F32 by config), so ONLY the listed projections take the BF16 path.
         return name.startswith("blk.") and name.endswith(GLM5NEXT_BF16)
     if arch in ("qwen35moe", "qwen35", "qwen4exp-fast", "laguna", "hy_v4_flash", "inkling2_loop", "inkling2",
-                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "nemochonk", "muse-glimmer",
+                "bailingmoe3", "raon1", "hy_v3", "gigachat4", "gemma4", "deepseek32", "glm-loop", "nemochonk", "muse-glimmer",
                 "nemotron_h_moe"):
         return False
     if name in BF16_OUTPUT:
@@ -484,7 +484,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 t.shape = [int(t.shape[0]), int(t.shape[1]) * int(t.shape[2])]
                 dims = 2
             if dims > 2 and not (arch in ("glm5-next", "glm5next", "hy_v4_flash", "bailingmoe3", "raon1",
-                                         "gigachat4", "deepseek32") and dims == 3):
+                                         "gigachat4", "deepseek32", "glm-loop") and dims == 3):
                 print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
                 return 1
             ne0, ne1 = index_shape(t.shape)
@@ -583,7 +583,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                 print("%s is %s: not on the gigachat4 native set (GIGA_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
                 return 1
-            elif arch == "deepseek32" and not name.endswith(DS32_NATIVE_OK):
+            elif arch in ("deepseek32", "glm-loop") and not name.endswith(DS32_NATIVE_OK):
                 print("%s is %s: not on the deepseek32 native set (DS32_NATIVE_OK); refusing to pack it silently"
                       % (t.name, t.type_name))
                 return 1
@@ -1141,6 +1141,10 @@ def main() -> int:
         prefix = "deepseek32."
         print("deepseek32: packing for the Glm5Model runner's qwen35moe path, ds32 layers (every dense tensor served as "
               "stored; the NextN block dropped)")
+    if arch == "glm-loop":
+        prefix = "glm-loop."
+        print("glm-loop: packing for the Glm5Model runner's qwen35moe path, ds32 layers with a looped block (every dense "
+              "tensor served as stored)")
     if arch == "gemma4":
         prefix = "gemma4."
         print("gemma4: packing for the Glm5Model runner's qwen35moe path, gemma4 layers (every dense tensor served as "
@@ -1175,7 +1179,7 @@ def main() -> int:
     trunk = None
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "qwen35", "laguna", "hy_v4_flash",
                 "inkling2_loop", "inkling2", "bailingmoe3", "raon1", "hy_v3", "gigachat4", "ernie5_5", "gemma4",
-                "deepseek32", "qwen4exp", "nemochonk", "muse-glimmer", "nemotron_h_moe"):
+                "deepseek32", "glm-loop", "qwen4exp", "nemochonk", "muse-glimmer", "nemotron_h_moe"):
         bc = g.metadata.get(prefix + "block_count", g.metadata.get(prefix + "num_hidden_layers"))
         if bc is None and arch == "qwen4exp":   # (no NextN block to tell apart: the whole file is the trunk)
             pass
@@ -1307,7 +1311,7 @@ def main() -> int:
         return nemochonk_experts(out, src, model, T, n_layers)
     # the MoE layers only: the leading dense blocks ship no router and no experts
     if arch in ("glm5-next", "glm5next", "deepseek4", "deepseek41", "qwen35moe", "laguna", "hy_v4_flash", "inkling2_loop",
-                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4", "deepseek32"):
+                "inkling2", "bailingmoe3", "raon1", "gigachat4", "ernie5_5", "gemma4", "deepseek32", "glm-loop"):
         lead = int(g.metadata.get(prefix + "leading_dense_block_count", 0) or 0)
     elif arch == "hy_v3":   # (no leading_dense_block_count: the layers before the first router are dense)
         lead = 0

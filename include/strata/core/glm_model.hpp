@@ -363,6 +363,23 @@ struct Glm5Geometry {
     bool ds32 = false;
     float ds32_lat_eps = 1e-6f, ds32_idx_eps = 1e-6f;
     static bool from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
+    // ---- glm-loop (Z.ai GLM-5.4, GGUF arch glm-loop; llama.cpp PR #35707's src/models/glm-dsa.cpp): ds32 with
+    // qk_nope 192, v 256 (ds32_wide: their own per-head products, FP16 rows), 32 indexer heads with interleaved rope
+    // pairs, layers without an indexer (indexer_full 0: they attend what the last full layer chose), and layers
+    // [gl_lo, gl_hi) run twice.  A pass' start keeps the residual c and takes beta = sigmoid(loop_gate_<pass> . rms(c)
+    // + b); its end is c + (R - c) * beta.  The second pass attends, in one softmax, the first pass' cache rows (the
+    // positions the first pass' indexer chose) and its own last gl_win positions (a ring of its own a layer).
+    // A layer "application" ia counts the runs in order: n_apps() of them, app_phys(ia) the layer, app_pass(ia) 0 / 1
+    bool ds32_wide = false;
+    int gl_lo = 0, gl_hi = 0, gl_win = 0;
+    int gl_n() const { return gl_hi - gl_lo; }
+    int n_apps() const { return n_layers + gl_n(); }
+    int app_phys(int ia) const { return gl_hi > 0 && ia >= gl_hi ? ia - gl_n() : ia; }
+    int app_pass(int ia) const { return gl_hi > 0 && ia >= gl_hi && ia < gl_hi + gl_n() ? 1 : 0; }
+    int idx_source(int il) const {   // (the full layer whose choice layer il attends)
+        while (il > 0 && indexer_full[(size_t) il] == 0) --il;
+        return il;
+    }
 
     // ---- gem4 (Google Gemma 4 26B-A4B, GGUF arch gemma4; src/core/gemma4_fast_path.cu, kernels/gemma4_fast.hpp): arch
     // stays 2 (the qwen35moe path's MoE, pool, tiers and CPU lane) with gem4 set.  The embedding row times gem_emb_scale
@@ -995,6 +1012,7 @@ public:
         size_t uni_bytes = 0;
         float* emb_h = nullptr;                            // pinned staging (emb_floats floats)
         size_t emb_floats = 0;
+        int rows = 0;                                      // the chunk's rows at most
         // STRATA_GLM_PREFILL_PROF: the prompt path's phase marks (an event on the stream, name = the phase just ended)
         void (*mark)(void* ctx, const char* name, void* stream) = nullptr;
         void* mark_ctx = nullptr;
@@ -1208,7 +1226,7 @@ public:
     // fast_qwen35_layers' loop - the norms, residuals, FFN and head are that loop's)
     void ds32_bind(int il, std::string& missing);
     bool ds32_alloc(std::string& err);
-    bool fast_ds32_mla(int il, int64_t p, std::string& err);
+    bool fast_ds32_mla(int il, int64_t p, std::string& err, int pass = 0);
     void ds32_free();
     std::vector<void*> ds32_owned_;     // (ds32_bind's device copies: k_b / v_b as F32 rows; the scratch)
     float *ds32_buf_ = nullptr, *ds32_sc_ = nullptr, *ds32_part_ = nullptr;
@@ -1219,9 +1237,25 @@ public:
     // decode and the tensor-core kernels run; ds32_prompt_mixer - a layer's MLA over a sub-batch's rows
     bool ds32_prompt_ok(std::string& why);
     bool ds32_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
-                           const Hy4PromptIo& io, std::string& err);
+                           const Hy4PromptIo& io, std::string& err, int t0 = 0, int pass = 0);
     float* ds32_psc_ = nullptr;         // (the prompt's indexer score rows)
     size_t ds32_psc_floats_ = 0;
+    // glm-loop: the second pass' rings (kLoopRing rows of 576 FP16 a looped layer, at a whole number of rows from the
+    // layer's kc), the token's kept residual and gate; the prompt's chosen positions of a chunk (the full layers' in
+    // turn) and their copies in host memory for the second pass
+    static constexpr int64_t kLoopRing = 4096 + 128;
+    std::vector<uint16_t*> ds32_ring_;
+    int64_t ds32_ring_rows_ = 0;
+    float *ds32_keep_ = nullptr, *ds32_beta_ = nullptr;
+    const float* ds32_gate_w_[2] = {nullptr, nullptr};
+    int* ds32_psel_ = nullptr;
+    size_t ds32_psel_rows_ = 0;
+    std::vector<int*> ds32_psel_h_;
+    bool ds32_psel_rows(int rows, std::string& err);
+    int64_t ds32_bank(int il) const;    // (the ring's first row, counted in rows from the layer's kc)
+    bool ds32_loop_gate(int ia, float* R, int ldr, const float* y, int rows, float* keep, int ldk, float* beta, int ldb,
+                        bool& entered, std::string& err);
+    size_t ds32_ring_bytes() const { return ds32_ring_.empty() ? 0 : (size_t) ds32_ring_rows_ * 576 * 2; }
     // ---- inkling (inkling_fast_path.cu): the physical layer's weights (from qwen35_bind), the slots and scratch (from
     // qwen35_alloc, inside qwen35_state_), the token path's 48 layer applications and the head's mix (head_x / head_xq),
     // a new sequence's zeroed conv states, the snapshot's runs (conv states, window rings)

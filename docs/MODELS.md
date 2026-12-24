@@ -485,6 +485,39 @@ Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, NVM
   picture, needles in 14K / 43K / 87K tokens (English and Japanese). The context is set to 131,072.
 - The model always thinks: `reasoning_effort` low, high (default) or max; there is no off. No MTP drafts yet.
 
+### GLM-5.4 (beta)
+
+Z.ai's GLM-5.4 (754B, GGUF architecture `glm-loop`, v1.3.296): 78 MLA layers with the DSA indexer (past 2,048 positions a
+query attends the 2,048 best; most layers reuse an earlier layer's choice), 256 experts (top 8) on 75 of them. Layers 26-53
+run twice for every token: a gate mixes each pass into what came in, and the second pass also attends its own last 128
+positions. That makes about 7.2 GB of experts a token, three times NemoChonk-Flash: **it is slow, and very slow where the
+experts do not fit in RAM (168 GB)**. NVIDIA, one GPU, text only, one conversation. The GLM-5.4 License is permissive;
+model-as-a-service businesses above $10B of revenue a year need Z.ai's security review.
+
+```sh
+./setup-deepseek.sh --model glm54 --download-model       # AtomicChat's GSQ-RCO IQ1_M (185 GB)
+./setup-deepseek.sh --model glm54-unc --download-model   # their uncensored one (185 GB: 153 dense tensors differ)
+```
+
+| File | Size | State |
+| --- | ---: | --- |
+| [GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-GSQ-RCO-GGUF) (`glm54`) | 185 GB: experts 168 | measured (below) |
+| [Uncensored GSQ-RCO `IQ1_M`](https://huggingface.co/AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF) (`glm54-unc`) | 185 GB | setup and the server checked; refusals being measured |
+
+Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier: half of the experts on the NVMe SSD, no drafter):
+
+- **Accuracy** against llama.cpp (PR #35707) on the same file, nothing skipped (1,022 positions): KL 0.026 on both paths, with
+  the indexer at work 0.033 / 0.032 (token / prompt path); llama.cpp against itself with another ubatch size: 0.025 / 0.031.
+- **Speed**: decode 4-5 tok/s in chats through the server (8.8 on a prompt run again and again; llama.cpp 1.0). Prompts: 157 tok/s
+  at 5K tokens, 223 at 14K, 186 at 24K. With 192 GB of RAM nothing is read from the SSD: not measured yet.
+- **The disk tail skip** is on in the setup's config: a layer's 4th-8th experts are left out when only the SSD has them
+  (KL 0.018 -> 0.054 on one text of 511 positions; decode 3.4 -> 8.8 tok/s in the repeated test). `STRATA_GLM_TAIL_SKIP_DISK=0`
+  leaves them out wherever they are not in VRAM: 11.9 tok/s, KL 0.27 - faster also with enough RAM, at a clear cost.
+- Through the server: Japanese, a second turn, a tool call, needles in 5K / 14K / 24K tokens. The context is set to 32,768. In
+  Japanese both files wrote 桁 for 桜 (a character of two tokens): expect such slips at this size.
+- The model always thinks, and at **full effort unless told otherwise**: set `reasoning_effort` to `low` at these speeds.
+- A `response_format` schema does not reach this template: ask for JSON in the prompt.
+
 ### Gemma 4 26B-A4B (beta)
 
 Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1,024-position sliding window and 5 with

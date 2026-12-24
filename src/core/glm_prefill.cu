@@ -591,7 +591,7 @@ MoeBufs carve_moe(Carve& c, size_t T, size_t sub, const Glm5Geometry& g) {
 // each projection dequantized to FP16 once a sub-batch instead of once every 256 tokens (a 14.8K chunk: 58 -> 4).
 // sub_env (STRATA_GLM_PREFILL_SUB, 16-8192) sets every sub-batch instead; HIP sets it by default (prefill_sub_env).
 int mixer_sub(size_t T, const Glm5Geometry& g, bool kda, bool dsa, bool dense, bool moe, int max_pools, int sub_env) {
-    if (sub_env > 0) return sub_env;
+    if (sub_env > 0) return g.gl_hi > 0 ? std::min(sub_env, 4096) : sub_env;   // (glm-loop: its rings' rows)
 #if defined(STRATA_USE_HIP)
     (void) T; (void) g; (void) kda; (void) dsa; (void) dense; (void) moe; (void) max_pools;
     return kSub;
@@ -3732,6 +3732,7 @@ static Glm5Model::Hy4PromptIo hy4_io(const Glm5Model::PrefillState* S, size_t em
     io.uni_bytes = S->uni_bytes;
     io.emb_h = S->emb_h;
     io.emb_floats = emb_floats;
+    io.rows = S->T;
     if (S->prof) {
         io.mark_ctx = (void*) S;
         io.mark = [](void* c, const char* nm, void* st) {
@@ -4996,11 +4997,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // the layer applications in a token's order: the layers themselves, or (inkling) its 48 applications of 24
     // physical layers (ink_app_phys: the looped core runs ink_passes times); il is the physical layer, il_next the
     // next application's (its experts are the ones to stage next)
-    const int n_app = g.ink ? g.ink_slots() : l1_;
+    const int n_app = g.ink ? g.ink_slots() : g.gl_hi > 0 ? g.n_apps() : l1_;   // (glm-loop: its looped block twice)
     if (g.ink && !ink_prompt_embed(p0, T, hy4_io(S, (size_t) S->T * E), err)) return false;
     for (int ia = l0_; ia < n_app; ++ia) {
-        const int il = g.ink ? g.ink_app_phys(ia) : ia;
-        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : l1_) : il + 1;
+        const int il = g.ink ? g.ink_app_phys(ia) : g.app_phys(ia);
+        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : l1_) : g.app_phys(ia + 1);
         progress_at("the prompt: layer", ia);   // a layer is the serve watchdog's heartbeat (issue #40)
         progress_beat();
         if (g.ink && ia > l0_ && prefill_layer_hook && !prefill_layer_hook(ia)) {   // (--parallel: others' decode)
@@ -5009,7 +5010,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         }
         if (kv_cut >= 0 && il > kv_cut) break;
         // (the dense tier: this layer's rows back in a layer buffer, the next one's on their way - DenseTier)
-        if (S->dt_on && !dt_layer(il, il + 1 < n_app && !(kv_cut >= 0 && il + 1 > kv_cut) ? il + 1 : -1, err))
+        if (S->dt_on && !dt_layer(il, ia + 1 < n_app && !(kv_cut >= 0 && il + 1 > kv_cut) ? il_next : -1, err))
             return false;
         const auto& Ly = F->L[(size_t) il];
         const bool skip_output = (tail_skip && il == g.n_layers - 1) || il == kv_cut;
@@ -5084,7 +5085,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             nc_prompt_read(il, 0, T, S->R, il > l0_ && F->L[(size_t) il - 1].nc_ffn != 0 ? S->ffn : nullptr, S->x, S->x16, s);
         } else if (g.qwen35()) {
             // a plain residual (R's first stream): it takes the last FFN, x = rms(R) * attn_norm and its FP16
-            q35::add_rms_rows(S->R, 4 * E, il == l0_ ? nullptr : S->ffn, Ly.attn_norm, g.norm_eps, T, E, S->x, S->x16, s);
+            // (glm-loop: a pass' start and end - R's 2nd stream keeps the residual, the 3rd's first float its gate)
+            bool gated = false;
+            if (g.gl_hi > 0 && !ds32_loop_gate(ia, S->R, 4 * E, S->ffn, T, S->R + E, 4 * E, S->R + 2 * E, 4 * E, gated, err))
+                return false;
+            q35::add_rms_rows(S->R, 4 * E, ia == l0_ || gated ? nullptr : S->ffn, Ly.attn_norm, g.norm_eps, T, E, S->x, S->x16, s);
             // (PrismML's Ternary Bonsai: the mixer's rotated input, x and x16 both - prism_path.cu)
             if (prism_l(il) && !prism_in(S->x, E, T, E, nullptr, S->x16, E, s)) { err = "prism: the mixer's input rows"; return false; }
             if (dfl_ != nullptr) dflash_capture(il, S->R, T, (size_t) 4 * E, true, s);   // DFlash 2's features (27B)
@@ -5195,7 +5200,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 // ds32 (ds32_prefill.cu): the MLA layer over the sub-batch's rows, the indexer's choice for the rows
                 // past its k positions
                 if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
-                if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
+                if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err, t0,
+                                       g.app_pass(ia)))
                     return false;
             } else if (g.nh) {
                 // nemotron_h (nemotron_prefill.cu): the Mamba-2 / attention layer over the sub-batch's rows, its
