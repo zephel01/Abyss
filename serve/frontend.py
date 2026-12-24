@@ -846,6 +846,9 @@ GCML_CALLS, GCML_CALLS_END = "<\uff5cGCML\uff5ctool_calls>", "</\uff5cGCML\uff5c
 # keys bare.  Read with the DSML blocks' machinery (a block, its end tag), parsed by parse_gemma_calls
 GEMMA_CALL, GEMMA_CALL_END = "<|tool_call>", "<tool_call|>"
 GEMMA_STR = '<|"|>'
+# what a DSML call that the token limit cut off is handed back as (OutputParser.finish)
+CUT_CALL_NOTE = ("(The answer reached its token limit inside a call to {name}, so that call was not made. "
+                 "Make it again with shorter arguments, or in smaller steps.)")
 DSML_ENDS = {DSML_CALLS: DSML_CALLS_END, DSML41_CALLS: DSML41_CALLS_END, GCML_CALLS: GCML_CALLS_END,
              GEMMA_CALL: GEMMA_CALL_END}
 
@@ -2661,8 +2664,10 @@ class OutputParser:
                 self.sfed = nb
             self.bend, self.qtail, self.qpos = nb, t[e + len(CALL_END):], 0
 
-    def finish(self) -> list[Event]:
-        """End of generation: flush whatever is held (an unterminated tool call is returned as content)."""
+    def finish(self, cut: bool = False) -> list[Event]:
+        """End of generation: flush whatever is held (an unterminated tool call is returned as content).  cut: the
+        token limit ended it - a DSML block's finished calls are calls then, and the one it was writing is one line
+        that says so (CUT_CALL_NOTE), not thousands of tokens of a half-written call as the answer."""
         out = []
         if self.state == "refused":
             return out
@@ -2692,6 +2697,13 @@ class OutputParser:
                 self._reset_body()
                 self.state = "content"
                 return out
+        if cut and self.state == "dsml":
+            evs = self._cut_dsml(body)
+            if evs:
+                self.buf = ""
+                self._reset_body()
+                self.state = "content"
+                return out + evs
         if body or self.state == "dsml":               # (a block that ended at its opening tag stays text too)
             kind = {"reasoning": "reasoning", "content": "content"}.get(self.state, "content")
             text = CALL_START + body if self.state == "call" else self.dsml_tag + body if self.state == "dsml" else body
@@ -2699,6 +2711,22 @@ class OutputParser:
             self.buf = ""
             self._reset_body()
         return out
+
+    def _cut_dsml(self, body: str) -> list[Event]:
+        """The events of a DSML block the token limit cut off: its finished calls, then the line about the call it
+        was writing.  [] when it was not writing a call to a declared tool (the block stays text)."""
+        ends = list(re.finditer(r"</\uff5cDSML\uff5c\s*invoke>", body))
+        whole, rest = (body[:ends[-1].end()], body[ends[-1].end():]) if ends else ("", body)
+        evs = []
+        if whole:
+            try:
+                evs = [Event("tool_call", call=c) for c in parse_dsml_calls(whole, self.schemas)]
+            except ValueError:
+                return []
+        m = re.match(r'\s*<\uff5cDSML\uff5c\s*invoke\s+name="([^"]*)"\s*>', rest)
+        if m and m.group(1) in self.schemas:
+            evs.append(Event("content", self._track(CUT_CALL_NOTE.format(name=m.group(1)))))
+        return evs
 
 
 def reasoning_tail_calls(reasoning: str, tools: list[dict] | None, ends: tuple[str, ...] = (),
