@@ -1668,7 +1668,8 @@ __global__ void __launch_bounds__(256) route_kernel(const float* __restrict__ lo
         // (3, ERNIE-5.5: sigma(l0) + sigma(l1), summed before the route - the score itself)
         const float p = gating == 2 || gating == 3 ? x : gating == 1 ? sqrtf(x > 20.0f ? x : logf(1.0f + expf(x))) : 1.0f / (1.0f + expf(-x));
         s_p[e] = p;
-        s_sel[e] = bias ? p + bias[e] : p;
+        const float key = gating == 4 ? x : p;   // (4, NemoChonk-Flash: the choice by logit + bias, sigmoid weights)
+        s_sel[e] = key + (bias ? bias[e] : 0.0f);
         if (!isfinite(logits[(size_t) t * E + e]) || !isfinite(s_sel[e])) atomicExch(&bad, 1);
     }
     __syncthreads();

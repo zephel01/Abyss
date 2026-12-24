@@ -2212,6 +2212,7 @@ ggml-org の MXFP4（BF16。llama.cpp に最も近く、デコード約 117 tok/
 | `nemochonk-nano-unc` | [AtomicChat の Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF) の `IQ2_XXS`（作者が拒否を取り除いたもの） | 28.9 GB | 同上 | 32 GB の GPU |
 | `nemochonk-nano-unc --quant Q4_K_M` | その `Q4_K_M`（2 分割） | 59.1 GB | 同上 | 24〜32 GB の GPU + RAM 64 GB |
 | `nemochonk-nano-ggml` | [ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF) の `IQ2_M`（llama.cpp 自身の変換） | 37.0 GB | 29.8 GB、IQ2_S / IQ3_S | 32 GB の GPU + RAM 32 GB |
+| `nemochonk-flash`（v1.3.295） | NemoChonk-**Flash**-422B-A24B: [Xylolabs の GSQ-RCO](https://huggingface.co/Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF) `IQ2_XXS`（[MODELS](MODELS.ja.md#nemochonk-flashベータ)） | 124.7 GB | 112.6 GB、IQ2_XXS の混在 | 32 GB の GPU + RAM 96 GB 以上 |
 | `nemochonk-nano-ggml --quant MXFP4` | ggml-org の `MXFP4`（ほかの行列は BF16） | 59.9 GB | 47.9 GB、Mistral 自身の MXFP4 | 32 GB の GPU + RAM 64 GB |
 | `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF) の `MXFP4_MOE`（2 分割） | 55.2 GB | 47.9 GB、Mistral 自身の MXFP4 | 24〜32 GB の GPU + RAM 64 GB |
 

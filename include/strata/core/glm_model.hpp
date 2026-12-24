@@ -88,7 +88,7 @@ struct Glm5Geometry {
     int yarn_orig_ctx = 65536;
     int o_groups = 8, o_lora = 1024;
     int hash_layers = 3;
-    int gating = 0;                    // the router's probability: 0 sigmoid, 1 sqrt(softplus)
+    int gating = 0;                    // the router's probability: 0 sigmoid, 1 sqrt(softplus), 4 sigmoid chosen by logit + bias
     // ---- deepseek41 (DeepSeek V4.1 Flash, worklog 2026-10-18_deepseek41-spec.md): arch stays 1 (the deepseek4 path)
     // with these differences: ratios 1/2 (rows of 1 or 2 tokens, no overlap / APE), four KV-source layers owning the
     // compressed caches that the layers after them read (kv_slot), index sources computing the top-k that the layers

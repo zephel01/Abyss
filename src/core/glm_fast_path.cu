@@ -4283,7 +4283,8 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
                                                       : std::max(2, (int) pin_cpus.size() - spare);
         }
     }
-    if (threads <= 0 || g.n_embd > gf::kMaxEmbd || g.n_exp_used > gf::kMaxK) return true;
+    // (a request carries the experts' input and output: exp_dim() - NemoChonk-Flash is 5632 wide, its latent 1536)
+    if (threads <= 0 || (g.nc ? g.exp_dim() : g.n_embd) > gf::kMaxEmbd || g.n_exp_used > gf::kMaxK) return true;
 #if !(defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     // (strata/arch.hpp's STRATA_X86, spelt out: that header brings immintrin.h, kept out of nvcc's way)
     std::fprintf(stderr, "glm fast: CPU lane: not an x86 CPU - no AVX kernels, its experts run on ggml-cpu's own dots "
@@ -4297,8 +4298,8 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     // the experts' width (in and out): n_embd, but nemochonk's latent (the only latent model whose lane is on)
     const int XE = g.exp_dim();
     // nemochonk: n_ff 4096's down activation is past kNativeHBytes in every format (Q8_0 4352, Q8_K 4672, lane_q81's
-    // 5376) - its lane's h buffers take the size its layers need, up to kLaneHMax
-    constexpr size_t kLaneHMax = 8192;
+    // 5376; Flash's 7168: 7616 / 8176 / 9408) - its lane's h buffers take the size its layers need, up to kLaneHMax
+    constexpr size_t kLaneHMax = 16384;
     const size_t h_max = g.nc ? kLaneHMax : kc::kNativeHBytes;
     int il_cal = -1;
     // IQ2_S blocks gathered from iq2s_grid (the same bytes, ~1.6x faster a block: Qwen3.8's UD-IQ3_XXS gate/up

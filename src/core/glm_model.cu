@@ -2035,16 +2035,17 @@ bool Glm5Geometry::from_gguf_nemochonk(const strata::GgufFile& g, Glm5Geometry& 
     if (out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_expert <= 0 || out.n_expert > 512 || out.n_exp_used < 1 ||
         out.n_exp_used > strata::kernels::glmf::kMaxK || out.gating != 0 || out.hc != 3 || n_shared_file != 1 || !same ||
         out.n_ff_exp <= 0 || out.n_ff_exp % 256 != 0 || out.n_ff_dense % 32 != 0 || out.x_exp <= 0 ||
-        out.x_exp % 256 != 0 || out.x_exp > out.n_embd || bias_space != "score") {
+        out.x_exp % 256 != 0 || out.x_exp > out.n_embd || (bias_space != "score" && bias_space != "logit")) {
         err = "nemochonk: embedding_length / expert_* / moe_latent_size / expert_gating_func / router_bias_space / "
-              "hyper_connection.count are off (3 streams, a sigmoid router with a score-space bias, one shared expert, "
+              "hyper_connection.count are off (3 streams, a sigmoid router with a score- or logit-space bias, one shared expert, "
               "one expert width, one KV head)";
         return false;
     }
+    if (bias_space == "logit") out.gating = 4;   // (Flash: the experts chosen by logit + bias, weighted by their sigmoids)
     if (out.ssm_state != 128 || out.d_conv != 4 || dt_rank != out.nc_gdp_heads || out.nc_gdp_heads <= 0 ||
         out.nc_gdp_heads > 64 || inner != 64 * out.nc_gdp_heads || out.head_dim != 256 || v_len != out.head_dim ||
-        out.n_head <= 0 || out.n_head > 16 || 2 * out.ssm_k_heads * out.ssm_state + inner != out.nc_conv_ch()) {
-        err = "nemochonk: the kernels take ssm state 128, conv 4, 64-wide GDP values, <= 64 GDP heads, <= 16 attention "
+        out.n_head <= 0 || out.n_head > 64 || 2 * out.ssm_k_heads * out.ssm_state + inner != out.nc_conv_ch()) {
+        err = "nemochonk: the kernels take ssm state 128, conv 4, 64-wide GDP values, <= 64 GDP heads, <= 64 attention "
               "heads of 256 (k = v)";
         return false;
     }

@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.295 - 2026-12-24
+
+**NemoChonk-Flash-422B-A24B (Mistral 5 Flash, beta): `--model nemochonk-flash` - a 422B model at 51-56 tok/s on one RTX 5090
+and a 60 GB RAM tier, images too.**
+- New `--model nemochonk-flash`: [Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF](https://huggingface.co/Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF)
+  at commit `01ce8997` (Mistral 5 Ecosystem Open-Weight License), `IQ2_XXS` (124.7 GB) by default or `--quant IQ2_XS` (138 GB, not
+  measured). The files carry no chat template: Mistral's goes into the pack. Images with ggml-org's Flash mmproj.
+- Engine: the router's bias in logit space (`router_bias_space` "logit": the experts chosen by logit + bias, weighted by their
+  sigmoids); up to 64 attention heads (Flash has 32); the CPU lane of a latent model is gated by the latent's width, not by
+  n_embd (it would have stayed off at 5,632), with room for a 7,168-wide expert's activations. NemoChonk-Nano, DeepSeek V4.1
+  1214, Hydra-1-Flash and Loyal 6GB give the same tokens as before.
+- Measured (RTX 5090, 60 GB RAM tier, no drafter):
+
+  | | |
+  | --- | --- |
+  | against llama.cpp, same file (2,044 positions) | KL 0.055 token path, 0.050 prompt path; llama.cpp with another ubatch size 0.055 |
+  | decode, 512 tokens (code / Japanese) | 51 / 56 tok/s; without the disk tail skip 37 / 44 |
+  | prompt 14K / 43K / 87K tokens | 1,036-1,185 / 1,263 / 1,566 tok/s |
+  | review, 100 items with thinking | 95% (effort low), 96% (high); DeepSeek V4.1 1214 96% |
+  | through the server | Japanese, tools, a JSON schema, a picture, needles to 87K tokens |
+
 ## v1.3.294 - 2026-12-24
 
 **DeepSeek V4.1 Flash 1214: two uncensored GSQ-RCO sets at GSQ-RCO's speed - `--model v41-1214-gsq-hh` (huihui-ai's

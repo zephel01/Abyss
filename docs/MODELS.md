@@ -454,6 +454,37 @@ fully measured.
 | `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | measured: llama.cpp perplexity 11.7124; KL 0.00055 against llama.cpp on the same file, the same top token at 99.0%; decode 116-117 tok/s (llama.cpp 69.8, `-ncmoe 23`); prompts 8K 2,826 tok/s, 32K 5,498 (llama.cpp pp2048 213); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-ggml --quant MXFP4` |
 | `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured (the same layout as unsloth's): llama.cpp perplexity 11.7216; KL 0.00141 against llama.cpp on the same file, the same top token at 97.6%; decode 157-160 tok/s (llama.cpp 90.5, `-ncmoe 19`); prompts 8K 3,171 tok/s, 32K 5,670 (llama.cpp pp2048 230); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-lms` |
 
+### NemoChonk-Flash (beta)
+
+Mistral's NemoChonk-Flash-422B-A24B-Preview ("Mistral 5 Flash", v1.3.295): NemoChonk-Nano's architecture at 5,632 wide - 52
+blocks (40 gated delta product mixers, 12 MQA attention layers of 32 heads with the DSA indexer), 36 of them with a latent MoE
+(512 experts, top 10, 1,536 wide). One difference in the math: the router adds its bias to the logits, not to the
+probabilities. NVIDIA, one GPU. The license is the Mistral 5 Ecosystem Open-Weight License (a commercial license is needed to
+offer the model as a service, or above $1B of yearly revenue).
+
+```sh
+./setup-deepseek.sh --model nemochonk-flash --download-model   # Xylolabs' GSQ-RCO IQ2_XXS (124.7 GB) + the image encoder (1.9 GB)
+```
+
+| File | Size | State |
+| --- | ---: | --- |
+| GSQ-RCO `IQ2_XXS` ([Xylolabs](https://huggingface.co/Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF), default) | 124.7 GB: experts 112.6 | measured (below) |
+| GSQ-RCO `IQ2_XS` (`--quant IQ2_XS`) | 138.2 GB | not measured; for about 160 GB of RAM or more |
+
+Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, NVMe, no drafter):
+
+- **Accuracy** against llama.cpp on the same file (2,044 positions): KL 0.055 on the token path and 0.050 on the prompt path;
+  llama.cpp against itself with another ubatch size: 0.055. A 2-bit file moves that much with the order of its sums.
+- **Speed**: decode 51 (code) / 56 (Japanese) tok/s with the setup's disk tail skip, which leaves out 2-3 of a token's 360
+  experts when they are on the SSD only; without it 37 / 44 (KL 0.055, with it 0.096). A first answer is slower (25-38)
+  until the caches have settled. Prompts: 14K tokens at 1,036-1,185 tok/s, 43K at 1,263, 87K at 1,566. With RAM for every
+  expert (113 GB) nothing is read from the SSD and nothing is left out.
+- **Quality**: 100 ProcessBench / BIG-Bench Mistake items with thinking: 95% at effort low, 96% at high (DeepSeek V4.1 1214 in the
+  same test 96%).
+- Through the server: Japanese, effort low / high, tool calls and their answers, a JSON schema, text and numbers read from a
+  picture, needles in 14K / 43K / 87K tokens (English and Japanese). The context is set to 131,072.
+- The model always thinks: `reasoning_effort` low, high (default) or max; there is no off. No MTP drafts yet.
+
 ### Gemma 4 26B-A4B (beta)
 
 Google's Gemma 4 26B-A4B-it (GGUF architecture `gemma4`): 30 layers, 25 with a 1,024-position sliding window and 5 with

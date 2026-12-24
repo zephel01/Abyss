@@ -3384,7 +3384,8 @@ struct RouteArgs {
                                 // clears this; 0 keeps the old rule (a spare, if one is free)
     int pf_rank;                // STRATA_GLM_PREFETCH_RANK: prefetch only the prediction's first pf_rank ranks
     int gating;                 // 0: sigmoid (glm5-next), 1: sqrt(softplus) (deepseek4), 2: softmax top-k (qwen35moe),
-                                // 3: the logits are the probabilities (ERNIE-5.5: the two routers' sigmoids, summed)
+                                // 3: the logits are the probabilities (ERNIE-5.5: the two routers' sigmoids, summed),
+                                // 4: sigmoid, but the choice by logit + bias (NemoChonk-Flash)
     const int* hash_ids;        // deepseek4's hash-routed layers: the token's k expert ids (no selection)
     float skip_w;               // ... and those not in VRAM whose share of the route's probability is below skip_w
     int early_x;                // 1: the request's x (16 KB, host-mapped) is written at the kernel's start, beside
@@ -3419,6 +3420,9 @@ __device__ __forceinline__ float route_score(float x, int gating) {
     if (gating == 2 || gating == 3) return x;   // (3: ERNIE-5.5's sigma(l0) + sigma(l1), summed before the route)
     return 1.0f / (1.0f + expf(-x));
 }
+// what the selection adds the bias to: the score, or the logit itself (gating 4: NemoChonk-Flash's router_bias_space
+// "logit" - the k chosen keep their sigmoids as weights)
+__device__ __forceinline__ float route_key(float x, float p, int gating) { return gating == 4 ? x : p; }
 
 // the top-k of sel[0, E) (E <= 512) by one warp: 16 scores a lane in registers, k rounds of shuffles; the same
 // selection rule and ties as topk_argmax (the larger score, then the lower index); invalid ranks -> -1
@@ -3719,7 +3723,7 @@ __device__ __forceinline__ void route_body(const RouteArgs& a, unsigned int* syn
     for (int e = tid; e < E; e += ROUTE_THREADS) {
         const float p = route_score(a.logits[e], a.gating);
         s_p[e] = p;
-        s_sel[e] = a.bias ? p + a.bias[e] : p;
+        s_sel[e] = route_key(a.logits[e], p, a.gating) + (a.bias ? a.bias[e] : 0.0f);
         if ((a.affinity > 0.0f || a.affinity_ram > 0.0f) && a.hash_ids == nullptr) {
             const size_t key = (size_t) a.layer * E + e;
             if (a.d.tab[key] != 0ull) s_sel[e] += fmaxf(a.affinity, a.affinity_ram);
@@ -3781,7 +3785,7 @@ __device__ __forceinline__ void route_body(const RouteArgs& a, unsigned int* syn
         __syncthreads();
         for (int e = tid; e < E; e += ROUTE_THREADS) {
             const float p = route_score(a.pred_logits[e], a.gating);
-            s_sel[e] = a.pred_bias ? p + a.pred_bias[e] : p;   // s_sel is free again: the selection is done
+            s_sel[e] = route_key(a.pred_logits[e], p, a.gating) + (a.pred_bias ? a.pred_bias[e] : 0.0f);   // s_sel is free again: the selection is done
             if (!isfinite(a.pred_logits[e]) || !isfinite(s_sel[e])) atomicMax(&bad, 2);
         }
         __syncthreads();
@@ -3804,7 +3808,7 @@ __device__ __forceinline__ void route_body(const RouteArgs& a, unsigned int* syn
             float x = -INFINITY;
             if (e < E) {
                 const float p = route_score(lg[e], a.gating);
-                x = bs ? p + bs[e] : p;
+                x = route_key(lg[e], p, a.gating) + (bs ? bs[e] : 0.0f);
                 if (!isfinite(lg[e]) || !isfinite(x)) atomicMax(&bad, 3);
             }
             v[j] = x;

@@ -2324,6 +2324,7 @@ not fully measured:
 | `nemochonk-nano-unc` | [AtomicChat's Uncensored](https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF) `IQ2_XXS` (refusals edited out by its maker) | 28.9 GB | as above | a 32 GB GPU |
 | `nemochonk-nano-unc --quant Q4_K_M` | its `Q4_K_M` (2 shards) | 59.1 GB | as above | a 24-32 GB GPU + 64 GB RAM |
 | `nemochonk-nano-ggml` | [ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `IQ2_M` (llama.cpp's own conversion) | 37.0 GB | 29.8 GB, IQ2_S / IQ3_S | a 32 GB GPU + 32 GB RAM |
+| `nemochonk-flash` (v1.3.295) | NemoChonk-**Flash**-422B-A24B: [Xylolabs' GSQ-RCO](https://huggingface.co/Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF) `IQ2_XXS` ([MODELS](MODELS.md#nemochonk-flash-beta)) | 124.7 GB | 112.6 GB, IQ2_XXS mix | a 32 GB GPU + 96 GB RAM or more |
 | `nemochonk-nano-ggml --quant MXFP4` | ggml-org's `MXFP4` (every other matrix BF16) | 59.9 GB | 47.9 GB, Mistral's own MXFP4 | a 32 GB GPU + 64 GB RAM |
 | `nemochonk-nano-lms` | [lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)'s `MXFP4_MOE` (2 shards) | 55.2 GB | 47.9 GB, Mistral's own MXFP4 | a 24-32 GB GPU + 64 GB RAM |
 

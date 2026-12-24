@@ -108,6 +108,9 @@
                                              16G64G (the default) or 24G64G
     ./setup-deepseek.sh --model glm          GLM-5.3-Flash, zephel01's GGUFs: --quant 32G96G (the default) or 32G128G
     ./setup-deepseek.sh --model hydra        Hydra-1-Flash (Perplexity's RL fine-tune of GLM-5.3-Flash), zephel01's IQ2_XXS 32G96G (beta)
+    ./setup-deepseek.sh --model nemochonk-flash  NemoChonk-Flash-422B-A24B-Preview (Mistral 5 Flash; BETA, NVIDIA only,
+                                             images too): Xylolabs' GSQ-RCO IQ2_XXS (124.7 GB; a 32 GB GPU + 96 GB RAM or
+                                             more; decode 51-56 tok/s on an RTX 5090; --quant IQ2_XS: 138 GB, not measured)
     ./setup-deepseek.sh --model nemochonk-nano  NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano; BETA, NVIDIA only, images
                                              too, a 131,072-token context in this version; Mistral 5 Ecosystem Open-Weight
                                              License; tested: --model nemochonk-nano-ud below, -lms and -ggml --quant
@@ -521,6 +524,7 @@ NEMOCHONK_LICENSE = ("License: Mistral 5 Ecosystem Open-Weight License (LICENSE.
                      "more than $1B of yearly revenue, needs a commercial license from Mistral")
 # the experts' bytes in each file, in GB (tools/iq_pack.py's native_experts.txt total, 28 MoE layers x 512 experts):
 # what VRAM + the RAM tier hold between them; the rest of a file (~5-7 GB, served as stored) and the caches are VRAM's
+NEMOCHONK_FLASH_EXPERTS_GB = {"IQ2_XXS": 112.6, "IQ2_XS": 126.1}   # (36 MoE layers x 512; IQ2_XS: the file less IQ2_XXS's rest)
 NEMOCHONK_EXPERTS_GB = {"IQ2_XXS": 23.5, "Q4_K_M": 55.7, "IQ2_M": 29.8, "MXFP4_MOE": 47.9, "MXFP4": 47.9,
                         "UD-Q4_K_XL": 47.9, "Q6_K-MXFP4": 47.9, "Q4_K-MXFP4": 47.9}
 # the model's own chat template (Mistral's, tokenizer v15: tools, [THINK] reasoning, [MODEL_SETTINGS] reasoning_effort
@@ -578,13 +582,38 @@ NEMOCHONK_FILES = {
                         5461396864, "17e7882a728332709a712fd49f5bd9d00db0564e2b235f637d52d63537c315d5"))},
 }
 
+# NemoChonk-Flash-422B-A24B (52 blocks 5,632 wide, 36 MoE of 512 experts in a 1,536 latent; the experts chosen by
+# logit + bias): Xylolabs' GSQ-RCO files, the commit of 2026-12-22
+NEMOCHONK_FLASH_FILES = {
+    "nemochonk-flash": {
+        "IQ2_XXS": (
+            ("IQ2_XXS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XXS-00001-of-00003.gguf", 43751090624,
+             "2367ca05c749c17d72673e72abb5c37df8ae685a569f7c28a8c2e60f87e0544c"),
+            ("IQ2_XXS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XXS-00002-of-00003.gguf", 43996154016,
+             "476bb5cbc9beeb87e6ee4d53e8baf6581e34b4a9ecc8edf412c6c50a4b2a4d10"),
+            ("IQ2_XXS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XXS-00003-of-00003.gguf", 36959990112,
+             "71a9c63f6d85d43093cd5d13d8f1c1758968eb75c02492ef8816d02f036786db"),
+        ),
+        "IQ2_XS": (
+            ("IQ2_XS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XS-00001-of-00004.gguf", 44808055008,
+             "bee5b9c4e09b1af3a5b652bfd862d65bde37c41b59f40db9b403d420ab6e6b80"),
+            ("IQ2_XS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XS-00002-of-00004.gguf", 44568676416,
+             "e3676845ac9da9f6d1ab960c26ce54c8dddccd286e732920494bb34430c711b6"),
+            ("IQ2_XS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XS-00003-of-00004.gguf", 44994791936,
+             "3e33e872e93cf75c7ba48968e03b307a7990019a12480e4808b3dc8d8eee1746"),
+            ("IQ2_XS/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-IQ2_XS-00004-of-00004.gguf", 3826709760,
+             "fcd9455b4903d9b655b2bd468851dd36b3c0ca9d70cff15ae728c85fa1319144"),
+        ),
+    },
+}
+
 
 def nemochonk_entry(key: str, repo: str, revision: str, quant: str, title: str, model_name: str, **more) -> dict:
     """One NemoChonk-Nano entry of MODELS: a repo's pinned files (NEMOCHONK_FILES[key], a quant each), and what every
     file of the model shares - the context the engine takes, the model card's sampling (temperature 1.0, top_p 1.0,
     min_p 0.005: the server's sampled path takes min_p), no pack flags (tools/iq_pack.py reads the arch), NVIDIA only,
     one GPU."""
-    files = NEMOCHONK_FILES[key]
+    files = {**NEMOCHONK_FILES, **NEMOCHONK_FLASH_FILES}[key]
     return {"repo": repo, "revision": revision, "quant": quant, "quants": tuple(files), "files_by_quant": files,
             "folder": "", "model_name": model_name, "prefix": key, "title": title, "env": {},
             "gb": math.ceil(sum(f[1] for f in files[quant]) / 1e9),
@@ -2047,6 +2076,17 @@ MODELS = {
     "nemochonk-nano-q4": nemochonk_entry(
         "nemochonk-nano-q4", "zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "c2e03b4b32e5abfb926410e0c8f0521dc0de7cf8", "Q4_K-MXFP4",
         "NemoChonk-Nano", "nemochonk-nano-95b-a7b"),
+    # Mistral 5 Flash (BETA): 422B, 24B active.  Xylolabs' GSQ-RCO IQ2_XXS (124.7 GB: experts 112.6, the rest ~12 on the GPU).
+    # 2026-12-24, RTX 5090 at PCIe Gen4 x4, 121 GB RAM, RAM tier 60: the llama.cpp logits to within llama.cpp's own
+    # ubatch-to-ubatch spread (KL 0.055 / 0.050 token / prompt path, llama.cpp 1024 vs 256 0.055); decode 51-56 tok/s
+    # with the disk tail skip (without it 37-44, KL 0.055 -> 0.096); review set100 with thinking 95% (effort low) / 96%
+    # (high), V4.1 1214 96%.  The files carry no chat template: Mistral's (the Nano's; the same tokenizer) goes in the pack
+    "nemochonk-flash": nemochonk_entry(
+        "nemochonk-flash", "Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF",
+        "01ce8997f37bad80e45c7df6ffd4919e7f45c5f6", "IQ2_XXS", "NemoChonk-Flash", "nemochonk-flash-422b-a24b",
+        chat_template=NEMOCHONK_TEMPLATE,
+        env={"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1"},
+        nvidia_why="NemoChonk-Flash runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD GPU)"),
 }
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 
@@ -2069,7 +2109,8 @@ INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 G
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
 V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")
 V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
-NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # the nemochonk models (one engine path)
+NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # NemoChonk-Nano's files (one engine path)
+NEMOCHONK_FLASH_KEYS = tuple(NEMOCHONK_FLASH_FILES)   # NemoChonk-Flash's: the same path, larger than GPU + RAM on most PCs
 DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
 # mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
@@ -2114,6 +2155,11 @@ NEMOCHONK_MMPROJ = {"repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
                     "file": ("mmproj-BF16.gguf", 3375479264,
                              "6bbdcc3e5c69bc909d19fbd9f7eaaf35096018354398ec723198d932b0b1087b")}
 NEMOCHONK_VISION_KEYS = NEMOCHONK_KEYS
+# NemoChonk-Flash's own tower and projector (into 5,632): ggml-org's Q8_0 mmproj at the commit of 2026-12-19 (1.9 GB)
+NEMOCHONK_FLASH_MMPROJ = {"repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+                          "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+                          "file": ("mmproj-NemoChonk-Flash-422B-A24B-Preview-Q8_0.gguf", 1856446432,
+                                   "69a40f5f796cc887cc50f19219398a8c3da85df95c0ba2a4fa501af3512e3b4b")}
 NEMOCHONK_IMAGE_TOKENS = 2116
 # Muse-Glimmer-1.5-30B's image encoder (projector "muse-glimmer-1.5": a 50-block ViT of width 1536 with 2-D RoPE and
 # window attention, a 2x2 pixel shuffle, a three-layer adapter into the model's 6,656): unsloth's BF16 mmproj at the
@@ -3023,12 +3069,22 @@ def nemochonk_ram_tier(ram_gb: float) -> int:
     return min(60, max(12, ram - (12 if ram < 48 else 18 if ram < 80 else 34)))
 
 
+def nemochonk_flash_ram_tier(ram_gb: float, experts_gb: float) -> int:
+    """STRATA_GLM_RAM_GB for NemoChonk-Flash: v41_ram_tier's margin (RAM - 34: 96 -> 62, 121 -> 87), at most every
+    expert of the file (IQ2_XXS 113, IQ2_XS 130: a 192 GB PC reads nothing from the SSD)."""
+    return min(math.ceil(experts_gb), v41_ram_tier(ram_gb))
+
+
 def template_step(pack: Path, src: Path, title: str) -> bool:
     """The pack's chat template replaced by `src` (a model entry's "chat_template": the model's own one, where the
     GGUF carries a cut-down one the server does not recognise - AtomicChat's NemoChonk-Nano files).  The GGUF's
     template is kept beside it as chat_template.gguf.jinja, once.  True when it wrote; a pack that has `src` already,
     or a missing `src`, is left as it is."""
     dst = pack / "tokenizer" / "chat_template.jinja"
+    if src.is_file() and not dst.is_file() and dst.parent.is_dir():   # (a GGUF without one: Xylolabs' NemoChonk-Flash)
+        dst.write_bytes(src.read_bytes())
+        S.ok(f"chat template: {src.name} (the GGUF carries none)")
+        return True
     if not src.is_file() or not dst.is_file():
         S.warn(f"{title}: the chat template is not replaced ({src if not src.is_file() else dst} is missing)")
         return False
@@ -3827,6 +3883,9 @@ VISION_VOCAB_ARCH = {
     "nemochonk": ("llama", {"context_length": 65536, "embedding_length": 3072, "block_count": 1,
                             "feed_forward_length": 3072, "attention.head_count": 16,
                             "attention.layer_norm_rms_epsilon": 1e-5}),
+    "nemochonk-flash": ("llama", {"context_length": 65536, "embedding_length": 5632, "block_count": 1,
+                                  "feed_forward_length": 5632, "attention.head_count": 32,
+                                  "attention.layer_norm_rms_epsilon": 1e-5}),
     # Muse-Glimmer-1.5: the pinned llama.cpp knows the architecture but not the file's pre-tokenizer ("inkling2")
     "muse": ("llama", {"context_length": 65536, "embedding_length": 6656, "block_count": 1,
                        "feed_forward_length": 6656, "attention.head_count": 32,
@@ -4194,7 +4253,7 @@ def main() -> int:
         S.fail(model.get("nvidia_why") or
                f"{model['title']}'s native memory runs on NVIDIA GPUs only in this version (CUDA; on AMD it is untested)",
                "an NVIDIA GPU (RTX 30 / 40 / 50); on AMD, DeepSeek V4 Flash 0731 (--model v4 --quant 32G96G) or "
-               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS) else " without the memory"))
+               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in ("hy4", "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS) else " without the memory"))
     hip_extra = None
     if backend == "hip":
         gpus, hip_extra = hip_engine(a)
@@ -4221,7 +4280,7 @@ def main() -> int:
     # (no --context: 64K, MemT 16K - the context its numbers were measured at)
     a.context = a.context or (gemma4_context((gpus[0].get("vram_gb") or 0.0) if gpus else 0.0) if a.model == "gemma4"
                               else model.get("context", 65536))
-    if a.model in NEMOCHONK_KEYS and a.context > NEMOCHONK_CONTEXT_MAX:
+    if a.model in (*NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS) and a.context > NEMOCHONK_CONTEXT_MAX:
         S.warn(f"--context {a.context}: {model['title']} is set up for up to {NEMOCHONK_CONTEXT_MAX} tokens in this version "
                f"(the context the server was measured at; longer ones are not measured): {NEMOCHONK_CONTEXT_MAX} it is")
         a.context = NEMOCHONK_CONTEXT_MAX
@@ -4379,6 +4438,22 @@ def main() -> int:
             S.warn(f"{quant}: {exp:.0f} GB of experts are more than this GPU and RAM hold together - the rest is read "
                    "from the SSD for every token (slow; not measured)" +
                    (f"; --quant {model['quant']} is smaller" if quant != model["quant"] else ""))
+    elif a.model in NEMOCHONK_FLASH_KEYS:
+        exp = NEMOCHONK_FLASH_EXPERTS_GB[quant]
+        vram = (gpus[0].get("vram_gb") or 0.0) if gpus else 0.0
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'][quant]} GB, {exp:.0f} GB of it experts: "
+             "what the GPU and RAM do not hold is read from the SSD - keep the model on a fast NVMe)")
+        S.say(f"  NemoChonk-Flash-422B-A24B-Preview (Mistral 5 Flash) is new in this version (BETA): a context of "
+              f"{NEMOCHONK_CONTEXT:,} tokens, images too (ggml-org's mmproj), tools, reasoning effort low / high / max "
+              "(no off); no MTP drafts yet")
+        S.say("  Measured: IQ2_XXS on an RTX 5090 + RAM tier 60 GB, decode 51-56 tok/s, an 8K prompt at 720 tok/s; IQ2_XS is "
+              "not measured (for 160 GB+ of RAM)")
+        S.say("  " + NEMOCHONK_LICENSE)
+        if vram < 23:
+            S.warn(f"{model['title']} is measured on a 32 GB GPU only: ~12 GB of it stay on the GPU beside the experts' cache")
+        if exp - max(0.0, vram - 14.0) > nemochonk_flash_ram_tier(S.ram_gb(), exp) + 40:
+            S.warn(f"{quant}: {exp:.0f} GB of experts are far more than this GPU and RAM hold - many are read from the SSD for "
+                   "every token (slow; not measured)")
     elif a.model == "ernie55":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB: the experts that do not fit the GPU go to RAM, "
              "the rest are read from the SSD - keep the model on a fast NVMe)")
@@ -4521,6 +4596,9 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(ernie_ram_tier(S.ram_gb()))
     if a.model in NEMOCHONK_KEYS:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(nemochonk_ram_tier(S.ram_gb()))
+    if a.model in NEMOCHONK_FLASH_KEYS:
+        extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(
+            nemochonk_flash_ram_tier(S.ram_gb(), NEMOCHONK_FLASH_EXPERTS_GB[quant]))
     if a.model in (*V41_KEYS, "hy4", "xing41", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
@@ -4598,6 +4676,7 @@ def main() -> int:
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
                    " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1 - faster on code, even on long prose: docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
+             else " (NemoChonk-Flash: no drafter yet)" if a.model in NEMOCHONK_FLASH_KEYS
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")
              else ""))
@@ -4619,6 +4698,9 @@ def main() -> int:
         # [IMG] embeddings then [IMG_END], causal, into each residual stream - generate.cpp's glm_image_rows)
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, NEMOCHONK_MMPROJ, "nemochonk",
                        model["title"], {"max_tokens": NEMOCHONK_IMAGE_TOKENS})
+    if a.model in NEMOCHONK_FLASH_KEYS:
+        vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, NEMOCHONK_FLASH_MMPROJ,
+                       "nemochonk-flash", model["title"], {"max_tokens": NEMOCHONK_IMAGE_TOKENS})
     if a.model in MUSE_KEYS:   # (strata-vision's muse-glimmer tower + musev_patch.py; the rows between
         # <|image_start|> and <|image_end|>, read as text rows.  Dense: the encoder resident where it fits, else the CPU)
         file_gb = model["files_by_quant"][quant][0][1] / 1e9

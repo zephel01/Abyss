@@ -435,6 +435,36 @@ BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じフ�
 | `MXFP4`（ggml-org） | 59.9 GB | 47.9 GB: MXFP4。残りは BF16 | 測定済み: llama.cpp の perplexity 11.7124。同じファイルの llama.cpp と比べて KL 0.00055、1 位のトークンの一致 99.0%。デコード 116〜117 tok/s（llama.cpp は 69.8、`-ncmoe 23`）。プロンプト 8K 2,826 tok/s、32K 5,498（llama.cpp の pp2048 は 213）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-ggml --quant MXFP4` |
 | `MXFP4_MOE`（[lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割） | 55.2 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み（unsloth のものと同じ構成）: llama.cpp の perplexity 11.7216。同じファイルの llama.cpp と比べて KL 0.00141、1 位のトークンの一致 97.6%。デコード 157〜160 tok/s（llama.cpp は 90.5、`-ncmoe 19`）。プロンプト 8K 3,171 tok/s、32K 5,670（llama.cpp の pp2048 は 230）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-lms` |
 
+### NemoChonk-Flash（ベータ）
+
+Mistral の NemoChonk-Flash-422B-A24B-Preview（"Mistral 5 Flash"、v1.3.295）。NemoChonk-Nano と同じ構造を幅 5,632 にしたもので、
+52 ブロック（gated delta product のミキサー 40、DSA インデクサ付きで 32 ヘッドの MQA アテンション 12）のうち 36 が latent MoE
+（エキスパート 512 の上位 10、幅 1,536）です。計算の違いは 1 つで、ルーターの補正を確率ではなくロジットに足します。NVIDIA、GPU 1 枚。
+ライセンスは Mistral 5 Ecosystem Open-Weight License（モデルをサービスとして提供する場合や、年間売上が 10 億ドルを超える場合は
+商用ライセンスが必要）。
+
+```sh
+./setup-deepseek.sh --model nemochonk-flash --download-model   # Xylolabs の GSQ-RCO IQ2_XXS（124.7 GB）+ 画像エンコーダー（1.9 GB）
+```
+
+| ファイル | サイズ | 状態 |
+| --- | ---: | --- |
+| GSQ-RCO `IQ2_XXS`（[Xylolabs](https://huggingface.co/Xylolabs/NemoChonk-Flash-422B-A24B-Preview-GSQ-RCO-GGUF)、既定） | 124.7 GB（エキスパート 112.6） | 計測済み（下記） |
+| GSQ-RCO `IQ2_XS`（`--quant IQ2_XS`） | 138.2 GB | 未計測。RAM 160 GB 程度以上向け |
+
+2026-12-24 に計測（RTX 5090、PCIe Gen4 x4、RAM 121 GB、RAM 層 60 GB、NVMe、ドラフトなし）:
+
+- **正確さ**: 同じファイルの llama.cpp と比べて（2,044 位置）、KL はトークン経路 0.055、プロンプト経路 0.050。llama.cpp どうしでも、
+  ubatch の大きさを変えると 0.055 です。2 ビット級のファイルは、足し算の順番だけでこの程度動きます。
+- **速さ**: 生成はコード 51 / 日本語 56 tok/s。セットアップが入れる disk tail skip（SSD にしかないエキスパートのうち、1 トークンの 360 個中
+  2〜3 個を飛ばす）を使った値で、使わないと 37 / 44（KL は 0.055、使うと 0.096）。最初の答えは、キャッシュが落ち着くまで遅め（25〜38）です。
+  プロンプトは 14K トークンで 1,036〜1,185 tok/s、43K で 1,263、87K で 1,566。エキスパート全部（113 GB）が RAM に入る PC では、SSD から
+  読まず、飛ばすこともありません。
+- **品質**: 考えてから答える ProcessBench / BIG-Bench Mistake の 100 問で、effort low 95%、high 96%（同じ試験の DeepSeek V4.1 1214 は 96%）。
+- サーバー経由で、日本語、effort low / high、ツールの往復、JSON スキーマ、画像の文字と数字の読み取り、14K / 43K / 87K トークンの needle
+  （英語と日本語）を確認。コンテキストは 131,072 に設定します。
+- 必ず考えてから答えるモデルです。`reasoning_effort` は low、high（既定）、max で、オフはありません。MTP のドラフトはまだありません。
+
 ### Gemma 4 26B-A4B（ベータ）
 
 Google の Gemma 4 26B-A4B-it（GGUF のアーキテクチャ `gemma4`）: 30 層のうち 25 層が 1,024 位置のスライディングウィンドウ、5 層が

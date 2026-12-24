@@ -2489,6 +2489,29 @@ class NemoChonk(unittest.TestCase):
         # zephel01's two files: one repo, one pinned commit (the imatrix remake, 2026-12-22)
         self.assertEqual(A.MODELS["nemochonk-nano-q6"]["revision"], A.MODELS["nemochonk-nano-q4"]["revision"])
 
+    def test_flash(self):
+        m = A.MODELS["nemochonk-flash"]
+        self.assertEqual(A.NEMOCHONK_FLASH_KEYS, ("nemochonk-flash",))
+        self.assertNotIn("nemochonk-flash", A.NEMOCHONK_KEYS)
+        self.assertEqual((m["quant"], m["quants"], m["context"]), ("IQ2_XXS", ("IQ2_XXS", "IQ2_XS"), A.NEMOCHONK_CONTEXT))
+        self.assertEqual({q: sum(f[1] for f in fs) for q, fs in m["files_by_quant"].items()},
+                         {"IQ2_XXS": 124707234752, "IQ2_XS": 138198233120})
+        for q, fs in m["files_by_quant"].items():
+            self.assertTrue(all(f[0].startswith(q + "/") and len(f[2]) == 64 for f in fs))
+            self.assertEqual([f"-{i:05d}-of-{len(fs):05d}." in f[0] for i, f in enumerate(fs, 1)], [True] * len(fs))
+            self.assertLess(A.NEMOCHONK_FLASH_EXPERTS_GB[q], sum(f[1] for f in fs) / 1e9)
+        # the RAM tier: V4.1's margin, at most every expert
+        self.assertEqual([A.nemochonk_flash_ram_tier(r, 112.6) for r in (96, 121, 192)], [62, 87, 113])
+        self.assertEqual(A.VISION_VOCAB_ARCH["nemochonk-flash"][1]["embedding_length"], 5632)
+        self.assertEqual(len(A.NEMOCHONK_FLASH_MMPROJ["file"][2]), 64)
+        # (its GGUF has no chat template: Mistral's is written; a second run leaves it)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn") as warn:
+            (Path(d) / "tokenizer").mkdir()
+            self.assertTrue(A.template_step(Path(d), m["chat_template"], m["title"]))
+            self.assertFalse(A.template_step(Path(d), m["chat_template"], m["title"]))
+            self.assertEqual((Path(d) / "tokenizer" / "chat_template.jinja").read_bytes(), A.NEMOCHONK_TEMPLATE.read_bytes())
+            warn.assert_not_called()
+
     def test_a_pack_of_another_file_is_seen(self):
         # zephel01's Q6_K-MXFP4 was remade in its folder under new names: a pack of the old shards must not be reused
         with tempfile.TemporaryDirectory() as d:
