@@ -40,7 +40,8 @@ CACHE = ".abyss-quant.json"                 # beside the files: the checked file
 MOE_TYPES = frozenset({10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 7, 6, 8, 42, 40, 2})
 # glm_fast.cu GLMF_GU_PAIRS: a layer whose gate and up differ in type
 GU_PAIRS = frozenset({(16, 17), (17, 16), (16, 22), (22, 16), (17, 22), (22, 17), (18, 21), (21, 18), (19, 29),
-                      (29, 19), (12, 14), (14, 12), (21, 12), (12, 21)})
+                      (29, 19), (12, 14), (14, 12), (21, 12), (12, 21),
+                      (21, 23), (23, 21), (13, 14), (14, 13), (23, 13), (13, 23), (23, 14), (14, 23)})
 # glm_fast.cu mv_type_ok: the dense matrices' quantized GEMV (F32 and BF16 too; EXL3 is not a GGUF type)
 MV_TYPES = frozenset({0, 30, 12, 13, 14, 8, 16, 18, 19, 23, 10, 11, 17, 22, 21, 29, 20, 7, 42, 2, 3, 143})
 # src/kernels/cpu/own_dot.cpp own_vec_dot_type: the CPU lane (the experts in RAM) - type -> its activation format;
