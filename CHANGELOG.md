@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.298 - 2026-12-25
+
+**Hy4.1-flash abliterated by orcarouter (beta): `--model hy41-abl` - 32-37 tok/s on one RTX 5090 and a 60 GB RAM tier, images and tools.**
+- New `--model hy41-abl`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF) `Mix-128G` (137.9 GB, 44.5 GB of it the
+  Engram table) at commit `eaf181ff` (Tencent Hy License 1.0; gated: accept the terms first). NVIDIA, one GPU, a 64K context, no drafter.
+- Measured beside `--model hy41` (thinking off): harmful requests refused 3.7% (69.1%), harmless ones 0.0% (3.6%), MMLU 86.4% (84.8%), code
+  review 87% (83%), Japanese facts 186 of 198 (186), decode 32-37 tok/s (58-60). Long reasoning was not measured; the maker's card calls
+  it clearly degraded in this file ([MODELS](docs/MODELS.md#hy41-flash-beta)).
+- Hy4 files load with an Engram table in Q5_0 / Q5_1, `attn_k_b` in Q5_1 and quantized indexer pooling weights.
+- Mixed expert layers: gate / up pairs of IQ3_S, Q5_K or Q6_K with IQ4_XS, and Q5_K with Q6_K (both ways).
+
 ## v1.3.297 - 2026-12-25
 
 **Hy4.1-flash (Tencent, beta): `--model hy41` - 48-64 tok/s on one RTX 5090 and a 60 GB RAM tier, images and tools. Fixed for the Hy4

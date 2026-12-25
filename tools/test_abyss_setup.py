@@ -2085,6 +2085,21 @@ class Hy4(unittest.TestCase):
         self.assertEqual((A.HY41_MMPROJ["repo"], A.HY41_MMPROJ["revision"]), (m["repo"], m["revision"]))
         self.assertNotEqual(A.HY41_MMPROJ["file"][2], A.HY4_MMPROJ["file"][2])
 
+    def test_hy41_abl_the_entry(self):
+        m, base = A.MODELS["hy41-abl"], A.MODELS["hy41"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"], m["model_name"]),
+                         ("orcarouter/Hy4.1-flash-abliterated-GGUF", "Mix-128G", ("Mix-128G",), "hy4.1-flash-abliterated"))
+        self.assertEqual(len(m["revision"]), 40)
+        fs = m["files_by_quant"]["Mix-128G"]
+        self.assertEqual([f[0] for f in fs],
+                         [f"Hy4.1-flash-abliterated-Mix-128G-0000{i}-of-00004.gguf" for i in (1, 2, 3, 4)])
+        self.assertTrue(all(len(f[2]) == 64 for f in fs))
+        self.assertEqual(m["gb"], math.ceil(sum(f[1] for f in fs) / 1e9))
+        for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why", "env"):   # (the same model: hy41's settings)
+            self.assertEqual(m[k], base[k])
+        self.assertNotEqual(m["prefix"], base["prefix"])
+        self.assertEqual(A.HY4_KEYS, ("hy4", "hy41", "hy41-abl"))
+
     def test_a_pinned_commit_that_is_gone(self):
         """live_url: the pinned commit while it answers; after a squash main's file if its SHA-256 is the pinned one,
         else setup stops"""
@@ -3912,7 +3927,7 @@ class TierCVision(unittest.TestCase):
         src = Path(A.__file__).read_text(encoding="utf-8")
         self.assertIn("if a.model in V41_KEYS:   # (strata-vision", src)
         self.assertIn('DS41_MMPROJ["1017" if a.model in V41_1017_KEYS else "1214"]', src)
-        self.assertIn('if a.model in ("hy4", "hy41"):   # (strata-vision', src)
+        self.assertIn('if a.model in HY4_KEYS:   # (strata-vision', src)
         self.assertIn("sensenova-loop-9b", A.QWEN35_MMPROJ)
         self.assertIn("dsv41v_patch.py", (Path(A.__file__).parent.parent / "abyss.py").read_text(encoding="utf-8"))
 

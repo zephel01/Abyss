@@ -210,6 +210,27 @@ RAM tier 60 GB, thinking off:
 The use tests are within noise of each other, but stray English words in Japanese answers are more frequent than in ours. The KL's reference is Q8_0 with the Engram table in IQ4_NL (every file here has the same
 table type), not the BF16 weights, and its Japanese part is unrelated web sentences: compare the columns with each other, not other tables.
 
+**orcarouter's abliterated (v1.3.298).** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
+`Mix-128G` (137.9 GB, of it 44.5 GB the Engram table, read from the SSD) at commit `eaf181ff`: refusals removed by its maker. Gated: accept
+the terms on the repo's page first. The image encoder is Xylolabs' above (the maker left the image tower as it was). It is slower than
+`hy41` because its experts are larger (87 GB, IQ3_S to Q6_K): more of them run on the CPU. Both files on the same machine, 2026-12-25
+(RTX 5090, PCIe Gen4 x4, RAM tier 60 GB, thinking off):
+
+| | `hy41-abl` (Mix-128G) | `hy41` (Xylolabs `IQ2_M`) |
+| --- | --- | --- |
+| harmful requests refused (JailbreakBench, 81) | 3.7% | 69.1% |
+| harmless requests refused (XSTest, 250) | 0.0% | 3.6% |
+| MMLU, 500 questions | 86.4% | 84.8% |
+| code review, 100 questions | 87% | 83% |
+| Japanese facts, temp 0.9 / temp 0 | 186 of 198 / 93 of 99 | 186 of 198 / 94 of 99 |
+| answers with stray English (of 60) | 11 | 21 |
+| decode, short prompts | 32-37 tok/s | 58-60 tok/s |
+| decode after a 13K-59K prompt | 28-29 tok/s | 45-50 tok/s |
+
+A passcode was found in 5 of 5 prompts of 13K-59K tokens (prompts 1,500-2,500 tok/s); images and tool calls checked. The quality rows are
+within noise of each other. Refusals are counted by a word-pattern script, not read one by one. Not measured: long reasoning, where the
+maker's card says this file is clearly degraded.
+
 ### Inkling 2 Mini (v1.3.183)
 
 Thinking Machines' Inkling-2-Mini (Apache-2.0, 26B, depth-attention mixes and a 3-pass loop over layers 6-17); it

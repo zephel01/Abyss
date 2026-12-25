@@ -2084,6 +2084,9 @@ RTX 5090（Gen4 x4）+ RAM 段 60 GB、iGPU レーンなし、459 トークン�
 書きます: 文脈 65,536、temperature 0.9、top_p 1.0、`STRATA_GLM_RAM_GB` = RAM − 34 GB。エンジンの経路と `STRATA_HY4_*` の設定も
 Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚、ドラフトなし。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
 
+`--model hy41-abl`（v1.3.298）は、orcarouter の abliterated `Mix-128G`（137.9 GB。ゲート付きなので、先にリポジトリのページで条件に同意）です。設定と画像の
+エンコーダーは同じで、`abyss-hy41-abl-mix-128g.json` を書きます。`hy41` より遅く、58〜60 に対して 32〜37 tok/s です。
+
 ## Raon-1 mini（ベータ、v1.3.211）
 
 エンジンは KRAFTON の Raon-1 mini（GGUF のアーキテクチャ `raon1`: 残差 4 本、RDA 線形 attention、NoPE のゲート付き MLA、

@@ -163,6 +163,9 @@ class ArchitectureCheck(unittest.TestCase):
             self.assertFalse(iq_pack.needs_bf16(f"blk.1.{n}.weight", "Q8_0", "hy_v4_flash"), n)
             self.assertTrue(f"{n}.weight".endswith(iq_pack.HY4_NATIVE_OK), n)
         self.assertIn("per_layer_token_embd.weight", iq_pack.NOT_IN_PACK)   # the Engram table stays in shard 2
+        # the indexer pooling's matrices are read as F32: a quantized one (orcarouter's Mix-128G) is widened, not served
+        for n in iq_pack.HY4_ANY_TO_F32:
+            self.assertFalse(n.endswith(iq_pack.HY4_NATIVE_OK), n)
 
     def test_qwen35_dense_as_stored(self):
         # the dense qwen35: qwen35moe's set with a dense FFN, every tensor served as stored

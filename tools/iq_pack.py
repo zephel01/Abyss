@@ -174,6 +174,8 @@ HY4_NATIVE_OK = ("attn_q_a.weight", "attn_q_b.weight", "attn_kv_a_mqa.weight", "
                  "ffn_routed_down.weight", "ffn_routed_up.weight", "engram_kv.weight",
                  "indexer.attn_k.weight", "indexer.attn_q_b.weight",   # (nace-ai's GGUFs: Q8_0; Maya's: F32)
                  "token_embd.weight", "output.weight")
+# (its indexer pooling's two matrices, read as F32: F32 in most files, Q8_0 in orcarouter's Mix-128G, BF16 in their Mix-256G)
+HY4_ANY_TO_F32 = ("indexer_compressor_gate.weight", "indexer_compressor_value.weight")
 # inkling2_loop / inkling2 (Thinking Machines Inkling 2 Mini): every non-expert tensor served as stored (the Q8_0
 # projections, the relative-position and sink projections, the dynamic conv taps' projections); F32 norms, clips, conv
 # taps, residual queries, the loop's controllers and the router into dense.bin.  The experts' gate and up are ONE
@@ -499,6 +501,9 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                        and name.endswith(DEEPSEEK41_ANY_TO_F32))
             widen_q = widen_q or (arch in ("inkling2_loop", "inkling2") and t.type_name == "Q8_0"
                                   and name.startswith("blk.") and name.endswith(INKLING_Q8_TO_F32))
+            # hy_v4_flash: the indexer pooling's matrices (HY4_ANY_TO_F32) the same way (F16 is widened above)
+            widen_q = widen_q or (arch == "hy_v4_flash" and t.type_name not in ("F32", "F16") and name.startswith("blk.")
+                                  and name.endswith(HY4_ANY_TO_F32))
             # nemochonk: the rows read as F32 (NEMOCHONK_F32) written as F32 whatever the file stores them in
             widen_q = widen_q or (arch == "nemochonk" and t.type_name != "F32" and name.endswith(NEMOCHONK_F32))
             # nemotron_h_moe: the same for its F32 rows (NEMOTRON_H_F32)
@@ -1032,13 +1037,13 @@ def write_hy4_engram(out, g, model: Model) -> int:
         return 1
     gg, t, _, path = model.where[name]
     # the table's row format: whatever shard holds it, in any of the types a converter writes it in (Maya's GGUFs:
-    # FP8 E4M3 codes without a scale; llama.cpp-fork GGUFs: IQ4_NL; the source precisions); the engine decodes a row
+    # FP8 E4M3 codes without a scale; llama.cpp-fork GGUFs: IQ4_NL; orcarouter's: Q5_0 / Q5_1; the source precisions); the engine decodes a row
     # of `dim` values from `row bytes` bytes
     formats = {43: ("fp8_e4m3", 1, 1), 20: ("iq4_nl", 32, 18), 8: ("q8_0", 32, 34), 1: ("f16", 1, 2),
-               30: ("bf16", 1, 2), 0: ("f32", 1, 4)}
+               30: ("bf16", 1, 2), 0: ("f32", 1, 4), 6: ("q5_0", 32, 22), 7: ("q5_1", 32, 24)}
     if t.type_id not in formats or int(t.shape[0]) != dim or int(t.shape[1]) < offs[-1] + sizes[-1] or \
             dim % formats[t.type_id][1]:
-        print("hy_v4_flash: %s is type %d %s, not rows of %d (FP8 / IQ4_NL / Q8_0 / F16 / BF16 / F32) for %d buckets"
+        print("hy_v4_flash: %s is type %d %s, not rows of %d (FP8 / IQ4_NL / Q5_0 / Q5_1 / Q8_0 / F16 / BF16 / F32) for %d buckets"
               % (name, t.type_id, list(t.shape), dim, offs[-1] + sizes[-1]))
         return 1
     fmt, blk, bb = formats[t.type_id]

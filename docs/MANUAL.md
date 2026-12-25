@@ -2193,6 +2193,9 @@ path: a newspaper's headline and date read right, a photo described in English a
 settings: a 65,536 context, temperature 0.9, top_p 1.0, `STRATA_GLM_RAM_GB` = RAM - 34 GB. The engine path and its `STRATA_HY4_*`
 settings are Hy4-flash's. Images are asked for as there, with Hy4.1's own encoder. NVIDIA only, one GPU, no drafts. What was measured: [MODELS](MODELS.md#hy41-flash-beta).
 
+`--model hy41-abl` (v1.3.298) is orcarouter's abliterated `Mix-128G` (137.9 GB; gated: accept the terms on the repo's page first) with the same
+settings and the same image encoder; it writes `abyss-hy41-abl-mix-128g.json`. Slower than `hy41`: 32-37 tok/s against 58-60.
+
 ## Raon-1 mini (beta, v1.3.211)
 
 The engine runs KRAFTON's Raon-1 mini (GGUF architecture `raon1`: 4 residual streams, RDA linear attention, NoPE gated

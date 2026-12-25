@@ -559,13 +559,14 @@ bool Glm5Model::hy4_setup(std::string& err) {
             ss >> k;
             if (k == "format") {
                 // "<type> <values a row> [<bytes a row>]": FP8 E4M3 codes (Maya's GGUFs) or a ggml type the host
-                // decodes (llama.cpp-fork GGUFs keep the table in IQ4_NL; F16 / BF16 / F32 / Q8_0 as stored)
+                // decodes (llama.cpp-fork GGUFs keep the table in IQ4_NL, orcarouter's in Q5_0 / Q5_1; F16 / BF16 / F32 / Q8_0 as stored)
                 std::string fmt;
                 int rb = -1;
                 ss >> fmt >> H->eng_dim >> rb;
                 const std::pair<const char*, int> kinds[] = {{"fp8_e4m3", -1}, {"iq4_nl", strata::qt::IQ4_NL},
                                                              {"q8_0", strata::qt::Q8_0}, {"f16", strata::qt::F16},
-                                                             {"bf16", strata::qt::BF16}, {"f32", strata::qt::F32}};
+                                                             {"bf16", strata::qt::BF16}, {"f32", strata::qt::F32},
+                                                             {"q5_0", strata::qt::Q5_0}, {"q5_1", strata::qt::Q5_1}};
                 bool known = false;
                 for (const auto& kd : kinds)
                     if (fmt == kd.first) {
@@ -576,7 +577,7 @@ bool Glm5Model::hy4_setup(std::string& err) {
                                             : (int) strata::qt::row_size(H->eng_type, H->eng_dim);
                 if (!known || (rb >= 0 && rb != H->eng_rb) || H->eng_rb <= 0) {
                     err = "hy4: engram.txt row format " + fmt + " (" + std::to_string(rb) +
-                          " bytes a row) is not one this engine reads (fp8_e4m3, iq4_nl, q8_0, f16, bf16, f32)";
+                          " bytes a row) is not one this engine reads (fp8_e4m3, iq4_nl, q5_0, q5_1, q8_0, f16, bf16, f32)";
                     return false;
                 }
             } else if (k == "table") {
