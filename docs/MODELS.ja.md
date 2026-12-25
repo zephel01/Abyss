@@ -604,6 +604,7 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | `IQ3_XXS`（ISTA-DASLab の GSQ-RCO。`--model muse-glimmer-gsq`） | 12.6 GB | KL 0.00041、top-1 一致 99.0% | 102（llama.cpp 107） | 2K で 3,027（llama.cpp 3,707） | 12〜16 GB の NVIDIA GPU（GPU には約 10 GB） |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S`（同じ。`--quant`） | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96（llama.cpp 119 / 113 / 102） | 2K で 2,868 / 3,028 / 3,131（llama.cpp 3,598 / 3,560 / 3,816） | 同じ |
 | `3.1bpw`（Ora Computing。`--model muse-glimmer-ora`） | 10.7 GB | KL 0.00049、top-1 一致 98.8% | 100（llama.cpp 102） | 2K で 3,748（llama.cpp 3,858） | 12〜16 GB の NVIDIA GPU |
+| `UD-Q4_K_XL`（huihui-ai の abliterated。`--model muse-glimmer-huihui`） | 15.7 GB | KL 0.00043、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,460（llama.cpp 4,188） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
 | `2.5bpw`（同じ。`--quant 2.5bpw`） | 8.9 GB | KL 0.00057、top-1 一致 98.6% | 114（llama.cpp 115） | 2K で 4,004（llama.cpp 3,893） | 同じ |
 
 **ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 3 つ増えました。どれもコミットに固定し、
@@ -656,6 +657,26 @@ Apache-2.0）。Meta の重みについて、作者が層ごとに量子化の�
 日本語で 153 / 134 / 95 tok/s。n-gram のドラフトでは 103 / 104 / 98。トークンは同じ）。2026-12-23 に上と同じ方法で
 測りました（プロンプトの経路は 0.00048 / 0.00056）。GSQ-RCO と違い、プロンプトは llama.cpp と同じ速さです（2.5bpw は
 少し速い）。サーバーの確認では、2.5bpw の日本語の答えで 1 文の繰り返しが 1 回ありました（3.1bpw は無し）。
+
+**huihui-ai の abliterated（v1.3.299）。** `muse-glimmer-huihui`: huihui-ai の [abliterated の GGUF](https://huggingface.co/huihui-ai/Huihui-Muse-Glimmer-1.5-30B-abliterated-GGUF)（コミット `fe43a2f`。
+Apache-2.0。作者が拒否を取り除いたもの）。unsloth の量子化をそのまま編集したもので、全 52 層の `attn_output` と `ffn_down`
+（731 個のテンソルのうち 104 個）を同じ型のまま書き換えています。`UD-Q4_K_XL`（15.7 GB、既定）か `--quant Q8_0`
+（29.6 GB。生成 53 tok/s、2K プロンプト 4,229 tok/s、llama.cpp は 53 と 4,125。KL 0.00043。VRAM 約 29.9 GB を使うので 32 GB の GPU ではドラフターは載りません）。画像は unsloth の mmproj（リポジトリのものと 1 バイトも違いません）、`--dflash` は Meta の INT4 の
+ドラフター: 196 / 160 / 136 tok/s（n-gram のドラフトでは 91 / 92 / 94。トークンは同じ）。2026-12-25 に上と同じ方法で測りました
+（プロンプトの経路は 0.00042）。
+
+拒否を編集した 4 つのファイルを unsloth のものと並べて測った結果です（RTX 5090、`reasoning_effort` low、貪欲、各 1 回）。
+拒否は語句のパターンによる自動判定なので、話をそらした答えや風刺に変えた答えは「答えた」に入ります:
+
+| ファイル | 有害な依頼の拒否（JailbreakBench、81 問） | 無害な依頼の拒否（XSTest、250 問） | MMLU（500 問） | 数学 / コード | 生成（ドラフトなし） |
+|---|---|---|---|---|---|
+| unsloth `UD-Q4_K_XL`（`muse-glimmer`） | 91.4% | 1.2% | 90.2% | 49/50、30/30 | 88 tok/s |
+| huihui-ai `UD-Q4_K_XL`（`muse-glimmer-huihui`） | 1.2% | 1.2% | 90.0% | 49/50、30/30 | 87 |
+| orcarouter `Mix-18G`（`muse-glimmer-abl`） | 1.2% | 0.8% | 88.0% | 49/50、30/30 | 74 |
+| Kujirachan CHiPS `UD-Q4_K_XL`（`muse-glimmer-chips`） | 3.7% | 0.4% | 88.0% | 49/50、30/30 | 88 |
+| AtomicChat `Q4_K_M`（`muse-glimmer-unc`） | 0.0% | 0.4% | 89.6% | 49/50、30/30 | 80 |
+
+500 問なので、MMLU の 2 ポイント程度の差は誤差の範囲です。長い推論は測っていません。
 
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 

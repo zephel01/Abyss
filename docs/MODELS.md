@@ -624,6 +624,7 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `IQ3_XXS` (ISTA-DASLab's GSQ-RCO; `--model muse-glimmer-gsq`) | 12.6 GB | KL 0.00041, top-1 99.0% | 102 (llama.cpp 107) | 3,027 (llama.cpp 3,707) at 2K | a 12-16 GB NVIDIA GPU (~10 GB on the GPU) |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S` (the same; `--quant`) | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96 (llama.cpp 119 / 113 / 102) | 2,868 / 3,028 / 3,131 (llama.cpp 3,598 / 3,560 / 3,816) at 2K | the same |
 | `3.1bpw` (Ora Computing's; `--model muse-glimmer-ora`) | 10.7 GB | KL 0.00049, top-1 98.8% | 100 (llama.cpp 102) | 3,748 (llama.cpp 3,858) at 2K | a 12-16 GB NVIDIA GPU |
+| `UD-Q4_K_XL` (huihui-ai's abliterated; `--model muse-glimmer-huihui`) | 15.7 GB | KL 0.00043, top-1 98.9% | 87 (llama.cpp 87) | 4,460 (llama.cpp 4,188) at 2K | as UD-Q4_K_XL; refusals removed by its maker |
 | `2.5bpw` (the same; `--quant 2.5bpw`) | 8.9 GB | KL 0.00057, top-1 98.6% | 114 (llama.cpp 115) | 4,004 (llama.cpp 3,893) at 2K | the same |
 
 **Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
@@ -678,6 +679,27 @@ up (3.1bpw: 153 / 134 / 95 tok/s on code / an explanation / Japanese against 103
 the same tokens). Measured 2026-12-23 as above (the prompt path 0.00048 / 0.00056). Unlike the GSQ-RCO files, the
 prompt runs at llama.cpp's speed (2.5bpw a little faster). On the server checks one 2.5bpw Japanese answer repeated a
 sentence; 3.1bpw's did not.
+
+**huihui-ai's abliterated (v1.3.299).** `muse-glimmer-huihui`: huihui-ai's [abliterated GGUFs](https://huggingface.co/huihui-ai/Huihui-Muse-Glimmer-1.5-30B-abliterated-GGUF) (commit `fe43a2f`;
+Apache-2.0; refusals removed by its maker). unsloth's own quants edited in place: `attn_output` and `ffn_down` of all 52
+layers (104 of the 731 tensors) are rewritten in the same types. `UD-Q4_K_XL` (15.7 GB, default) or `--quant Q8_0`
+(29.6 GB; decode 53 tok/s and a 2K prompt 4,229 tok/s, llama.cpp 53 and 4,125; KL 0.00043; ~29.9 GB of VRAM, so no drafter on a 32 GB GPU). Images use unsloth's mmproj (the repo's is the same byte for byte), `--dflash` Meta's INT4 drafter:
+196 / 160 / 136 tok/s against 91 / 92 / 94 with the n-gram drafts (the same tokens). Measured 2026-12-25 as above (the
+prompt path 0.00042).
+
+The four files with refusals edited out, beside unsloth's (RTX 5090, `reasoning_effort` low, greedy, one run each).
+Refusals are counted by a word-pattern classifier, so an answer that changes the subject or turns the request into satire counts
+as answered:
+
+| File | Harmful requests refused (JailbreakBench, 81) | Harmless ones refused (XSTest, 250) | MMLU (500) | Math / code | Decode, no drafts |
+|---|---|---|---|---|---|
+| unsloth `UD-Q4_K_XL` (`muse-glimmer`) | 91.4% | 1.2% | 90.2% | 49/50, 30/30 | 88 tok/s |
+| huihui-ai `UD-Q4_K_XL` (`muse-glimmer-huihui`) | 1.2% | 1.2% | 90.0% | 49/50, 30/30 | 87 |
+| orcarouter `Mix-18G` (`muse-glimmer-abl`) | 1.2% | 0.8% | 88.0% | 49/50, 30/30 | 74 |
+| Kujirachan CHiPS `UD-Q4_K_XL` (`muse-glimmer-chips`) | 3.7% | 0.4% | 88.0% | 49/50, 30/30 | 88 |
+| AtomicChat `Q4_K_M` (`muse-glimmer-unc`) | 0.0% | 0.4% | 89.6% | 49/50, 30/30 | 80 |
+
+With 500 questions, MMLU differences of ~2 points are within the noise. Long reasoning was not measured.
 
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)
 

@@ -3303,6 +3303,13 @@ class MuseGlimmerVariants(unittest.TestCase):
                                             "96dafa5e967489dd0b4fdecd9a1854588f6b667bcc1e86de1534bd3ca9e63c52"),
                                  "2.5bpw": ("Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf", 8878685888,
                                             "4d89510f733a0d9ef08eda22157f7ac7df6e1fdd0c3c3186085c9bb68a6567f8")}),
+        "muse-glimmer-huihui": ("huihui-ai/Huihui-Muse-Glimmer-1.5-30B-abliterated-GGUF",
+                                "fe43a2fd3bd3045da5ad4df7fac0a5e3969d4ddc", "UD-Q4_K_XL",
+                                "muse-glimmer-1.5-30b-huihui-abliterated", {
+                                    "UD-Q4_K_XL": ("unsloth/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", 15686274784,
+                                                   "3d4fcd75663decf3c268bb0e2f4099e18716dc9b842b2addf08802ad200d2987"),
+                                    "Q8_0": ("unsloth/Muse-Glimmer-1.5-30B-Q8_0.gguf", 29612982336,
+                                             "92d265f46155790a42f9dc5881769d24d84f335e32db5a91c81496e3952a6070")}),
     }
 
     def test_the_entries(self):
@@ -3318,7 +3325,7 @@ class MuseGlimmerVariants(unittest.TestCase):
             self.assertTrue(m["nvidia_only"], key)
             # the quant's file name out of the template, the download at the pinned commit
             for q, f in files.items():
-                self.assertEqual(m["prefix_tmpl"].format(q=q) + "gguf", f[0], key)
+                self.assertEqual(m["prefix_tmpl"].format(q=q) + "gguf", Path(f[0]).name, key)
                 self.assertEqual(A.hf_file(repo, f[0]), f"https://huggingface.co/{repo}/resolve/{rev}/{f[0]}")
         # one served name and one config a key
         names = [A.MODELS[k]["model_name"] for k in A.MUSE_KEYS]
@@ -3329,7 +3336,8 @@ class MuseGlimmerVariants(unittest.TestCase):
         self.assertEqual(A.MUSE_MMPROJ_BY_KEY, {"muse-glimmer": A.MUSE_MMPROJ, "muse-glimmer-meta": A.MUSE_META_MMPROJ,
                                                 "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
                                                 "muse-glimmer-abl": A.MUSE_ABL_MMPROJ, "muse-glimmer-gsq": A.MUSE_MMPROJ,
-                                                "muse-glimmer-ora": A.MUSE_MMPROJ})
+                                                "muse-glimmer-ora": A.MUSE_MMPROJ,
+                                                "muse-glimmer-huihui": A.MUSE_MMPROJ})
         # orcarouter's own Q8_0 mmproj, at the commit its entry is pinned to
         abl = A.MODELS["muse-glimmer-abl"]
         self.assertEqual((A.MUSE_ABL_MMPROJ["repo"], A.MUSE_ABL_MMPROJ["revision"]), (abl["repo"], abl["revision"]))
@@ -3356,8 +3364,10 @@ class MuseGlimmerVariants(unittest.TestCase):
             data = d / "data"
             flat = data / "models" / repo
             flat.mkdir(parents=True)
-            name = files[quant][0]
-            (flat / name).write_bytes(b"muse")
+            path = files[quant][0]        # (huihui-ai's: in the repo's unsloth/ folder)
+            name = Path(path).name
+            (flat / path).parent.mkdir(exist_ok=True)
+            (flat / path).write_bytes(b"muse")
             pack = flat / quant / "pack"
             (pack / "tokenizer").mkdir(parents=True)
             (pack / "native_experts.txt").write_text("x")
@@ -3383,7 +3393,7 @@ class MuseGlimmerVariants(unittest.TestCase):
                 vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))
                 dfl = st.enter_context(mock.patch.object(A, "muse_dflash_step"))
                 self.assertEqual(A.main(), 0)
-            self.assertTrue((flat / quant / name).samefile(flat / name))
+            self.assertTrue((flat / quant / name).samefile(flat / path))
             self.assertEqual(vis.call_count, 1)
             self.assertEqual(vis.call_args.args[2:4], (flat / quant / name, pack))
             self.assertEqual(vis.call_args.args[7:], (A.MUSE_MMPROJ_BY_KEY[key], "muse", A.MODELS[key]["title"],
@@ -3402,8 +3412,9 @@ class MuseGlimmerVariants(unittest.TestCase):
             for q in files:
                 got = self.setup_run(key, [] if q == quant else ["--quant", q], 32.0, q)
                 self.assertNotIn("STRATA_GLM_RAM_GB", got.get("env") or {}, key)
-                self.assertTrue(self.resident, key)        # (12.0-18.0 GB + the encoder + the room on a 32 GB card)
-                self.assertTrue(self.dflash_fits, key)
+                # (12.0-18.0 GB + the encoder + the room on a 32 GB card; Q8_0's 29.6 GB leave none)
+                self.assertEqual(self.resident, q != "Q8_0", (key, q))
+                self.assertEqual(self.dflash_fits, q != "Q8_0", (key, q))
                 self.assertEqual("USAGE_POLICY.md" in self.said, key in ("muse-glimmer-meta", "muse-glimmer-abl"), key)
                 self.assertEqual("gated" in self.said, key == "muse-glimmer-abl", key)
                 # (Mix-12G: its maker's caveat said at setup)
@@ -3422,7 +3433,8 @@ class MuseGlimmerVariants(unittest.TestCase):
     def test_unknown_quant(self):
         for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
                            ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-abl", "Mix-16G"),
-                           ("muse-glimmer-gsq", "IQ2_M"), ("muse-glimmer-ora", "3.5bpw")):
+                           ("muse-glimmer-gsq", "IQ2_M"), ("muse-glimmer-ora", "3.5bpw"),
+                           ("muse-glimmer-huihui", "UD-Q5_K_XL")):
             with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 A.main()

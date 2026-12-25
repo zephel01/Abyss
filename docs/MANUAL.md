@@ -259,6 +259,7 @@ unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM)
 ./setup-deepseek.sh --model muse-glimmer-abl --download-model     # orcarouter's abliterated Mix-18G (18.0 GB; gated), v1.3.285
 ./setup-deepseek.sh --model muse-glimmer-gsq --download-model     # ISTA-DASLab's GSQ-RCO IQ3_XXS (12.6 GB), v1.3.288
 ./setup-deepseek.sh --model muse-glimmer-ora --download-model     # Ora Computing's 3.1bpw (10.7 GB), v1.3.290
+./setup-deepseek.sh --model muse-glimmer-huihui --download-model  # huihui-ai's abliterated UD-Q4_K_XL (15.7 GB), v1.3.299
 ```
 
 NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (beta, NVIDIA, one GPU, text only, v1.3.283;
@@ -2455,6 +2456,7 @@ size and SHA-256 checked, the same engine path, template, sampling and server; i
 | | the same, `--quant IQ2_S` | 11.8 GB | 108 / 113 | 3,028 / 3,560 | 0.00042 | - |
 | | the same, `--quant IQ3_S` | 13.4 GB | 96 / 102 | 3,131 / 3,816 | 0.00040 | - |
 | `muse-glimmer-ora` | Ora Computing's [3.1bpw](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF) (commit `58f7004`; v1.3.290) | 10.7 GB | 100 / 102 | 3,748 / 3,858 | 0.00049 | 95-158 |
+| `muse-glimmer-huihui` | huihui-ai's [abliterated](https://huggingface.co/huihui-ai/Huihui-Muse-Glimmer-1.5-30B-abliterated-GGUF) UD-Q4_K_XL (commit `fe43a2f`; v1.3.299) | 15.7 GB | 87 / 87 | 4,460 / 4,188 | 0.00043 | 136-196 |
 | | the same, `--quant 2.5bpw` | 8.9 GB | 114 / 115 | 4,004 / 3,893 | 0.00057 | - |
 
 - **Meta's file** holds the INT4 weights of its quantization-aware training, stored as Q4_K. Setup takes the repo's own

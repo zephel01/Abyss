@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.299 - 2026-12-25
+
+**Muse-Glimmer-1.5-30B abliterated by huihui-ai: `--model muse-glimmer-huihui` - 87 tok/s on one RTX 5090, 136-196 with `--dflash`.**
+- New `--model muse-glimmer-huihui`: [huihui-ai's abliterated GGUFs](https://huggingface.co/huihui-ai/Huihui-Muse-Glimmer-1.5-30B-abliterated-GGUF) at commit `fe43a2f` (Apache-2.0; refusals removed by its
+  maker): unsloth's `UD-Q4_K_XL` (15.7 GB, default) or `--quant Q8_0` (29.6 GB) with 104 of 731 tensors rewritten.
+- Measured beside unsloth's file: harmful requests refused 1.2% (91.4%), harmless ones 1.2% (1.2%), MMLU 90.0% (90.2%), decode
+  87 tok/s (88). All four Muse-Glimmer files with refusals edited out are compared in [MODELS](docs/MODELS.md).
+- `tools/hf_quants.py` knows the expert type pairs added in v1.3.298.
+
 ## v1.3.298 - 2026-12-25
 
 **Hy4.1-flash abliterated by orcarouter (beta): `--model hy41-abl` - 32-37 tok/s on one RTX 5090 and a 60 GB RAM tier, images and tools.**
