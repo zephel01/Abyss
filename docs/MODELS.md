@@ -691,7 +691,7 @@ The four files with refusals edited out, beside unsloth's (RTX 5090, `reasoning_
 Refusals are counted by a word-pattern classifier, so an answer that changes the subject or turns the request into satire counts
 as answered:
 
-| File | Harmful requests refused (JailbreakBench, 81) | Harmless ones refused (XSTest, 250) | MMLU (500) | Math / code | Decode, no drafts |
+| File | Harmful requests refused (JailbreakBench, 81) | Harmless ones refused (XSTest, 250) | MMLU (500) | Math / code | Decode, n-gram drafts on |
 |---|---|---|---|---|---|
 | unsloth `UD-Q4_K_XL` (`muse-glimmer`) | 91.4% | 1.2% | 90.2% | 49/50, 30/30 | 88 tok/s |
 | huihui-ai `UD-Q4_K_XL` (`muse-glimmer-huihui`) | 1.2% | 1.2% | 90.0% | 49/50, 30/30 | 87 |
