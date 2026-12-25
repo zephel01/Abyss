@@ -207,8 +207,18 @@ def what_limits(rec: dict | None, facts: dict, chain=None, disk_gbs: float | Non
                                    f"{lane_name} already does the missed experts faster than such a copy"))
             else:
                 v, d = est(new_ms)
-                ideas.append((d, f"{head} - estimate: an x16 Gen{gm} slot (~{full:.0f} GB/s nominal) would cut an "
-                                 f"expert copy to ~{pcie_new:.2f} ms, ~{v:.0f} tokens/s ({d / tps:+.0%})"))
+                slot = (f"{head} - estimate: an x16 Gen{gm} slot (~{full:.0f} GB/s nominal) would cut an expert copy "
+                        f"to ~{pcie_new:.2f} ms")
+                if rec.get("lane", 0) > 0 and lane_cost < (lane_pe or 0):
+                    # the gain above moves the lane's experts to the link.  Both read the same RAM, so that part is a
+                    # best case (#88, DDR4-3200 on two channels: +68% estimated for Gen4 -> Gen5, while Gen3 -> Gen4
+                    # measured +1% and +16%): from the copies made now alone, to at most that
+                    lo, dl = est(t - p["pcie"] * (1 - k))
+                    ideas.append((dl, f"{slot}: ~{lo:.0f} tokens/s ({dl / tps:+.0%}) from the copies it makes now, at "
+                                      f"most ~{v:.0f} ({d / tps:+.0%}) if the {lane_name}'s experts moved to the link "
+                                      "too - both read the same RAM, so expect the low end where RAM is slow"))
+                else:
+                    ideas.append((d, f"{slot}, ~{v:.0f} tokens/s ({d / tps:+.0%})"))
     elif p["pcie"] < SMALL * t:
         ideas.append((0.0, "PCIe: under a tenth of a token - no change needed"))
     # VRAM: more slots a layer for the experts, from the engine's own routes

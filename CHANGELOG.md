@@ -7,6 +7,14 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.301 - 2026-12-26
+
+**"What limits this PC": the gain of a faster PCIe slot is a range now, not its best case (#88).** No engine change.
+- `--bench` and `--check` assumed that a faster link takes over the CPU lane's experts at its nominal speed. Both read the same RAM: on a
+  PC with DDR4-3200 the line said +68% for Gen5, while going from Gen3 to Gen4 had measured +1% and +16% there. It now gives the gain from the
+  copies made now and, as the most, the old number.
+- MANUAL: conversation slots on AMD, from the report in [#88](https://github.com/zephel01/Abyss/issues/88) (RX 9060 XT 16 GB: a switch back 25-77 s -> 1.7-2.6 s).
+
 ## v1.3.300 - 2026-12-26
 
 **GLM-5.4 on small cards: `STRATA_GLM_PREFILL_DENSE_TIER=1` works - an 8K prompt 15-16 -> 190-211 tok/s with a 24 GB card's room (#89).**

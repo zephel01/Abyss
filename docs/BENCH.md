@@ -186,7 +186,7 @@ What would change it (largest estimated gain first; tokens/s without the drafter
 |---|---|---|
 | GPU compute | the rest of the token | not estimated: a faster GPU class scales it |
 | CPU / iGPU lane | its busy time a token (`glm stat`) | moves with the VRAM and PCIe lines below |
-| PCIe fetches | experts copied a token x the engine's own cost of one copy (its start line) | the same copy over an x16 slot of the GPU's generation (nominal rate vs the link it ran at); a miss goes the cheaper way, lane or copy |
+| PCIe fetches | experts copied a token x the engine's own cost of one copy (its start line) | the same copy over an x16 slot of the GPU's generation (nominal rate vs the link it ran at); a miss goes the cheaper way, lane or copy. When that would move the lane's experts to the link, a range: the gain from the copies made now, and at most that number (the lane and the link read the same RAM, #88) |
 | SSD waits | the engine's wait time a token | RAM: the model in GPU + RAM removes them (the size missing is shown); SSD: its read rate vs a typical NVMe Gen4 drive (~6 GB/s) |
 | host gaps | the GPU idle between tokens (`--check`, `--bench --deep`) | not estimated: the CPU's single-thread speed and power mode set it |
 | VRAM | the share of a token's experts already in VRAM | the engine's own routes (written while it runs) replayed through a cache of each size; misses x their measured cost |

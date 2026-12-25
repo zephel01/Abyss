@@ -114,6 +114,18 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(A.cfg_backend({"exe": "/x/Abyss/build/abyss"}), "cuda")
         self.assertEqual(A.cfg_backend({"backend": "cuda", "exe": "/x/build-hip/abyss"}), "cuda")
 
+    def test_a_faster_link_is_a_range_while_the_lane_works(self):   # (issue #88: the lane and the link share the RAM)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import pc_limits as PL
+        rec = {"ms": 69.2, "lane_ms": 45.0, "lane": 110, "ram_fetch": 21, "disk_reads": 0.3, "disk_ms": 0.7}
+        facts = {"pcie_ms": 0.62, "expert_bytes": 12e6}
+        line = next(x for x in PL.what_limits(rec, facts, [(4, 16, 5, 16)]) if "PCIe: the GPU's link" in x)
+        self.assertIn("(+10%) from the copies it makes now, at most", line)
+        rec.update(lane=0.0, lane_ms=0.0)                                 # no lane: one number
+        line = next(x for x in PL.what_limits(rec, facts, [(4, 16, 5, 16)]) if "PCIe: the GPU's link" in x)
+        self.assertNotIn("at most", line)
+        self.assertIn("tokens/s (+10%)", line)
+
     def test_no_slot_advice_on_a_full_link(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import pc_limits as PL
