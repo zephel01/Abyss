@@ -989,6 +989,9 @@ struct Glm5Model::DenseTier {
         for (auto& h : L.hc4) { f(h.norm); w(h.down); w(h.up); w(h.inject); }
         for (auto& p : L.mhc_w) f(p);
         for (auto& p : L.mhc_b) f(p);
+        // (GLM-5.4 / Xing4.1, ds32_fast_path.cu: the MLA projections and the indexer)
+        w(L.rn_qa); w(L.rn_qb); f(L.rn_qan); w(L.lg_kva); f(L.lg_kvn); f(L.lg_kb); f(L.lg_vb);
+        w(L.gi_iqb); w(L.gi_ik); w(L.gi_iproj); f(L.gi_ikn); f(L.gi_iknb);
         w(L.q4_ik); w(L.q4_iq); f(L.q4_ikn); f(L.q4_iqn);
         f(L.q4_tail); f(L.q4_dead); f(L.q4_pooled); f(L.q4_bpos); f(L.q27_kbn);
         w(L.idx_q_b_x);
@@ -2724,7 +2727,7 @@ bool Glm5Model::dt_prepare(std::string& err) {
     // parts pipeline their chunks - not yet)
     const bool arch_ok = g_.dsv4() || ((g_.arch == 0 || g_.qwen35()) && g_.n_expert > 0 && !g_.loop && !g_.ink && !g_.q4x &&
                                                   !g_.laguna);
-    if (!arch_ok) { err = "not this model (DeepSeek V4 / V4.1, GLM-5.3 and the qwen35moe models only)"; return false; }
+    if (!arch_ok) { err = "not this model (DeepSeek V4 / V4.1, GLM-5.3 / 5.4, Xing4.1 and the qwen35moe models only)"; return false; }
     if (split_next_ != nullptr || n_parts_ != 1 || l0_ != 0 || l1_ != g_.n_layers) { err = "one GPU only"; return false; }
     if (dt_exl3_) { err = "an EXL3 pack"; return false; }
     if (F->nv_guard > 0) { err = "NVFP4 rows (the staging guards)"; return false; }
@@ -5200,7 +5203,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 // ds32 (ds32_prefill.cu): the MLA layer over the sub-batch's rows, the indexer's choice for the rows
                 // past its k positions
                 if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
-                if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err, t0,
+                Hy4PromptIo ds_io = hy4_io(S, (size_t) S->T * E);
+                ds_io.rows = std::max(ds_io.rows, T);   // (the dense tier's chunk is longer than S->T)
+                if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, ds_io, err, t0,
                                        g.app_pass(ia)))
                     return false;
             } else if (g.nh) {
@@ -8088,6 +8093,11 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
             }
         }
         if (dt && !dt_fits(Trun, place)) dt = false;
+        // (GLM-5.4: the chunk's chosen positions, VRAM beside the borrowed rows; none left - the plain chunk)
+        if (dt && g_.ds32_wide && !ds32_psel_rows(Trun, err)) {
+            err.clear();
+            dt = false;
+        }
         if (!dt) {
             Trun = (int) std::min<int64_t>(pf_->T, (nn + 63) / 64 * 64);
         } else {

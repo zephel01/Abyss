@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.300 - 2026-12-26
+
+**GLM-5.4 on small cards: `STRATA_GLM_PREFILL_DENSE_TIER=1` works - an 8K prompt 15-16 -> 190-211 tok/s with a 24 GB card's room (#89).**
+- The dense tier (a long prompt borrows the layers' dense weights in VRAM for a longer chunk) turned itself off on GLM-5.4 and Xing4.1: it did not
+  know their attention and indexer weights. It now moves them, and GLM-5.4's record of chosen positions is sized for the longer chunk. Opt-in as before.
+- Measured on GLM-5.4 IQ1_M (RTX 5090, 60 GB RAM tier, half of the experts on the SSD). VRAM held to 27 GB: 8K tokens 15-16 -> 190-211 tok/s, 20K 419.
+  All 32 GB: 20K tokens 300 -> 432 tok/s. Where every expert fits the RAM the gain will differ (not measured).
+- The same tokens with and without it at the same chunk (GLM-5.4 and Xing4.1, 32 greedy tokens, `STRATA_DETERMINISTIC=1`).
+
 ## v1.3.299 - 2026-12-25
 
 **Muse-Glimmer-1.5-30B abliterated by huihui-ai: `--model muse-glimmer-huihui` - 87 tok/s on one RTX 5090, 136-196 with `--dflash`.**
