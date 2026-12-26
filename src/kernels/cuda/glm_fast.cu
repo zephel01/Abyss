@@ -2951,7 +2951,8 @@ __global__ void __launch_bounds__(256) kda_rec_kernel_t(const float* __restrict_
                                                       const float* __restrict__ beta_raw, float* __restrict__ state,
                                                       const float* __restrict__ g2, const float* __restrict__ norm_w,
                                                       float eps, int n_head, block_q8_1* __restrict__ out,
-                                                      const float* __restrict__ state_in) {
+                                                      const float* __restrict__ state_in,
+                                                      float* __restrict__ out_f32) {
     constexpr int HD = 128;
     const int h = blockIdx.x, t = threadIdx.x, j = t & (HD - 1), half = t >> 7, lane = t & 31;
     __shared__ float sq[HD], sk[HD], sdec[HD], sdel[HD];
@@ -2998,6 +2999,7 @@ __global__ void __launch_bounds__(256) kda_rec_kernel_t(const float* __restrict_
     const float inv = rsqrtf(ss / (float) HD + eps);
     if (half == 0) {
         const float gv = o * inv * norm_w[j] * dsigmoid(g2[h * HD + j]);
+        if (out_f32 != nullptr) out_f32[h * HD + j] = gv;
         q8_1_store_warp(gv, out + h * (HD / 32) + (j >> 5), lane);
     }
 }
@@ -3051,7 +3053,7 @@ __global__ void __launch_bounds__(64) kda_rec_cols_kernel(const float* __restric
 
 __global__ void __launch_bounds__(256) kda_out_kernel(const float* __restrict__ o_in, const float* __restrict__ g2,
                                                       const float* __restrict__ norm_w, float eps,
-                                                      block_q8_1* __restrict__ out) {
+                                                      block_q8_1* __restrict__ out, float* __restrict__ out_f32) {
     constexpr int HD = 128;
     const int h = blockIdx.x, t = threadIdx.x, j = t & (HD - 1), half = t >> 7, lane = t & 31;
     __shared__ float sred[32];
@@ -3061,6 +3063,7 @@ __global__ void __launch_bounds__(256) kda_out_kernel(const float* __restrict__ 
     const float inv = rsqrtf(ss / (float) HD + eps);
     if (half == 0) {
         const float gv = o * inv * norm_w[j] * dsigmoid(g2[h * HD + j]);
+        if (out_f32 != nullptr) out_f32[h * HD + j] = gv;
         q8_1_store_warp(gv, out + h * (HD / 32) + (j >> 5), lane);
     }
 }
@@ -3201,7 +3204,8 @@ __global__ void __launch_bounds__(256) mla_kernel(const float* __restrict__ q, c
                                                   const uint16_t* __restrict__ wv_b, const uint16_t* __restrict__ lat,
                                                   const int* __restrict__ cells, int n_sel, int qk_nope, int kv_lora,
                                                   int v_head, block_q8_1* __restrict__ out, bool q8,
-                                                  const uint8_t* __restrict__ wk8, const uint8_t* __restrict__ wv8) {
+                                                  const uint8_t* __restrict__ wk8, const uint8_t* __restrict__ wv8,
+                                                  float* __restrict__ out_f32) {
     extern __shared__ float smem[];
     float* s_q = smem;                    // qk_nope
     float* s_qa = s_q + qk_nope;          // kv_lora
@@ -3264,8 +3268,10 @@ __global__ void __launch_bounds__(256) mla_kernel(const float* __restrict__ q, c
         if (lane == 0) s_out[vv] = acc;
     }
     __syncthreads();
-    for (int vv = tid; vv < v_head; vv += blockDim.x)   // warp-aligned runs of 32
+    for (int vv = tid; vv < v_head; vv += blockDim.x) {   // warp-aligned runs of 32
+        if (out_f32 != nullptr) out_f32[(size_t) v_head * h + vv] = s_out[vv];
         q8_1_store_warp(s_out[vv], out + ((size_t) v_head * h + vv) / 32, lane);
+    }
 }
 
 // ---- MLA, take two: the absorbed projections as head-wise GEMVs over the whole GPU (warp per row, 32 rows per
@@ -7005,7 +7011,7 @@ void kda_prep(const KdaPrepArgs& a, cudaStream_t s) {
 
 void kda_rec(const float* q, const float* k, const float* v, const float* g1, const float* beta_raw, float* state,
              const float* g2, const float* norm_w, float eps, int n_head, int head_dim, void* out_q8_1,
-             cudaStream_t s, const float* state_in) {
+             cudaStream_t s, const float* state_in, float* out_f32) {
     if (head_dim != 128) {
         std::fprintf(stderr, "glm_fast kda_rec: head_dim %d (the kernel is built for 128)\n", head_dim);
         return;
@@ -7043,13 +7049,13 @@ void kda_rec(const float* q, const float* k, const float* v, const float* g1, co
         if (oop)
             cudaMemcpyAsync(state, state_in, (size_t) n_head * 128 * 128 * sizeof(float), cudaMemcpyDeviceToDevice, s);
         kda_rec_cols_kernel<<<dim3(n_head, 4), 64, 0, s>>>(q, k, v, g1, beta_raw, state, ob);
-        kda_out_kernel<<<n_head, 256, 0, s>>>(ob, g2, norm_w, eps, (block_q8_1*) out_q8_1);
+        kda_out_kernel<<<n_head, 256, 0, s>>>(ob, g2, norm_w, eps, (block_q8_1*) out_q8_1, out_f32);
     } else if (oop) {
         kda_rec_kernel_t<true><<<n_head, 256, 0, s>>>(q, k, v, g1, beta_raw, state, g2, norm_w, eps, n_head,
-                                                      (block_q8_1*) out_q8_1, state_in);
+                                                      (block_q8_1*) out_q8_1, state_in, out_f32);
     } else {
         kda_rec_kernel_t<false><<<n_head, 256, 0, s>>>(q, k, v, g1, beta_raw, state, g2, norm_w, eps, n_head,
-                                                       (block_q8_1*) out_q8_1, nullptr);
+                                                       (block_q8_1*) out_q8_1, nullptr, out_f32);
     }
     launch_check("kda_rec");
 }
@@ -7124,7 +7130,7 @@ void mla_mid(const float* q_abs, const uint16_t* lat, const int* cells, int n_se
 
 void mla(const float* q, const uint16_t* wk_b, const uint16_t* wv_b, const uint16_t* lat, const int* cells, int n_sel,
          int n_head, int qk_nope, int kv_lora, int v_head, void* out_q8_1, cudaStream_t s, bool lat_q8,
-         const void* wk_b_q8, const void* wv_b_q8) {
+         const void* wk_b_q8, const void* wv_b_q8, float* out_f32) {
     const uint8_t* wk8 = (const uint8_t*) wk_b_q8;
     const uint8_t* wv8 = (const uint8_t*) wv_b_q8;
     // scratch for q_abs and ctx (n_head * kv_lora each), per device
@@ -7134,7 +7140,7 @@ void mla(const float* q, const uint16_t* wk_b, const uint16_t* wv_b, const uint1
     if (getenv("STRATA_GLM_MLA1") != nullptr || dev >= 16 || kv_lora % 32 || v_head % 32) {
         const size_t smem = ((size_t) qk_nope + 2 * kv_lora + v_head + n_sel) * sizeof(float);
         mla_kernel<<<n_head, 256, smem, s>>>(q, wk_b, wv_b, lat, cells, n_sel, qk_nope, kv_lora, v_head,
-                                             (block_q8_1*) out_q8_1, lat_q8, wk8, wv8);
+                                             (block_q8_1*) out_q8_1, lat_q8, wk8, wv8, out_f32);
         launch_check("mla");
         return;
     }
@@ -7143,7 +7149,7 @@ void mla(const float* q, const uint16_t* wk_b, const uint16_t* wv_b, const uint1
         cudaGetLastError();
         const size_t smem = ((size_t) qk_nope + 2 * kv_lora + v_head + n_sel) * sizeof(float);
         mla_kernel<<<n_head, 256, smem, s>>>(q, wk_b, wv_b, lat, cells, n_sel, qk_nope, kv_lora, v_head,
-                                             (block_q8_1*) out_q8_1, lat_q8, wk8, wv8);
+                                             (block_q8_1*) out_q8_1, lat_q8, wk8, wv8, out_f32);
         launch_check("mla");
         return;
     }
@@ -7156,10 +7162,10 @@ void mla(const float* q, const uint16_t* wk_b, const uint16_t* wv_b, const uint1
     // the split attention: chunks of MLA_CHUNK cells, partials per (chunk, head), then the merge
     mla_mid(q_abs, lat, cells, n_sel, n_head, qk_nope, kv_lora, ctx, s, lat_q8, dev);
     if (wv8 != nullptr)
-        headwise_gemv_kernel<true><<<n_head * v_head / 32, 256, 0, s>>>(wv8, ctx, v_head, kv_lora, nullptr,
+        headwise_gemv_kernel<true><<<n_head * v_head / 32, 256, 0, s>>>(wv8, ctx, v_head, kv_lora, out_f32,
                                                                         (block_q8_1*) out_q8_1);
     else
-        headwise_gemv_kernel<false><<<n_head * v_head / 32, 256, 0, s>>>(wv_b, ctx, v_head, kv_lora, nullptr,
+        headwise_gemv_kernel<false><<<n_head * v_head / 32, 256, 0, s>>>(wv_b, ctx, v_head, kv_lora, out_f32,
                                                                          (block_q8_1*) out_q8_1);
     launch_check("mla2");
 }

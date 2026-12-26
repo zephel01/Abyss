@@ -176,7 +176,7 @@ void kda_prep(const KdaPrepArgs& a, cudaStream_t s);
 /// sigmoid(g2)) + q8_1 of the gated output (the attn_output GEMV's input).
 void kda_rec(const float* q, const float* k, const float* v, const float* g1, const float* beta_raw,
              float* state, const float* g2, const float* norm_w, float eps, int n_head, int head_dim,
-             void* out_q8_1, cudaStream_t s, const float* state_in = nullptr);
+             void* out_q8_1, cudaStream_t s, const float* state_in = nullptr, float* out_f32 = nullptr);
 /// (state_in != nullptr and != state: the recurrence reads the state from state_in and writes the new one to state -
 /// the same sums, out of place; the verify window keeps the state after its column 0 that way without a copy)
 
@@ -211,7 +211,7 @@ void dsa_select(const float* score, int n_vis, int kpool, int top_pools, int n_s
 /// in place of the BF16 wk_b / wv_b - dotted against the F32 activations.
 void mla(const float* q, const uint16_t* wk_b, const uint16_t* wv_b, const uint16_t* lat, const int* cells, int n_sel,
          int n_head, int qk_nope, int kv_lora, int v_head, void* out_q8_1, cudaStream_t s, bool lat_q8 = false,
-         const void* wk_b_q8 = nullptr, const void* wv_b_q8 = nullptr);
+         const void* wk_b_q8 = nullptr, const void* wv_b_q8 = nullptr, float* out_f32 = nullptr);
 /// mla() for nc (2..8) verify-window columns: the absorbed k_b / v_b GEMVs over all columns in one launch each (each
 /// weight read once; every column's sums those of mla()'s), the attention a column at a time.  Column c: q at
 /// q + c * q_cs, its cells at cells + c * cells_cs, n_sel[c] (host), its output at out + c * out_cs q8_1 blocks.

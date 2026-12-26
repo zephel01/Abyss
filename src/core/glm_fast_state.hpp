@@ -368,6 +368,8 @@ struct Glm5Model::FastState {
     float *q = nullptr, *iq = nullptr, *score = nullptr;
     int* cells = nullptr;
     void *qr_q = nullptr, *attn_q = nullptr;
+    float* attn_h = nullptr;   // the MLA output before its q8_1 (the BF16 attn_output's float activation)
+    float* gated_h = nullptr;  // the KDA gated output before its q8_1 (the BF16 attn_output's float activation)
     float *rlog = nullptr, *plog = nullptr, *sh_g = nullptr, *sh_u = nullptr;
     float* sh_out = nullptr;   // the shared expert's down (n_embd), computed alongside the routed gate/up
     // prediction quality (the next layer's router on this layer's FFN input)
@@ -415,6 +417,7 @@ struct Glm5Model::FastState {
     void *sh_hq = nullptr, *hq = nullptr;
     float *dg = nullptr, *du = nullptr;
     void* dhq = nullptr;
+    float* dh = nullptr;       // the dense FFN's swiglu h (n_ff_dense), for a BF16 ffn_down
     float* head_x = nullptr;
     void* head_xq = nullptr;
     float* emb = nullptr;
