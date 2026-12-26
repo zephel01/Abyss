@@ -7215,9 +7215,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // one expert set through gate/up, swiglu and down: its rows [r0 + hb[0], r0 + hb[n_exp]) of the sorted order
         // (hb: the set's bounds on the host, d_bounds the same on the device), in parts of at most W rows
         // (the down matrices' over-read past their last row, see zero_tails; 0: n_ff fills MMQ's tiles)
-        const int64_t dn_qk = strata::qt::blck_size((strata::qt::Type) Ly.d_type);
-        const size_t dn_end = Ly.down_off + (size_t) E * (size_t) (nff / dn_qk) * strata::qt::type_size((strata::qt::Type) Ly.d_type);
-        const int dn_over = (int) glmfast::mmq_down_over(Ly.d_type, nff);   // (expert_stride leaves room for it)
+        const int64_t dn_qk = Ly.exl3 ? 0 : strata::qt::blck_size((strata::qt::Type) Ly.d_type);
+        const size_t dn_end = Ly.exl3 ? 0 : Ly.down_off + (size_t) E * (size_t) (nff / dn_qk) * strata::qt::type_size((strata::qt::Type) Ly.d_type);
+        const int dn_over = Ly.exl3 ? 0 : (int) glmfast::mmq_down_over(Ly.d_type, nff);   // (expert_stride leaves room for it)
         bool xq_done = false;   // (x is in x16 as int8 rows: run_set)
         (void) xq_done;
         const auto run_set = [&](const uint8_t* wbase, int n_exp, size_t stride, const int* d_bounds, const int* hb,
