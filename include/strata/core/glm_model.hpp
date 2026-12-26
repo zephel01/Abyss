@@ -255,6 +255,14 @@ struct Glm5Geometry {
     // clamp(u, +-l) form (lim_e / lim_s).  The qwen35 fields are set so qwen35_alloc's delta-net states and conv rows
     // are the KDA ones (ssm_* = n_head heads of 128) and its KV rows the MLA cache rows (head_dim 576, one KV head)
     bool ling = false;
+    // Ling-3.3-flash: q through q_a / q_a_norm / q_b (q_lora), and the MLA layers' CSA indexer (idx_heads x idx_key, a
+    // key a idx_kpool positions; past idx_top_k positions the best idx_top_k / idx_kpool pools and the unfinished one)
+    bool ling_csa = false;
+    float ling_idx_eps = 1e-6f;
+    // the rope dims of q_b / kv_a as pairs (j, j + 32): the converter that writes the CSA tensors reorders them in a file
+    // with rope.dimension_sections (the indexer's stay interleaved).  bartowski's Ling-3.2-air has the sections and the
+    // model's interleaved order (checked against the safetensors, 2026-12-26)
+    bool ling_halves = false;
     // ---- memt (MemTensor's MemT-1.0-Nano: the qwen35moe path with qwen35moe.memt.* keys and blk.N.memt_* tensors on the
     // full-attention layers; src/core/memt_path.cu): a memory read added to the gated attention output, a state of
     // memt_heads x 256 x 256 FP32 a memory layer, written by a replay at the end of a turn
@@ -1092,6 +1100,15 @@ public:
     void verify_rewind_ling(int kept);
     const float* ling_group_bias(int il, const float* logits, const float* bias, cudaStream_t s);
     void ling_free();
+    // Ling-3.3's CSA layers (ling_csa.cu): the scratch, one token's mixer, the prompt path's rows
+    bool ling_csa_alloc(std::string& err);
+    bool fast_ling_csa(int il, int64_t p, std::string& err);
+    bool ling_csa_prompt_ok(std::string& why);
+    bool ling_csa_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
+                               const Hy4PromptIo& io, std::string& err);
+    float* ling_csa_buf_ = nullptr;     // (in ling_owned_)
+    float* ling_csa_psc_ = nullptr;     // the prompt's scores (rows x pools), allocated at first use
+    size_t ling_csa_psc_floats_ = 0;
     std::vector<void*> ling_owned_;
     float* ling_sc_ = nullptr;     // the MLA scores [heads][ctx] and the partial contexts
     float* ling_part_ = nullptr;
@@ -1915,5 +1932,7 @@ size_t nc_prompt_bytes(const Glm5Geometry& g, size_t T);
 size_t nh_prompt_bytes(const Glm5Geometry& g, size_t T);   // (nemotron_prefill.cu: a sub-batch's scratch)
 /// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
 size_t ds32_prompt_bytes(const Glm5Geometry& g, size_t T);
+/// Ling-3.3's CSA layers: the scratch of a sub-batch of T rows (src/core/ling_csa.cu)
+size_t ling_csa_prompt_bytes(const Glm5Geometry& g, size_t T);
 
 }  // namespace strata::core

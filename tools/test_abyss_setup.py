@@ -2582,6 +2582,15 @@ class NemoChonk(unittest.TestCase):
         self.assertEqual([f[1] for f in p], [f[1] for f in u])
         self.assertFalse({f[2] for f in p} & {f[2] for f in u})
 
+    def test_ling33(self):
+        m = A.MODELS["ling33"]
+        self.assertEqual((m["repo"], m["quant"], m["gb"], m["context"]), ("Xylolabs/Ling-3.3-flash-GGUF", "IQ2_M", 195, 65536))
+        self.assertEqual((len(m["revision"]), m["revision"]), (40, A.LING33_MMPROJ["revision"]))
+        fs = m["files_by_quant"]["IQ2_M"]
+        self.assertEqual(len(fs), 5)
+        self.assertTrue(all(len(f[2]) == 64 for f in (*fs, A.LING33_MMPROJ["file"])))
+        self.assertTrue(m["nvidia_only"] and m["one_gpu_why"])
+
     def test_flash(self):
         m = A.MODELS["nemochonk-flash"]
         self.assertEqual(A.NEMOCHONK_FLASH_KEYS, ("nemochonk-flash",))

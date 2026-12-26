@@ -146,6 +146,8 @@ class ArchitectureCheck(unittest.TestCase):
         self.assertIn("inkling2_loop", iq_pack.ARCHITECTURES)    # Abyss: Inkling 2 Mini (mainline's layout)
         self.assertIn("inkling2", iq_pack.ARCHITECTURES)         # Abyss: Inkling 2 Mini (unsloth's looped layout)
         self.assertIn("bailingmoe3", iq_pack.ARCHITECTURES)      # Abyss: Ling-3.2-air (KDA + MLA)
+        for n in ("attn_q_a.weight", "attn_q_b.weight", "indexer.attn_q_b.weight"):   # Ling-3.3's CSA layers
+            self.assertTrue(("blk.7." + n).endswith(iq_pack.LING_NATIVE_OK), n)
         self.assertIn("raon1", iq_pack.ARCHITECTURES)            # Abyss: KRAFTON Raon-1 (RDA + MLA + mHC)
         self.assertIn("hy_v3", iq_pack.ARCHITECTURES)            # Abyss: Tencent Hy-MT3 (laguna layers, no gate)
         self.assertIn("gigachat4", iq_pack.ARCHITECTURES)        # Abyss: ai-sage GigaChat4 (GDN + MLA + DSA)

@@ -2402,6 +2402,14 @@ BF16 のモデルとの値（5,110 位置、トークンの経路 / プロンプ
 テンプレートのプロンプトに書かれません。回答はスキーマどおりになりません。ファイルにドラフターはありません。まだのもの:
 RAM のエキスパート（CPU レーン）、2 枚目の GPU、会話スロット。
 
+## Ling-3.3-flash（ベータ）
+
+`./setup-deepseek.sh --model ling33`（Xylolabs の IQ2_M、194.4 GB）で `abyss-ling33-iq2_m.json` を作ります。コンテキスト 65,536、
+temperature 1.0、top_p 0.95、top_k 20、disk tail skip は 3 です。画像を使うかも聞きます（リポジトリの mmproj 0.9 GB を `abyss-vision` で
+動かす。`--no-vision` で飛ばす）。エキスパートは 176 GB で、RTX 5090 + RAM 層 60 GB では 9〜24 tok/s。RAM 192 GB の PC 向けです。会話スロットは
+Ling-3.2-air と同じように使えます。`STRATA_LING_MTP` は効きません。NVIDIA、GPU 1 枚。計測の結果は [MODELS](MODELS.ja.md#ling-33-flashベータ)
+にあります。
+
 ## GLM-5.4（ベータ）
 
 `./setup-deepseek.sh --model glm54`（AtomicChat の GSQ-RCO IQ1_M、185 GB）または `--model glm54-unc`（同じく Uncensored 版）で、

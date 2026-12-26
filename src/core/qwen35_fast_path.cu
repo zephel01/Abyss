@@ -15,6 +15,7 @@
 #include "strata/core/knobs.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/glm_fast.hpp"
+#include "strata/kernels/ling_fast.hpp"
 #include "strata/kernels/native_ple_postops.hpp"
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/ple.hpp"
@@ -285,7 +286,8 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
     }
     const size_t row_k = q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, false) : KV * 2;
     // (ds32: an MLA layer's one latent cache - kc's rows of 576 FP16 - and no V cache at all)
-    const size_t row_v = g.ds32 ? 0 : q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
+    // (ling's CSA layers: the pooled keys, 128 FP16 a 4 positions)
+    const size_t row_v = g.ds32 ? 0 : g.ling_csa ? (size_t) g.idx_key * 2 / (size_t) g.idx_kpool : q35_kv_ != 0 ? (size_t) g.attn_head_kv * q35::kv_row_bytes(q35_kv_, true) : KV * 2;
     const size_t state_b = al(S * HV * S * 4), conv_b = al(C * (size_t) (g.d_conv - 1) * 4), cache_b = al(ctx * row_k) + al(ctx * row_v);
     int n_rec = 0, n_attn = 0;
     for (int il = l0_; il < lt_; ++il) (F->L[(size_t) il].recr ? n_rec : n_attn) += 1;   // (lt_: the NextN block too)
@@ -1016,6 +1018,7 @@ size_t Glm5Model::q35_snap_bytes() const {
         const auto& Ly = F->L[(size_t) il];
         if (Ly.recr) total += state_b + conv_b;
         else if (Ly.q4_tail != nullptr) total += tail_b;
+        else if (Ly.csa_ring != nullptr) total += strata::kernels::ling::kCsaRingFloats * 4;
         total += 2 * (g.gem4 ? gem4_ring_bytes(il)
                       : Ly.lag_swa ? (size_t) Ly.lag_ring * g.attn_head_kv * strata::kernels::lag::kv_row_bytes(q35_kv_) : (size_t) 0);
     }
@@ -1074,6 +1077,7 @@ bool Glm5Model::q35_snap_copy(bool restore) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) {
             if (Ly.q4_tail != nullptr) run(Ly.q4_tail, tail_b);
+            if (Ly.csa_ring != nullptr) run(Ly.csa_ring, strata::kernels::ling::kCsaRingFloats * 4);
             if (ring_b(Ly) > 0) {
                 run(Ly.kc, ring_b(Ly));
                 run(Ly.vc, ring_b(Ly));
@@ -1177,6 +1181,8 @@ void Glm5Model::q35_slot_runs(int64_t n, std::vector<std::pair<void*, size_t>>& 
         if (Ly.recr || Ly.kc == nullptr) continue;
         if (g.ling || g.raon || g.giga || g.ds32) {   // (ling's, raon's, giga's, ds32's MLA layer: one latent cache, rows of 576 FP16 - its vc is not read)
             out.push_back({(void*) Ly.kc, N * KV * 2});
+            if (g.ling_csa && Ly.vc != nullptr)   // (its complete pools' keys; the unfinished one's rows: the snapshot's ring)
+                out.push_back({(void*) Ly.vc, N / (size_t) g.idx_kpool * (size_t) g.idx_key * 2});
             continue;
         }
         if (Ly.vc == nullptr) continue;

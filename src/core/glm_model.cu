@@ -1624,8 +1624,31 @@ bool Glm5Geometry::from_gguf_ling(const strata::GgufFile& g, Glm5Geometry& out, 
         err = "ling: the shared expert's width differs from the experts' (not supported)";
         return false;
     }
-    if (out.q_lora != 0) {
-        err = "ling: a q LoRA (attention.q_lora_rank) is not supported yet";
+    // Ling-3.3: the MLA layers' CSA indexer (and q's LoRA; the one does not come without the other)
+    out.ling_csa = (int) num("attention.indexer.head_count", 0) > 0;
+    if (out.ling_csa) {
+        out.idx_heads = (int) num("attention.indexer.head_count", 32);
+        out.idx_key = (int) num("attention.indexer.key_length", 128);
+        out.idx_top_k = (int) num("attention.indexer.top_k", 2048);
+        // (a check: the choice on short prompts, against llama.cpp with the same --override-kv)
+        if (const char* e = getenv("STRATA_LING_TOPK"); e != nullptr && std::atoi(e) > 0) out.idx_top_k = std::atoi(e);
+        out.idx_kpool = (int) num("attention.indexer.kpool", 4);
+        out.ling_idx_eps = (float) num("attention.layer_norm_epsilon", 1e-6);
+        out.ling_halves = g.get(p + "rope.dimension_sections") != nullptr;
+        // (kpool_select_tail is a bool)
+        if (const auto* v = g.get(p + "attention.indexer.kpool_select_tail"); v != nullptr && v->u == 0) {
+            err = "ling: the indexer without kpool_select_tail is not supported";
+            return false;
+        }
+        if (out.idx_heads > 64 || out.idx_key != 128 || out.idx_kpool != 4 || out.idx_top_k < 4 || out.idx_top_k % 4 != 0 ||
+            out.q_lora <= 0 || out.q_lora % 32 != 0 || out.n_head % 32 != 0) {
+            err = "ling: the CSA kernels take <= 64 indexer heads of 128, pools of 4, a q LoRA rank that is a multiple of 32 "
+                  "and 32 or 64 heads";
+            return false;
+        }
+    }
+    if ((out.q_lora != 0) != out.ling_csa) {
+        err = "ling: a q LoRA (attention.q_lora_rank) without the CSA indexer, or the indexer without it, is not supported";
         return false;
     }
     if (out.kda_head_dim != 128 || out.d_conv != 4 || out.kv_lora != 512 || out.ling_rope != 64 ||

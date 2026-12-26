@@ -194,6 +194,7 @@ INKLING_Q8_TO_F32 = tuple("loop_%s_ctrl_%s.weight" % (c, r) for c in ("q", "k", 
 # absorbed MLA k_b / v_b as their 3-D bytes, the dense lead FFN, the shared expert); F32 norms, convs, ssm_a / dt,
 # routers and exp_probs_b into dense.bin.  The NextN block (blk.{trunk}) is dropped
 LING_NATIVE_OK = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_gate.weight",
+                  "attn_q_a.weight", "attn_q_b.weight", "indexer.attn_q_b.weight", "indexer.attn_k.weight",
                   "attn_kv_a_mqa.weight", "attn_k_b.weight", "attn_v_b.weight", "ssm_f_a.weight", "ssm_g_a.weight",
                   "ssm_beta.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
                   "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",

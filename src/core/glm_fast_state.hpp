@@ -547,6 +547,12 @@ struct Glm5Model::FastState {
         // (n_embd -> heads x (nope + rope)), attn_kv_a_mqa (n_embd -> kv_lora + rope), attn_gate (n_embd -> heads),
         // attn_kv_a_norm, the absorbed k_b ([head][kv_lora][nope]) / v_b ([head][v][kv_lora]) as F32 rows
         WSlot lg_f, lg_g, lg_beta, lg_wq, lg_kva, lg_gate;
+        // Ling-3.3 (ling_csa.cu): q_a / q_b / q_a_norm in rn_qa / rn_qb / rn_qan and the indexer's query, key and head
+        // weights in gi_iqb / gi_ik / gi_iproj (gi_ikn / gi_iknb its norm); the members' gate and its position bias; the
+        // raw rows' ring (the pooled keys: vc)
+        WSlot csa_gate;
+        const float* csa_ape = nullptr;
+        float* csa_ring = nullptr;
         // ---- raon (raon_fast_path.cu): RDA f_a (n_embd -> 128) / f_b (128 -> d_inner), the write delta ssm_rda (n_embd
         // -> n_head), the output gate ssm_g (n_embd -> d_inner), +exp(A_log) per head (rn_apos); MLA q_a (n_embd ->
         // q_lora), q_a_norm, q_b (q_lora -> heads x 192), the gate per channel (n_embd -> heads x 128) in lg_gate, kv_a /

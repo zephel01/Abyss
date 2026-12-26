@@ -124,7 +124,21 @@ void Glm5Model::ling_bind(int il, std::string& missing) {
         Ly.ssm_norm = f32("ssm_norm.weight");
         Ly.out = q("attn_output.weight", DI, E);
     } else {
-        Ly.lg_wq = q("attn_q.weight", E, (int64_t) H * lk::kQHead);
+        if (g.ling_csa) {   // (Ling-3.3: q's LoRA and the indexer)
+            const int QL = g.q_lora, K = g.idx_key;
+            Ly.rn_qa = q("attn_q_a.weight", E, QL);
+            Ly.rn_qb = q("attn_q_b.weight", QL, (int64_t) H * lk::kQHead);
+            Ly.rn_qan = f32("attn_q_a_norm.weight");
+            Ly.gi_iqb = q("indexer.attn_q_b.weight", QL, (int64_t) g.idx_heads * K);
+            Ly.gi_ik = q("indexer.attn_k.weight", E, K);
+            Ly.gi_iproj = q("indexer.proj.weight", E, g.idx_heads);
+            Ly.gi_ikn = f32("indexer.k_norm.weight");
+            Ly.gi_iknb = f32("indexer.k_norm.bias");
+            Ly.csa_gate = q("indexer_compressor_gate.weight", E, K);
+            Ly.csa_ape = f32("indexer_compressor_ape.weight");
+        } else {
+            Ly.lg_wq = q("attn_q.weight", E, (int64_t) H * lk::kQHead);
+        }
         Ly.lg_kva = q("attn_kv_a_mqa.weight", E, lk::kRow);
         Ly.lg_gate = q("attn_gate.weight", E, H);
         Ly.lg_kvn = f32("attn_kv_a_norm.weight");
@@ -143,7 +157,9 @@ void Glm5Model::ling_bind(int il, std::string& missing) {
 bool Glm5Model::ling_alloc(std::string& err) {
     const Glm5Geometry& g = g_;
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
-    const size_t sc = lk::mla_sc_floats(ctx, g.n_head), part = lk::mla_part_floats(ctx, g.n_head);
+    // (CSA: a token attends idx_top_k positions and an unfinished pool's at most)
+    const int64_t att = g.ling_csa ? std::min<int64_t>(ctx, g.idx_top_k + 2 * g.idx_kpool) : ctx;
+    const size_t sc = lk::mla_sc_floats(att, g.n_head), part = lk::mla_part_floats(att, g.n_head);
     if (cudaMalloc((void**) &ling_sc_, sc * 4) != cudaSuccess || cudaMalloc((void**) &ling_part_, part * 4) != cudaSuccess ||
         cudaMalloc((void**) &ling_bias_, ((size_t) g.n_expert + 64) * 4) != cudaSuccess) {
         cudaGetLastError();
@@ -156,7 +172,7 @@ bool Glm5Model::ling_alloc(std::string& err) {
                          "%lld tokens), %d groups of experts keep %d\n",
                  dev_, (l1_ - l0_) - n_mla, n_mla, (double) n_mla * (double) ctx * lk::kRow * 2 / 1073741824.0,
                  (double) (sc + part) * 4 / 1048576.0, (long long) ctx, g.ling_group, g.ling_topk_group);
-    return true;
+    return !g.ling_csa || ling_csa_alloc(err);
 }
 
 void Glm5Model::ling_free() {
@@ -166,6 +182,8 @@ void Glm5Model::ling_free() {
     if (ling_part_ != nullptr) cudaFree(ling_part_);
     if (ling_bias_ != nullptr) cudaFree(ling_bias_);
     ling_sc_ = ling_part_ = ling_bias_ = nullptr;
+    ling_csa_buf_ = ling_csa_psc_ = nullptr;
+    ling_csa_psc_floats_ = 0;
 }
 
 const float* Glm5Model::ling_group_bias(int il, const float* logits, const float* bias, cudaStream_t s) {
@@ -225,6 +243,7 @@ bool Glm5Model::fast_ling_kda(int il, std::string& err) {
 }
 
 bool Glm5Model::fast_ling_mla(int il, int64_t p, std::string& err) {
+    if (g_.ling_csa) return fast_ling_csa(il, p, err);
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;

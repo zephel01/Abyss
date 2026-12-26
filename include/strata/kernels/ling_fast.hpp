@@ -35,9 +35,10 @@ void kda_prep(const float* proj, const float* const conv_w[3], float* conv_state
 /// The rope pair frequencies of a token (cos, sin for kRot / 2 pairs at position pos) into cs (device, kRot / 2)
 void rope_table(int64_t pos, double base, float2* cs, cudaStream_t s);
 /// MLA prep for one token: q [n_head][kQHead] (its rope parts roped in place), kv [kRow] (the kv_a projection) ->
-/// cache_row (FP16 [kRow]: the latent rms-normed by kv_norm, then the roped key)
+/// cache_row (FP16 [kRow]: the latent rms-normed by kv_norm, then the roped key).  halves (here and in mla_prep_rows): the
+/// rope dims of q and kv are stored as pairs (j, j + kRot / 2) - llama.cpp's VL conversion of Ling-3.3 reorders them
 void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float eps, const float2* cs,
-              uint16_t* cache_row, cudaStream_t s);
+              uint16_t* cache_row, cudaStream_t s, bool halves = false);
 /// q_abs[h][c] = k_b[h][c] . q_nope[h] (k_b F32 [n_head][kLat][kNope])
 void mla_absorb(const float* q, const float* k_b, int n_head, float* qabs, cudaStream_t s);
 /// The attention over cache rows [0, n): ctx[h][c] = softmax_t(scale * (q_abs_h . lat_t + q_rot_h . k_rot_t)) . lat_t[c].
@@ -57,13 +58,30 @@ void group_bias(const float* logits, const float* bias, int n_expert, int n_grou
 /// The prompt path: rows t of T at positions p0 + t - the cache rows and the q heads' rope parts (mla_prep's, q rows
 /// of ldq floats)
 void mla_prep_rows(float* q, int ldq, const float* kv, const float* kv_norm, float eps, int64_t p0, int T, double base,
-                   uint16_t* cache, int n_head, cudaStream_t s);
+                   uint16_t* cache, int n_head, cudaStream_t s, bool halves = false);
 /// True where mla_prompt_attn runs (CUDA sm_80+, n_head 32, the WMMA layout probed once)
 bool prompt_attn_ok(int n_head);
 /// The causal attention of T rows (positions p0 + t, cache rows [0, p0 + t]) on tensor cores: qc [T][n_head][kLat]
 /// holds q_abs in and the gated ctx out (ctx * sigmoid(gate[t][h])); the rope parts in q's rows (ldq floats).
 void mla_prompt_attn(float* qc, const float* q, int ldq, const uint16_t* cache, int64_t p0, int T, const float* gate,
                      float scale, cudaStream_t s);
+// ---- CSA (Ling-3.3-flash: the MLA layers' indexer).  A key a kPool positions: the members' raw keys weighted by a
+// softmax over the members (per channel) of gate + ape, a LayerNorm with bias, the rope at the pool's first position.
+// Past kPool x k positions a row attends its k best complete pools' positions and the unfinished pool's
+constexpr int kIdx = 128, kPool = 4;
+constexpr int kCsaRing = 16;   // the raw keys and gates kept: [kCsaRing][2][kIdx], row position % kCsaRing
+inline constexpr size_t kCsaRingFloats = (size_t) kCsaRing * 2 * kIdx;
+/// Rows p0 .. p0 + rows - 1 (kraw / graw rows of kIdx; the earlier members from the ring): the keys of the pools they
+/// complete into keys + pool * kIdx (FP16; keys: pool 0's place), then the last rows into the ring
+void csa_keys_rows(const float* kraw, const float* graw, int64_t p0, int rows, float* ring, const float* ape,
+                   const float* w, const float* b, float eps, double base, uint16_t* keys, cudaStream_t s);
+/// The indexer's query rows [stride heads][kIdx]: the first `heads` heads roped at the row's position
+void csa_q_rope_rows(float* iq, int heads, int stride, int64_t p0, int rows, double base, cudaStream_t s);
+/// cells[t * ld ..]: the positions of row t's k chosen pools (sel rows of k), then of the unfinished pool; cnt[t] = how
+/// many (cnt null: not written)
+void csa_cells_rows(const int* sel, int k, int64_t p0, int rows, int* cells, int ld, int* cnt, cudaStream_t s);
+/// o[t][h][v] *= sigmoid(gate[t][h])
+void gate_rows(float* o, const float* gate, int n_head, int rows, cudaStream_t s);
 /// launches that failed (all ling kernels)
 int launch_errors();
 

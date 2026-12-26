@@ -2526,6 +2526,13 @@ model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenA
 `response_format` schema is not written into this template's prompt: the answer is not held to the schema. No drafter
 in the files. Not yet: the experts in RAM (the CPU lane), a second GPU, conversation slots.
 
+## Ling-3.3-flash (beta)
+
+`./setup-deepseek.sh --model ling33` (Xylolabs' IQ2_M, 194.4 GB) writes `abyss-ling33-iq2_m.json`: a 65,536 context, temperature 1.0,
+top_p 0.95, top_k 20, the disk tail skip at 3; it asks about images (the repo's 0.9 GB mmproj on `abyss-vision`; `--no-vision` skips
+it). The experts are 176 GB: 9-24 tok/s on an RTX 5090 with a 60 GB RAM tier, and made for 192 GB of RAM. Conversation slots work as on
+Ling-3.2-air; `STRATA_LING_MTP` does not apply. NVIDIA, one GPU. What was measured: [MODELS](MODELS.md#ling-33-flash-beta).
+
 ## GLM-5.4 (beta)
 
 `./setup-deepseek.sh --model glm54` (AtomicChat's GSQ-RCO IQ1_M, 185 GB) or `--model glm54-unc` (their uncensored one) writes

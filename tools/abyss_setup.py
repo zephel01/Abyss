@@ -82,6 +82,8 @@
                                              read from the SSD
     ./setup-deepseek.sh --model ling32air   Ling-3.2-air (inclusionAI, 512 experts, KDA + MLA; BETA, images too), bartowski's
                                              Q4_K_M for a 24-32 GB GPU + 64-96 GB RAM
+    ./setup-deepseek.sh --model ling33      Ling-3.3-flash (inclusionAI, 564B, 25B active; BETA, NVIDIA only, images too),
+                                             Xylolabs' IQ2_M (194.4 GB): a 32 GB GPU; made for 192 GB of RAM, slower with less
     ./setup-deepseek.sh --model qwen38-27b   Qwen3.8-27B (dense), unsloth's UD-Q4_K_XL for an 8 GB+ GPU (FFN partly in RAM under ~20 GB)
     ./setup-deepseek.sh --model orcacyber-nano  OrcaCyber-Nano-1.0 (orcarouter's Qwen3.8-27B for defensive security work):
                                              its Mix-13G (--quant Mix-15.7G: the 15.7 GB file); its own DFlash 2 drafter
@@ -678,6 +680,27 @@ HY41_ABL_FILES = {
          "db2d03ba9e76ff74df7a77383486fe05bae2f99dbe3a1d8de6e217c494cbfbcd"),
     ),
 }
+# Ling-3.3-flash: Xylolabs' files at this commit (2026-12-26), and the image encoder (Ling-3.2-air's projector type)
+LING33_REVISION = "aa8ec468d3c27e29b0b0be79e78b8daf65d0d978"
+LING33_FILES = {
+    "IQ2_M": (
+        ("Ling-3.3-flash-IQ2_M-00001-of-00005.gguf", 44871070304,
+         "4a0708165fca6266b282554f010622c4a9313ec999641e59b8164915dbf54f21"),
+        ("Ling-3.3-flash-IQ2_M-00002-of-00005.gguf", 44899033376,
+         "8afaf6bc142f5ca96a96455462c7ad9a09e696069853a33b43108c32a93ab06d"),
+        ("Ling-3.3-flash-IQ2_M-00003-of-00005.gguf", 44899033376,
+         "0b4f142ebcb582182c00f811c7d2924ce2b5c72db00b9af380799b8afb12f0ae"),
+        ("Ling-3.3-flash-IQ2_M-00004-of-00005.gguf", 44899033376,
+         "8c2c98866ea420b82af6f07e33637b3fbe97c43d472a7db6e5f87ef469e9ff1f"),
+        ("Ling-3.3-flash-IQ2_M-00005-of-00005.gguf", 14849293984,
+         "56cdb69e55a2915d6c26f5425f217bf653366280ee2361827271f41977ad06a9"),
+    ),
+}
+LING33_MMPROJ = {"repo": "Xylolabs/Ling-3.3-flash-GGUF", "revision": LING33_REVISION,
+                 "file": ("mmproj-Ling-3.3-flash-F16.gguf", 909250496,
+                          "349932480bbedcaebd9ce7ddae6e69224fc0fc4e473995cb1d7fdbb793a89075")}
+LING33_EXPERTS_GB = 177.0
+LING33_CONTEXT = 65536
 GLM54_CONTEXT = 32768
 # (2026-12-24, through the server; 8.8 on a prompt run again and again)
 GLM54_SPEED_NOTE = ("  Measured: RTX 5090 (PCIe Gen4 x4), RAM tier 60 GB, half of the experts on the SSD: decode 4-5 tok/s in "
@@ -1646,6 +1669,7 @@ MODELS = {
     # ones one file at the repo's top level).
     # 80.4 GB at Q4_K_M: a 24-32 GB GPU + 64-96 GB RAM holds the experts in VRAM + RAM.  No MTP drafter yet; the file's
     # rope.dimension_sections (llama.cpp's VL conversion) is ignored - the engine rotates the model's interleaved pairs.
+    # (bartowski's file keeps that order; the Ling-3.3 converter reorders q_b / kv_a: Glm5Geometry::ling_halves)
     # 2026-11-24, RTX 5090 + RAM: decode 171 tok/s after a 4K prompt, prompts 2.2K tok/s at 4K, 3.3K at 16K
     "ling32air": {"repo": "bartowski/Ling-3.2-air-GGUF", "quant": "Q4_K_M", "quants": ("Q4_K_M", "IQ3_XS"),
                   # (Q4_K_M and IQ3_XS (58.6 GB: a 24 GB GPU + 64 GB RAM, #62 - IQ3_S gate + Q4_K up in some layers) are
@@ -1655,6 +1679,18 @@ MODELS = {
                   "prefix_tmpl": "Ling-3.2-air-{q}.",
                   "model_name": "ling-3.2-air", "prefix": "ling32air", "title": "Ling-3.2-air", "env": {}, "gb": 81, "gb_by_quant": {"IQ3_XS": 59},
                   "pack_args": [], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
+    # Ling-3.3-flash (inclusionAI, bailingmoe3 again: 63 KDA + 9 MLA layers, these with a q LoRA and the CSA indexer - past
+    # 2,048 positions the 512 best pools of 4; ling_csa.cu; BETA): Xylolabs' IQ2_M (experts 176.3 GB, ~18 GB of the GPU for
+    # the rest).  2026-12-26, RTX 5090 (PCIe Gen4 x4), RAM tier 60: llama.cpp's logits to within its own spread (KL 0.013-
+    # 0.016, llama.cpp 0.015-0.016), decode 9-24 tok/s with much of the experts on the SSD, prompts 252-914 tok/s
+    "ling33": {"repo": "Xylolabs/Ling-3.3-flash-GGUF", "revision": LING33_REVISION, "quant": "IQ2_M",
+               "quants": tuple(LING33_FILES), "files_by_quant": LING33_FILES, "folder": "", "model_name": "ling-3.3-flash",
+               "prefix": "ling33", "title": "Ling-3.3-flash",
+               "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "3", "STRATA_GLM_TAIL_SKIP_DISK": "1"},
+               "gb": math.ceil(sum(f[1] for f in LING33_FILES["IQ2_M"]) / 1e9), "pack_args": [], "context": LING33_CONTEXT,
+               "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "nvidia_only": True,
+               "nvidia_why": "Ling-3.3-flash runs on NVIDIA GPUs only in this version (CUDA; it has not run on an AMD GPU)",
+               "one_gpu_why": "Ling-3.3-flash's layer split is not checked"},
     # Qwen3.8-27B (a dense qwen35: every layer a dense FFN, no experts): unsloth's GGUFs, one file a quant at the repo's
     # top level, NextN drafter from the file.  This first version runs the whole file in one GPU's VRAM (no RAM tier,
     # no layer split): "vram" is the GPU size each context needs (dense_context).  2026-11-12, RTX 5090, UD-Q4_K_XL:
@@ -4161,7 +4197,7 @@ def vision_27b_step(a, repo: str, mdir: Path, gguf: Path, cfg: Path, gpus, backe
 def vision_ink_step(a, data: Path, gguf: Path, cfg: Path, gpus, backend: str, pin: dict | None = None,
                     prep: str = "inkling2v") -> None:
     """(pin=QWEN4_MMPROJ, prep="qwen3vl_merger": Qwen4-35B-A3B and its derivatives, unsloth's mmproj-BF16.gguf, 0.90 GB,
-    the same way.)  Inkling 2 Mini reads images: ggml-org's mmproj-Inkling-2-Mini-BF16.gguf (0.64 GB, at the pinned commit, size and
+    the same way; pin=LING33_MMPROJ, prep="ling3vl": Ling-3.3-flash.)  Inkling 2 Mini reads images: ggml-org's mmproj-Inkling-2-Mini-BF16.gguf (0.64 GB, at the pinned commit, size and
     SHA-256 checked) and abyss-vision's inkling2v encoder (compiled with the engine) - asked, default yes.  The file goes
     to <data>/models/ggml-org/Inkling-2-Mini-GGUF/ once, for every quant.  The encoder starts while a request's pictures
     are encoded, in GPU memory the model lends it, as Ling-3.2-air's does.  --no-vision, an AMD GPU, more than one GPU
@@ -4335,7 +4371,7 @@ def main() -> int:
     ap.add_argument("--gpu", type=int, help="the GPU, as nvidia-smi numbers it (default: the one with the most VRAM)")
     ap.add_argument("--gpus", help="several GPUs for a layer split, as nvidia-smi numbers them (\"0,1\"; the first is "
                                    "the main card), or \"all\": every NVIDIA GPU (default: one GPU, --gpu)")
-    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, orcacyber-nano, ling32air, inkling2mini (and its derivatives): skip the "
+    ap.add_argument("--no-vision", action="store_true", help="qwen38-27b, orcacyber-nano, ling32air, ling33, inkling2mini (and its derivatives): skip the "
                     "image encoder (text only)")
     ap.add_argument("--arch", help="the CUDA architecture to compile for (default: the GPU's; 120a on RTX 50)")
     ap.add_argument("--nvcc", help="the CUDA compiler to build with (default: nvcc on PATH, else /usr/local/cuda); a V100 "
@@ -4422,7 +4458,7 @@ def main() -> int:
         S.fail(model.get("nvidia_why") or
                f"{model['title']}'s native memory runs on NVIDIA GPUs only in this version (CUDA; on AMD it is untested)",
                "an NVIDIA GPU (RTX 30 / 40 / 50); on AMD, DeepSeek V4 Flash 0731 (--model v4 --quant 32G96G) or "
-               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in (*HY4_KEYS, "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS, *GLM54_KEYS) else " without the memory"))
+               "Ornith-1.5-35B-A3B (--model ornith35) run" + ("" if a.model in (*HY4_KEYS, "xing41", "raon", "hymt3", "giga4", "ernie55", "gemma4", *MUSE_KEYS, "cascade3", *NEMOCHONK_KEYS, *NEMOCHONK_FLASH_KEYS, *GLM54_KEYS, "ling33") else " without the memory"))
     hip_extra = None
     if backend == "hip":
         gpus, hip_extra = hip_engine(a)
@@ -4498,6 +4534,18 @@ def main() -> int:
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'].get(quant, model['gb'])} GB: a 24-32 GB "
              "GPU + 64-96 GB RAM holds every "
              "expert; less reads from the SSD)")
+    elif a.model == "ling33":
+        S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB, {LING33_EXPERTS_GB:.0f} GB of it experts: what the "
+             "GPU and RAM do not hold is read from the SSD - keep the model on a fast NVMe)")
+        S.say(f"  Ling-3.3-flash (564B, 25B active) is new in this version (BETA): a context of {LING33_CONTEXT:,} tokens, images "
+              "too; no drafts yet")
+        S.say("  Measured: RTX 5090 (PCIe Gen4 x4), RAM tier 60 GB, much of the experts on the SSD: decode 9-24 tok/s, prompts "
+              "252 tok/s at 5.6K tokens, 914 at 24K")
+        if S.ram_gb() < 180:
+            S.warn(f"Ling-3.3-flash: {LING33_EXPERTS_GB:.0f} GB of experts do not fit this PC's RAM: some are read from the SSD "
+                   "for every token (slower)")
+        if ((gpus[0].get("vram_gb") or 0.0) if gpus else 0.0) < 30:
+            S.warn("Ling-3.3-flash is measured on a 32 GB GPU only: ~18 GB of it stay on the GPU beside the experts' cache")
     elif a.model in ("ornith35", "cyber-tiel-35b"):
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb_by_quant'].get(quant, model['gb']) if model.get('gb_by_quant') else model['gb']} GB: VRAM + RAM hold it all on an 8-16 GB GPU + "
              "32 GB RAM PC)")
@@ -4785,6 +4833,8 @@ def main() -> int:
             nemochonk_flash_ram_tier(S.ram_gb(), NEMOCHONK_FLASH_EXPERTS_GB[quant]))
     if a.model in GLM54_KEYS:
         extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(min(math.ceil(GLM54_EXPERTS_GB), v41_ram_tier(S.ram_gb())))
+    if a.model == "ling33":
+        extra.setdefault("env", {})["STRATA_GLM_RAM_GB"] = str(min(math.ceil(LING33_EXPERTS_GB), v41_ram_tier(S.ram_gb())))
     if a.model in (*V41_KEYS, *HY4_KEYS, "xing41", "inkling2small") and S.ram_gb() < 160:
         # V4.1's (and Hy4's) Engram rows and SSD experts keep the page cache full, and without a cap systemd-oomd stops
         # the server or the session that started it: see v41_ram_tier (60 GB on 94 GB, the cards' value; 89 on 123)
@@ -4864,6 +4914,7 @@ def main() -> int:
              if a.model in NEMOCHONK_KEYS
              else " (NemoChonk-Flash: no drafter yet)" if a.model in NEMOCHONK_FLASH_KEYS
              else f" ({model['title']}: no draft block in the files)" if a.model in GLM54_KEYS
+             else " (Ling-3.3-flash: no drafter yet - the repo's DSpark file is not used)" if a.model == "ling33"
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
              else " (MemT: drafting is off - the draft checks do not read the memory)" if model.get("nvidia_only")
              else ""))
@@ -4932,6 +4983,8 @@ def main() -> int:
             S.ok(f"DFlash 2 drafter: none for {model['title']} (OrcaCyber-Nano's gave no gain on it; its NextN block drafts)")
     if a.model == "ling32air":
         vision_ling_step(a, repo, mdir, mdir / files[0][0], cfg, backend)
+    if a.model == "ling33":
+        vision_ink_step(a, data, mdir / Path(files[0][0]).name, cfg, gpus, backend, LING33_MMPROJ, "ling3vl")
     if a.model in INK2M_IMAGES:
         vision_ink_step(a, data, mdir / Path(files[0][0]).name, cfg, gpus, backend)
 

@@ -7,6 +7,18 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.302 - 2026-12-26
+
+**Ling-3.3-flash (inclusionAI, 564B, beta): `--model ling33` - 9-24 tok/s on one RTX 5090 with much of the experts on the SSD, made for
+192 GB of RAM.**
+- New `--model ling33`: [Xylolabs' IQ2_M](https://huggingface.co/Xylolabs/Ling-3.3-flash-GGUF) at commit `aa8ec468` (194.4 GB, MIT), images too with the
+  repo's mmproj on `abyss-vision`. NVIDIA, one GPU, a 64K context.
+- Engine: Ling-3.2's path takes the q LoRA and the pooled sparse indexer of the 9 MLA layers, token by token and on the batched prompt path;
+  the indexer's keys are kept in the conversation slots.
+- Measured (RTX 5090, 60 GB RAM tier): KL against llama.cpp 0.013-0.016, llama.cpp against itself 0.015-0.016; prompts 252 tok/s at 5.6K
+  tokens, 914 at 24K. The speeds are with the disk tail skip on; what it costs in quality here is not measured.
+- Ling-3.2-air scores the same as before (token path: the same bits).
+
 ## v1.3.301 - 2026-12-26
 
 **"What limits this PC": the gain of a faster PCIe slot is a range now, not its best case (#88).** No engine change.

@@ -390,6 +390,36 @@ right through the server; in the float64 forward the right answer is as likely o
 word 0.9962 against 0.9764 under Qwen-VL's, the other four within 0.0001). Both rules answer right: the vision tower's
 own 2-D rotary already places the patches, and the rule follows the HF code.
 
+### Ling-3.3-flash (beta)
+
+inclusionAI's Ling-3.3-flash (564B, 25B active, MIT; `bailingmoe3` as Ling-3.2-air, v1.3.302): 63 KDA linear-attention layers
+and 9 MLA layers, these with a q LoRA and a sparse indexer (past 2,048 positions a query attends the 512 best pools of 4
+positions and the unfinished pool). About 2.75 GB of experts a token. NVIDIA, one GPU, images too. **The experts are 176 GB:
+made for 192 GB of RAM (not measured yet), slower where part of them stays on the SSD**.
+
+```sh
+./setup-deepseek.sh --model ling33 --download-model   # Xylolabs' IQ2_M (194.4 GB) + the image encoder (0.9 GB)
+```
+
+| File | Size | State |
+| --- | ---: | --- |
+| [`IQ2_M`](https://huggingface.co/Xylolabs/Ling-3.3-flash-GGUF) (Xylolabs, 5 shards) | 194.4 GB: experts 176 | measured (below) |
+| the repo's other files (IQ1_M to Q5_K_M) | | not tried |
+
+Measured 2026-12-26 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, much of the experts on the NVMe SSD, no drafter):
+
+- **Accuracy** against llama.cpp (Xylolabs' `ling-3.3` branch) on the same file, nothing skipped: KL 0.014 / 0.013 (token / prompt
+  path, 1,022 positions), with the indexer held to 256 positions 0.015 / 0.015; llama.cpp against itself with another ubatch size
+  0.015. 2,047 positions of a 4K text, where the indexer works as shipped: 0.016 (prompt path), llama.cpp itself 0.016.
+- **Speed** through the server: decode 9-24 tok/s (21.5 on a 1,017-token answer); prompts 252 tok/s at 5.6K tokens, 597 at 14K,
+  914 at 24K.
+- **The disk tail skip** is on in the setup's config: a layer's 4th-8th experts are left out when only the SSD has them. The speeds
+  are with it, the KL without: its cost on this model is not measured. `STRATA_GLM_TAIL_SKIP=0` turns it off (slower).
+- Through the server: Japanese, a second turn, a tool call and its result, a math question with thinking on and off, a picture (text,
+  colors, shapes, positions), needles in 5.6K / 14K / 24K tokens, two 9K conversations taking turns. The context is set to 65,536.
+- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. A `response_format` schema does not reach
+  this template: ask for JSON in the prompt. No drafts yet (the repo's DSpark file is not used).
+
 ### MemT-1.0-Nano (beta, v1.3.204)
 
 MemTensor's MemT-1.0-Nano: Qwen3.6-35B-A3B (the qwen35moe path) with a memory block on each of its 10 full-attention

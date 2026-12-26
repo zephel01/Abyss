@@ -122,8 +122,9 @@ __global__ void rope_table_kernel(int64_t pos, double base, float2* cs, const in
 
 // block 0: the cache row (the latent's rms norm, the key's rope); block 1 + h: q head h's rope part
 __global__ void mla_prep_kernel(float* q, const float* __restrict__ kv, const float* __restrict__ kv_norm, float eps,
-                                const float2* __restrict__ cs, uint16_t* __restrict__ row) {
+                                const float2* __restrict__ cs, uint16_t* __restrict__ row, int halves) {
     __shared__ float sred[32];
+    const int i0 = halves ? threadIdx.x : 2 * threadIdx.x, i1 = halves ? threadIdx.x + kRot / 2 : 2 * threadIdx.x + 1;
     const int tid = threadIdx.x;
     if (blockIdx.x == 0) {
         const float x = kv[tid];   // (blockDim 512 = kLat)
@@ -132,18 +133,18 @@ __global__ void mla_prep_kernel(float* q, const float* __restrict__ kv, const fl
         row[tid] = f2h(x * inv * kv_norm[tid]);
         if (tid < kRot / 2) {
             const float2 c = cs[tid];
-            const float x0 = kv[kLat + 2 * tid], x1 = kv[kLat + 2 * tid + 1];
-            row[kLat + 2 * tid] = f2h(x0 * c.x - x1 * c.y);
-            row[kLat + 2 * tid + 1] = f2h(x0 * c.y + x1 * c.x);
+            const float x0 = kv[kLat + i0], x1 = kv[kLat + i1];
+            row[kLat + i0] = f2h(x0 * c.x - x1 * c.y);
+            row[kLat + i1] = f2h(x0 * c.y + x1 * c.x);
         }
         return;
     }
     if (tid >= kRot / 2) return;
     float* qr = q + (size_t) (blockIdx.x - 1) * kQHead + kNope;
     const float2 c = cs[tid];
-    const float x0 = qr[2 * tid], x1 = qr[2 * tid + 1];
-    qr[2 * tid] = x0 * c.x - x1 * c.y;
-    qr[2 * tid + 1] = x0 * c.y + x1 * c.x;
+    const float x0 = qr[i0], x1 = qr[i1];
+    qr[i0] = x0 * c.x - x1 * c.y;
+    qr[i1] = x0 * c.y + x1 * c.x;
 }
 
 // grid (n_head, kLat / 8), 8 warps: a warp a row c of k_b
@@ -309,7 +310,8 @@ __global__ void group_bias_kernel(const float* __restrict__ logits, const float*
 // mla_prep's arithmetic with the position's table computed in the block (rope_table's)
 __global__ void mla_prep_rows_kernel(float* q, int ldq, const float* __restrict__ kv, const float* __restrict__ kv_norm,
                                      float eps, int64_t p0, double base, uint16_t* __restrict__ cache,
-                                     const int32_t* tab) {
+                                     const int32_t* tab, int halves) {
+    const int i0 = halves ? threadIdx.x : 2 * threadIdx.x, i1 = halves ? threadIdx.x + kRot / 2 : 2 * threadIdx.x + 1;
     __shared__ float sred[32];
     __shared__ float2 cs[kRot / 2];
     const int t = blockIdx.x, tid = threadIdx.x;
@@ -328,18 +330,119 @@ __global__ void mla_prep_rows_kernel(float* q, int ldq, const float* __restrict_
         row[tid] = f2h(x * inv * kv_norm[tid]);
         if (tid < kRot / 2) {
             const float2 c = cs[tid];
-            const float x0 = r[kLat + 2 * tid], x1 = r[kLat + 2 * tid + 1];
-            row[kLat + 2 * tid] = f2h(x0 * c.x - x1 * c.y);
-            row[kLat + 2 * tid + 1] = f2h(x0 * c.y + x1 * c.x);
+            const float x0 = r[kLat + i0], x1 = r[kLat + i1];
+            row[kLat + i0] = f2h(x0 * c.x - x1 * c.y);
+            row[kLat + i1] = f2h(x0 * c.y + x1 * c.x);
         }
         return;
     }
     if (tid >= kRot / 2) return;
     float* qr = q + (size_t) t * ldq + (size_t) (blockIdx.y - 1) * kQHead + kNope;
     const float2 c = cs[tid];
-    const float x0 = qr[2 * tid], x1 = qr[2 * tid + 1];
-    qr[2 * tid] = x0 * c.x - x1 * c.y;
-    qr[2 * tid + 1] = x0 * c.y + x1 * c.x;
+    const float x0 = qr[i0], x1 = qr[i1];
+    qr[i0] = x0 * c.x - x1 * c.y;
+    qr[i1] = x0 * c.y + x1 * c.x;
+}
+
+// ---------------------------------------------------------------- CSA (Ling-3.3): the pooled indexer
+// value i of a row whose first kRot dims are interleaved rope pairs
+__device__ __forceinline__ float roped(const float* k, const float2* cs, int i) {
+    if (i >= kRot) return k[i];
+    const float2 c = cs[i >> 1];
+    return (i & 1) == 0 ? k[i] * c.x - k[i + 1] * c.y : k[i] * c.x + k[i - 1] * c.y;
+}
+
+// a block a pool (kIdx threads): its kPool members' raw keys, a softmax over the members per channel of gate + ape,
+// a LayerNorm, the rope of the pool's first position.  A member before p0 is read from the ring
+__global__ void csa_pool_kernel(const float* __restrict__ kraw, const float* __restrict__ graw, int64_t p0,
+                                const float* __restrict__ ring, const float* __restrict__ ape,
+                                const float* __restrict__ nw, const float* __restrict__ nb, float eps, double base,
+                                const int32_t* tab, int64_t b0, uint16_t* __restrict__ keys) {
+    __shared__ float sred[32];
+    __shared__ float kn[kIdx];
+    __shared__ float2 cs[kRot / 2];
+    const int e = threadIdx.x;
+    const int64_t b = b0 + (int64_t) blockIdx.x, first = b * kPool;
+    if (e < kRot / 2) {
+        const double th = ling_rope_pos(tab, first, e) * pow(base, -2.0 * (double) e / (double) kRot);
+        cs[e] = make_float2((float) cos(th), (float) sin(th));
+    }
+    float k[kPool], w[kPool], mx = -INFINITY;
+    for (int m = 0; m < kPool; ++m) {
+        const int64_t p = first + m;
+        float gv;
+        if (p < p0) {
+            const float* r = ring + (size_t) (p % kCsaRing) * 2 * kIdx;
+            k[m] = r[e];
+            gv = r[kIdx + e];
+        } else {
+            k[m] = kraw[(size_t) (p - p0) * kIdx + e];
+            gv = graw[(size_t) (p - p0) * kIdx + e];
+        }
+        w[m] = gv + ape[m * kIdx + e];
+        mx = fmaxf(mx, w[m]);
+    }
+    float sum = 0.0f, x = 0.0f;
+    for (int m = 0; m < kPool; ++m) {
+        const float v = expf(w[m] - mx);
+        sum += v;
+        x += v * k[m];
+    }
+    x /= sum;
+    const float mean = block_sum(x, sred) / (float) kIdx;
+    __syncthreads();
+    const float d = x - mean;
+    const float var = block_sum(d * d, sred) / (float) kIdx;
+    kn[e] = d * rsqrtf(var + eps) * nw[e] + nb[e];
+    __syncthreads();
+    keys[(size_t) b * kIdx + e] = f2h(roped(kn, cs, e));
+}
+
+// a row a block: the raw key and gate into the ring
+__global__ void csa_ring_kernel(const float* __restrict__ kraw, const float* __restrict__ graw, int64_t p0, int r0,
+                                float* __restrict__ ring) {
+    const int r = r0 + blockIdx.x, e = threadIdx.x;
+    float* o = ring + (size_t) ((p0 + r) % kCsaRing) * 2 * kIdx;
+    o[e] = kraw[(size_t) r * kIdx + e];
+    o[kIdx + e] = graw[(size_t) r * kIdx + e];
+}
+
+// a row a block: every query head's first kRot dims roped at the row's position
+__global__ void csa_q_rope_kernel(float* iq, int heads, int stride, int64_t p0, double base, const int32_t* tab) {
+    __shared__ float2 cs[kRot / 2];
+    const int tid = threadIdx.x, half = kRot / 2;
+    const size_t t = blockIdx.x;
+    if (tid < half) {
+        const double th = ling_rope_pos(tab, p0 + (int64_t) t, tid) * pow(base, -2.0 * (double) tid / (double) kRot);
+        cs[tid] = make_float2((float) cos(th), (float) sin(th));
+    }
+    __syncthreads();
+    for (int i = tid; i < heads * half; i += blockDim.x) {
+        const int h = i / half, j = i - h * half;
+        float* q = iq + (t * (size_t) stride + (size_t) h) * kIdx;
+        const float2 c = cs[j];
+        const float x0 = q[2 * j], x1 = q[2 * j + 1];
+        q[2 * j] = x0 * c.x - x1 * c.y;
+        q[2 * j + 1] = x0 * c.y + x1 * c.x;
+    }
+}
+
+// a row a block: the chosen pools' positions, then the unfinished pool's
+__global__ void csa_cells_kernel(const int* __restrict__ sel, int k, int64_t p0, int* __restrict__ cells, int ld,
+                                 int* __restrict__ cnt) {
+    const int t = blockIdx.x;
+    const int64_t p = p0 + t, done = (p + 1) / kPool * kPool;
+    int* o = cells + (size_t) t * ld;
+    for (int i = threadIdx.x; i < k * kPool; i += blockDim.x) o[i] = sel[(size_t) t * k + i / kPool] * kPool + i % kPool;
+    const int tail = (int) (p + 1 - done), i = threadIdx.x;
+    if (i < tail) o[k * kPool + i] = (int) (done + i);
+    if (i == 0 && cnt != nullptr) cnt[t] = k * kPool + tail;
+}
+
+// o[t][h][v] *= sigmoid(gate[t][h]): a block a row and head
+__global__ void gate_rows_kernel(float* o, const float* __restrict__ gate) {
+    const size_t i = blockIdx.x;
+    o[i * kV + threadIdx.x] *= 1.0f / (1.0f + expf(-gate[i]));
 }
 
 #if STRATA_LING_PA
@@ -488,8 +591,8 @@ void rope_table(int64_t pos, double base, float2* cs, cudaStream_t s) {
 }
 
 void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float eps, const float2* cs,
-              uint16_t* cache_row, cudaStream_t s) {
-    mla_prep_kernel<<<1 + n_head, kLat, 0, s>>>(q, kv, kv_norm, eps, cs, cache_row);
+              uint16_t* cache_row, cudaStream_t s, bool halves) {
+    mla_prep_kernel<<<1 + n_head, kLat, 0, s>>>(q, kv, kv_norm, eps, cs, cache_row, halves ? 1 : 0);
     check("mla_prep");
 }
 
@@ -520,9 +623,9 @@ void group_bias(const float* logits, const float* bias, int n_expert, int n_grou
 }
 
 void mla_prep_rows(float* q, int ldq, const float* kv, const float* kv_norm, float eps, int64_t p0, int T, double base,
-                   uint16_t* cache, int n_head, cudaStream_t s) {
+                   uint16_t* cache, int n_head, cudaStream_t s, bool halves) {
     if (T <= 0) return;
-    mla_prep_rows_kernel<<<dim3(T, 1 + n_head), kLat, 0, s>>>(q, ldq, kv, kv_norm, eps, p0, base, cache, mrope_table());
+    mla_prep_rows_kernel<<<dim3(T, 1 + n_head), kLat, 0, s>>>(q, ldq, kv, kv_norm, eps, p0, base, cache, mrope_table(), halves ? 1 : 0);
     check("mla_prep_rows");
 }
 
@@ -565,6 +668,34 @@ void mla_prompt_attn(float* qc, const float* q, int ldq, const uint16_t* cache, 
     (void) qc; (void) q; (void) ldq; (void) cache; (void) p0; (void) T; (void) gate; (void) scale; (void) s;
     g_errors.fetch_add(1);
 #endif
+}
+
+void csa_keys_rows(const float* kraw, const float* graw, int64_t p0, int rows, float* ring, const float* ape,
+                   const float* w, const float* b, float eps, double base, uint16_t* keys, cudaStream_t s) {
+    if (rows < 1) return;
+    const int64_t b0 = p0 / kPool, b1 = (p0 + rows) / kPool;
+    if (b1 > b0) csa_pool_kernel<<<(unsigned) (b1 - b0), kIdx, 0, s>>>(kraw, graw, p0, ring, ape, w, b, eps, base, mrope_table(), b0, keys);
+    const int keep = rows < kCsaRing ? rows : kCsaRing;
+    csa_ring_kernel<<<keep, kIdx, 0, s>>>(kraw, graw, p0, rows - keep, ring);
+    check("csa_keys_rows");
+}
+
+void csa_q_rope_rows(float* iq, int heads, int stride, int64_t p0, int rows, double base, cudaStream_t s) {
+    if (rows < 1) return;
+    csa_q_rope_kernel<<<rows, 256, 0, s>>>(iq, heads, stride, p0, base, mrope_table());
+    check("csa_q_rope_rows");
+}
+
+void csa_cells_rows(const int* sel, int k, int64_t p0, int rows, int* cells, int ld, int* cnt, cudaStream_t s) {
+    if (rows < 1) return;
+    csa_cells_kernel<<<rows, 256, 0, s>>>(sel, k, p0, cells, ld, cnt);
+    check("csa_cells_rows");
+}
+
+void gate_rows(float* o, const float* gate, int n_head, int rows, cudaStream_t s) {
+    if (rows < 1) return;
+    gate_rows_kernel<<<rows * n_head, kV, 0, s>>>(o, gate);
+    check("gate_rows");
 }
 
 int launch_errors() { return g_errors.load(); }

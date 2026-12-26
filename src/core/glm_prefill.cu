@@ -609,7 +609,8 @@ int mixer_sub(size_t T, const Glm5Geometry& g, bool kda, bool dsa, bool dense, b
         if (g.qwen35()) { Carve q; carve_q35(q, (size_t) t2, g); carve_q4x(q, (size_t) t2, g); need = std::max(need, q.off); }
         if (g.ling) {
             Carve k; carve_kda(k, (size_t) t2, g); need = std::max(need, k.off);
-            Carve m; carve_ling_mla(m, (size_t) t2, g); need = std::max(need, m.off);
+            if (g.ling_csa) need = std::max(need, ling_csa_prompt_bytes(g, (size_t) t2));
+            else { Carve m; carve_ling_mla(m, (size_t) t2, g); need = std::max(need, m.off); }
         }
         if (g.giga) need = std::max(need, giga_prompt_bytes(g, (size_t) t2));
         if (g.nc) need = std::max(need, g.nh ? nh_prompt_bytes(g, (size_t) t2) : nc_prompt_bytes(g, (size_t) t2));
@@ -1372,6 +1373,16 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
+    // Ling-3.3: its CSA layers are ling_csa.cu's.  STRATA_LING_PREFILL=0: the token path reads the prompt
+    if (g.ling_csa) {
+        std::string hw;
+        const char* pe = getenv("STRATA_LING_PREFILL");
+        if (pe != nullptr && std::atoi(pe) == 0) hw = "STRATA_LING_PREFILL=0";
+        if (!hw.empty() || !ling_csa_prompt_ok(hw)) {
+            std::fprintf(stderr, "glm prefill: CUDA%d ling has no prompt path (%s) - token by token\n", dev_, hw.c_str());
+            return true;
+        }
+    }
     // gemma4: no batched prompt path yet - its prompts run through the token path
     if (g.gem4) {
         std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path yet - token by token\n", dev_);
@@ -1446,6 +1457,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
                 deq_ok(Ly.lg_f, "ssm_f_a", il);
                 deq_ok(Ly.lg_g, "ssm_g_a", il);
                 deq_ok(Ly.lg_beta, "ssm_beta", il);
+            } else if (g.ling_csa) {   // (ling_csa_prompt_ok below)
             } else {
                 deq_ok(Ly.lg_wq, "attn_q", il);
                 deq_ok(Ly.lg_kva, "attn_kv_a_mqa", il);
@@ -2168,7 +2180,7 @@ static std::pair<size_t, size_t> chunk_bytes(const Glm5Geometry& g, size_t T, bo
     const size_t ts = std::min<size_t>(T, mixer_sub(T, g, has_kda, has_dsa, has_dense, has_moe, max_pools, sub_env));
     if (has_kda) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); }
     if (g.qwen35()) { Carve q; carve_q35(q, ts, g); carve_q4x(q, ts, g); uni = std::max(uni, q.off); }
-    if (g.ling) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_ling_mla(m, ts, g); uni = std::max(uni, m.off); }
+    if (g.ling) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); if (g.ling_csa) uni = std::max(uni, ling_csa_prompt_bytes(g, ts)); else { Carve m; carve_ling_mla(m, ts, g); uni = std::max(uni, m.off); } }
     if (g.raon) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_raon_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.giga) uni = std::max(uni, giga_prompt_bytes(g, ts));
     if (g.nc) uni = std::max(uni, g.nh ? nh_prompt_bytes(g, ts) : nc_prompt_bytes(g, ts));
@@ -5322,6 +5334,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 Ly.gdn_state, B.g2, Ly.ssm_norm, g.norm_eps, H, tn, B.out16, s);
                     S->mark("ling_kda_rec", s);
                     if (!skip_output) hgemm_q(Ly.out, E, DI, B.out16, DI, mixer, E, tn, 0.0f);
+                } else if (g.ling_csa) {   // (Ling-3.3: ling_csa.cu)
+                    if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
+                    if (!ling_csa_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
+                        return false;
                 } else {
                     LingMlaBufs B = carve_ling_mla(c, (size_t) tn, g);
                     const int QD = H * lk::kQHead, HV = H * lk::kV;

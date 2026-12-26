@@ -238,10 +238,10 @@ __device__ __forceinline__ uint32_t fkey(float f) {
 // one block of 1024: a radix select (4 digits of 8 bits) for the k-th largest key, then the selected positions written
 // in ascending order (thread t owns a contiguous run of positions; the runs' counts prefix-summed by thread 0)
 __global__ void __launch_bounds__(1024) idx_topk_kernel(const float* __restrict__ score, int64_t ld, int64_t p0, int k,
-                                                        int* __restrict__ sel) {
+                                                        int* __restrict__ sel, int div) {
     score += (size_t) blockIdx.x * ld;   // (a row a block: row t over its p0 + t + 1 positions)
     sel += (size_t) blockIdx.x * k;
-    const int64_t n = p0 + (int64_t) blockIdx.x + 1;
+    const int64_t n = (p0 + (int64_t) blockIdx.x + 1) / div;   // (div > 1: keys of div positions, the complete ones)
     __shared__ int hist[256];
     __shared__ int cgt[1024], ceq[1024], off[1024];
     __shared__ uint32_t s_prefix, s_mask;
@@ -399,7 +399,7 @@ namespace wm = nvcuda::wmma;
 constexpr int kIsH = 64, kIsK = 32, kIsLd = kIdxKey + 8, kIsSld = kIsK + 4;
 __global__ void __launch_bounds__(256) idx_score_rows_kernel(const float* __restrict__ iq, const float* __restrict__ w,
                                                              const uint16_t* __restrict__ keys, int64_t p0,
-                                                             float* __restrict__ score, int64_t ld) {
+                                                             float* __restrict__ score, int64_t ld, int div) {
     __shared__ __align__(16) __half sQ[kIsH * kIsLd];
     __shared__ __align__(16) __half sK[kIsK * kIsLd];
     __shared__ __align__(16) float sS[kIsH * kIsSld];
@@ -407,7 +407,7 @@ __global__ void __launch_bounds__(256) idx_score_rows_kernel(const float* __rest
     __shared__ float sp[8 * kIsK];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const size_t t = blockIdx.x;
-    const int64_t p = p0 + (int64_t) t;
+    const int64_t p = (p0 + (int64_t) t + 1) / div - 1;   // (the row's last key)
     const float* q = iq + t * (size_t) kIsH * kIdxKey;
     for (int i = tid; i < kIsH * kIdxKey; i += 256) {
         const int h = i / kIdxKey, d = i - h * kIdxKey;
@@ -639,13 +639,13 @@ void mla_prompt_attn(const float* qabs, float* ctx, const float* q, int ldq, con
 }
 
 void idx_score_rows(const float* iq, const float* w, const uint16_t* keys, int64_t p0, int rows, float* score, int64_t ld,
-                    cudaStream_t s) {
+                    cudaStream_t s, int div) {
 #if STRATA_GIGA_PA
     if (rows < 1) return;
-    idx_score_rows_kernel<<<rows, 256, 0, s>>>(iq, w, keys, p0, score, ld);
+    idx_score_rows_kernel<<<rows, 256, 0, s>>>(iq, w, keys, p0, score, ld, div);
     check("idx_score_rows");
 #else
-    (void) iq; (void) w; (void) keys; (void) p0; (void) rows; (void) score; (void) ld; (void) s;
+    (void) iq; (void) w; (void) keys; (void) p0; (void) rows; (void) score; (void) ld; (void) s; (void) div;
     g_errors.fetch_add(1);
 #endif
 }
@@ -683,13 +683,13 @@ void idx_score(const float* iq, const float* w, const uint16_t* keys, int64_t n,
 }
 
 void idx_topk(const float* score, int64_t n, int k, int* sel, cudaStream_t s) {
-    idx_topk_kernel<<<1, 1024, 0, s>>>(score, 0, n - 1, k, sel);
+    idx_topk_kernel<<<1, 1024, 0, s>>>(score, 0, n - 1, k, sel, 1);
     check("idx_topk");
 }
 
-void idx_topk_rows(const float* score, int64_t ld, int64_t p0, int rows, int k, int* sel, cudaStream_t s) {
+void idx_topk_rows(const float* score, int64_t ld, int64_t p0, int rows, int k, int* sel, cudaStream_t s, int div) {
     if (rows < 1) return;
-    idx_topk_kernel<<<rows, 1024, 0, s>>>(score, ld, p0, k, sel);
+    idx_topk_kernel<<<rows, 1024, 0, s>>>(score, ld, p0, k, sel, div);
     check("idx_topk_rows");
 }
 

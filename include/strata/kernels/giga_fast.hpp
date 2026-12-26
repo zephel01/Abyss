@@ -78,11 +78,13 @@ void idx_keys_rows(const float* kraw, const float* k_norm, float eps, const doub
                    uint16_t* keys, cudaStream_t s);
 /// idx_prep's query rope a row: iq rows of n_heads x kIdxKey, row t at position p0 + t
 void idx_q_rope_rows(float* iq, int n_heads, const double* freq, int64_t p0, int rows, cudaStream_t s);
-/// idx_score a row on tensor cores (the query heads as FP16, F32 sums): score[t * ld + s] over s <= p0 + t; 64 heads
+/// idx_score a row on tensor cores (the query heads as FP16, F32 sums): score[t * ld + s] over s <= p0 + t; 64 heads.
+/// div > 1 (here and in idx_topk_rows; Ling-3.3's pooled keys): a key a div positions, row t over its (p0 + t + 1) / div
+/// complete ones
 void idx_score_rows(const float* iq, const float* w, const uint16_t* keys, int64_t p0, int rows, float* score, int64_t ld,
-                    cudaStream_t s);
+                    cudaStream_t s, int div = 1);
 /// idx_topk a row: row t picks k of its p0 + t + 1 scores (> k) into sel + t * k
-void idx_topk_rows(const float* score, int64_t ld, int64_t p0, int rows, int k, int* sel, cudaStream_t s);
+void idx_topk_rows(const float* score, int64_t ld, int64_t p0, int rows, int k, int* sel, cudaStream_t s, int div = 1);
 /// The prompt's MLA attention on tensor cores (raon_fast's mla_prompt_attn; scale on q): row t at position p0 + t reads
 /// cache rows [0, p0 + t], or - past k positions, sel given - the k rows of sel + (t - sel_row0) * k.  qabs
 /// [T][n_head][kLat] in, ctx the same shape out (apart), q rows of ldq floats.  prompt_attn_ok false: not here.
