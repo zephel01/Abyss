@@ -12,8 +12,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 #include <stdexcept>
+#if defined(__GNUC__) || defined(__clang__)
+#define STRATA_PLE_PREFETCH(p) __builtin_prefetch(p)
+#else
+#define STRATA_PLE_PREFETCH(p) (void) (p)
+#endif
 
 #if defined(_WIN32)
 // `PrefetchVirtualMemory` (memoryapi.h, Windows 8+) is the whole point of the change in `gather` below.
@@ -537,7 +543,25 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         impl_->bytes_read += (uint64_t) n * impl_->rb;
         return true;
     }
-    for (size_t i = 0; i < n; ++i) read_row(rows[i], out + i * impl_->hd);
+    // a prompt chunk's rows out of a table in RAM: a cache miss each (a 32K chunk: 524K rows, 130 ms on one thread, the
+    // GPU waiting), so over threads
+    const size_t nt = std::min<size_t>({n / 4096, (size_t) std::max(1u, std::thread::hardware_concurrency() / 2), 16});
+    if (nt < 2 || impl_->data == nullptr) {
+        for (size_t i = 0; i < n; ++i) read_row(rows[i], out + i * impl_->hd);
+        return true;
+    }
+    const auto part = [&](size_t a, size_t b) {
+        for (size_t i = a; i < b; ++i) {
+            if (i + 16 < b && rows[i + 16] < impl_->n_rows) STRATA_PLE_PREFETCH(impl_->data + (size_t) rows[i + 16] * impl_->rb);
+            if (rows[i] < impl_->n_rows) impl_->dq(impl_->data + (size_t) rows[i] * impl_->rb, out + i * impl_->hd);
+            else std::memset(out + i * impl_->hd, 0, (size_t) impl_->hd * sizeof(float));
+        }
+    };
+    std::vector<std::thread> th;
+    for (size_t k = 1; k < nt; ++k) th.emplace_back(part, n * k / nt, n * (k + 1) / nt);
+    part(0, n / nt);
+    for (auto& t : th) t.join();
+    impl_->bytes_read += (uint64_t) n * impl_->rb;
     return true;
 }
 

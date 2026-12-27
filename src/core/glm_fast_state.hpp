@@ -703,6 +703,8 @@ struct Glm5Model::FastState {
     int q4_max_blocks = 0, q4_cap = 0;
     // ... and the prompt path's: kQ4Grp rows' block scores and selections, and the chunk's PLE rows (pinned)
     static constexpr int kQ4Grp = 64;
+    int q4_grp = kQ4Grp;                                         // rows a launch: 256 where the shared-read attention runs
+    void* q4_pf_union = nullptr;                                 // ... its unions (qsa_group_attn.hpp)
     float* q4_pf_scores = nullptr;
     int32_t* q4_pf_ids = nullptr;
     float* q4_pf_part = nullptr;                                 // ... their attention partials (CUDA)

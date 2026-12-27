@@ -61,7 +61,7 @@ void kda_rec(const float* q, const float* k, const float* v, const float* g1_raw
 /// The same in three parts: q/k's l2 norms and the decay over every (token, head) at once (in place: q, k and g1_raw
 /// become the normalised q, k and the decay), the recurrence with each head's value columns over kv_split blocks (a
 /// column's state, delta and output need only its column; the key dims are shared) - its raw output over v - and the
-/// output gate.  kv_split 4 or 8 (0: 4).  Equal to kda_rec up to float summation order.
+/// output gate.  kv_split 4 or 8; 0: four rows a step (CUDA; HIP: 4).  Equal to kda_rec up to float summation order.
 void kda_rec_split(float* q, float* k, float* v, float* g1_raw, const float* dt_bias, const float* ssm_a,
                    float lower_bound, const float* beta_raw, float* state, const float* g2_raw, const float* norm_w,
                    float eps, int n_head, int T, void* out16, cudaStream_t s, int kv_split = 0);

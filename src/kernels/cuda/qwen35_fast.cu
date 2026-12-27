@@ -591,6 +591,34 @@ __global__ void __launch_bounds__(128) gdn_prep_gates_kernel(float* __restrict__
     const float inv = (float) (1.0 / sqrt(sum + (double) eps)) * (hh < h_k ? qscale : 1.0f);
     if (i < S) p[i] = v * inv;
 }
+// ... its norms summed in FP32 (128 squares as a tree: ~1e-7 of the FP64 sum's), for a prompt's rows: GeForce adds FP64 at
+// 1/64 of FP32's rate, and the 64 sums a row and layer took a third of the recurrence's time
+__global__ void __launch_bounds__(128) gdn_prep_gates_f32_kernel(float* __restrict__ h, int C, int h_k, int S, float eps,
+                                                             float qscale, float* __restrict__ alpha,
+                                                             float* __restrict__ beta, const float* __restrict__ dt,
+                                                             const float* __restrict__ A, int h_v) {
+    __shared__ float sh[4];
+    const int t = blockIdx.x, hh = blockIdx.y, i = threadIdx.x;
+    if (hh >= 2 * h_k) {
+        const int hv = (hh - 2 * h_k) * 128 + i;
+        if (hv < h_v) {
+            const size_t at = (size_t) t * h_v + hv;
+            alpha[at] = softplus_f(alpha[at] + dt[hv]) * A[hv];
+            beta[at] = sigmoid_f(beta[at]);
+        }
+        return;
+    }
+    float* p = h + (size_t) t * C + (size_t) hh * S;
+    const float v = i < S ? p[i] : 0.0f;
+    float acc = v * v;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if ((i & 31) == 0) sh[i >> 5] = acc;
+    __syncthreads();
+    const float sum = (sh[0] + sh[1]) + (sh[2] + sh[3]);
+    const float inv = rsqrtf(sum + eps) * (hh < h_k ? qscale : 1.0f);
+    if (i < S) p[i] = v * inv;
+}
 // the decode conv (gdn_conv_kernel's state slide) with the SiLU in the same launch
 __global__ void conv_silu_step_kernel(float* __restrict__ cs, const float* __restrict__ x, const float* __restrict__ kW,
                                       float* __restrict__ out, int C, int dc) {
@@ -682,6 +710,150 @@ __global__ void __launch_bounds__(S) gdn_scan_kernel(float* __restrict__ state, 
 #pragma unroll
     for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
+#if !defined(STRATA_USE_HIP)
+// gdn_scan_kernel for a prompt's rows: a v head's columns over 4 blocks of 32 (they do not couple) and its 128 state rows
+// over the block's 4 warps - 32 state values a thread - and B = 4 rows of the prompt a step.  With S the state before the
+// step, g_t = exp(gate_t), e_i = d_i decayed by the g after row i:
+//   X_t = k_t.S, Y_t = q_t.S (all 4 rows in one pass over S), then row by row, G = g_0 .. g_t:
+//   d_t = (v_t - G X_t - sum_{i<t} (k_t.k_i) e_i) beta_t,  o_t = G Y_t + sum_{i<=t} (q_t.k_i) e_i,
+//   S = G S + sum_i k_i e_i at the step's end.
+// One barrier a step (the next step staged and this one's partial sums written before it, both double-buffered); a row at
+// a time each row waited on two chains of 128 dependent adds.  FP32 throughout, the same recurrence with its sums in
+// another order: not gdn_scan_kernel's bits, a little closer to FP64 (q4x_prompt_parity)
+template <int NW>
+__global__ void __launch_bounds__(NW * 32) gdn_scan_rows_kernel(float* __restrict__ state, const float* __restrict__ h, int T,
+                                                            int C, const float* __restrict__ gate,
+                                                            const float* __restrict__ beta, int h_k, int h_v,
+                                                            float* __restrict__ o) {
+    constexpr int S = 128, R = S / NW, B = 4, NP = B * (B - 1) / 2 + B * (B + 1) / 2;   // NP: the k.k (i < t) and q.k (i <= t) pairs
+    __shared__ __align__(16) float ks[2][B][S], qs[2][B][S];
+    __shared__ __align__(16) float2 sm[2][NW][B][32];
+    __shared__ float gr[2][4][NP];
+    const int hv = blockIdx.x, tid = threadIdx.x, lane = tid & 31, w = tid >> 5, j = blockIdx.y * 32 + lane, src = hv % h_k;
+    const size_t stride = (size_t) h_v * S;
+    float* col = state + (size_t) w * R * stride + (size_t) hv * S + j;
+    float st[R];
+#pragma unroll
+    for (int i = 0; i < R; ++i) st[i] = col[(size_t) i * stride];
+    struct Rows { float q[B], k[B], v[B], g[B], b[B]; };
+    const auto load = [&](int t0, Rows& r) {   // (past the last row: k = q = 0, gate 0, beta 0 - nothing changes)
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            const int t = t0 + u;
+            r.q[u] = r.k[u] = r.v[u] = r.g[u] = r.b[u] = 0.0f;
+            if (t < T) {
+                const float* row = h + (size_t) t * C;
+                if (tid < S) {
+                    r.q[u] = row[src * S + tid];
+                    r.k[u] = row[(h_k + src) * S + tid];
+                }
+                r.v[u] = row[(2 * h_k + hv) * S + j];
+                r.g[u] = gate[(size_t) t * h_v + hv];
+                r.b[u] = beta[(size_t) t * h_v + hv];
+            }
+        }
+    };
+    const auto stage = [&](int bf, const Rows& r) {   // (4 warps hold the 128 k / q values)
+        if (tid >= S) return;
+        int n = 0;
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            qs[bf][u][tid] = r.q[u];
+            ks[bf][u][tid] = r.k[u];
+#pragma unroll
+            for (int i = 0; i <= u; ++i) {
+                if (i < u) {
+                    const float p = warp_sum(r.k[u] * r.k[i]);
+                    if (lane == 0) gr[bf][w][n] = p;
+                    ++n;
+                }
+                const float p = warp_sum(r.q[u] * r.k[i]);
+                if (lane == 0) gr[bf][w][n] = p;
+                ++n;
+            }
+        }
+    };
+    Rows nx;
+    load(0, nx);
+    stage(0, nx);
+    float v[B], g[B], b[B];
+#pragma unroll
+    for (int u = 0; u < B; ++u) { v[u] = nx.v[u]; g[u] = nx.g[u]; b[u] = nx.b[u]; }
+    load(B, nx);
+    __syncthreads();
+    for (int t = 0, bf = 0; t < T; t += B, bf ^= 1) {
+        // (ks, qs and gr of this step are read before its barrier only: past it a faster warp stages this buffer again)
+        float gp[NP];
+#pragma unroll
+        for (int p = 0; p < NP; ++p) gp[p] = (gr[bf][0][p] + gr[bf][1][p]) + (gr[bf][2][p] + gr[bf][3][p]);
+        float4 kk[B][R / 4];
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            float2 a[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) a[i] = make_float2(0.0f, 0.0f);
+#pragma unroll
+            for (int i = 0; i < R / 4; ++i) {
+                const float4 k4 = *reinterpret_cast<const float4*>(&ks[bf][u][w * R + i * 4]);
+                const float4 q4 = *reinterpret_cast<const float4*>(&qs[bf][u][w * R + i * 4]);
+                kk[u][i] = k4;
+                a[0].x += st[i * 4] * k4.x;     a[0].y += st[i * 4] * q4.x;
+                a[1].x += st[i * 4 + 1] * k4.y; a[1].y += st[i * 4 + 1] * q4.y;
+                a[2].x += st[i * 4 + 2] * k4.z; a[2].y += st[i * 4 + 2] * q4.z;
+                a[3].x += st[i * 4 + 3] * k4.w; a[3].y += st[i * 4 + 3] * q4.w;
+            }
+            sm[bf][w][u][lane] = make_float2((a[0].x + a[1].x) + (a[2].x + a[3].x), (a[0].y + a[1].y) + (a[2].y + a[3].y));
+        }
+        float tv[B], dec[B], tb[B];
+#pragma unroll
+        for (int u = 0; u < B; ++u) { tv[u] = v[u]; dec[u] = expf(g[u]); tb[u] = b[u]; }
+        if (t + B < T) {
+            stage(bf ^ 1, nx);
+#pragma unroll
+            for (int u = 0; u < B; ++u) { v[u] = nx.v[u]; g[u] = nx.g[u]; b[u] = nx.b[u]; }
+            load(t + 2 * B, nx);
+        }
+        __syncthreads();
+        float e[B], G = 1.0f;
+        int n = 0;
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            float2 z = make_float2(0.0f, 0.0f);
+#pragma unroll
+            for (int p = 0; p < NW; p += 4) {
+                const float2 s0 = sm[bf][p][u][lane], s1 = sm[bf][p + 1][u][lane], s2 = sm[bf][p + 2][u][lane],
+                             s3 = sm[bf][p + 3][u][lane];
+                z.x += (s0.x + s1.x) + (s2.x + s3.x);
+                z.y += (s0.y + s1.y) + (s2.y + s3.y);
+            }
+            G *= dec[u];
+            float x = G * z.x, y = G * z.y;
+#pragma unroll
+            for (int i = 0; i <= u; ++i) {
+                if (i < u) {
+                    e[i] *= dec[u];
+                    x += gp[n++] * e[i];
+                } else {
+                    e[u] = (tv[u] - x) * tb[u];
+                }
+                y += gp[n++] * e[i];
+            }
+            if (w == 0 && t + u < T) o[((size_t) (t + u) * h_v + hv) * S + j] = y;
+        }
+#pragma unroll
+        for (int i = 0; i < R / 4; ++i) {
+            float4 z = make_float4(st[i * 4] * G, st[i * 4 + 1] * G, st[i * 4 + 2] * G, st[i * 4 + 3] * G);
+#pragma unroll
+            for (int u = 0; u < B; ++u) {
+                z.x += kk[u][i].x * e[u]; z.y += kk[u][i].y * e[u]; z.z += kk[u][i].z * e[u]; z.w += kk[u][i].w * e[u];
+            }
+            st[i * 4] = z.x; st[i * 4 + 1] = z.y; st[i * 4 + 2] = z.z; st[i * 4 + 3] = z.w;
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < R; ++i) col[(size_t) i * stride] = st[i];
+}
+#endif
 // gdn_scan_kernel with the launches around it (gdn_core): prep (raw rows: the q / k heads' L2 norm and the gates computed
 // here - gdn_prep_gates_kernel's arithmetic, each block its own copy, nothing written back), the recurrence, then the
 // output norm with the sigmoid gate (gdn.cu's gdn_out_norm_kernel<false>: one warp's sums in its order) and the q8_1
@@ -1940,6 +2112,48 @@ __global__ void hc4_mix_kernel(const float* __restrict__ xn, const float* __rest
     mixed[(size_t) t * n_embd + e] = m;
     if (xq != nullptr) q81_store_warp(m, xq + ((size_t) t * n_embd + e) / 32, threadIdx.x & 31);
 }
+// the prompt's pair (hc4_combine_norm16 / hc4_mix16): the normed streams go out as FP16 only - what the low rank's GEMMs
+// read - and the mix reads them back, so a row's 8K values are written once, in half the bytes, not as FP32 and again as
+// FP16; the mix writes x's FP16 beside x
+__global__ void __launch_bounds__(256) hc4_combine_norm16_kernel(float* __restrict__ R, const float* __restrict__ out,
+                                                               const float* __restrict__ inject,
+                                                               const float* __restrict__ gamma, float eps, int n_embd,
+                                                               int hc, int inj_stride, uint16_t* __restrict__ xn) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    __shared__ float sh[8];
+    const int c = blockIdx.x, t = blockIdx.y;
+    float* r = R + ((size_t) t * hc + c) * n_embd;
+    float ss = 0.0f;
+    if (out != nullptr) {
+        const float* o = out + (size_t) t * n_embd;
+        const float w = 2.0f * sigmoid_f(inject[(size_t) t * inj_stride + c] / (float) hc);
+        for (int e = threadIdx.x; e < n_embd; e += 256) {
+            const float v = r[e] + o[e] * w;
+            r[e] = v;
+            ss += v * v;
+        }
+    } else {
+        for (int e = threadIdx.x; e < n_embd; e += 256) ss += r[e] * r[e];
+    }
+    const float sc = rsqrtf(block_sum256(ss, sh) / (float) n_embd + eps);
+    uint16_t* x = xn + ((size_t) t * hc + c) * n_embd;
+    const float* gm = gamma + (size_t) c * n_embd;
+    for (int e = threadIdx.x; e < n_embd; e += 256) {
+        x[e] = f2h(r[e] * sc * gm[e]);
+    }
+}
+__global__ void hc4_mix16_kernel(const uint16_t* __restrict__ xn, const float* __restrict__ gate, int n_embd, int hc,
+                               float* __restrict__ mixed, uint16_t* __restrict__ mixed16) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    const int e = blockIdx.x * blockDim.x + threadIdx.x, t = blockIdx.y;
+    if (e >= n_embd) return;
+    const size_t b = (size_t) t * hc * n_embd + e;
+    float m = 0.0f;
+    for (int c = 0; c < hc; ++c) m += h2f(xn[b + (size_t) c * n_embd]) * sigmoid_f(gate[b + (size_t) c * n_embd]);
+    m = m / (float) hc;
+    mixed[(size_t) t * n_embd + e] = m;
+    mixed16[(size_t) t * n_embd + e] = f2h(m);
+}
 // ---- qwen4exp's hyper-connection mix in two launches (hc4_fused): the arithmetic of hc4_combine_norm_kernel,
 // glm_fast's BF16 row dot (row_dot_bf16 / mv_kernel: a warp a row, 8 weights a lane a step, then the warp's sum),
 // silu_scale_kernel and hc4_mix_kernel, expression for expression - the outputs are the same bits
@@ -2702,6 +2916,11 @@ bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, co
     check("attn_decode_rows");
     return true;
 }
+void attn_merge_rows(const float* part, int rows, int n_head, int n_chunks, float* out, cudaStream_t s) {
+    if (rows <= 0) return;
+    pdl_launch(attn_merge_kernel, dim3((unsigned) n_head, (unsigned) rows), kD, 0, s, part, n_chunks, out);
+    check("attn_merge_rows");
+}
 __global__ void copy_f32_kernel(float* __restrict__ dst, const float* __restrict__ src, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = src[i];
@@ -2782,6 +3001,16 @@ void gdn_prep_gates(float* h, int T, int C, int h_k, int S, float eps, float* al
         return;
     }
     const unsigned gb = (unsigned) ((h_v + 127) / 128);
+#if !defined(STRATA_USE_HIP)
+    // STRATA_Q35_PREP_F64=1: the token path's FP64 sums
+    static const bool f64 = [] { const char* v = getenv("STRATA_Q35_PREP_F64"); return v != nullptr && std::atoi(v) != 0; }();
+    if (!f64 && T >= 32) {
+        gdn_prep_gates_f32_kernel<<<dim3((unsigned) T, (unsigned) (2 * h_k) + gb), 128, 0, s>>>(
+        h, C, h_k, S, eps, 1.0f / std::sqrt((float) S), alpha, beta, dt_bias, ssm_a, h_v);
+        check("gdn_prep_gates");
+        return;
+    }
+#endif
     gdn_prep_gates_kernel<<<dim3((unsigned) T, (unsigned) (2 * h_k) + gb), 128, 0, s>>>(
         h, C, h_k, S, eps, 1.0f / std::sqrt((float) S), alpha, beta, dt_bias, ssm_a, h_v);
     check("gdn_prep_gates");
@@ -2820,6 +3049,17 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
         std::fprintf(stderr, "qwen35 gdn_scan: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
     }
+#if !defined(STRATA_USE_HIP)
+    // STRATA_Q35_GDN_ROWS=0: gdn_scan_kernel (a thread a whole state column)
+    static const bool rows = [] { const char* v = getenv("STRATA_Q35_GDN_ROWS"); return v == nullptr || std::atoi(v) != 0; }();
+    if (rows && T >= 32) {
+        static const int nw = [] { const char* v = getenv("STRATA_Q35_GDN_NW"); return v != nullptr ? std::atoi(v) : 8; }();
+        if (nw == 4) gdn_scan_rows_kernel<4><<<dim3((unsigned) h_v, 4), 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+        else gdn_scan_rows_kernel<8><<<dim3((unsigned) h_v, 4), 256, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
+        check("gdn_scan_rows");
+        return;
+    }
+#endif
     static const bool sb = gdn_hip_sb("STRATA_HIP_GDN_SB");
     if (sb)
         gdn_scan_kernel<128, 16><<<h_v, 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
@@ -3167,7 +3407,9 @@ void hc4_combine_norm(float* R, const float* out, const float* inject, int inj_s
     // nsys, Qwen4-35B-A3B MTP on an RTX 5090)
     cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
     const bool capturing = cudaStreamIsCapturing(s, &cst) != cudaSuccess || cst != cudaStreamCaptureStatusNone;
-    if (cl_cc >= 9 && n_embd % 256 == 0 && n_embd / 256 >= 2 && n_embd / 256 <= 8 && T <= 65535) {
+    // (a prompt's rows fill the GPU by themselves: there a cluster a stream only waits on its barriers - RTX 5090, 1024
+    // rows: 0.033 against 0.005 ms a token over Qwen4-35B's 80 mixes; the cluster is for the decode's few rows)
+    if (cl_cc >= 9 && n_embd % 256 == 0 && n_embd / 256 >= 2 && n_embd / 256 <= 8 && T <= 32) {
         const int nb = n_embd / 256;
         cudaLaunchConfig_t cfg = {};
         cfg.gridDim = dim3((unsigned) (hc * nb), (unsigned) T);
@@ -3221,6 +3463,20 @@ void silu_scale(float* x, int n, float a, cudaStream_t s, void* xq) {
     }
     pdl_launch(silu_scale_kernel, (n + 255) / 256, 256, 0, s, x, n, a, (Q81*) xq);
     check("silu_scale");
+}
+void hc4_combine_norm16(float* R, const float* out, const float* inject, int inj_stride, const float* gamma, float eps,
+                        int n_embd, int hc, int T, uint16_t* xn, cudaStream_t s) {
+    if (T <= 0) return;
+    pdl_launch(hc4_combine_norm16_kernel, dim3((unsigned) hc, (unsigned) T), 256, 0, s, R, out, inject, gamma, eps, n_embd,
+               hc, inj_stride, xn);
+    check("hc4_combine_norm16");
+}
+void hc4_mix16(const uint16_t* xn, const float* gate, int n_embd, int hc, int T, float* mixed, uint16_t* mixed16,
+               cudaStream_t s) {
+    if (T <= 0) return;
+    pdl_launch(hc4_mix16_kernel, dim3((unsigned) ((n_embd + 255) / 256), (unsigned) T), 256, 0, s, xn, gate, n_embd, hc,
+               mixed, mixed16);
+    check("hc4_mix16");
 }
 void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, float* mixed, cudaStream_t s, void* xq) {
     if (T <= 0) return;

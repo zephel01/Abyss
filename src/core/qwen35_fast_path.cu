@@ -21,6 +21,7 @@
 #include "strata/kernels/ple.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/qsa.hpp"
+#include "strata/kernels/qsa_group_attn.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/qsa27.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
@@ -549,10 +550,22 @@ bool Glm5Model::q4x_qsa_setup(std::string& err) {
     dm(&F->q4_vs, (size_t) F->q4_cap * row * 2);
     dm(&F->q4_step, 64);
     dm(&F->q4_pos, 256);
-    dm(&F->q4_pf_scores, (size_t) FastState::kQ4Grp * F->q4_max_blocks * 4);
-    dm(&F->q4_pf_ids, (size_t) FastState::kQ4Grp * F->q4_cap * 4);
+    // STRATA_Q4X_QSA_SHARE (default on): the prompt's rows in groups that read a cell's K / V once (qsa_group_attn.hpp;
+    // an FP16 cache, 8 query heads a KV head); 256 rows a launch up to 256K tokens (scores: 4 B a row and block)
+    static const bool share = [] { const char* v = getenv("STRATA_Q4X_QSA_SHARE"); return v == nullptr || std::atoi(v) != 0; }();
+    F->q4_grp = FastState::kQ4Grp;
+    size_t shared_part = 0;
+#if !defined(STRATA_USE_HIP)
+    if (share && q35_kv_ == 0 && g.n_head == 8 * g.attn_head_kv && g.head_dim == 256) {
+        if (ctx <= 262144) F->q4_grp = 256;
+        dm(&F->q4_pf_union, k::qsa_group_scratch_bytes(F->q4_grp, F->q4_cap));
+        shared_part = k::qsa_group_part_floats(F->q4_grp, g.n_head);
+    }
+#endif
+    dm(&F->q4_pf_scores, (size_t) F->q4_grp * F->q4_max_blocks * 4);
+    dm(&F->q4_pf_ids, (size_t) F->q4_grp * F->q4_cap * 4);
     // (#72: on HIP too - without it STRATA_Q4X_QSA_BATCH=1 fell back to a row at a time, silently)
-    dm(&F->q4_pf_part, q35::attn_rows_part_floats(FastState::kQ4Grp, g.n_head, g.head_dim, F->q4_cap) * 4);
+    dm(&F->q4_pf_part, std::max(shared_part, q35::attn_rows_part_floats(F->q4_grp, g.n_head, g.head_dim, F->q4_cap)) * 4);
     ok = ok && cudaHostAlloc((void**) &F->q4_step_h, 64, cudaHostAllocDefault) == cudaSuccess &&
          cudaHostAlloc((void**) &F->q4_pos_h, 256, cudaHostAllocDefault) == cudaSuccess;
     if (!ok) {

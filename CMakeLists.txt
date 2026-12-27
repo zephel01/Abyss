@@ -305,6 +305,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/cvec.cu
                           src/kernels/cuda/qsa_decode_attn.cu
                           src/kernels/cuda/qsa_prompt_attn.cu
+                          src/kernels/cuda/qsa_group_attn.cu
                           src/kernels/cuda/fused_gdn.cu
                           src/kernels/cuda/dequant_bf16.cu
                           src/kernels/cuda/qsa_select.cu
@@ -400,6 +401,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(gdn_core_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     # qwen4exp's QSA prompt attention, a group of rows in one launch (q35::attn_decode_rows) vs gather_rows +
     # attn_decode a row: the same bytes
+    add_executable(q4x_prompt_parity src/kernels/q4x_prompt_parity.cpp)
+    target_include_directories(q4x_prompt_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(q4x_prompt_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+    # a KDA layer's prompt recurrence, four rows a step, against a row a step and FP64
+    add_executable(kda_rows_parity src/kernels/kda_rows_parity.cpp)
+    target_include_directories(kda_rows_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(kda_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     add_executable(qsa_rows_parity src/kernels/qsa_rows_parity.cpp)
     target_include_directories(qsa_rows_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(qsa_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})

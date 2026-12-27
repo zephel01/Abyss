@@ -53,6 +53,8 @@ size_t attn_rows_part_floats(int rows, int n_head, int head_dim, int max_ids);
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
                       float* part, float* out, cudaStream_t s, int hpw = 0, int kv = 0, bool any_group = false);
+/// attn_decode_rows' second half for partials made elsewhere (qsa_group_attn): part [rows][n_head][n_chunks][258]
+void attn_merge_rows(const float* part, int rows, int n_head, int n_chunks, float* out, cudaStream_t s);
 // (any_group: the shapes attn_decode runs its split kernel for too - a caller that does not need attn_decode's bits)
 /// dst[i] = src[i] by a kernel (src may be mapped host memory: no copy engine).
 void copy_f32(float* dst, const float* src, int n, cudaStream_t s);
@@ -155,6 +157,11 @@ void gather_rows(const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int
 /// x[i] = silu(a * x[i]), i < n (build_hc_mix's low-rank activation, a = 1 / hc).
 void silu_scale(float* x, int n, float a, cudaStream_t s, void* xq = nullptr);   // xq: x's q8_1 too
 /// mixed[t][e] = mean_c xn[t][c][e] * sigmoid(gate[t][c][e]) (build_hc_mix's collapse of the streams).
+/// the prompt's pair: the normed streams as FP16 only, x and its FP16 from them
+void hc4_combine_norm16(float* R, const float* out, const float* inject, int inj_stride, const float* gamma, float eps,
+                        int n_embd, int hc, int T, uint16_t* xn, cudaStream_t s);
+void hc4_mix16(const uint16_t* xn, const float* gate, int n_embd, int hc, int T, float* mixed, uint16_t* mixed16,
+               cudaStream_t s);
 void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, float* mixed, cudaStream_t s,
              void* xq = nullptr);   // xq: mixed's q8_1 too
 

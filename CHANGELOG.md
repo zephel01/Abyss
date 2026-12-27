@@ -7,6 +7,31 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.304 - 2026-12-28
+
+**Prompts are read faster on NVIDIA: Qwen4-35B-A3B 3x (a 32K prompt 4,050 -> 12,300 tok/s), Ornith-35B +32%, Qwen3.8-Flash-Next +23%, GLM-5.3-Flash +9%.**
+- RTX 5090, prompt tok/s, v1.3.303 -> v1.3.304 (one or two runs each; decode speed unchanged):
+
+  | Model | 4-5K prompt | 32-36K prompt |
+  |---|---|---|
+  | Qwen4-35B-A3B UD-Q4_K_XL | 4,710 -> 11,230 | 4,050 -> 12,320 |
+  | Ornith-1.5-35B-A3B Q4_K_M | 7,430 -> 9,160 | 9,880 -> 13,030 |
+  | Qwen3.8-Flash-Next ISTA IQ3_S | 3,130 -> 3,580 | 4,460 -> 5,510 |
+  | GLM-5.3-Flash 32G96G | 1,990 -> 2,120 | 2,930 -> 3,210 |
+  | Qwen3.8-27B ISTA IQ3_S | 3,180 -> 3,480 | 3,270 -> 3,480 |
+
+  DeepSeek V4 0731 and Hy4.1-flash gain 2-3%, within what one run can tell; DeepSeek V4.1 1214 did not change. Prompts of a few hundred tokens
+  gain little. Other cards and AMD: not measured; the new kernels are NVIDIA only.
+- Qwen4-35B-A3B: its attention never took the batched path (that one wanted another number of heads) and ran a row at a time; now 8 rows
+  read their selected cells together on tensor cores. The hyper-connection's norms no longer wait on thread groups, a layer's weights are widened to FP16 once,
+  and the n-gram table in RAM is read by several threads.
+- The delta-net recurrence (Qwen4, Qwen3.8, Ornith) and GLM-5.3-Flash's KDA take 4 prompt rows a step instead of one: 3x and 2x for that part.
+- Every MoE model: the shared expert runs 2,048 prompt rows a pass instead of 256.
+- **At temperature 0 a reply can differ from v1.3.303's**: the sums run in another order. Against the token-by-token path on Qwen4 (11.6K tokens of
+  context, one text) KL is 0.028, where v1.3.303 gives 0.026-0.028 depending on its sub-batch; the recurrences are as close to FP64 as the old ones.
+- About 130 MB more VRAM on Qwen4-35B-A3B. New settings, each with a way back: `STRATA_Q4X_QSA_SHARE`, `STRATA_Q35_GDN_ROWS`,
+  `STRATA_GLM_KDA_ROWS`, `STRATA_Q4X_WCACHE`, `STRATA_Q4X_HC_FP16` ([MANUAL](docs/MANUAL.md)).
+
 ## v1.3.303 - 2026-12-27
 
 **NemoChonk-Nano with refusals reduced (`--model nemochonk-nano-chips`), and a fix: long NemoChonk prompts could overwrite experts in RAM.**

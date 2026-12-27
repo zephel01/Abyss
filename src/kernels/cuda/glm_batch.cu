@@ -430,6 +430,169 @@ __global__ void __launch_bounds__(256) kda_rec_split_kernel(const float* __restr
     for (int ii = 0; ii < IPT; ++ii) Sh[(gi * IPT + ii) * HD + j] = reg[ii];
 }
 
+#if !defined(STRATA_USE_HIP)
+// kda_rec_split's recurrence with B = 4 rows of the prompt a step, a head's columns over 4 blocks of 32 and its 128 key
+// dims over NW warps (qwen35_fast.cu's gdn_scan_rows_kernel, with a decay a key dim).  D_t the decays of row t, P_t =
+// D_0 .. D_t the products inside the step, S the state before it, e_i = row i's delta:
+//   d_t = (v_t - (k_t P_t).S - sum_{i<t} (k_t D_{i+1..t} . k_i) e_i) beta_t
+//   o_t = (q_t P_t).S + sum_{i<=t} (q_t D_{i+1..t} . k_i) e_i
+//   S = P_3 S + sum_i (k_i D_{i+1..3}) e_i
+// One barrier a step.  FP32 throughout, the sums in another order than kda_rec's (kda_rows_parity)
+template <int V> struct BufIx { static constexpr int v = V; };
+template <int NW>
+__global__ void __launch_bounds__(NW * 32) kda_rec_rows_kernel(const float* __restrict__ qn, const float* __restrict__ kn,
+                                                               float* v, const float* __restrict__ dec,
+                                                               const float* __restrict__ beta_raw,
+                                                               float* __restrict__ state, int n_head, int T) {
+    constexpr int S = 128, R = S / NW, B = 4, NP = B * (B - 1) / 2 + B * (B + 1) / 2;
+    __shared__ __align__(16) float ks[2][B][S], qs[2][B][S], ls[3][B][S], ps[3][S];
+    __shared__ __align__(16) float2 sm[2][NW][B][32];
+    __shared__ float gr[3][4][NP];
+    const int h = blockIdx.x, tid = threadIdx.x, lane = tid & 31, w = tid >> 5, j = blockIdx.y * 32 + lane;
+    const size_t DI = (size_t) n_head * S;
+    float* col = state + (size_t) h * S * S + (size_t) (w * R) * S + j;
+    float st[R];
+#pragma unroll
+    for (int i = 0; i < R; ++i) st[i] = col[(size_t) i * S];
+    struct Rows { float q[B], k[B], d[B], v[B], b[B]; };
+    const auto load = [&](int t0, Rows& r) {   // (past the last row: k = q = 0, decay 1, beta 0 - nothing changes)
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            const int t = t0 + u;
+            r.q[u] = r.k[u] = r.v[u] = r.b[u] = 0.0f;
+            r.d[u] = 1.0f;
+            if (t < T) {
+                const size_t base = (size_t) t * DI + (size_t) h * S;
+                if (tid < S) { r.q[u] = qn[base + tid]; r.k[u] = kn[base + tid]; r.d[u] = dec[base + tid]; }
+                r.v[u] = v[base + j];
+                r.b[u] = 1.0f / (1.0f + expf(-beta_raw[(size_t) t * n_head + h]));
+            }
+        }
+    };
+    const auto wsum = [](float x) {
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
+        return x;
+    };
+    const auto stage = [&](int bf, int bg, const Rows& r) {   // (4 warps hold the 128 key dims)
+        if (tid >= S) return;
+        int n = 0;
+        float P = 1.0f, l[B];   // l[i]: k_i decayed by the rows after it so far
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            P *= r.d[u];
+            qs[bf][u][tid] = r.q[u] * P;
+            ks[bf][u][tid] = r.k[u] * P;
+#pragma unroll
+            for (int i = 0; i <= u; ++i) {
+                if (i < u) {
+                    l[i] *= r.d[u];
+                    const float p = wsum(r.k[u] * l[i]);
+                    if (lane == 0) gr[bg][w][n] = p;
+                    ++n;
+                } else {
+                    l[u] = r.k[u];
+                }
+                const float p = wsum(r.q[u] * l[i]);
+                if (lane == 0) gr[bg][w][n] = p;
+                ++n;
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < B; ++i) ls[bg][i][tid] = l[i];
+        ps[bg][tid] = P;
+    };
+    Rows nx;
+    load(0, nx);
+    stage(0, 0, nx);
+    float vv[B], b[B];
+#pragma unroll
+    for (int u = 0; u < B; ++u) { vv[u] = nx.v[u]; b[u] = nx.b[u]; }
+    load(B, nx);
+    __syncthreads();
+    // ks, qs, sm take two buffers in turn, ls, ps, gr three: a step reads those past its barrier too, and its own are
+    // written again only past the next one.  (ls in registers, or every array three times: one block filled an SM.)  The
+    // buffers are constants in each of the six copies of the step
+    const auto step = [&](auto cur, int t) {
+        constexpr int c = decltype(cur)::v, bf = c % 2, bg = c % 3;
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            float2 a[4];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) a[i] = make_float2(0.0f, 0.0f);
+#pragma unroll
+            for (int i = 0; i < R / 4; ++i) {
+                const float4 k4 = *reinterpret_cast<const float4*>(&ks[bf][u][w * R + i * 4]);
+                const float4 q4 = *reinterpret_cast<const float4*>(&qs[bf][u][w * R + i * 4]);
+                a[0].x += st[i * 4] * k4.x;     a[0].y += st[i * 4] * q4.x;
+                a[1].x += st[i * 4 + 1] * k4.y; a[1].y += st[i * 4 + 1] * q4.y;
+                a[2].x += st[i * 4 + 2] * k4.z; a[2].y += st[i * 4 + 2] * q4.z;
+                a[3].x += st[i * 4 + 3] * k4.w; a[3].y += st[i * 4 + 3] * q4.w;
+            }
+            sm[bf][w][u][lane] = make_float2((a[0].x + a[1].x) + (a[2].x + a[3].x), (a[0].y + a[1].y) + (a[2].y + a[3].y));
+        }
+        float tv[B], tb[B];
+#pragma unroll
+        for (int u = 0; u < B; ++u) { tv[u] = vv[u]; tb[u] = b[u]; }
+        if (t + B < T) {
+            stage((c + 1) % 2, (c + 1) % 3, nx);
+#pragma unroll
+            for (int u = 0; u < B; ++u) { vv[u] = nx.v[u]; b[u] = nx.b[u]; }
+            load(t + 2 * B, nx);
+        }
+        __syncthreads();
+        float e[B];
+        int n = 0;
+#pragma unroll
+        for (int u = 0; u < B; ++u) {
+            float x = 0.0f, y = 0.0f;
+#pragma unroll
+            for (int p = 0; p < NW; p += 4) {
+                const float2 s0 = sm[bf][p][u][lane], s1 = sm[bf][p + 1][u][lane], s2 = sm[bf][p + 2][u][lane],
+                             s3 = sm[bf][p + 3][u][lane];
+                x += (s0.x + s1.x) + (s2.x + s3.x);
+                y += (s0.y + s1.y) + (s2.y + s3.y);
+            }
+            const auto dot = [&](int p) { return (gr[bg][0][p] + gr[bg][1][p]) + (gr[bg][2][p] + gr[bg][3][p]); };
+#pragma unroll
+            for (int i = 0; i <= u; ++i) {
+                if (i < u) x += dot(n++) * e[i];
+                else e[u] = (tv[u] - x) * tb[u];
+                y += dot(n++) * e[i];
+            }
+            if (w == 0 && t + u < T) v[(size_t) (t + u) * DI + (size_t) h * S + j] = y;   // (every thread read v's row a step ago)
+        }
+#pragma unroll
+        for (int i = 0; i < R / 4; ++i) {
+            const float4 pp = *reinterpret_cast<const float4*>(&ps[bg][w * R + i * 4]);
+            float4 z = make_float4(st[i * 4] * pp.x, st[i * 4 + 1] * pp.y, st[i * 4 + 2] * pp.z, st[i * 4 + 3] * pp.w);
+#pragma unroll
+            for (int u = 0; u < B; ++u) {
+                const float4 l4 = *reinterpret_cast<const float4*>(&ls[bg][u][w * R + i * 4]);
+                z.x += l4.x * e[u]; z.y += l4.y * e[u]; z.z += l4.z * e[u]; z.w += l4.w * e[u];
+            }
+            st[i * 4] = z.x; st[i * 4 + 1] = z.y; st[i * 4 + 2] = z.z; st[i * 4 + 3] = z.w;
+        }
+    };
+    for (int t = 0; t < T;) {
+        step(BufIx<0>{}, t);
+        if ((t += B) >= T) break;
+        step(BufIx<1>{}, t);
+        if ((t += B) >= T) break;
+        step(BufIx<2>{}, t);
+        if ((t += B) >= T) break;
+        step(BufIx<3>{}, t);
+        if ((t += B) >= T) break;
+        step(BufIx<4>{}, t);
+        if ((t += B) >= T) break;
+        step(BufIx<5>{}, t);
+        t += B;
+    }
+#pragma unroll
+    for (int i = 0; i < R; ++i) col[(size_t) i * S] = st[i];
+}
+#endif
+
 __global__ void __launch_bounds__(128) kda_out_kernel(const float* __restrict__ o_raw, const float* __restrict__ g2_raw,
                                                       const float* __restrict__ norm_w, float eps, int n_head,
                                                       __half* __restrict__ out) {
@@ -2006,6 +2169,11 @@ void kda_rec_split(float* q, float* k, float* v, float* g1_raw, const float* dt_
     if (T <= 0) return;
     kda_prep_kernel<<<dim3((unsigned) T, (unsigned) n_head), 128, 0, s>>>(q, k, g1_raw, dt_bias, ssm_a, lower_bound,
                                                                          n_head);
+#if !defined(STRATA_USE_HIP)
+    if (kv_split == 0)
+        kda_rec_rows_kernel<8><<<dim3((unsigned) n_head, 4), 256, 0, s>>>(q, k, v, g1_raw, beta_raw, state, n_head, T);
+    else
+#endif
     if (kv_split == 8)
         kda_rec_split_kernel<16><<<dim3((unsigned) n_head, 8), 256, 0, s>>>(q, k, v, g1_raw, beta_raw, state, n_head, T);
     else
