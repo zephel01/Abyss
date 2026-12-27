@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.306 - 2026-12-28
+
+**Qwen4-35B, Qwen3.8 and Ornith-1.5 read prompts 8-10% faster (NVIDIA, Ampere and newer).**
+- The gated delta net's recurrence for a prompt runs on tensor cores (`src/kernels/cuda/gdn_tc.cu`, ported from Strata v0.2.37, MIT): 1,024 rows
+  321 -> 101 us with 32 value heads, 643 -> ~170 us with 48. Three-pass FP16 products keep it at FP32's error level (under 1e-6 to FP64).
+- RTX 5090, 32K-token prompt, tok/s, the same engine with it off and on (two runs each): Qwen4-35B-A3B 12,450 -> 13,530, Ornith-1.5-35B-A3B
+  13,060 -> 14,280, Qwen3.8-Flash-Next IQ3_S 5,520 -> 6,060, Qwen3.8-27B IQ3_S 3,480 -> 3,765. Decode unchanged.
+- ~15 MB of VRAM; `STRATA_Q35_GDN_TC=0` goes back. AMD and older cards run the kernels they had. Only measured on the RTX 5090.
+
 ## v1.3.305 - 2026-12-28
 
 **Fixed: a `response_format` JSON schema did not reach most models - it was dropped without a word.** Server only; the engine is unchanged.

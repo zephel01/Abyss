@@ -16,6 +16,7 @@
 #pragma pop_macro("__shfl_sync")
 #endif
 #include "strata/kernels/qwen35_fast.hpp"
+#include "gdn_tc.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/kernels/mrope.hpp"
@@ -3053,6 +3054,10 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
     // STRATA_Q35_GDN_ROWS=0: gdn_scan_kernel (a thread a whole state column)
     static const bool rows = [] { const char* v = getenv("STRATA_Q35_GDN_ROWS"); return v == nullptr || std::atoi(v) != 0; }();
     if (rows && T >= 32) {
+        if (gdn_scan_tc(state, h, T, C, gate, beta, S, h_k, h_v, o, s)) {   // (gdn_tc.cu; STRATA_Q35_GDN_TC=0: the kernel below)
+            check("gdn_scan_tc");
+            return;
+        }
         static const int nw = [] { const char* v = getenv("STRATA_Q35_GDN_NW"); return v != nullptr ? std::atoi(v) : 8; }();
         if (nw == 4) gdn_scan_rows_kernel<4><<<dim3((unsigned) h_v, 4), 128, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);
         else gdn_scan_rows_kernel<8><<<dim3((unsigned) h_v, 4), 256, 0, s>>>(state, h, T, C, gate, beta, h_k, h_v, o);

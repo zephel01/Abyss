@@ -138,8 +138,8 @@ bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt
     return ok;
 }
 // T rows through gdn_scan in one call (the prompt kernel) and in calls of 16 rows (the old one, state carried over)
-bool recurrence(int T, float gate_mean, int reps, std::mt19937& rng) {
-    const int S = 128, HK = 16, HV = 32, C = (2 * HK + HV) * S;
+bool recurrence(int T, float gate_mean, int reps, std::mt19937& rng, int HV = 32) {
+    const int S = 128, HK = 16, C = (2 * HK + HV) * S;
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::uniform_real_distribution<float> ud(0.0f, 1.0f);
     std::vector<float> h((size_t) T * C), gate((size_t) T * HV), beta((size_t) T * HV), st((size_t) S * HV * S);
@@ -189,8 +189,8 @@ bool recurrence(int T, float gate_mean, int reps, std::mt19937& rng) {
     };
     const double ea = rel(pick(ha), ro), eb = rel(pick(hb), ro), eo = rel(hb, {ha.begin(), ha.end()}), es = rel(zb, {za.begin(), za.end()});
     const bool ok = eo < 2e-6 && es < 2e-6 && eb < 1e-6;
-    std::printf("recurrence T %d gate %.3f: rel. error old %.1e new %.1e; new-old outputs %.1e state %.1e; %.0f -> %.0f us (%.2fx) %s\n",
-                T, gate_mean, ea, eb, eo, es, ta, tb, ta / tb, ok ? "OK" : "FAIL");
+    std::printf("recurrence heads %d T %d gate %.3f: rel. error old %.1e new %.1e; new-old outputs %.1e state %.1e; %.0f -> %.0f us (%.2fx) %s\n",
+                HV, T, gate_mean, ea, eb, eo, es, ta, tb, ta / tb, ok ? "OK" : "FAIL");
     for (void* p : {(void*) dh, (void*) dg, (void*) db, (void*) sa, (void*) sb, (void*) si, (void*) oa, (void*) ob}) cudaFree(p);
     return ok;
 }
@@ -208,6 +208,8 @@ int main(int argc, char** argv) {
     ok &= recurrence(1024, 0.01f, reps, rng);
     ok &= recurrence(1024, 1.0f, reps, rng);
     ok &= recurrence(33, 0.1f, reps, rng);
+    for (int hv : {32, 48})   // (gdn_tc.cu: chunks of 32 rows, 512 rows a launch)
+        for (int T : {32, 64, 511, 513, 2048}) ok &= recurrence(T, 0.05f, reps, rng, hv);
     std::printf("%s\n", ok ? "ALL OK" : "FAILED");
     return ok ? 0 : 1;
 }
