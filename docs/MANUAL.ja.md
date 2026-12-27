@@ -820,6 +820,12 @@ LIBGGML=~/llm/apps/llama.cpp/build-cuda/bin/libggml-base.so \
   ディストリビューションでは root しか読めない: `sudo chmod o+r /sys/class/powercap/intel-rapl:0/energy_uj`
   （次の起動まで）で出る。AMD の APU は自身の電力テーブルで代わりに出す。
 
+### JSON の回答（`response_format`）
+
+`response_format` に `{"type": "json_schema", ...}` を渡すと、スキーマがプロンプトに入ります。テンプレートに専用の場所があれば
+そこ（NemoChonk、Muse-Glimmer）、なければシステムメッセージの末尾です。モデルに頼むだけで、出力を強制はしません。大事な用途では回答を確認してください。
+`{"type": "json_object"}` は回答の中の JSON だけを返します。JSON がほしいことはプロンプトに書いてください。
+
 ### 回答の言語をそろえる（`lang`）
 
 日本語で聞いたのに、回答に中国語の単語が混ざることがあります（「误って」「这样的」など）。そのトークンがいちばん確率の高い候補だった、というだけのことです。リクエスト（`/v1/chat/completions` か `/v1/messages`）に `"lang": "<プロファイル>"` を付けると、そのプロファイルが許さない文字体系で書かれたトークンを、サンプラーの段階で禁止します。禁止したトークンは、通常の1トークンでも、サンプリングでも、下書き（MTP、DSpark、n-gram のウィンドウ）でも選ばれません。重みは変えません。`lang` を付けなければ、出力はこれまでとビット単位で同じです。
@@ -2411,8 +2417,7 @@ BF16 のモデルとの値（5,110 位置、トークンの経路 / プロンプ
 
 **サーバー。** チャットテンプレートは GGUF 自身のもの（`<think>` つきの ChatML。プロンプトは llama.cpp と同じく BOS から始まります）。
 思考は既定でオン。`chat_template_kwargs: {"enable_thinking": false}` でオフ。モデルの Qwen3-Coder 形式のツール呼び出し
-（`<tool_call><function=...>`）は OpenAI / Anthropic のツール呼び出しとして返ります。`response_format` のスキーマはこの
-テンプレートのプロンプトに書かれません。回答はスキーマどおりになりません。ファイルにドラフターはありません。まだのもの:
+（`<tool_call><function=...>`）は OpenAI / Anthropic のツール呼び出しとして返ります。ファイルにドラフターはありません。まだのもの:
 RAM のエキスパート（CPU レーン）、2 枚目の GPU、会話スロット。
 
 ## Ling-3.3-flash（ベータ）

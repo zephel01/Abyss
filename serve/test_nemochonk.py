@@ -196,10 +196,10 @@ class NemoChonkTemplate(unittest.TestCase):
         req = {"messages": USER, "response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}}
         self.assertIn('[MODEL_SETTINGS]{"json_schema": {"type": "object", "properties": {"n": {"type": "integer"}}}, '
                       '"reasoning_effort": "high"}[/MODEL_SETTINGS]', self.prompt(req))
-        # (another template is not given the variable: its prompt is what it was)
+        # (another template is not given the variable)
         other = ChatTemplate(ROOT / "serve" / "chat_template.jinja")
         _, _, kw = openai_to_messages(req)
-        self.assertEqual(other.render(USER, **kw), other.render(USER))
+        self.assertIn(json.dumps(schema), other.render(USER, **kw))   # (no place for it: the system message)
 
 
 class NemoChonkCalls(unittest.TestCase):

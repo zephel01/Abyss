@@ -7,6 +7,16 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.305 - 2026-12-28
+
+**Fixed: a `response_format` JSON schema did not reach most models - it was dropped without a word.** Server only; the engine is unchanged.
+- Only NemoChonk's and Muse-Glimmer's chat templates have a place for a schema. For every other model the server threw it away, and the model
+  answered in keys of its own choosing or in prose. The schema now goes at the end of the system message there.
+- 4 schemas (strings and integers, an enum, arrays of objects), thinking low and off, temperature 0: Qwen4-35B, Ornith-35B and Qwen3.8-27B 0 of 24
+  before, 24 of 24 now; GLM-5.3-Flash, DeepSeek V4 and V4.1, Hy4.1-flash and Qwen3.8-Flash-Next 40 of 40 now.
+- The model is asked, not forced: nothing masks its tokens, so check answers that matter ([MANUAL](docs/MANUAL.md)). Requests without a schema get the
+  same prompt as before.
+
 ## v1.3.304 - 2026-12-28
 
 **Prompts are read faster on NVIDIA: Qwen4-35B-A3B 3x (a 32K prompt 4,050 -> 12,300 tok/s), Ornith-35B +32%, Qwen3.8-Flash-Next +23%, GLM-5.3-Flash +9%.**

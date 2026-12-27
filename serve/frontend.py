@@ -74,6 +74,17 @@ def ink_tool_names(messages: list[dict]) -> list[dict]:
     return out
 
 
+def schema_system(messages: list[dict], schema: dict) -> list[dict]:
+    """The messages with a response_format schema at the end of the system message (a new one when there is none)."""
+    text = ("Answer with one JSON value that follows this JSON Schema: exactly its property names and types, "
+            "no other text.\n" + json.dumps(schema, ensure_ascii=False))
+    if messages and messages[0].get("role") == "system":
+        c = messages[0].get("content")
+        c = c + [{"type": "text", "text": "\n\n" + text}] if isinstance(c, list) and c else f"{c}\n\n{text}" if c else text
+        return [dict(messages[0], content=c)] + messages[1:]
+    return [{"role": "system", "content": text}] + messages
+
+
 class ChatTemplate:
     """The model's chat template, rendered with the same Jinja settings as transformers' apply_chat_template."""
 
@@ -170,8 +181,10 @@ class ChatTemplate:
                **kwargs) -> str:
         off = False
         # response_format's schema (openai_to_messages): a template that has a place for it gets it (Mistral v15's
-        # [MODEL_SETTINGS]); for every other one it is not a template variable
+        # [MODEL_SETTINGS], Muse-Glimmer's system turn); for every other one it goes into the system message
         schema = kwargs.pop("json_schema", None)
+        if isinstance(schema, dict) and schema and not self.mistral_effort and not self.muse:
+            messages = schema_system(messages, schema)
         if self.mistral:
             kwargs.pop("effort_raw", None)
             think_off = kwargs.pop("enable_thinking", True) is False
@@ -680,8 +693,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
             kwargs["_think_on"] = True
         elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
-    # response_format json_schema: the schema itself, for a template with a place for it (Mistral v15's
-    # [MODEL_SETTINGS]; ChatTemplate.render drops it for every other one)
+    # response_format json_schema: the schema itself, for the template's place for it or the system message
+    # (ChatTemplate.render)
     rf = req.get("response_format")
     js = rf.get("json_schema") if isinstance(rf, dict) and rf.get("type") == "json_schema" else None
     if isinstance(js, dict) and isinstance(js.get("schema"), dict) and js["schema"]:

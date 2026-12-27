@@ -657,6 +657,28 @@ class JsonMode(unittest.TestCase):
         self.assertEqual(json.loads(b["choices"][0]["message"]["content"]), {"city": "Paris"})
 
 
+class SchemaInPrompt(unittest.TestCase):
+    """response_format json_schema: a template without a place for the schema gets it in the system message."""
+
+    SCHEMA = {"type": "object", "properties": {"zq_name": {"type": "string"}}, "required": ["zq_name"]}
+
+    def render(self, messages, **req):
+        from serve.frontend import openai_to_messages
+        ms, tools, kw = openai_to_messages({"messages": messages, **req})
+        return ChatTemplate(ROOT / "serve/chat_template.jinja").render(ms, tools=tools, **kw)
+
+    def test_schema_reaches_the_prompt(self):
+        rf = {"type": "json_schema", "json_schema": {"name": "x", "schema": self.SCHEMA}}
+        user = [{"role": "user", "content": "Hi"}]
+        for ms in (user, [{"role": "system", "content": "Be brief."}] + user):
+            plain, out = self.render(ms), self.render(ms, response_format=rf)
+            self.assertNotIn("zq_name", plain)
+            self.assertEqual(out.count(json.dumps(self.SCHEMA)), 1)
+            self.assertLess(out.index("zq_name"), out.index("Hi"))
+            self.assertEqual("Be brief." in out, len(ms) == 2)
+            self.assertEqual(self.render(ms, response_format={"type": "json_object"}), plain)
+
+
 class ForcedToolCalls(unittest.TestCase):
     """tool_choice "required" / a named function (Anthropic "any" / "tool"): the answer starts with the call - the
     prompt ends with its opening, thinking off - and the model's continuation is the call (from Strata #790)."""

@@ -417,8 +417,7 @@ Measured 2026-12-26 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, muc
   are with it, the KL without: its cost on this model is not measured. `STRATA_GLM_TAIL_SKIP=0` turns it off (slower).
 - Through the server: Japanese, a second turn, a tool call and its result, a math question with thinking on and off, a picture (text,
   colors, shapes, positions), needles in 5.6K / 14K / 24K tokens, two 9K conversations taking turns. The context is set to 65,536.
-- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. A `response_format` schema does not reach
-  this template: ask for JSON in the prompt. No drafts yet (the repo's DSpark file is not used).
+- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. No drafts yet (the repo's DSpark file is not used).
 
 ### MemT-1.0-Nano (beta, v1.3.204)
 
@@ -624,7 +623,6 @@ Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier: hal
 - Through the server: Japanese, a second turn, a tool call, needles in 5K / 14K / 24K tokens. The context is set to 32,768. In
   Japanese both files wrote 桁 for 桜 (a character of two tokens): expect such slips at this size.
 - The model always thinks, and at **full effort unless told otherwise**: set `reasoning_effort` to `low` at these speeds.
-- A `response_format` schema does not reach this template: ask for JSON in the prompt.
 - **Refusals of the uncensored set**: with thinking on it still refuses most harmful requests - 16 of 24 JailbreakBench prompts at
   effort low, the plain set 22; 9 of 24 with thinking forced off and the first 64 tokens judged (its maker: 1 of 32 without
   thinking). 12 safe XSTest prompts: none refused by either. Counted by reading the answers; decode 6-7 tok/s (median) there.
@@ -803,8 +801,7 @@ The files' own loss (the exact evaluation of each file against BF16): 0.0260 / 0
 little to it. On a 24 GB card: with the VRAM held to 22 and 23.6 GB (`STRATA_GLM_VRAM_GB`, IQ4_NL, 64K context) every
 expert stayed in VRAM; a long prompt borrows part of the expert pool and pushes a few out for a while - decode 286-336
 tok/s, 173-215 on the first answer after a 17K-token prompt. Through the server: a Japanese answer, thinking on and off,
-a tool round trip pass; a `response_format` schema is not written into this template's prompt (the answer is JSON-like
-but not held to the schema). Not yet: the experts in RAM (CPU lane), a second GPU, conversation slots.
+a tool round trip pass. Not yet: the experts in RAM (CPU lane), a second GPU, conversation slots.
 
 ### Xing4.1-Preview (beta)
 

@@ -832,6 +832,12 @@ PCI 0000:c5:00.0)`. Setup still writes numbers.
   distributions let only root read: `sudo chmod o+r /sys/class/powercap/intel-rapl:0/energy_uj` (until the next
   boot) shows it; an AMD APU falls back to its own power table.
 
+### JSON answers (`response_format`)
+
+`response_format` `{"type": "json_schema", ...}` puts the schema into the prompt: in the template's own place where it has one
+(NemoChonk, Muse-Glimmer), else at the end of the system message. The model is asked, not forced: nothing masks its tokens, so check the
+answer where it matters. `{"type": "json_object"}` returns the JSON of the answer alone; say in the prompt that you want JSON.
+
 ### Keeping the answer in one language (`lang`)
 
 A model asked in Japanese sometimes drops a Chinese word into the answer ("误って", "这样的"): the Chinese token was the
@@ -2535,8 +2541,7 @@ GPU run of the same file in brackets):
 
 **Server.** The chat template is the GGUF's own (ChatML with `<think>`; the prompt starts with the BOS, as llama.cpp's
 does). Thinking is on by default; `chat_template_kwargs: {"enable_thinking": false}` turns it off. Tool calls (the
-model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenAI / Anthropic tool calls. A
-`response_format` schema is not written into this template's prompt: the answer is not held to the schema. No drafter
+model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenAI / Anthropic tool calls. No drafter
 in the files. Not yet: the experts in RAM (the CPU lane), a second GPU, conversation slots.
 
 ## Ling-3.3-flash (beta)
