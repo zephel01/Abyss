@@ -7,6 +7,39 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.303 - 2026-12-27
+
+**NemoChonk-Nano with refusals reduced (`--model nemochonk-nano-chips`), and a fix: long NemoChonk prompts could overwrite experts in RAM.**
+- Fixed: on NemoChonk-Nano, a prompt chunk of more than 26,214 tokens could write outside its buffers. MMQ (the prompt path's
+  quantized product) counts output floats in 32 bits; 10 experts a token times 8,192 floats a row pass 2^31 there, and those rows landed on
+  experts in the RAM tier. The request failed with HTTP 422 ("invalid expert ID or non-finite score") or went on with damaged
+  experts, and **answers stayed wrong until the engine restarted**; the files on disk are not touched. Seen on an RTX 5090 with UD-Q2_K_XL
+  and UD-IQ3_XXS; by the code, any file whose gate / up matrices are IQ3_S, Q3_K or Q2_K there (ggml-org's IQ2_M), and on other NVIDIA GPUs
+  every type but MXFP4. The rows are now counted from the part's first. Below that length the answers are the same bits
+  (Qwen4-35B and NemoChonk-Nano, 3K and 20K prompts, `STRATA_DETERMINISTIC=1`).
+- New `--model nemochonk-nano-chips`: [Kujirachan's CHiPS-Abliterated](https://huggingface.co/Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF)
+  at commit `82a2f5f`, unsloth's files with 62 of 1,048 tensors rewritten by the maker. UD-Q4_K_XL (53.4 GB, default), UD-IQ2_XXS, UD-Q2_K_XL,
+  UD-IQ3_XXS, UD-Q3_K_XL, UD-Q8_K_XL; images with unsloth's encoder. RTX 5090: decode 102-190 tok/s by quant, a 33.5K prompt at 6,706-7,370
+  tok/s ([MODELS](docs/MODELS.md#nemochonk-nano-beta)).
+
+**Two more Muse-Glimmer-1.5-30B files with refusals removed, and a fix for its tool calls: `--model muse-glimmer-heretic`, `muse-glimmer-lucid`.**
+- New `--model muse-glimmer-heretic`: [synthetic0x's Heretic](https://huggingface.co/synthetic0x/Muse-Glimmer-1.5-30B-Heretic-GGUF) at commit `80365b3`, Q4_K_M (16.9 GB, default) or IQ4_XS (15.2 GB): 84 / 92 tok/s
+  on one RTX 5090, 140-179 with `--dflash`.
+- New `--model muse-glimmer-lucid`: [mrfakename's abliterated](https://huggingface.co/mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF) at commit `765cb7a`, INT4-Q4_K (15.7 GB, default) or Q4_K_M (16.9 GB): 92 / 84
+  tok/s, 131-220 with `--dflash`. Both Apache-2.0; refusals removed by their makers ([MODELS](docs/MODELS.md)).
+- Fixed: on every Muse-Glimmer file a tool call could reach the client as text and end an agent's turn: at temperature 1.0 the
+  model sometimes addresses a call to `run` and then names it `run.run`. The recipient's tool is taken now.
+  A small bug-fix task with three tools, temperature 1.0: 7 of 75 runs ended early before (Meta's own file 2 of 15), 0 of 80 after.
+
+**GLM-5.4: elastic KV - about 5% faster chats on an RTX 5090 with every expert in RAM.**
+- The KV cache and the indexer's keys take the VRAM a conversation has reached (0.61 GB at first instead of 3.35 GB); the rest is expert slots,
+  15 -> 19 a layer. `--model glm54` / `glm54-unc` write `STRATA_GLM_KV_MIN=4096`; an existing config needs that line in its `env`
+  (or `--rewrite-config`).
+- `--kv-min` below the context failed on GLM-5.4 at the first request (an illegal memory access): the second pass' rings are now in the
+  same address range as the caches.
+- Elastic KV on every model: after a long prompt the cache shrinks back as far as the next conversation allows; before, a part mapped in
+  one piece stayed.
+
 ## v1.3.302 - 2026-12-26
 
 **Ling-3.3-flash (inclusionAI, 564B, beta): `--model ling33` - 9-24 tok/s on one RTX 5090 with much of the experts on the SSD, made for

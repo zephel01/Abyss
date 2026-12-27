@@ -1729,10 +1729,16 @@ def muse_call_open(name: str) -> str:
     return " to=" + name + MUSE_MESSAGE
 
 
-def parse_atem_calls(body: str, schemas: dict | None = None) -> list[ToolCall]:
+def parse_atem_calls(body: str, schemas: dict | None = None, to: str = "") -> list[ToolCall]:
     """A Muse-Glimmer call message's body (<atem:function_calls><atem:invoke name=..><atem:parameter name=..>..) -> its
-    calls: the XML form without the atem: prefix (parse_xml_calls)."""
-    return parse_xml_calls(body.replace("<atem:", "<").replace("</atem:", "</"), schemas)
+    calls: the XML form without the atem: prefix (parse_xml_calls).  `to`: the message's recipient - when it is a
+    declared tool, an undeclared "to.to" (or "ns.to") as the call's name means that tool: at temperature 1.0 the model
+    (Meta's own file too) sometimes writes to=run and then name="run.run"."""
+    body = body.replace("<atem:", "<").replace("</atem:", "</")
+    if schemas and to in schemas:
+        body = _XML_INVOKE.sub(lambda m: m.group(0).replace(m.group(1), to, 1) if m.group(1) not in schemas
+                               and m.group(1).endswith("." + to) else m.group(0), body)
+    return parse_xml_calls(body, schemas)
 
 
 class MuseMessages:
@@ -1812,7 +1818,7 @@ class MuseMessages:
     def _close(self, cut: bool = False) -> list[Event]:
         text, name = self.tok.decode(self.body), self.name
         self.body, self.name = [], ""
-        calls = parse_atem_calls(text, self.parser.schemas)
+        calls = parse_atem_calls(text, self.parser.schemas, name)
         if not calls and cut and "<atem:function_calls" in text and "</atem:function_calls>" not in text:
             return []                    # (the output ended inside a call: never half a call as text)
         if not calls:                    # (not a call this request can take: the text, as the parser would)

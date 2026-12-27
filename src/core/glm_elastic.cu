@@ -126,6 +126,8 @@ struct Glm5Model::ElasticKv {
     unsigned long long kv_va = 0, p_va = 0;
     size_t kv_va_size = 0, p_va_size = 0;
     std::vector<Region> kv;
+    size_t side_off = 0, side_size = 0;       // mapped whole for good, outside the budget (ekv_side)
+    std::vector<Chunk> side_ch;
     int64_t ctx = 0, min_tok = 0, tok = 0;   // every cache holds positions [0, tok)
     size_t kv_cap = 0, kv_mapped = 0;        // (the budget: kv_mapped + lent <= kv_cap)
     std::vector<PLayer> pl;
@@ -199,7 +201,11 @@ int64_t Glm5Model::ekv_min_tokens() {
     return std::max<int64_t>(4096, n);
 }
 
-bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>& ptrs) {
+void* Glm5Model::ekv_side() const {
+    return ekv_ != nullptr && ekv_->side_size > 0 ? (void*) (ekv_->kv_va + ekv_->side_off) : nullptr;
+}
+
+bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>& ptrs, size_t side) {
     ptrs.clear();
     const char* ev = getenv("STRATA_GLM_KV_ELASTIC");
     if (ev != nullptr && ev[0] != '\0' && std::atoi(ev) == 0) return false;   // --kv-elastic 0: the fixed layout
@@ -244,15 +250,24 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
         total += R.cap;
         E->kv.push_back(R);
     }
+    E->side_off = total;
+    E->side_size = up(side, gran);
     CUdeviceptr va = 0;
-    if (v.reserve(&va, total, gran, 0, 0) != CUDA_SUCCESS) {
+    if (v.reserve(&va, total + E->side_size, gran, 0, 0) != CUDA_SUCCESS) {
         delete E;
         return fixed("the address space did not reserve");
     }
     E->kv_va = (unsigned long long) va;
-    E->kv_va_size = total;
+    E->kv_va_size = total + E->side_size;
     E->kv_cap = total;
     ekv_ = E;
+    if (E->side_size > 0 &&
+        (!E->map_piece(E->kv_va, E->side_off, E->side_size, E->side_ch) ||
+         cudaMemset((void*) (E->kv_va + E->side_off), 0, E->side_size) != cudaSuccess)) {
+        cudaGetLastError();
+        ekv_destroy();
+        return fixed("the buffer beside the caches did not map");
+    }
     std::string err;
     if (!ekv_kv_map(E->min_tok, err)) {
         ekv_destroy();
@@ -280,17 +295,24 @@ bool Glm5Model::ekv_kv_map(int64_t tokens, std::string& err) {
     for (auto& R : E->kv) {
         const size_t want = std::min(R.cap, up((size_t) tokens * R.row, E->gran));
         if (want <= R.mapped) continue;
-        const size_t at = R.mapped, n = want - R.mapped;
-        if (!E->map_piece(E->kv_va + R.off, at, n, R.ch)) {
-            err = "the KV cache's next " + std::to_string(n >> 20) + " MB did not map";
-            return false;
-        }
-        R.mapped = want;
-        E->kv_mapped += n;
-        if (cudaMemset((void*) (E->kv_va + R.off + at), 0, n) != cudaSuccess) {
-            cudaGetLastError();
-            err = "the KV cache's new rows did not clear";
-            return false;
+        // (a piece ends where a step of kStep positions does: only whole pieces unmap, so one piece for all of a long
+        // prompt would stay behind when the next conversation is short)
+        while (R.mapped < want) {
+            int64_t j = (int64_t) (R.mapped / ((size_t) kStep * R.row)) + 1;
+            while (up((size_t) (j * kStep) * R.row, E->gran) <= R.mapped) ++j;
+            const size_t to = std::min(want, up((size_t) (j * kStep) * R.row, E->gran)), piece = to - R.mapped;
+            if (!E->map_piece(E->kv_va + R.off, R.mapped, piece, R.ch)) {
+                err = "the KV cache's next " + std::to_string(piece >> 20) + " MB did not map";
+                return false;
+            }
+            const size_t at = R.mapped;
+            R.mapped = to;
+            E->kv_mapped += piece;
+            if (cudaMemset((void*) (E->kv_va + R.off + at), 0, piece) != cudaSuccess) {
+                cudaGetLastError();
+                err = "the KV cache's new rows did not clear";
+                return false;
+            }
         }
     }
     E->tok = E->tokens_held();
@@ -306,6 +328,7 @@ void Glm5Model::ekv_destroy() {
     cudaDeviceSynchronize();
     const Vmm& v = vmm();
     for (auto& R : E->kv) E->unmap_from(E->kv_va + R.off, R.ch, 0);
+    E->unmap_from(E->kv_va, E->side_ch, 0);
     for (auto& L : E->pl) E->unmap_from(E->p_va + L.off, L.ch, 0);
     if (E->kv_va != 0) v.addr_free((CUdeviceptr) E->kv_va, E->kv_va_size);
     if (E->p_va != 0) v.addr_free((CUdeviceptr) E->p_va, E->p_va_size);
@@ -516,7 +539,10 @@ bool Glm5Model::kv_ensure(int64_t end, std::string& err) {
     return true;
 #else
     const double G = 1073741824.0;
-    const int64_t want = std::min<int64_t>(E->ctx, std::max<int64_t>(E->min_tok, (end + kMargin + kStep - 1) / kStep * kStep));
+    // (--kv-min positions are enough for a short conversation, also when they are no whole step)
+    const int64_t want = end + kMargin <= E->min_tok
+                             ? E->min_tok
+                             : std::min<int64_t>(E->ctx, std::max<int64_t>(E->min_tok, (end + kMargin + kStep - 1) / kStep * kStep));
     if (E->shrink_pending) {   // a new conversation: the KV past what this one needs goes, the weights come back
         E->shrink_pending = false;
         if (want + kStep <= E->tok) {

@@ -517,6 +517,24 @@ BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じフ�
 | `IQ2_M`（[ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)） | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S。残りは Q8_0 | 読み込める。十分には測っていない | `--model nemochonk-nano-ggml` |
 | `MXFP4`（ggml-org） | 59.9 GB | 47.9 GB: MXFP4。残りは BF16 | 測定済み: llama.cpp の perplexity 11.7124。同じファイルの llama.cpp と比べて KL 0.00055、1 位のトークンの一致 99.0%。デコード 116〜117 tok/s（llama.cpp は 69.8、`-ncmoe 23`）。プロンプト 8K 2,826 tok/s、32K 5,498（llama.cpp の pp2048 は 213）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-ggml --quant MXFP4` |
 | `MXFP4_MOE`（[lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF)、2 分割） | 55.2 GB | 47.9 GB: MXFP4（Mistral の重みのまま）。残りは Q8_0 | 測定済み（unsloth のものと同じ構成）: llama.cpp の perplexity 11.7216。同じファイルの llama.cpp と比べて KL 0.00141、1 位のトークンの一致 97.6%。デコード 157〜160 tok/s（llama.cpp は 90.5、`-ncmoe 19`）。プロンプト 8K 3,171 tok/s、32K 5,670（llama.cpp の pp2048 は 230）。サーバー経由で日本語、effort low / high、ツールの往復、JSON スキーマに合格 | `--model nemochonk-nano-lms` |
+| `UD-Q4_K_XL`（[Kujirachan の CHiPS-Abliterated](https://huggingface.co/Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF)、2 分割。v1.3.303） | 53.4 GB | unsloth のものと同じ。作者が 1,048 テンソルのうち 62 個（13〜36 層のアテンションとミキサーの出力、共有エキスパート、latent の射影）を書き換えて拒否を減らしている。ルーティングされるエキスパートは unsloth のバイトのまま | 速度とサーバーの確認は下の表。拒否の減り方と精度はここでは測っていない | `--model nemochonk-nano-chips` |
+| `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q8_K_XL`（同じリポジトリ） | 26.8 / 38.3 / 41.4 / 49.9 / 58.0 GB | 23.8 / 34.3 / 37.3 / 45.5 / 47.9 GB | 同上 | `--model nemochonk-nano-chips --quant UD-IQ2_XXS` など |
+
+CHiPS-Abliterated の各ファイル、RTX 5090 + RAM 192 GB（RAM 層 60 GB、コンテキスト 128K。デコードは日本語 / コード、プロンプトは
+33.5K トークン）:
+
+| 量子化 | デコード tok/s | プロンプト tok/s |
+| --- | ---: | ---: |
+| UD-IQ2_XXS（エキスパートは全部 VRAM） | 190 / 190 | 7,370 |
+| UD-Q2_K_XL | 167 / 164 | 7,109 |
+| UD-IQ3_XXS | 163 / 158 | 7,035 |
+| UD-Q3_K_XL | 155 / 145 | 6,927 |
+| UD-Q4_K_XL（既定） | 146 / 137 | 6,889 |
+| UD-Q8_K_XL | 110 / 102 | 6,706 |
+
+どれもサーバー経由で日本語、ツールの往復、JSON スキーマ、8.6K / 33.5K トークンの needle に合格。画像は UD-Q4_K_XL だけで確認しました。
+UD-Q2_K_XL、UD-IQ3_XXS と ggml-org の IQ2_M は v1.3.303 以降で使ってください。それより前は、約 26,000 トークンを超えるプロンプトで
+RAM 上のエキスパートを上書きすることがありました（CHANGELOG）。
 
 ### NemoChonk-Flash（ベータ）
 
@@ -576,6 +594,11 @@ GPU 1 枚、テキストのみ、会話は 1 つずつ。GLM-5.4 License は制�
 - **disk tail skip** をセットアップが有効にします。1 層で選ばれた 4〜8 位のエキスパートのうち、SSD にしかないものを飛ばします（511 位置の文章 1 本で
   KL 0.018 → 0.054、繰り返しの試験で生成 3.4 → 8.8 tok/s）。`STRATA_GLM_TAIL_SKIP_DISK=0` にすると、VRAM にないものをすべて飛ばします。
   11.9 tok/s、KL 0.27 で、RAM が足りる PC でも速くなりますが、質ははっきり落ちます。
+- **Elastic KV**（v1.3.303。セットアップの設定に `STRATA_GLM_KV_MIN=4096` が入ります）: 会話が短い間、KV キャッシュとインデクサのキーが使う VRAM は
+  3.35 GB ではなく 0.61 GB です。残りは、会話がそこに届くまでエキスパートの枠になります（1 層 15 → 19）。RTX 5090、RAM 192 GB（エキスパートはすべて RAM）、
+  `STRATA_GLM_VRAM_EVICT=lru`、`STRATA_GLM_PCIE_SHARE=0.35`、`STRATA_GLM_RESERVE_MB=700` で交互に 2 回ずつ、なし → あり: 日本語 11.4 → 12.0 tok/s、
+  コード 9.6 → 10.0、19K トークンのプロンプトの後の新しい会話 11.3 → 11.9。その 19K のプロンプト自体は、どちらも 676〜761 tok/s。枠の数が同じなら、出る
+  トークンも同じです。枠の数が変わると、長いプロンプトの後の greedy の答えが変わることがあります（Elastic KV を使わない場合も同じ）。
 - サーバー経由で、日本語、2 ターン目、ツール呼び出し、5K / 14K / 24K トークンの needle を確認。コンテキストは 32,768 に設定します。
   日本語では、どちらのファイルも「桜」を「桁」と書きました（2 トークンに分かれる漢字）。この量子化ではこうした誤字が出ます。
 - 必ず考えてから答えるモデルで、**指定しないと最大の量で考えます**。この速さでは `reasoning_effort` を `low` にしてください。
@@ -633,8 +656,12 @@ NVIDIA、GPU 1 枚。画像は v1.3.279 から（unsloth の `mmproj-Muse-Glimme
 | `IQ3_XXS`（ISTA-DASLab の GSQ-RCO。`--model muse-glimmer-gsq`） | 12.6 GB | KL 0.00041、top-1 一致 99.0% | 102（llama.cpp 107） | 2K で 3,027（llama.cpp 3,707） | 12〜16 GB の NVIDIA GPU（GPU には約 10 GB） |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S`（同じ。`--quant`） | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96（llama.cpp 119 / 113 / 102） | 2K で 2,868 / 3,028 / 3,131（llama.cpp 3,598 / 3,560 / 3,816） | 同じ |
 | `3.1bpw`（Ora Computing。`--model muse-glimmer-ora`） | 10.7 GB | KL 0.00049、top-1 一致 98.8% | 100（llama.cpp 102） | 2K で 3,748（llama.cpp 3,858） | 12〜16 GB の NVIDIA GPU |
-| `UD-Q4_K_XL`（huihui-ai の abliterated。`--model muse-glimmer-huihui`） | 15.7 GB | KL 0.00043、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,460（llama.cpp 4,188） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
 | `2.5bpw`（同じ。`--quant 2.5bpw`） | 8.9 GB | KL 0.00057、top-1 一致 98.6% | 114（llama.cpp 115） | 2K で 4,004（llama.cpp 3,893） | 同じ |
+| `UD-Q4_K_XL`（huihui-ai の abliterated。`--model muse-glimmer-huihui`） | 15.7 GB | KL 0.00043、top-1 一致 98.9% | 87（llama.cpp 87） | 2K で 4,460（llama.cpp 4,188） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
+| `Q4_K_M`（synthetic0x の Heretic。`--model muse-glimmer-heretic`） | 16.9 GB | KL 0.00065、top-1 一致 99.1% | 84（llama.cpp 87） | 2K で 5,054（llama.cpp 4,806） | UD-Q4_K_XL と同じ。作者が拒否を取り除いたもの |
+| `IQ4_XS`（同じ。`--quant IQ4_XS`） | 15.2 GB | KL 0.00060、top-1 一致 99.0% | 92（llama.cpp 96） | 2K で 5,282（llama.cpp 5,474） | 同じ |
+| `INT4-Q4_K`（mrfakename の abliterated。`--model muse-glimmer-lucid`） | 15.7 GB | KL 0.00050、top-1 一致 99.1% | 92（llama.cpp 93） | 2K で 5,283（llama.cpp 4,990） | 同じ。Meta の画像エンコーダー |
+| `Q4_K_M`（同じ。`--quant Q4_K_M`） | 16.9 GB | KL 0.00076、top-1 一致 98.9% | 84（llama.cpp 87） | 2K で 5,007（llama.cpp 4,762） | 同じ |
 
 **ほかの作者のファイル（v1.3.284）。** 同じモデルを別のリポジトリから入れるキーが 3 つ増えました。どれもコミットに固定し、
 大きさと SHA-256 を確かめます。エンジンの経路、テンプレート、サンプリングは同じです。2026-12-20 に上の行と同じ方法で
@@ -693,6 +720,22 @@ Apache-2.0。作者が拒否を取り除いたもの）。unsloth の量子化�
 （29.6 GB。生成 53 tok/s、2K プロンプト 4,229 tok/s、llama.cpp は 53 と 4,125。KL 0.00043。VRAM 約 29.9 GB を使うので 32 GB の GPU ではドラフターは載りません）。画像は unsloth の mmproj（リポジトリのものと 1 バイトも違いません）、`--dflash` は Meta の INT4 の
 ドラフター: 196 / 160 / 136 tok/s（n-gram のドラフトでは 91 / 92 / 94。トークンは同じ）。2026-12-25 に上と同じ方法で測りました
 （プロンプトの経路は 0.00042）。
+
+**synthetic0x の Heretic と mrfakename の abliterated（v1.3.303）。** `muse-glimmer-heretic`: synthetic0x の
+[Heretic の GGUF](https://huggingface.co/synthetic0x/Muse-Glimmer-1.5-30B-Heretic-GGUF)（コミット `80365b3`。Apache-2.0）。`Q4_K_M`（既定）か `--quant IQ4_XS`。画像は unsloth の
+mmproj を使います（リポジトリのものは、比べた 5 か所の中身が同じでした）。`muse-glimmer-lucid`: mrfakename の
+[abliterated の GGUF](https://huggingface.co/mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF)（コミット `765cb7a`。Apache-2.0。Lucid というツールで作ったもの）。`INT4-Q4_K`（既定）は
+Meta の INT4 のファイルの全 52 層の `attn_output` と `ffn_down` を書き換えたもので、作者によると、この 104 個のテンソルでは
+Meta が学習で合わせた INT4 の格子が失われます。`--quant Q4_K_M` もあります。mmproj とドラフターは Meta のものと 1 バイトも
+違いません。どちらも作者が拒否を取り除いたもので、書かれた内容の責任は使う人にあります。
+- 2026-12-27 に、上の行とは別の PC（同じ RTX 5090、Ryzen 9 9950X）と別の文章（5,110 位置。英語・日本語・コード）で測りました。
+  隣の llama.cpp の値と比べてください。プロンプトの経路の KL は 0.00070 / 0.00068（Heretic の Q4_K_M / IQ4_XS）、
+  0.00059 / 0.00070（mrfakename の INT4-Q4_K / Q4_K_M）。
+- `--dflash`（Meta のドラフター）、コード / 説明 / 日本語: Heretic の Q4_K_M は 165 / 162 / 160 tok/s（n-gram のドラフトでは
+  88 / 90 / 92）、IQ4_XS は 179 / 174 / 140（95 / 99 / 92）。mrfakename の INT4-Q4_K は 220 / 203 / 140（96 / 98 / 92）、
+  Q4_K_M は 170 / 156 / 131（87 / 90 / 85）。どれもトークンは同じです。
+- 停止: 4 つのファイルそれぞれで、短い質問 24 回（貪欲と temperature 1.0）と 3 往復の会話を試し、すべて自分で止まりました
+  （答えの後に続くことはありませんでした）。拒否率、MMLU、長い推論はここでは測っていません。
 
 拒否を編集した 4 つのファイルを unsloth のものと並べて測った結果です（RTX 5090、`reasoning_effort` low、貪欲、各 1 回）。
 拒否は語句のパターンによる自動判定なので、話をそらした答えや風刺に変えた答えは「答えた」に入ります:

@@ -112,6 +112,19 @@ class MuseTemplate(unittest.TestCase):
         calls = parse_atem_calls(body, {t["name"]: t for t in TOOLS})
         self.assertEqual([(c.name, c.arguments) for c in calls], [("get_weather", {"city": "Tokyo", "days": 3})])
         self.assertEqual(parse_atem_calls(body, {"other": {}}), [])
+        # name="run.run" in a message to=run (Meta's own weights at temperature 1.0): the recipient's tool
+        want = [("get_weather", {"city": "Tokyo", "days": 3})]
+        sch = {t["name"]: t for t in TOOLS}
+        for bad in ("get_weather.get_weather", "functions.get_weather"):
+            b = body.replace('name="get_weather"', f'name="{bad}"')
+            self.assertEqual([(c.name, c.arguments) for c in parse_atem_calls(b, sch, "get_weather")], want)
+            self.assertEqual(parse_atem_calls(b, sch), [])                  # (no recipient: as before)
+            self.assertEqual(parse_atem_calls(b, sch, "nope"), [])          # (an undeclared one)
+        b = body.replace('name="get_weather"', 'name="other"')
+        self.assertEqual(parse_atem_calls(b, sch, "get_weather"), [])       # (another name stays undeclared)
+        # (a declared name with a dot is itself)
+        c = parse_atem_calls(b.replace('"other"', '"x.other"'), {"x.other": {}, "other": {}}, "other")
+        self.assertEqual([x.name for x in c], ["x.other"])
         self.assertEqual(muse_call_open("now"), " to=now<|message|>")
 
 
@@ -154,6 +167,13 @@ class MuseService(unittest.TestCase):
         self.assertEqual(reasoning, "Need the weather.")
         self.assertEqual(content, "Checking.")
         self.assertEqual(calls, [("get_weather", {"city": "Tokyo"})])
+
+    def test_doubled_tool_name(self):
+        svc, _ = service(' to=self<|message|>x<|eom|><|start|>assistant to=get_weather<|message|><atem:function_calls>\n'
+                         '<atem:invoke name="get_weather.get_weather">\n<atem:parameter name="city">Tokyo'
+                         '</atem:parameter>\n</atem:invoke>\n</atem:function_calls>')
+        _, content, calls, _ = run(svc, tools=TOOLS)
+        self.assertEqual((content, calls), ("", [("get_weather", {"city": "Tokyo"})]))
 
     def test_undeclared_call_is_text(self):
         svc, _ = service(' to=self<|message|>x<|eom|><|start|>assistant to=nope<|message|><atem:function_calls>\n'

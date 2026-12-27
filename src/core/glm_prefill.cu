@@ -6702,8 +6702,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #endif
                     mmq::quantize(S->x, M.row_tok + r0 + a, M.Xq, Ly.gu_type, E, E, nrows, s, M.Xs);
                     S->mark("x_quant", s);
-                    // the part's bounds are the set's (from a): the activations and the destination are addressed a
-                    // rows back so that bound a is the part's first row
+                    // the part's bounds are the set's (from a): the activations are addressed a rows back so that
+                    // bound a is the part's first row, the destination through the row ids
                     // 2 * n_ff <= n_embd: the set's own OUTP rows hold its gate/up (else GUX: one part at a time, as
                     // the stream runs them)
                     float* GU = M.GUX != nullptr ? M.GUX : M.OUTP + (size_t) o * E;
@@ -6716,10 +6716,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     gu.n = i1 - i0;
                     gu.xq = (const uint8_t*) M.Xq - (size_t) a * qblk;
                     gu.bounds = d_bounds + i0;
-                    gu.ids = S->iota;
+                    // the output rows from the part's first (iota[r - a]), not a rows back from the destination: MMQ's
+                    // write-back takes row * ld_dst in 32 bits, and a 32K chunk's rows times 2 n_ff pass 2^31 from row
+                    // 262,144 on (nemochonk: 10 experts a token, n_ff 4096) - those rows landed 16 GB below, in the
+                    // pinned RAM tier's experts
+                    gu.ids = S->iota - a;
                     gu.total_rows = nrows;
                     gu.max_rows = max_rows;
-                    gu.dst = GU - (size_t) a * (2 * nff);
+                    gu.dst = GU;
                     gu.ld_dst = 2 * nff;
                     gu.y_scale = M.Xs - a;
                     if (own_gu) {
@@ -6767,7 +6771,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         mmq::Product up = gu;
                         up.w = wbase + (size_t) i0 * stride + Ly.gu_bytes;
                         up.type = Ly.up_type;
-                        up.dst = GU + nff - (size_t) a * (2 * nff);
+                        up.dst = GU + nff;
                         S->mq->run(up, s);
                         gb::swiglu_rows(GU, GU, nrows, nff, g.lim_exp(il), s, 2 * nff);
                     } else {
@@ -6830,10 +6834,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     dn.n = i1 - i0;
                     dn.xq = (const uint8_t*) M.Hq - (size_t) a * qblk;
                     dn.bounds = d_bounds + i0;
-                    dn.ids = S->iota;
+                    dn.ids = S->iota - a;   // (as the gate/up product's)
                     dn.total_rows = nrows;
                     dn.max_rows = max_rows;
-                    dn.dst = M.OUTP + (size_t) (o - a) * E;
+                    dn.dst = M.OUTP + (size_t) o * E;
                     dn.ld_dst = E;
                     dn.y_scale = M.Hs - a;
                     S->mq->run(dn, s);

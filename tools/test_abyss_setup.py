@@ -2523,7 +2523,7 @@ class NemoChonk(unittest.TestCase):
     def test_the_entries(self):
         self.assertEqual(A.NEMOCHONK_KEYS, ("nemochonk-nano", "nemochonk-nano-unc", "nemochonk-nano-ggml",
                                             "nemochonk-nano-lms", "nemochonk-nano-ud",
-                                            "nemochonk-nano-q6", "nemochonk-nano-q4"))
+                                            "nemochonk-nano-q6", "nemochonk-nano-q4", "nemochonk-nano-chips"))
         want = {"nemochonk-nano": ("AtomicChat/NemoChonk-Nano-95B-A7B-GGUF", "IQ2_XXS", ("IQ2_XXS", "Q4_K_M")),
                 "nemochonk-nano-unc": ("AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF", "IQ2_XXS",
                                        ("IQ2_XXS", "Q4_K_M")),
@@ -2532,7 +2532,10 @@ class NemoChonk(unittest.TestCase):
                                        ("MXFP4_MOE",)),
                 "nemochonk-nano-ud": ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "UD-Q4_K_XL", ("UD-Q4_K_XL",)),
                 "nemochonk-nano-q6": ("zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "Q6_K-MXFP4", ("Q6_K-MXFP4",)),
-                "nemochonk-nano-q4": ("zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "Q4_K-MXFP4", ("Q4_K-MXFP4",))}
+                "nemochonk-nano-q4": ("zephel01/NemoChonk-Nano-95B-A7B-Preview-GGUF", "Q4_K-MXFP4", ("Q4_K-MXFP4",)),
+                "nemochonk-nano-chips": ("Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF", "UD-Q4_K_XL",
+                                         ("UD-Q4_K_XL", "UD-Q8_K_XL", "UD-Q3_K_XL", "UD-IQ3_XXS", "UD-Q2_K_XL",
+                                          "UD-IQ2_XXS"))}
         for key, (repo, quant, quants) in want.items():
             m = A.MODELS[key]
             self.assertEqual((m["repo"], m["quant"], m["quants"], m["prefix"]), (repo, quant, quants, key), key)
@@ -2562,11 +2565,33 @@ class NemoChonk(unittest.TestCase):
                                 ("nemochonk-nano-lms", "MXFP4_MOE"): 55182539680,
                                 ("nemochonk-nano-ud", "UD-Q4_K_XL"): 53382844864,
                                 ("nemochonk-nano-q6", "Q6_K-MXFP4"): 54159606464,
-                                ("nemochonk-nano-q4", "Q4_K-MXFP4"): 53418823520})
+                                ("nemochonk-nano-q4", "Q4_K-MXFP4"): 53418823520,
+                                ("nemochonk-nano-chips", "UD-Q4_K_XL"): 53382844864,
+                                ("nemochonk-nano-chips", "UD-Q8_K_XL"): 58024759744,
+                                ("nemochonk-nano-chips", "UD-Q3_K_XL"): 49906151968,
+                                ("nemochonk-nano-chips", "UD-IQ3_XXS"): 41400149536,
+                                ("nemochonk-nano-chips", "UD-Q2_K_XL"): 38325811744,
+                                ("nemochonk-nano-chips", "UD-IQ2_XXS"): 26760020512})
         # AtomicChat's files: Mistral's template goes into the pack; the two others carry it
-        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True, False, False, False, False, False])
+        self.assertEqual([bool(A.MODELS[k].get("chat_template")) for k in want], [True, True] + [False] * 6)
         # zephel01's two files: one repo, one pinned commit (the imatrix remake, 2026-12-22)
         self.assertEqual(A.MODELS["nemochonk-nano-q6"]["revision"], A.MODELS["nemochonk-nano-q4"]["revision"])
+
+    def test_chips(self):
+        # Kujirachan's: unsloth's UD-Q4_K_XL with 62 tensors rewritten - the same shard sizes, other bytes; a name of
+        # its own; every quant sets up (its config without the "ud-", the GGUF's own template kept)
+        c, u = (A.NEMOCHONK_FILES[k]["UD-Q4_K_XL"] for k in ("nemochonk-nano-chips", "nemochonk-nano-ud"))
+        self.assertEqual([f[1] for f in c], [f[1] for f in u])
+        self.assertFalse({f[2] for f in c} & {f[2] for f in u})
+        for q, fs in A.NEMOCHONK_FILES["nemochonk-nano-chips"].items():
+            self.assertTrue(all(f[0].endswith(".gguf") and f"-CHiPS-Abliterated-{q}" in f[0] for f in fs), q)
+            with tempfile.TemporaryDirectory() as d:
+                _, mdir, pack, got, warns, said = self.run_setup(Path(d), "nemochonk-nano-chips", q, 121.0)
+                self.assertTrue((mdir / Path(fs[0][0]).name).exists(), q)
+                self.assertEqual((pack / "tokenizer" / "chat_template.jinja").read_text(), "the GGUF's", q)
+            self.assertEqual(got["model_name"], "nemochonk-nano-95b-a7b-chips-abliterated", q)
+            self.assertEqual((got["env"], warns), ({"STRATA_GLM_RAM_GB": "60"}, []), q)
+            self.assertNotIn("simplified chat template", said, q)
 
     def test_glm54(self):
         for key, repo in (("glm54", "AtomicChat/GLM-5.4-GSQ-RCO-GGUF"), ("glm54-unc", "AtomicChat/GLM-5.4-Uncensored-GSQ-RCO-GGUF")):
@@ -2577,6 +2602,7 @@ class NemoChonk(unittest.TestCase):
             self.assertEqual(len(fs), 5)
             self.assertTrue(all(len(f[2]) == 64 for f in fs))
             self.assertEqual(m["env"]["STRATA_GLM_TAIL_SKIP"], "3")
+            self.assertLess(int(m["env"]["STRATA_GLM_KV_MIN"]), m["context"])   # (else the KV stays fixed)
         # the same sizes, no shard in common (the edited tensors are in every one)
         p, u = (A.GLM54_FILES[k]["IQ1_M"] for k in ("glm54", "glm54-unc"))
         self.assertEqual([f[1] for f in p], [f[1] for f in u])
@@ -2708,7 +2734,7 @@ class NemoChonk(unittest.TestCase):
             say = A.S.say
             self.assertEqual(A.main(), 0)
             said = " ".join(str(c.args[0]) for c in say.call_args_list if c.args)
-        name = f"abyss-{key}-{q.lower().removeprefix('ud-')}.json" if key == "nemochonk-nano-ud" else \
+        name = f"abyss-{key}-{q.lower().removeprefix('ud-')}.json" if key in ("nemochonk-nano-ud", "nemochonk-nano-chips") else \
             f"abyss-{key}-{q.lower()}.json"
         return flat, flat / q, pack, json.loads((d / name).read_text(encoding="utf-8")), \
             [c.args[0] for c in warn.call_args_list], said
@@ -3319,6 +3345,19 @@ class MuseGlimmerVariants(unittest.TestCase):
                                                    "3d4fcd75663decf3c268bb0e2f4099e18716dc9b842b2addf08802ad200d2987"),
                                     "Q8_0": ("unsloth/Muse-Glimmer-1.5-30B-Q8_0.gguf", 29612982336,
                                              "92d265f46155790a42f9dc5881769d24d84f335e32db5a91c81496e3952a6070")}),
+        "muse-glimmer-heretic": ("synthetic0x/Muse-Glimmer-1.5-30B-Heretic-GGUF",
+                                 "80365b3aefedb605a56026973f8fdb8c0263517e", "Q4_K_M", "muse-glimmer-1.5-30b-heretic", {
+                                     "Q4_K_M": ("Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf", 16935316416,
+                                                "e9b5694be23fa282df3104d422de0f094bc5ea2198248f3e4d8ba77af9b76d2c"),
+                                     "IQ4_XS": ("Muse-Glimmer-1.5-30B-Heretic-IQ4_XS.gguf", 15218454464,
+                                                "4582d536d2db475ecd630bc6ff875b71615c5784866d3c2bbef27cd155528f2e")}),
+        "muse-glimmer-lucid": ("mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF",
+                               "765cb7ae2727d12af19b7b1ab97ff3bab1cf8e64", "INT4-Q4_K",
+                               "muse-glimmer-1.5-30b-lucid-abliterated", {
+                                   "INT4-Q4_K": ("Muse-Glimmer-1.5-30B-abliterated-INT4-Q4_K.gguf", 15686273440,
+                                                 "2fee3a36c36d6365262601ea786c433ed03e3e5f2a3c3858e5f1276da61d85a3"),
+                                   "Q4_K_M": ("Muse-Glimmer-1.5-30B-abliterated-Q4_K_M.gguf", 16935316096,
+                                              "3712b0120e79bc4803c1fbda239c291c3289a164576cbad8d0e41b93579a69b3")}),
     }
 
     def test_the_entries(self):
@@ -3346,7 +3385,9 @@ class MuseGlimmerVariants(unittest.TestCase):
                                                 "muse-glimmer-unc": A.MUSE_MMPROJ, "muse-glimmer-chips": A.MUSE_MMPROJ,
                                                 "muse-glimmer-abl": A.MUSE_ABL_MMPROJ, "muse-glimmer-gsq": A.MUSE_MMPROJ,
                                                 "muse-glimmer-ora": A.MUSE_MMPROJ,
-                                                "muse-glimmer-huihui": A.MUSE_MMPROJ})
+                                                "muse-glimmer-huihui": A.MUSE_MMPROJ,
+                                                "muse-glimmer-heretic": A.MUSE_MMPROJ,
+                                                "muse-glimmer-lucid": A.MUSE_META_MMPROJ})
         # orcarouter's own Q8_0 mmproj, at the commit its entry is pinned to
         abl = A.MODELS["muse-glimmer-abl"]
         self.assertEqual((A.MUSE_ABL_MMPROJ["repo"], A.MUSE_ABL_MMPROJ["revision"]), (abl["repo"], abl["revision"]))
@@ -3443,7 +3484,8 @@ class MuseGlimmerVariants(unittest.TestCase):
         for key, quant in (("muse-glimmer-meta", "UD-Q4_K_XL"), ("muse-glimmer-unc", "Q8_0"),
                            ("muse-glimmer-chips", "Q4_K_M"), ("muse-glimmer-abl", "Mix-16G"),
                            ("muse-glimmer-gsq", "IQ2_M"), ("muse-glimmer-ora", "3.5bpw"),
-                           ("muse-glimmer-huihui", "UD-Q5_K_XL")):
+                           ("muse-glimmer-huihui", "UD-Q5_K_XL"), ("muse-glimmer-heretic", "Q4_K_L"),
+                           ("muse-glimmer-lucid", "Q6_K")):
             with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", key, "--quant", quant]), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 A.main()

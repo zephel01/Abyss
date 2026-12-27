@@ -329,9 +329,16 @@ bool Glm5Model::qwen35_alloc(std::string& err) {
             if (row_v != 0) erows.push_back(row_v);
         }
     }
+    // (glm-loop: the indexer's keys, a row a position too - ds32_alloc's otherwise - and the second-pass rings beside
+    // them: the kernels reach a ring by a 32-bit count of rows from its layer's cache, so both are in one reservation)
+    const size_t n_cache = erows.size();
+    if (g.ds32_wide) erows.insert(erows.end(), (size_t) (l1_ - l0_), (size_t) g.idx_key * 2);
+    ds32_ekeys_.clear();
     std::vector<void*> eptr;
-    if (ekv_kv_setup(erows, eptr))
-        for (size_t r : erows) bytes -= al(ctx * r);
+    if (ekv_kv_setup(erows, eptr, ds32_ring_need())) {
+        for (size_t i = 0; i < n_cache; ++i) bytes -= al(ctx * erows[i]);
+        for (size_t i = n_cache; i < eptr.size(); ++i) ds32_ekeys_.push_back((uint16_t*) eptr[i]);
+    }
     size_t ei = 0;
     bytes += al(C * 4) + al(V * 4) + al(C * 4) + al(2 * HV * 4) + al(HV * 4) + al(V * 4) + al(V * 4) + al(V / 32 * 36) +
              al(HD * 2 * 4) + al(KV * 4) + al(KV * 4) + al(HD * 4) + al(HD * 4) + al(HD / 32 * 36) + al(part * 4) + 256;

@@ -965,7 +965,10 @@ public:
     bool ekv_on() const;
     size_t ekv_lendable() const;                           // the reserved KV bytes not mapped (what the weights may take)
     size_t ekv_lent() const;                               // ... and what the weights hold of them
-    bool ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>& ptrs);   // qwen35_alloc: false = fixed
+    // qwen35_alloc: false = fixed.  side: bytes mapped whole at the end of the same reservation (ekv_side), for a buffer
+    // the kernels index from a cache's base (glm-loop's second-pass rings: a 32-bit count of rows)
+    bool ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>& ptrs, size_t side = 0);
+    void* ekv_side() const;                                // nullptr: no reservation or no side bytes
     bool ekv_kv_map(int64_t tokens, std::string& err);
     bool ekv_kv_all(std::string& err);                     // nothing borrows: map the KV whole
     bool ekv_pool_layout(std::vector<int>& slots, const std::vector<size_t>& stride, size_t guard, bool zero,
@@ -1249,6 +1252,8 @@ public:
     float *ds32_buf_ = nullptr, *ds32_sc_ = nullptr, *ds32_part_ = nullptr;
     int ds32_top_k_ = 0;                // (the indexer's k: idx_top_k, STRATA_DS32_TOPK=<k> for a check)
     uint16_t* ds32_keys(int il);        // (layer il's indexer keys: ctx rows of 128 FP16)
+    std::vector<uint16_t*> ds32_ekeys_; // (elastic KV: each layer's keys in its reservation; empty: in ds32_buf_)
+    size_t ds32_ring_need() const;      // (glm-loop: the second pass' rings, bytes; 0 without a loop)
     const double* ds32_freq();          // (the rope's pair frequencies, doubles on the device)
     // the prompt path (ds32_prefill.cu; prefill_half's ds32 branch): ds32_prompt_ok - every projection has an FP16
     // decode and the tensor-core kernels run; ds32_prompt_mixer - a layer's MLA over a sub-batch's rows

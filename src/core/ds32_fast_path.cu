@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -199,6 +200,14 @@ void Glm5Model::ds32_bind(int il, std::string& missing) {
     Ly.gi_iproj = q("indexer.proj.weight", E, g.idx_heads);
 }
 
+// glm-loop's second pass: a ring of cache rows a looped layer, each one row longer for the shift that puts it a whole
+// number of rows from its layer's cache
+size_t Glm5Model::ds32_ring_need() const {
+    if (!g_.ds32_wide || g_.gl_hi <= 0) return 0;
+    const size_t rows = (size_t) std::min<int64_t>(std::max<int64_t>(max_ctx_, 1), kLoopRing) + 1;
+    return ((rows * gk::kRow * 2 + 255) & ~(size_t) 255) * (size_t) g_.gl_n();
+}
+
 bool Glm5Model::ds32_alloc(std::string& err) {
     const Glm5Geometry& g = g_;
     if (l0_ != 0 || l1_ != g.n_layers) {
@@ -216,7 +225,8 @@ bool Glm5Model::ds32_alloc(std::string& err) {
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
     const int64_t att = std::max<int64_t>(ctx, ds32_top_k_) + g.gl_win;   // (the most rows a token attends)
     const size_t sc = lk::mla_sc_floats(att, g.n_head), part = lk::mla_part_floats(att, g.n_head);
-    const Ds32Carve c = ds32_carve(g, ctx, ds32_top_k_, g.n_layers);
+    const int key_layers = ds32_ekeys_.empty() ? g.n_layers : 0;   // (elastic KV holds them)
+    const Ds32Carve c = ds32_carve(g, ctx, ds32_top_k_, key_layers);
     void *b = nullptr, *d_sc = nullptr, *d_part = nullptr;
     const bool ok = cudaMalloc(&b, c.total * 4) == cudaSuccess && cudaMalloc(&d_sc, sc * 4) == cudaSuccess &&
                     cudaMalloc(&d_part, part * 4) == cudaSuccess;
@@ -257,19 +267,26 @@ bool Glm5Model::ds32_alloc(std::string& err) {
         // the attention's kernels index both banks from kc
         ds32_ring_rows_ = std::min<int64_t>(ctx, kLoopRing);
         const size_t rb = (size_t) gk::kRow * 2, one = ((size_t) (ds32_ring_rows_ + 1) * rb + 255) & ~(size_t) 255;
-        void* r = nullptr;
-        if (cudaMalloc(&r, one * (size_t) g.gl_n()) != cudaSuccess) {
+        void* r = ekv_side();
+        const bool own = r == nullptr;
+        if (own && cudaMalloc(&r, one * (size_t) g.gl_n()) != cudaSuccess) {
             cudaGetLastError();
             err = "glm-loop: the second pass' rings (" + std::to_string(one * (size_t) g.gl_n() >> 20) + " MB) did not allocate";
             return false;
         }
-        ds32_owned_.push_back(r);
+        if (own) ds32_owned_.push_back(r);
         cudaMemset(r, 0, one * (size_t) g.gl_n());
         ds32_ring_.assign((size_t) g.gl_n(), nullptr);
         for (int i = 0; i < g.gl_n(); ++i) {
             const uintptr_t b0 = (uintptr_t) r + one * (size_t) i, k0 = (uintptr_t) fast_->L[(size_t) (g.gl_lo + i)].kc;
             const int64_t d = (int64_t) b0 - (int64_t) k0, m = ((d % (int64_t) rb) + (int64_t) rb) % (int64_t) rb;
             ds32_ring_[(size_t) i] = (uint16_t*) (b0 + (uintptr_t) (m == 0 ? 0 : (int64_t) rb - m));
+            // (loop_rows writes the rows as int32)
+            const int64_t bank = ds32_bank(g.gl_lo + i);
+            if (bank < INT32_MIN || bank + ds32_ring_rows_ > INT32_MAX) {
+                err = "glm-loop: the second pass' ring is too far from its layer's cache to index";
+                return false;
+            }
         }
         std::fprintf(stderr, "glm-loop: layers %d-%d run twice (the second pass: a window of %d positions, rings of %lld rows, "
                              "%.0f MB)\n", g.gl_lo, g.gl_hi - 1, g.gl_win, (long long) ds32_ring_rows_,
@@ -356,12 +373,13 @@ bool Glm5Model::ds32_loop_gate(int ia, float* R, int ldr, const float* y, int ro
 }
 
 uint16_t* Glm5Model::ds32_keys(int il) {
+    if (!ds32_ekeys_.empty()) return ds32_ekeys_[(size_t) (il - l0_)];
     const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, g_.n_layers);
     return (uint16_t*) (ds32_buf_ + c.keys + (size_t) (il - l0_) * c.key_layer);
 }
 
 const double* Glm5Model::ds32_freq() {
-    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, g_.n_layers);
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? g_.n_layers : 0);
     return (const double*) (ds32_buf_ + c.freq);
 }
 
@@ -376,7 +394,7 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass) {
     static const bool dense = getenv("STRATA_DS32_DENSE") != nullptr;
     if (ds32_buf_ == nullptr) { err = "deepseek32: the scratch is not allocated"; return false; }
     if (p >= std::max<int64_t>(max_ctx_, 1)) { err = "deepseek32: position " + std::to_string(p) + " is past the context"; return false; }
-    const Ds32Carve c = ds32_carve(g, std::max<int64_t>(max_ctx_, 1), K, g.n_layers);
+    const Ds32Carve c = ds32_carve(g, std::max<int64_t>(max_ctx_, 1), K, ds32_ekeys_.empty() ? g.n_layers : 0);
     float* buf = ds32_buf_;
     ds32_dump_pos = p;
     const bool pick = !dense && p + 1 > (int64_t) K;   // (more positions than the indexer keeps)
@@ -391,7 +409,7 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass) {
     float* ikraw = buf + c.ikraw;
     float* iw = buf + c.iw;
     float* iq = buf + c.iq;
-    uint16_t* keys = (uint16_t*) (buf + c.keys + (size_t) (il - l0_) * c.key_layer);
+    uint16_t* keys = ds32_keys(il);
     gf::MvJob j[4];
     j[0] = {Ly.rn_qa.q, F->xq, F->x, qa, nullptr, 1.0f, Ly.rn_qa.type, E, QL};
     j[1] = {Ly.lg_kva.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};

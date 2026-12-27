@@ -537,6 +537,24 @@ fully measured.
 | `IQ2_M` ([ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)) | 37.0 GB | 29.8 GB: IQ2_S / IQ3_S; the rest Q8_0 | loads; not fully measured | `--model nemochonk-nano-ggml` |
 | `MXFP4` (ggml-org) | 59.9 GB | 47.9 GB: MXFP4; the rest BF16 | measured: llama.cpp perplexity 11.7124; KL 0.00055 against llama.cpp on the same file, the same top token at 99.0%; decode 116-117 tok/s (llama.cpp 69.8, `-ncmoe 23`); prompts 8K 2,826 tok/s, 32K 5,498 (llama.cpp pp2048 213); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-ggml --quant MXFP4` |
 | `MXFP4_MOE` ([lmstudio-community](https://huggingface.co/lmstudio-community/NemoChonk-Nano-95B-A7B-Preview-GGUF), 2 shards) | 55.2 GB | 47.9 GB: MXFP4 (as Mistral's weights); the rest Q8_0 | measured (the same layout as unsloth's): llama.cpp perplexity 11.7216; KL 0.00141 against llama.cpp on the same file, the same top token at 97.6%; decode 157-160 tok/s (llama.cpp 90.5, `-ncmoe 19`); prompts 8K 3,171 tok/s, 32K 5,670 (llama.cpp pp2048 230); through the server Japanese, effort low / high, a tool round trip and a JSON schema pass | `--model nemochonk-nano-lms` |
+| `UD-Q4_K_XL` ([Kujirachan's CHiPS-Abliterated](https://huggingface.co/Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF), 2 shards; v1.3.303) | 53.4 GB | as unsloth's: the maker rewrote 62 of 1,048 tensors (layers 13-36: the outputs of attention and the mixers, the shared expert, the latent projections) to reduce refusals; the routed experts are unsloth's bytes | speed and server checks below; refusals and accuracy not measured here | `--model nemochonk-nano-chips` |
+| `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q8_K_XL` (the same repo) | 26.8 / 38.3 / 41.4 / 49.9 / 58.0 GB | 23.8 / 34.3 / 37.3 / 45.5 / 47.9 GB | as above | `--model nemochonk-nano-chips --quant UD-IQ2_XXS` ... |
+
+The CHiPS-Abliterated files on an RTX 5090 + 192 GB RAM (RAM tier 60 GB, a 128K context; decode Japanese / code, and a 33.5K-token
+prompt):
+
+| quant | decode tok/s | prompt tok/s |
+| --- | ---: | ---: |
+| UD-IQ2_XXS (every expert in VRAM) | 190 / 190 | 7,370 |
+| UD-Q2_K_XL | 167 / 164 | 7,109 |
+| UD-IQ3_XXS | 163 / 158 | 7,035 |
+| UD-Q3_K_XL | 155 / 145 | 6,927 |
+| UD-Q4_K_XL (default) | 146 / 137 | 6,889 |
+| UD-Q8_K_XL | 110 / 102 | 6,706 |
+
+Each passes Japanese, a tool round trip, a JSON schema and needles in 8.6K and 33.5K tokens through the server; a picture was tried on
+UD-Q4_K_XL only. Take v1.3.303 or later for UD-Q2_K_XL, UD-IQ3_XXS and ggml-org's IQ2_M: before it, prompts over about 26,000 tokens could
+overwrite experts in RAM (CHANGELOG).
 
 ### NemoChonk-Flash (beta)
 
@@ -597,6 +615,12 @@ Measured 2026-12-24 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier: hal
 - **The disk tail skip** is on in the setup's config: a layer's 4th-8th experts are left out when only the SSD has them
   (KL 0.018 -> 0.054 on one text of 511 positions; decode 3.4 -> 8.8 tok/s in the repeated test). `STRATA_GLM_TAIL_SKIP_DISK=0`
   leaves them out wherever they are not in VRAM: 11.9 tok/s, KL 0.27 - faster also with enough RAM, at a clear cost.
+- **Elastic KV** (v1.3.303; the setup's config sets `STRATA_GLM_KV_MIN=4096`): the KV cache and the indexer's keys take 0.61 GB
+  of VRAM while a conversation is short instead of 3.35 GB, the rest is expert slots (15 -> 19 a layer) until the conversation
+  reaches it. RTX 5090, 192 GB of RAM (every expert in RAM), `STRATA_GLM_VRAM_EVICT=lru`, `STRATA_GLM_PCIE_SHARE=0.35`,
+  `STRATA_GLM_RESERVE_MB=700`, two runs each in turn, off -> on: Japanese 11.4 -> 12.0 tok/s, code 9.6 -> 10.0, a new chat
+  after a 19K-token prompt 11.3 -> 11.9; that prompt itself 676-761 tok/s either way. With the same slots the tokens are the same; another
+  number of slots can change a greedy answer after a long prompt, with or without elastic KV.
 - Through the server: Japanese, a second turn, a tool call, needles in 5K / 14K / 24K tokens. The context is set to 32,768. In
   Japanese both files wrote 桁 for 桜 (a character of two tokens): expect such slips at this size.
 - The model always thinks, and at **full effort unless told otherwise**: set `reasoning_effort` to `low` at these speeds.
@@ -654,8 +678,12 @@ drafter is opt-in (setup's `--dflash`; `STRATA_MUSE_DFLASH`, ~3.1 GB of VRAM, th
 | `IQ3_XXS` (ISTA-DASLab's GSQ-RCO; `--model muse-glimmer-gsq`) | 12.6 GB | KL 0.00041, top-1 99.0% | 102 (llama.cpp 107) | 3,027 (llama.cpp 3,707) at 2K | a 12-16 GB NVIDIA GPU (~10 GB on the GPU) |
 | `IQ2_XS` / `IQ2_S` / `IQ3_S` (the same; `--quant`) | 11.0 / 11.8 / 13.4 GB | KL 0.00041 / 0.00042 / 0.00040 | 114 / 108 / 96 (llama.cpp 119 / 113 / 102) | 2,868 / 3,028 / 3,131 (llama.cpp 3,598 / 3,560 / 3,816) at 2K | the same |
 | `3.1bpw` (Ora Computing's; `--model muse-glimmer-ora`) | 10.7 GB | KL 0.00049, top-1 98.8% | 100 (llama.cpp 102) | 3,748 (llama.cpp 3,858) at 2K | a 12-16 GB NVIDIA GPU |
-| `UD-Q4_K_XL` (huihui-ai's abliterated; `--model muse-glimmer-huihui`) | 15.7 GB | KL 0.00043, top-1 98.9% | 87 (llama.cpp 87) | 4,460 (llama.cpp 4,188) at 2K | as UD-Q4_K_XL; refusals removed by its maker |
 | `2.5bpw` (the same; `--quant 2.5bpw`) | 8.9 GB | KL 0.00057, top-1 98.6% | 114 (llama.cpp 115) | 4,004 (llama.cpp 3,893) at 2K | the same |
+| `UD-Q4_K_XL` (huihui-ai's abliterated; `--model muse-glimmer-huihui`) | 15.7 GB | KL 0.00043, top-1 98.9% | 87 (llama.cpp 87) | 4,460 (llama.cpp 4,188) at 2K | as UD-Q4_K_XL; refusals removed by its maker |
+| `Q4_K_M` (synthetic0x's Heretic; `--model muse-glimmer-heretic`) | 16.9 GB | KL 0.00065, top-1 99.1% | 84 (llama.cpp 87) | 5,054 (llama.cpp 4,806) at 2K | as UD-Q4_K_XL; refusals removed by its maker |
+| `IQ4_XS` (the same; `--quant IQ4_XS`) | 15.2 GB | KL 0.00060, top-1 99.0% | 92 (llama.cpp 96) | 5,282 (llama.cpp 5,474) at 2K | the same |
+| `INT4-Q4_K` (mrfakename's abliterated; `--model muse-glimmer-lucid`) | 15.7 GB | KL 0.00050, top-1 99.1% | 92 (llama.cpp 93) | 5,283 (llama.cpp 4,990) at 2K | the same; Meta's image encoder |
+| `Q4_K_M` (the same; `--quant Q4_K_M`) | 16.9 GB | KL 0.00076, top-1 98.9% | 84 (llama.cpp 87) | 5,007 (llama.cpp 4,762) at 2K | the same |
 
 **Other makers' files (v1.3.284).** Three more keys set up the same model from other repos, each pinned to a commit
 with its size and SHA-256, on the same engine path, template and sampling; measured 2026-12-20 the same way as the
@@ -716,6 +744,22 @@ layers (104 of the 731 tensors) are rewritten in the same types. `UD-Q4_K_XL` (1
 (29.6 GB; decode 53 tok/s and a 2K prompt 4,229 tok/s, llama.cpp 53 and 4,125; KL 0.00043; ~29.9 GB of VRAM, so no drafter on a 32 GB GPU). Images use unsloth's mmproj (the repo's is the same byte for byte), `--dflash` Meta's INT4 drafter:
 196 / 160 / 136 tok/s against 91 / 92 / 94 with the n-gram drafts (the same tokens). Measured 2026-12-25 as above (the
 prompt path 0.00042).
+
+**synthetic0x's Heretic and mrfakename's abliterated (v1.3.303).** `muse-glimmer-heretic`: synthetic0x's
+[Heretic GGUFs](https://huggingface.co/synthetic0x/Muse-Glimmer-1.5-30B-Heretic-GGUF) (commit `80365b3`; Apache-2.0), `Q4_K_M` (default) or `--quant IQ4_XS`; images use
+unsloth's mmproj (the repo's own holds the same data at the five places compared). `muse-glimmer-lucid`: mrfakename's
+[abliterated GGUFs](https://huggingface.co/mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF) (commit `765cb7a`; Apache-2.0; made with the Lucid toolkit): `INT4-Q4_K` (default),
+Meta's INT4 file with `attn_output` and `ffn_down` of all 52 layers rewritten - the maker notes that those 104 tensors lose
+the grid Meta trained them on - or `--quant Q4_K_M`; its mmproj and drafter are Meta's byte for byte. Refusals were
+removed by the makers; what such a model writes is the user's responsibility.
+- Measured 2026-12-27 on another PC than the rows above (the same RTX 5090, a Ryzen 9 9950X) and another text (5,110
+  positions, English / Japanese / code): compare with the llama.cpp numbers beside them. Prompt path KL 0.00070 /
+  0.00068 (Heretic Q4_K_M / IQ4_XS), 0.00059 / 0.00070 (mrfakename's INT4-Q4_K / Q4_K_M).
+- `--dflash` with Meta's drafter, code / an explanation / Japanese: Heretic Q4_K_M 165 / 162 / 160 tok/s against 88 / 90 / 92
+  with the n-gram drafts, IQ4_XS 179 / 174 / 140 against 95 / 99 / 92; mrfakename's INT4-Q4_K 220 / 203 / 140 against
+  96 / 98 / 92, Q4_K_M 170 / 156 / 131 against 87 / 90 / 85. The same tokens every time.
+- Stopping: 24 short questions (greedy and temperature 1.0) and a three-turn chat on each of the four files - every answer
+  ended by itself, none ran on. Refusal rates, MMLU and long reasoning were not measured here.
 
 The four files with refusals edited out, beside unsloth's (RTX 5090, `reasoning_effort` low, greedy, one run each).
 Refusals are counted by a word-pattern classifier, so an answer that changes the subject or turns the request into satire counts
