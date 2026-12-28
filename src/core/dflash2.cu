@@ -525,6 +525,46 @@ __device__ __forceinline__ float sel_at(const uint8_t* row, int r, int type) {
     return type == 12 ? q4_k_at(row, r) : q8_0_at(row, r);
 }
 
+// a block a row: the row's kTopK best of its chunks' candidates (k_select's order: the larger value, then the lower
+// index), left in the row's first kTopK entries - the walk below did it a row after another
+__global__ void __launch_bounds__(256) k_topk_row(float* __restrict__ tv, int* __restrict__ ti, int n_cand) {
+    __shared__ float cv[kTkCh * kTopK];
+    __shared__ int ci[kTkCh * kTopK];
+    __shared__ float bv[8];
+    __shared__ int bi[8];
+    const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5;
+    float* v0 = tv + (size_t) blockIdx.x * n_cand;
+    int* i0 = ti + (size_t) blockIdx.x * n_cand;
+    for (int i = threadIdx.x; i < n_cand; i += blockDim.x) {
+        ci[i] = i0[i];
+        cv[i] = ci[i] < 0 ? -INFINITY : v0[i];
+    }
+    __syncthreads();
+    for (int k = 0; k < kTopK; ++k) {
+        float v = -INFINITY;
+        int idx = 0x7fffffff;
+        for (int i = threadIdx.x; i < n_cand; i += blockDim.x)
+            if (cv[i] > v || (cv[i] == v && i < idx)) { v = cv[i]; idx = i; }
+        for (int o = 16; o > 0; o >>= 1) {
+            const float v2 = __shfl_xor_sync(0xffffffffu, v, o);
+            const int i2 = __shfl_xor_sync(0xffffffffu, idx, o);
+            if (v2 > v || (v2 == v && i2 < idx)) { v = v2; idx = i2; }
+        }
+        if (lane == 0) { bv[wp] = v; bi[wp] = idx; }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            float bvv = bv[0];
+            int bii = bi[0];
+            for (int w2 = 1; w2 < 8; ++w2)
+                if (bv[w2] > bvv || (bv[w2] == bvv && bi[w2] < bii)) { bvv = bv[w2]; bii = bi[w2]; }
+            v0[k] = bvv;
+            i0[k] = bii < n_cand ? ci[bii] : 0;
+            if (bii < n_cand) cv[bii] = -INFINITY;
+        }
+        __syncthreads();
+    }
+}
+
 // the greedy walk (one block of 256): rows 1 .. nb - 1 (tv / ti / gate index r = row - 1), each row's top kTopK out
 // of its chunks' candidates, the selector's scores, the pick and its confidence; stops below p_min.  out: n, then the
 // tokens; conf: the picks' confidences
@@ -532,13 +572,9 @@ __global__ void __launch_bounds__(256) k_select(const float* __restrict__ tv, co
                                                 const float* __restrict__ gate, const uint8_t* __restrict__ pred,
                                                 const uint8_t* __restrict__ succ, int sel_type, const int* __restrict__ y,
                                                 int rows, float p_min, int* __restrict__ out, float* __restrict__ conf) {
-    __shared__ float cv[kTkCh * kTopK];
-    __shared__ int ci[kTkCh * kTopK];
     __shared__ float pg[kRank];
     __shared__ float top_v[kTopK], score[kTopK];
     __shared__ int top_i[kTopK];
-    __shared__ float bv[8];
-    __shared__ int bi[8];
     __shared__ int prev, stop;
     const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5;
     const size_t rb = sel_type == 12 ? (size_t) (kRank / 256) * 144 : (size_t) (kRank / 32) * 34;
@@ -549,38 +585,14 @@ __global__ void __launch_bounds__(256) k_select(const float* __restrict__ tv, co
     }
     __syncthreads();
     for (int r = 0; r < rows; ++r) {
-        for (int i = threadIdx.x; i < n_cand; i += blockDim.x) {
-            cv[i] = tv[(size_t) r * n_cand + i];
-            ci[i] = ti[(size_t) r * n_cand + i];
-            if (ci[i] < 0) cv[i] = -INFINITY;
+        if (threadIdx.x < kTopK) {   // (k_topk_row's)
+            top_v[threadIdx.x] = tv[(size_t) r * n_cand + threadIdx.x];
+            top_i[threadIdx.x] = ti[(size_t) r * n_cand + threadIdx.x];
         }
         // pred[prev] . gate_r
         for (int i = threadIdx.x; i < kRank; i += blockDim.x)
             pg[i] = sel_at(pred + (size_t) prev * rb, i, sel_type) * gate[(size_t) r * kRank + i];
         __syncthreads();
-        for (int k = 0; k < kTopK; ++k) {
-            float v = -INFINITY;
-            int idx = 0x7fffffff;
-            for (int i = threadIdx.x; i < n_cand; i += blockDim.x)
-                if (cv[i] > v || (cv[i] == v && i < idx)) { v = cv[i]; idx = i; }
-            for (int o = 16; o > 0; o >>= 1) {
-                const float v2 = __shfl_xor_sync(0xffffffffu, v, o);
-                const int i2 = __shfl_xor_sync(0xffffffffu, idx, o);
-                if (v2 > v || (v2 == v && i2 < idx)) { v = v2; idx = i2; }
-            }
-            if (lane == 0) { bv[wp] = v; bi[wp] = idx; }
-            __syncthreads();
-            if (threadIdx.x == 0) {
-                float bvv = bv[0];
-                int bii = bi[0];
-                for (int w2 = 1; w2 < 8; ++w2)
-                    if (bv[w2] > bvv || (bv[w2] == bvv && bi[w2] < bii)) { bvv = bv[w2]; bii = bi[w2]; }
-                top_v[k] = bvv;
-                top_i[k] = bii < n_cand ? ci[bii] : 0;
-                if (bii < n_cand) cv[bii] = -INFINITY;
-            }
-            __syncthreads();
-        }
         // the scores: warp wp takes candidates 2 wp, 2 wp + 1
         for (int c = 2 * wp; c < 2 * wp + 2; ++c) {
             const uint8_t* srow = succ + (size_t) top_i[c] * rb;
@@ -1498,7 +1510,8 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
     } else if (D->mq && ow.type != 0 && strata::prefill::mmq::supported(ow.type)) {
         if (!dmm(D, ow, E, V, D->hn, D->hnq, D->logits, R, s)) { err = "dflash: output head"; return false; }
     } else if (gf::mvn_supported(ow.type)) {
-        if (!gf::mvn(&o, 1, R, s)) { err = "dflash: output head"; return false; }
+        // (Q6_K: mvn_mv's kernels take two rows a warp - the head is a warp a row either way, the same sums)
+        if (!(ow.type == 14 ? gf::mvn_mv(&o, 1, R, s) : gf::mvn(&o, 1, R, s))) { err = "dflash: output head"; return false; }
     } else {
         for (int i = 0; i < R; ++i) {
             gf::MvJob ot = o;
@@ -1511,6 +1524,7 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
     if (!dmm(D, D->sel_h, E, kRank, D->hn, D->hnq, D->gate, R, s)) { err = "dflash: selector_hidden"; return false; }
     const int chunk = (V + kTkCh - 1) / kTkCh;
     k_topk_part<<<dim3(kTkCh, R), 256, (size_t) chunk * sizeof(float), s>>>(D->logits, V, chunk, D->tk_v, D->tk_i);
+    k_topk_row<<<R, 256, 0, s>>>(D->tk_v, D->tk_i, kTkCh * kTopK);
     k_select<<<1, 256, 0, s>>>(D->tk_v, D->tk_i, kTkCh * kTopK, D->gate, D->sel_pred, D->sel_succ, D->sel_type, D->y_d, R,
                                D->p_min,
                                D->res_d, D->res_conf_d);

@@ -6012,6 +6012,20 @@ bool Glm5Model::set_cpu_lane_threads(int n) {
     return any;
 }
 
+bool Glm5Model::windows_in_vram() const {
+#if defined(STRATA_USE_HIP)
+    return false;   // (the rules it switches were measured on CUDA)
+#else
+    int64_t want = 0, have = 0;
+    for (const Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
+        if (m->fast_ == nullptr) return false;
+        for (int il = m->l0_; il < m->l1_; ++il) want += m->fast_->L[(size_t) il].moe ? m->g_.n_expert : 0;
+        have += m->fast_->pool_slots;
+    }
+    return want > 0 && have >= want;
+#endif
+}
+
 Glm5Model::FastStats Glm5Model::fast_stats() const {
     FastStats s;
     for (const Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {

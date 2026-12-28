@@ -76,7 +76,8 @@ void add_rms_rows(float* R, int ldr, const float* add, const float* w, float eps
 /// The causal conv over T rows of x ([T][C]) with the carried state ([C][d_conv - 1], the oldest first):
 /// out[t][c] = silu(sum_i kW[c][i] * in(t - (d_conv - 1) + i, c)), then the state holds the last d_conv - 1 rows.
 void conv_rows(const float* x, int T, int C, const float* kW, int d_conv, float* conv_state, float* out,
-               cudaStream_t s);
+               cudaStream_t s,
+               float* save = nullptr);   // (save: conv_state as it was before the rows)
 /// In place on the conv rows h ([T][C]: a row's q heads, then its k heads, then v): every q and k head L2-normed over
 /// S, q scaled by 1 / sqrt(S).  S <= 128.
 void gdn_prep_rows(float* h, int T, int C, int h_k, int S, float eps, cudaStream_t s);
@@ -99,7 +100,8 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
 /// (gdn_out_norm's, z / ssm_norm / out_eps) into y [T][h_v][S] and y's q8_1 (yq, may be null).  S 128.
 void gdn_core(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
               bool prep, float eps, const float* dt_bias, const float* ssm_a, const float* z, const float* ssm_norm,
-              float out_eps, float* y, void* yq, cudaStream_t s);
+              float out_eps, float* y, void* yq, cudaStream_t s,
+              float* save = nullptr);   // (save: the state as it was before the rows)
 /// The token path's delta-net middle after the qkv / z projection in one launch (CUDA sm_90+, a cluster of h_v / h_k
 /// blocks a k head): alpha / beta (F32 or BF16 (ab_bf16) rows w_alpha / w_beta [h_v][n_in] against x: mv's sums), conv_silu_step, then
 /// gdn_core with prep (T 1) - the same bits as those launches (gdn_core_parity).  h_out (the conv rows, may be null)

@@ -827,6 +827,14 @@ bool Glm5Model::verify_attn_v41(int il, int64_t p0, int tb, int T, cudaStream_t 
 
 // verify_moe's first launch: the router's logits (and, STRATA_GLM_SH_LATE=0, the shared expert's gate / up) of the
 // columns tb .. tb + T - 1 - apart, so a layer's graph can carry it (verify_part_q4x)
+// the shared expert's gate row goes with the router's launch (verify_moe_router): the router alone there and in floats
+// (one mvn_kernel_f launch for both).  STRATA_GLM_SHG_EARLY=0: a launch of its own in verify_moe
+template <typename G, typename L>
+static bool verify_sh_gate_early(const G& g, const L& Ly, bool router_alone) {
+    static const bool on = [] { const char* v = getenv("STRATA_GLM_SHG_EARLY"); return v == nullptr || std::atoi(v) != 0; }();
+    return on && router_alone && g.qwen35() && Ly.sh_gate_w != nullptr &&
+           (Ly.router_type == gf::kTypeF32 || Ly.router_type == gf::kTypeBF16);
+}
 bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::string& err) {
     FastState* F = fast_;
     auto* V = (VerifyBuf*) vb_;
@@ -841,7 +849,11 @@ bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::st
             Ly.sh_gate.type, E, FFs};
     j[2] = {Ly.sh_up.q, (uint8_t*) V->xq + tb * q8e, nullptr, V->sh_u + (size_t) tb * FFs, nullptr, 1.0f,
             Ly.sh_up.type, E, FFs};
-    const int nj = verify_sh_late() && FFs > 0 ? 1 : 3;
+    int nj = verify_sh_late() && FFs > 0 ? 1 : 3;
+    // the shared expert's gate row with the router's (as fast_moe): a launch of its own - one block, one row - held the
+    // experts' launch back ~6 us a layer (RTX 5090)
+    if (verify_sh_gate_early(g, Ly, nj == 1))
+        j[nj++] = {Ly.sh_gate_w, nullptr, V->x + (size_t) tb * E, V->q35_shg + tb, nullptr, 1.0f, gf::kTypeF32, E, 1};
     if (!(g.arch == 0 || g.ink || g.ling ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : gf::mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
     return true;
 }
@@ -998,7 +1010,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // (any model: a fetch with no spare left lands in its column's scratch set, so two columns sharing a set would
     // have the later fetch overwrite the earlier one's experts before the batched launches read them - qwen4exp's
     // 5-column MTP windows shared set 3 among columns 3-5 until 2026-10-31; a launch a column reads each in time)
-    if (g.qwen35() && Ly.sh_gate_w != nullptr) {   // the shared expert's gate logit a column (sigmoid below)
+    if (g.qwen35() && Ly.sh_gate_w != nullptr && !verify_sh_gate_early(g, Ly, verify_sh_late() && FFs > 0)) {   // the shared expert's gate logit a column (sigmoid below)
         gf::MvJob jg = {Ly.sh_gate_w, nullptr, V->x + (size_t) tb * E, V->q35_shg + tb, nullptr, 1.0f, gf::kTypeF32, E, 1};
         if (!(g.ink ? glm_mvn(&jg, 1, T, s) : g.q4x ? q4x_mvn(&jg, 1, T, s) : gf::mvn(&jg, 1, T, s))) { err = "qwen35 verify: the shared expert's gate"; return false; }
     }
@@ -2629,7 +2641,23 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
     if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
     if (prof) F->mark("q4w_mtp_commit");
     int li = 0;
-    for (int il = l0_; il < l1_; ++il) {
+    // the recurrence, the output norm and y's q8_1 in one launch (q35::gdn_core after the prep - the rows, gates and
+    // betas stay for the rewind's replay; the same bits, gdn_core_parity).  STRATA_Q4X_GDN_FUSE=0: the three launches.
+    // Off by default with HIP, as the token path's
+    static const bool gdn_fuse = [] {
+        const char* v = getenv("STRATA_Q4X_GDN_FUSE");
+#if defined(STRATA_USE_HIP)
+        if (v == nullptr) return (q35::hip_path() & 2) != 0;   // (the AMD path, STRATA_HIP_PATH bit 2)
+        return std::atoi(v) != 0;
+#else
+        return v == nullptr || std::atoi(v) != 0;
+#endif
+    }();
+    // the states before the window, for the rewind: saved by the launches that read them (30 layers' copies ahead of the
+    // window were ~170 us of its ~7 ms, RTX 5090); STRATA_Q4X_SNAP_COPY=1: the copies
+    static const bool snap_copy = [] { const char* v = getenv("STRATA_Q4X_SNAP_COPY"); return v != nullptr && std::atoi(v) != 0; }();
+    const bool snap_in = !snap_copy && gdn_fuse && Sd == 128;
+    for (int il = l0_; il < l1_ && !snap_in; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) continue;
         cudaMemcpyAsync(V->q35_snap + (size_t) li * state_n, Ly.gdn_state, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
@@ -2758,24 +2786,14 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 j[3] = {Ly.beta_w.q, V->xq, V->x, beta, nullptr, 1.0f, Ly.beta_w.type, E, HV};
                 if (!q4x_mvn(j, 4, T, s)) { err = "qwen4exp verify: the delta-net projections"; return false; }
                 if (prof) F->mark("q4w_gdn_mv");
-                q35::conv_rows(qkv, T, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, rws, s);
+                q35::conv_rows(qkv, T, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, rws, s,
+                               snap_in ? V->q35_csnap + (size_t) li * conv_n : nullptr);
                 q35::gdn_prep_gates(rws, T, C, HK, Sd, g.norm_eps, alpha, beta, Ly.dt_bias, Ly.ssm_a, HV, s);
                 if (prof) F->mark("q4w_gdn_conv");
-                // the recurrence, the output norm and y's q8_1 in one launch (q35::gdn_core after the prep above - the rows,
-                // gates and betas stay for the rewind's replay; the same bits, gdn_core_parity).  STRATA_Q4X_GDN_FUSE=0: the
-                // three launches.  Off by default with HIP, as the token path's
-                static const bool gdn_fuse = [] {
-                    const char* v = getenv("STRATA_Q4X_GDN_FUSE");
-    #if defined(STRATA_USE_HIP)
-                    if (v == nullptr) return (q35::hip_path() & 2) != 0;   // (the AMD path, STRATA_HIP_PATH bit 2)
-                    return std::atoi(v) != 0;
-    #else
-                    return v == nullptr || std::atoi(v) != 0;
-    #endif
-                }();
                 if (gdn_fuse && Sd == 128) {
                     q35::gdn_core(Ly.gdn_state, rws, T, C, alpha, beta, Sd, HK, HV, false, g.norm_eps, nullptr, nullptr,
-                                  V->q35_z, Ly.ssm_norm, g.norm_eps, V->q35_y, V->q35_yq, s);
+                                  V->q35_z, Ly.ssm_norm, g.norm_eps, V->q35_y, V->q35_yq, s,
+                                  snap_in ? V->q35_snap + (size_t) li * state_n : nullptr);
                     if (prof) F->mark("q4w_gdn_scan");
                 } else {
                     q35::gdn_scan(Ly.gdn_state, rws, T, C, alpha, beta, Sd, HK, HV, V->q35_o, s);

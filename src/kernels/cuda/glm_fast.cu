@@ -20,6 +20,9 @@
 #endif
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#if !defined(STRATA_USE_HIP)
+#include <cooperative_groups.h>
+#endif
 #include "strata/kernels/packed_bytes.hpp"
 
 #define GGML_COMMON_DECL_CUDA
@@ -1759,6 +1762,9 @@ __global__ void __launch_bounds__(256) mvn_kernel_ts(const __grid_constant__ MvB
     const int blk0 = ji ? b.blk_end[ji - 1] : 0;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row = (bid - blk0) * RPB + warp / SPLIT, part = warp % SPLIT;
+    if (b.pf && row < J.n_out)
+        mv_prefetch_l2((const uint8_t*) J.w + (size_t) row * rbytes<T>(J.n_in), rbytes<T>(J.n_in), lane, part, SPLIT);
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any read of what an earlier kernel writes)
     using Fm = F<T>;
     const int xs = J.xs ? J.xs : J.n_in / 32;
     const size_t ys = J.ys ? (size_t) J.ys : (size_t) J.n_out;
@@ -1805,6 +1811,90 @@ __global__ void __launch_bounds__(256) mvn_kernel_ts(const __grid_constant__ MvB
         }
     }
 }
+
+#if !defined(STRATA_USE_HIP)
+// A verify window's Q8_0 rows (mvn_mv), 8 rows a block and every byte read once: the weight words go into registers
+// before the PDL wait (a weight: nothing writes it), the NC activations into shared memory after it, so the dots wait on
+// no memory.  SP 4: a row's four parts (mvn_kernel_ts' split) on a cluster of four blocks.  IT: a warp's calls a lane and
+// part (n_in = 256 * IT * SP).  The terms, their order and the parts' sum are mvn_kernel_t's / mvn_kernel_ts': the same bits
+template<int NC, int IT, int SP>
+__global__ void __launch_bounds__(256) mvn_kernel_q8s(const __grid_constant__ MvBatch b) {
+    const int grp = (int) blockIdx.x / SP;
+    int ji = 0;
+    while (ji < b.n - 1 && grp >= b.blk_end[ji]) ++ji;
+    const MvJob& J = b.j[ji];
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int part = SP == 1 ? 0 : (int) blockIdx.x % SP, row = (grp - (ji ? b.blk_end[ji - 1] : 0)) * 8 + warp;
+    const int kb0 = part * IT * 8;
+    uint32_t wa[IT], wb[IT];
+    float wd[IT];
+    if (row < J.n_out) {
+        const uint8_t* w = (const uint8_t*) J.w + (size_t) row * rbytes<8>(J.n_in);
+#pragma unroll
+        for (int i = 0; i < IT; ++i) {
+            const uint8_t* p = w + (size_t) (kb0 + 8 * i + (lane >> 2)) * sizeof(block_q8_0);
+            const uint8_t* q = p + 2 + 8 * (lane & 3);   // (d, then the 32 bytes: 2-byte aligned)
+            const uint32_t mis = (uint32_t) (uintptr_t) q & 2u;
+            const uint32_t* a = (const uint32_t*) (q - mis);
+            const uint32_t w0 = a[0], w1 = a[1], w2 = a[mis != 0u ? 2 : 1];
+            wa[i] = __funnelshift_r(w0, w1, 8u * mis);
+            wb[i] = __funnelshift_r(w1, w2, 8u * mis);
+            wd[i] = __half2float(((const block_q8_0*) p)->d);
+        }
+    }
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any read of what an earlier kernel writes)
+    __shared__ __align__(8) int xq[NC][IT * 64];
+    __shared__ float xd[NC][IT * 8];
+    __shared__ float s_part[NC][8];
+    const block_q8_1* x = (const block_q8_1*) J.xq + kb0;
+    const int xs = J.xs ? J.xs : J.n_in / 32;
+    const size_t ys = J.ys ? (size_t) J.ys : (size_t) J.n_out;
+    for (int e = threadIdx.x; e < NC * IT * 64; e += 256) {
+        const int c = e / (IT * 64), r = e % (IT * 64);
+        xq[c][r] = ((const int*) x[(size_t) c * xs + r / 8].qs)[r & 7];
+    }
+    for (int e = threadIdx.x; e < NC * IT * 8; e += 256)
+        xd[e / (IT * 8)][e % (IT * 8)] = __low2float(x[(size_t) (e / (IT * 8)) * xs + e % (IT * 8)].ds);
+    __syncthreads();
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        float acc = 0.0f;
+        if (row < J.n_out) {
+#pragma unroll
+            for (int i = 0; i < IT; ++i) {
+                const int2 u = *(const int2*) &xq[c][64 * i + 2 * lane];
+                int sumi = __dp4a((int) wa[i], u.x, 0);
+                sumi = __dp4a((int) wb[i], u.y, sumi);
+                acc += wd[i] * xd[c][8 * i + (lane >> 2)] * float(sumi);
+            }
+        }
+        const float v = warp_sum(acc);
+        if (lane == 0) {
+            if constexpr (SP == 1) {
+                if (row < J.n_out) J.y[(size_t) c * ys + row] = J.alpha * v + (J.bias ? J.bias[row] : 0.0f);
+            } else {
+                s_part[c][warp] = v;
+            }
+        }
+    }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    if constexpr (SP > 1) {
+        cooperative_groups::cluster_group cl = cooperative_groups::this_cluster();
+        cl.sync();
+        if (part == 0) {
+            const int c = threadIdx.x / 8, r = row - warp + (int) (threadIdx.x % 8);   // (a thread an output)
+            if (c < NC && r < J.n_out) {
+                float t = 0.0f;
+#pragma unroll
+                for (int p = 0; p < SP; ++p) t += *cl.map_shared_rank(&s_part[c][threadIdx.x % 8], (unsigned) p);
+                J.y[(size_t) c * ys + r] = J.alpha * t + (J.bias ? J.bias[r] : 0.0f);
+            }
+        }
+        cl.sync();
+    }
+#endif
+}
+#endif
 
 // ... mvn_kernel_t / mvn_kernel_ts with R rows a warp (a warp group): each column's activation blocks loaded once
 // for both rows - at 3+ columns the window's Q4_K GEMVs were bound by those loads (Muse-Glimmer's 7-column gate/up
@@ -5684,6 +5774,68 @@ int mv_split_rule(int type, int n_out) {
 #endif
 }
 
+#if !defined(STRATA_USE_HIP)
+template<int NC, int IT, int SP>
+static bool mvn_q8s_go(const MvBatch& J, cudaStream_t s) {
+    cudaLaunchConfig_t cfg = {};
+    cfg.gridDim = dim3((unsigned) (J.blk_end[J.n - 1] * SP));
+    cfg.blockDim = dim3(256);
+    cfg.stream = s;
+    cudaLaunchAttribute at[2];
+    int na = 0;
+    if (SP > 1) {
+        at[na].id = cudaLaunchAttributeClusterDimension;
+        at[na].val.clusterDim.x = SP;
+        at[na].val.clusterDim.y = 1;
+        at[na++].val.clusterDim.z = 1;
+    }
+    if (pdl_attr_ok(s)) {
+        at[na].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+        at[na++].val.programmaticStreamSerializationAllowed = 1;
+    }
+    cfg.attrs = at;
+    cfg.numAttrs = na;
+    if (cudaLaunchKernelEx(&cfg, mvn_kernel_q8s<NC, IT, SP>, J) == cudaSuccess) return true;
+    (void) cudaGetLastError();   // (refused: the caller's kernels)
+    return false;
+}
+template<int IT, int SP>
+static bool mvn_q8s_nc(const MvBatch& J, int nc, cudaStream_t s) {
+    switch (nc) {
+        case 2: return mvn_q8s_go<2, IT, SP>(J, s);
+        case 3: return mvn_q8s_go<3, IT, SP>(J, s);
+        case 4: return mvn_q8s_go<4, IT, SP>(J, s);
+        case 5: return mvn_q8s_go<5, IT, SP>(J, s);
+        case 6: return mvn_q8s_go<6, IT, SP>(J, s);
+        case 7: return mvn_q8s_go<7, IT, SP>(J, s);
+        case 8: return mvn_q8s_go<8, IT, SP>(J, s);
+        default: return false;
+    }
+}
+// mvn_kernel_q8s where it applies (one Q8_0 job of a shape below, the split mvn_mv picked for it); false: not launched.
+// STRATA_GLM_MVN_Q8S: a mask of the shapes - 1: 4096 in, a warp a row (the delta-net's output), 2: 8192 in, four parts
+// (the hyper-connections' down rows); 0: off.  (Not 2048 or 256 in: slower / no gain, RTX 5090 - many more blocks)
+static bool mvn_q8s(const MvBatch& b, int nc, int split, cudaStream_t s) {   // (b.blk_end: 8-row groups)
+    const MvJob& J = b.j[0];
+    static const int mask = [] {
+        const char* v = getenv("STRATA_GLM_MVN_Q8S");
+        int dev = 0, cc = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, dev);
+        return cc < 9 ? 0 : v == nullptr ? 3 : std::atoi(v);
+    }();
+    if (mask == 0) return false;
+    int rows = 0;
+    for (int i = 0; i < b.n; ++i) {
+        if (((uintptr_t) b.j[i].w & 3) != 0 || b.j[i].n_in != J.n_in) return false;
+        rows += b.j[i].n_out;
+    }
+    if ((mask & 1) && split == 1 && J.n_in == 4096 && rows <= 2720) return mvn_q8s_nc<16, 1>(b, nc, s);
+    if ((mask & 2) && split == 4 && J.n_in == 8192 && rows <= 512) return mvn_q8s_nc<8, 4>(b, nc, s);
+    return false;
+}
+#endif
+
 bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
     if (nc == 1) return mv(jobs, n, s);
     if (n <= 0 || n > kMaxMvJobs || nc < 1) return false;
@@ -5747,6 +5899,7 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
     const int q6k_force = g_q6k_force.load(std::memory_order_relaxed);
     const bool q6k_split = q6k_force >= 0 ? q6k_force != 0 : mv_tune().q6k_split;
     bool done[kMaxMvJobs] = {};
+    const int pf = mvn_launch_pdl();   // (PDL + the early L2 pull, as mvn's; STRATA_GLM_MVN_PDL=0: plain launches)
     constexpr int kTyped[] = {14, 8, 12, 13, 143};   // (143: PTQ1_0, the Ternary Bonsai GEMVs; Q2_0 stays generic - other models use it)
     if (typed) {
         for (const int T : kTyped) {
@@ -5765,6 +5918,7 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             const int split = sforce > 0 ? sforce
                             : split_env >= 0 ? (split_env == 2 || split_env == 4 ? split_env : 1)
                             : (acc < 256 || (q6k_split && T == 14 && acc <= 4096)) ? 4 : 1;
+            if (T == 8 && mvn_q8s(b, nc, split, s)) continue;
             // (3+ columns: two rows a warp, mvn_kernel_t2 - the same bits; STRATA_GLM_MVN_2ROW=0: one.  Q4_K / Q5_K / Q6_K
             // only by default: Q8_0 measured slower two rows a warp - RTX 5090, synthetic rows, 7 columns: 6656 x 19968
             // 145 -> 270 us, 19968 x 6656 gate+up 227 -> 284, while Q4_K / Q5_K / Q6_K gained 15-32%.  =2: Q8_0 too)
@@ -5866,23 +6020,23 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             }
 #define GF_MVNS(TT, SP)                                                                  \
             switch (nc) {                                                                \
-                case 2: mvn_kernel_ts<TT, SP, 2><<<acc, 256, 0, s>>>(b); break;          \
-                case 3: mvn_kernel_ts<TT, SP, 3><<<acc, 256, 0, s>>>(b); break;          \
-                case 4: mvn_kernel_ts<TT, SP, 4><<<acc, 256, 0, s>>>(b); break;          \
-                case 5: mvn_kernel_ts<TT, SP, 5><<<acc, 256, 0, s>>>(b); break;          \
-                case 6: mvn_kernel_ts<TT, SP, 6><<<acc, 256, 0, s>>>(b); break;          \
-                case 7: mvn_kernel_ts<TT, SP, 7><<<acc, 256, 0, s>>>(b); break;          \
-                default: mvn_kernel_ts<TT, SP, 8><<<acc, 256, 0, s>>>(b); break;         \
+                case 2: mvn_go(mvn_kernel_ts<TT, SP, 2>, acc, s, b, pf); break;          \
+                case 3: mvn_go(mvn_kernel_ts<TT, SP, 3>, acc, s, b, pf); break;          \
+                case 4: mvn_go(mvn_kernel_ts<TT, SP, 4>, acc, s, b, pf); break;          \
+                case 5: mvn_go(mvn_kernel_ts<TT, SP, 5>, acc, s, b, pf); break;          \
+                case 6: mvn_go(mvn_kernel_ts<TT, SP, 6>, acc, s, b, pf); break;          \
+                case 7: mvn_go(mvn_kernel_ts<TT, SP, 7>, acc, s, b, pf); break;          \
+                default: mvn_go(mvn_kernel_ts<TT, SP, 8>, acc, s, b, pf); break;         \
             }
 #define GF_MVN1(TT)                                                                      \
             switch (nc) {                                                                \
-                case 2: mvn_kernel_t<TT, 2><<<acc, 256, 0, s>>>(b); break;               \
-                case 3: mvn_kernel_t<TT, 3><<<acc, 256, 0, s>>>(b); break;               \
-                case 4: mvn_kernel_t<TT, 4><<<acc, 256, 0, s>>>(b); break;               \
-                case 5: mvn_kernel_t<TT, 5><<<acc, 256, 0, s>>>(b); break;               \
-                case 6: mvn_kernel_t<TT, 6><<<acc, 256, 0, s>>>(b); break;               \
-                case 7: mvn_kernel_t<TT, 7><<<acc, 256, 0, s>>>(b); break;               \
-                default: mvn_kernel_t<TT, 8><<<acc, 256, 0, s>>>(b); break;              \
+                case 2: mvn_go(mvn_kernel_t<TT, 2>, acc, s, b, pf); break;               \
+                case 3: mvn_go(mvn_kernel_t<TT, 3>, acc, s, b, pf); break;               \
+                case 4: mvn_go(mvn_kernel_t<TT, 4>, acc, s, b, pf); break;               \
+                case 5: mvn_go(mvn_kernel_t<TT, 5>, acc, s, b, pf); break;               \
+                case 6: mvn_go(mvn_kernel_t<TT, 6>, acc, s, b, pf); break;               \
+                case 7: mvn_go(mvn_kernel_t<TT, 7>, acc, s, b, pf); break;               \
+                default: mvn_go(mvn_kernel_t<TT, 8>, acc, s, b, pf); break;              \
             }
 #define GF_MVNT(TT)                                                                      \
             if (split == 4) { GF_MVNS(TT, 4) } else if (split == 2) { GF_MVNS(TT, 2) } else { GF_MVN1(TT) }

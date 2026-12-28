@@ -79,9 +79,12 @@ int run(int HK, int HV, int reps) {
         gf::quantize_q8_1(y, yq, T * V, s);
         (void) token;
     };
+    float* save = nullptr;   // (the state before the rows, as a verify window keeps it for its rewind)
+    ck(cudaMalloc(&save, st0.size() * 4), "m");
+    float* save_to = nullptr;
     const auto new_way = [&](int T, bool token) {
         if (!token) q35::gdn_prep_gates(h, T, C, HK, S, eps, al, be, dt, A, HV, s);
-        q35::gdn_core(st, h, T, C, al, be, S, HK, HV, token, eps, dt, A, z, nrm, out_eps, y, yq, s);
+        q35::gdn_core(st, h, T, C, al, be, S, HK, HV, token, eps, dt, A, z, nrm, out_eps, y, yq, s, save_to);
     };
     int bad = 0;
     for (int token = 1; token >= 0; --token)
@@ -89,8 +92,15 @@ int run(int HK, int HV, int reps) {
             std::vector<uint8_t> r[2][3];
             for (int v = 0; v < 2; ++v) {
                 reset();
+                save_to = v == 1 && !token ? save : nullptr;
+                ck(cudaMemset(save, 0, st0.size() * 4), "save");
                 v == 0 ? old_way(T, token) : new_way(T, token);
                 ck(cudaStreamSynchronize(s), "run");
+                if (save_to != nullptr && std::memcmp(down(save, st0.size() * 4).data(), st0.data(), st0.size() * 4) != 0) {
+                    std::printf("window T=%d: the saved state differs\n", T);
+                    ++bad;
+                }
+                save_to = nullptr;
                 r[v][0] = down(st, st0.size() * 4);
                 r[v][1] = down(y, (size_t) T * V * 4);
                 r[v][2] = down(yq, (size_t) T * V / 32 * 36);
@@ -124,6 +134,7 @@ int run(int HK, int HV, int reps) {
     for (auto p : sts) cudaFree(p);
     for (float* p : {h, al, be, st0d, z, dt, A, nrm, o, y}) cudaFree(p);
     cudaFree(yq);
+    cudaFree(save);
     cudaStreamDestroy(s);
     return bad;
 }

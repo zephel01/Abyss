@@ -546,6 +546,8 @@ public:
         uint64_t mirror_b0 = 0, mirror_b1 = 0;   // expert bytes read from the shards' drive / the mirror (STRATA_GLM_MIRROR)
     };
     FastStats fast_stats() const;
+    /// CUDA with a pool slot for every expert: a verify window then never waits for the host (the drafting gate's rules)
+    bool windows_in_vram() const;
     /// The run's facts for the server's INFO line (Abyss Terminal): the lane that computes the RAM tier's experts
     /// ("cpu" / "igpu" / "exl3" / "off"), the drafter ("mtp" GLM's NextN block, "nextn" qwen35moe's, "dspark",
     /// "none"), the disk tail skip's rank (0 = off), expert deferral, a shard mirror, an expert helper card.

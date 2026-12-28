@@ -7,6 +7,19 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.307 - 2026-12-28
+
+**Qwen4-35B-A3B decodes ~12% faster with its DFlash 2 drafter, Japanese ~16% (NVIDIA; measured on an RTX 5090).** The answers are the same tokens.
+- RTX 5090, UD-Q4_K_XL, 512-token greedy answers, v1.3.306 and this version in turns, two runs each, tok/s: Japanese 273 -> 326, 259 -> 258, English prose
+  318 -> 358, code 436 -> 516, JSON 474 -> 541, a code edit 595 -> 658. 8 Japanese prompts: 276 -> 320 (geometric mean; the worst -2%).
+- A verify window's launches overlap more, its Q8_0 matrices and the delta net's state are read once instead of several times (`STRATA_GLM_MVN_Q8S`,
+  `STRATA_Q35_GDN_WIN`), and the states a rewind needs are saved by the launches that read them, not copied ahead (`STRATA_Q4X_SNAP_COPY=1`: copied).
+- The DFlash 2 draft's output head and candidate selection take ~0.15 ms less a draft.
+- With every expert in VRAM on an NVIDIA card, Qwen4's drafter no longer rests on Japanese / Chinese text and the gate takes no plain-step probes; the
+  gate still switches the drafter off where it loses. `STRATA_Q4X_DFLASH_CJK=0.33` and `STRATA_INK_DSPARK_PROBE=256` go back.
+- Others, same tokens: Qwen4-35B's MTP block +5-9%, Ornith-1.5-35B-A3B +2-5%, Qwen3.8-Flash-Next +1-2%; Qwen3.8-27B, NemoChonk-Nano, DeepSeek V4.1 and
+  GLM-5.3-Flash as before. Prompt reading is unchanged. AMD keeps its kernels; this version was not run there.
+
 ## v1.3.306 - 2026-12-28
 
 **Qwen4-35B, Qwen3.8 and Ornith-1.5 read prompts 8-10% faster (NVIDIA, Ampere and newer).**

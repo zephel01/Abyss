@@ -227,6 +227,7 @@ __global__ void scale_sigmoid_kernel(float* __restrict__ x, int n, const float* 
     if (i < n) x[i] *= sigmoid_f(g[0]);
 }
 __global__ void scale_sigmoid_rows_kernel(float* __restrict__ x, int n, const float* __restrict__ g) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     const int i = blockIdx.x * blockDim.x + threadIdx.x, t = blockIdx.y;
     if (i < n) x[(size_t) t * n + i] *= sigmoid_f(g[t]);
 }
@@ -515,6 +516,7 @@ __global__ void __launch_bounds__(256) add_rms_rows_kernel(float* __restrict__ R
 // oldest - gdn_conv_kernel's layout); grid (C / 256, T)
 __global__ void __launch_bounds__(256) conv_rows_kernel(const float* __restrict__ x, int C, const float* __restrict__ kW,
                                                         int dc, const float* __restrict__ cs, float* __restrict__ out) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     const int c = blockIdx.x * 256 + threadIdx.x, t = blockIdx.y;
     if (c >= C) return;
     const float* w = kW + (size_t) c * dc;
@@ -528,7 +530,8 @@ __global__ void __launch_bounds__(256) conv_rows_kernel(const float* __restrict_
 }
 // the state after T rows: the last dc - 1 inputs (the state's own rows when T < dc - 1); dc <= 9
 __global__ void __launch_bounds__(256) conv_state_rows_kernel(const float* __restrict__ x, int T, int C, int dc,
-                                                              float* __restrict__ cs) {
+                                                              float* __restrict__ cs, float* __restrict__ save) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     const int c = blockIdx.x * 256 + threadIdx.x;
     if (c >= C) return;
     float* st = cs + (size_t) c * (dc - 1);
@@ -537,6 +540,8 @@ __global__ void __launch_bounds__(256) conv_state_rows_kernel(const float* __res
         const int tau = T - (dc - 1) + i;
         nv[i] = tau >= 0 ? x[(size_t) tau * C + c] : st[tau + dc - 1];
     }
+    if (save != nullptr)   // (the state as it was: a verify window's rewind)
+        for (int i = 0; i < dc - 1; ++i) save[(size_t) c * (dc - 1) + i] = st[i];
     for (int i = 0; i < dc - 1; ++i) st[i] = nv[i];
 }
 // row t's q head hh (hh < h_k) or k head hh - h_k, in place: x / sqrt(sum x^2 + eps) (the sum in double, as
@@ -570,6 +575,7 @@ __global__ void __launch_bounds__(128) gdn_prep_gates_kernel(float* __restrict__
                                                              float qscale, float* __restrict__ alpha,
                                                              float* __restrict__ beta, const float* __restrict__ dt,
                                                              const float* __restrict__ A, int h_v) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     __shared__ double sh[4];
     const int t = blockIdx.x, hh = blockIdx.y, i = threadIdx.x;
     if (hh >= 2 * h_k) {
@@ -853,6 +859,89 @@ __global__ void __launch_bounds__(NW * 32) gdn_scan_rows_kernel(float* __restric
     }
 #pragma unroll
     for (int i = 0; i < R; ++i) col[(size_t) i * stride] = st[i];
+}
+#endif
+#if !defined(STRATA_USE_HIP)
+// gdn_core_kernel for a window's T = 2..8 rows after gdn_prep_gates: a row's update and output (st += k d, the dot with
+// q) share one walk over the state with the next row's decay and its dot with k - T + 1 walks instead of 2 T, the three
+// vectors in one 16-byte shared load.  Every sum adds the same terms in the same order: the same bits (gdn_core_parity)
+constexpr int kGdnWinRows = 8;
+template <int S>
+__global__ void __launch_bounds__(S) gdn_core_win_kernel(float* __restrict__ state, const float* __restrict__ h, int T, int C,
+                                                         const float* __restrict__ gate, const float* __restrict__ beta,
+                                                         int h_k, int h_v, const float* __restrict__ z,
+                                                         const float* __restrict__ ssm_norm, float out_eps,
+                                                         float* __restrict__ y, Q81* __restrict__ yq,
+                                                         float* __restrict__ save) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    __shared__ float4 kq[kGdnWinRows][S];   // [t][i]: k of row t, q of row t, k of row t + 1
+    __shared__ float os[kGdnWinRows][S];
+    __shared__ float s_inv[kGdnWinRows];
+    const int hv = blockIdx.x, j = threadIdx.x, src = hv % h_k;
+    const size_t stride = (size_t) h_v * S;
+    float* col = state + (size_t) hv * S + j;
+    float st[S];
+#pragma unroll
+    for (int i = 0; i < S; ++i) st[i] = col[(size_t) i * stride];
+    if (save != nullptr) {   // (the state before the window, for a rewind)
+        float* sc = save + (size_t) hv * S + j;
+#pragma unroll
+        for (int i = 0; i < S; ++i) sc[(size_t) i * stride] = st[i];
+    }
+    for (int t = 0; t < T; ++t) {
+        const float* row = h + (size_t) t * C;
+        const float kv = row[(h_k + src) * S + j];
+        kq[t][j].x = kv;
+        kq[t][j].y = row[src * S + j];
+        if (t > 0) kq[t - 1][j].z = kv;
+    }
+    __syncthreads();
+    float dec = expf(gate[hv]), sk = 0.0f;
+#pragma unroll
+    for (int i = 0; i < S; ++i) {
+        st[i] *= dec;
+        sk += st[i] * kq[0][i].x;
+    }
+    for (int t = 0; t < T; ++t) {
+        const float d = (h[(size_t) t * C + (2 * h_k + hv) * S + j] - sk) * beta[(size_t) t * h_v + hv];
+        float dot = 0.0f;
+        sk = 0.0f;
+        if (t + 1 < T) {
+            dec = expf(gate[(size_t) (t + 1) * h_v + hv]);
+#pragma unroll
+            for (int i = 0; i < S; ++i) {
+                const float4 v = kq[t][i];
+                st[i] += v.x * d;
+                dot += st[i] * v.y;
+                st[i] *= dec;
+                sk += st[i] * v.z;
+            }
+        } else {
+#pragma unroll
+            for (int i = 0; i < S; ++i) {
+                const float2 v = *(const float2*) &kq[t][i];
+                st[i] += v.x * d;
+                dot += st[i] * v.y;
+            }
+        }
+        os[t][j] = dot;
+    }
+    __syncthreads();
+    for (int t = j >> 5; t < T; t += S / 32) {   // (the output norms, a warp a row: gdn_core_kernel's sums)
+        double acc = 0.0;
+        for (int i = j & 31; i < S; i += 32) acc += (double) os[t][i] * (double) os[t][i];
+        for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+        if ((j & 31) == 0) s_inv[t] = (float) (1.0 / sqrt(acc / (double) S + (double) out_eps));
+    }
+    __syncthreads();
+    for (int t = 0; t < T; ++t) {
+        const size_t at = ((size_t) t * h_v + hv) * S + j;
+        const float yv = os[t][j] * s_inv[t] * ssm_norm[j] * sigmoid_f(z[at]);
+        y[at] = yv;
+        if (yq != nullptr) q81_store_warp(yv, yq + at / 32, j & 31);
+    }
+#pragma unroll
+    for (int i = 0; i < S; ++i) col[(size_t) i * stride] = st[i];
 }
 #endif
 // gdn_scan_kernel with the launches around it (gdn_core): prep (raw rows: the q / k heads' L2 norm and the gates computed
@@ -2962,7 +3051,7 @@ void scale_sigmoid(float* x, int n, const float* g, cudaStream_t s) {
 }
 void scale_sigmoid_rows(float* x, int T, int n, const float* g, cudaStream_t s) {
     if (n <= 0 || T <= 0) return;
-    scale_sigmoid_rows_kernel<<<dim3((unsigned) ((n + 255) / 256), (unsigned) T), 256, 0, s>>>(x, n, g);
+    pdl_launch(scale_sigmoid_rows_kernel, dim3((unsigned) ((n + 255) / 256), (unsigned) T), 256, 0, s, x, n, g);
     check("scale_sigmoid_rows");
 }
 
@@ -2974,14 +3063,14 @@ void add_rms_rows(float* R, int ldr, const float* add, const float* w, float eps
     check("add_rms_rows");
 }
 void conv_rows(const float* x, int T, int C, const float* kW, int d_conv, float* conv_state, float* out,
-               cudaStream_t s) {
+               cudaStream_t s, float* save) {
     if (T <= 0 || C <= 0) return;
     if (d_conv < 2 || d_conv > 9) {
         std::fprintf(stderr, "qwen35 conv_rows: d_conv %d\n", d_conv);
         return;
     }
-    conv_rows_kernel<<<dim3((unsigned) ((C + 255) / 256), (unsigned) T), 256, 0, s>>>(x, C, kW, d_conv, conv_state, out);
-    conv_state_rows_kernel<<<(C + 255) / 256, 256, 0, s>>>(x, T, C, d_conv, conv_state);
+    pdl_launch(conv_rows_kernel, dim3((unsigned) ((C + 255) / 256), (unsigned) T), 256, 0, s, x, C, kW, d_conv, conv_state, out);
+    pdl_launch(conv_state_rows_kernel, (C + 255) / 256, 256, 0, s, x, T, C, d_conv, conv_state, save);
     check("conv_rows");
 }
 void gdn_prep_rows(float* h, int T, int C, int h_k, int S, float eps, cudaStream_t s) {
@@ -3012,13 +3101,13 @@ void gdn_prep_gates(float* h, int T, int C, int h_k, int S, float eps, float* al
         return;
     }
 #endif
-    gdn_prep_gates_kernel<<<dim3((unsigned) T, (unsigned) (2 * h_k) + gb), 128, 0, s>>>(
+    pdl_launch(gdn_prep_gates_kernel, dim3((unsigned) T, (unsigned) (2 * h_k) + gb), 128, 0, s,
         h, C, h_k, S, eps, 1.0f / std::sqrt((float) S), alpha, beta, dt_bias, ssm_a, h_v);
     check("gdn_prep_gates");
 }
 void conv_state_rows(const float* x, int T, int C, int d_conv, float* conv_state, cudaStream_t s) {
     if (T <= 0 || C <= 0 || d_conv < 2 || d_conv > 9) return;
-    conv_state_rows_kernel<<<(C + 255) / 256, 256, 0, s>>>(x, T, C, d_conv, conv_state);
+    pdl_launch(conv_state_rows_kernel, (C + 255) / 256, 256, 0, s, x, T, C, d_conv, conv_state, (float*) nullptr);
     check("conv_state_rows");
 }
 void conv_silu_step(float* conv_state, const float* x, const float* kW, int C, int d_conv, float* out, cudaStream_t s) {
@@ -3074,11 +3163,25 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
 }
 void gdn_core(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
               bool prep, float eps, const float* dt_bias, const float* ssm_a, const float* z, const float* ssm_norm,
-              float out_eps, float* y, void* yq, cudaStream_t s) {
+              float out_eps, float* y, void* yq, cudaStream_t s, float* save) {
     if (T <= 0 || h_v <= 0) return;
     if (S != 128 || h_k <= 0 || h_v % h_k != 0) {
         std::fprintf(stderr, "qwen35 gdn_core: S %d, heads %d / %d\n", S, h_k, h_v);
         return;
+    }
+#if !defined(STRATA_USE_HIP)
+    // STRATA_Q35_GDN_WIN=0: a window's rows through gdn_core_kernel (two walks a row)
+    static const bool win = [] { const char* v = getenv("STRATA_Q35_GDN_WIN"); return v == nullptr || std::atoi(v) != 0; }();
+    if (win && !prep && T >= 2 && T <= kGdnWinRows) {
+        pdl_launch(gdn_core_win_kernel<128>, h_v, 128, 0, s, state, h, T, C, gate, beta, h_k, h_v, z, ssm_norm, out_eps, y,
+                   (Q81*) yq, save);
+        check("gdn_core (window)");
+        return;
+    }
+#endif
+    if (save != nullptr) {   // (gdn_core_saves false: a copy ahead)
+        const size_t n = (size_t) S * h_v * S * sizeof(float);
+        cudaMemcpyAsync(save, state, n, cudaMemcpyDeviceToDevice, s);
     }
     static const bool sb = gdn_hip_sb("STRATA_HIP_GDN_CORE_SB");
     if (sb)

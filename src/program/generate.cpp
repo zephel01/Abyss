@@ -3956,7 +3956,7 @@ static int glm_pack_generate(const Options& o) {
             // against 127 without it passed as a win
             static const int ink_probe_every_env = [] {
                 const char* v = std::getenv("STRATA_INK_DSPARK_PROBE");
-                return v == nullptr ? 256 : std::max(0, std::atoi(v));
+                return v == nullptr ? -1 : std::max(0, std::atoi(v));
             }();
             // (and Qwen4-35B-A3B's DFlash 2, 2026-12-04: Japanese prose kept ~45% of its drafts against code's ~80%, and
             // its ~1.1 ms of drafting a step made Japanese 8-15% slower than the n-gram windows alone - the same gate)
@@ -3982,13 +3982,22 @@ static int glm_pack_generate(const Options& o) {
                 return v == nullptr ? 0 : std::max(0, std::atoi(v));
             }();
             const bool nc_only = nc_gate && !ink_dsp && !q4_gate;
-            const int ink_probe_every = nc_only ? nc_probe_every : ink_probe_every_env;
+            // (Qwen4's DFlash 2 with every expert in VRAM: no probes either - the single tokens among the windows cost the
+            // plain token's 3.8 ms there, and the probes' plain steps took 4-6% off code.  RTX 5090, 2026-12-28)
+            const bool q4_vram = q4_gate && model.windows_in_vram();
+            const int ink_probe_every = nc_only                    ? nc_probe_every
+                                        : ink_probe_every_env >= 0 ? ink_probe_every_env
+                                        : q4_vram                  ? 0
+                                                                   : 256;
             // STRATA_Q4X_DFLASH_CJK (default 1): Qwen4's DFlash 2 rests while the answer's last 16 tokens are mostly kana /
-            // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there
-            static const double q4_cjk_min = [] {   // (the share; 0 off)
+            // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there.  Off by default with
+            // every expert in VRAM: the windows got cheaper and the gate decides - 8 Japanese prompts on an RTX 5090
+            // (2026-12-28): 277 -> 319 tok/s (geometric mean), the worst -2%
+            static const double q4_cjk_set = [] {   // (the share; 0 off)
                 const char* v = std::getenv("STRATA_Q4X_DFLASH_CJK");
-                return v == nullptr ? 0.33 : std::atof(v);
+                return v == nullptr ? -1.0 : std::atof(v);
             }();
+            const double q4_cjk_min = q4_cjk_set >= 0.0 ? q4_cjk_set : q4_vram ? 0.0 : 0.33;
             const bool q4_cjk_env = q4_cjk_min > 0.0;
             double q4_cjk = 0.0;
             int64_t q4_cjk_n = 0;
