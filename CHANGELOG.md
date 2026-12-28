@@ -7,6 +7,16 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.313 - 2026-12-29
+
+**Fixed: v1.3.311 and v1.3.312 did not compile on Linux with the iGPU lane on (ROCm's `hipcc` installed), AMD builds first of all.**
+- `src/igpu/igpu_lane.cpp` still used `DOWN_ROWS`, which v1.3.311 replaced with `down_rows()`: the build stopped at "use of undeclared identifier
+  'DOWN_ROWS'". The lane has its 4 rows again, the value it had before. Windows builds, the prebuilt engine and builds without the lane were not affected.
+- Checked on an AI PRO R9700 with a Radeon 8060S as the lane (ROCm 10): DeepSeek V4.1 1214 LDLQ-132G answers on the server, the iGPU computes the RAM
+  tier's experts at 0.038 ms each against 0.152 on the CPU. Without the lane its greedy answer (128 tokens) is the same as an engine built on 2026-12-17 gives.
+- A CUDA build with the lane compiles the same file; that combination was not run here.
+- Thanks to @dannybastos, who found it too and sent the same fix ([#90](https://github.com/zephel01/Abyss/pull/90)).
+
 ## v1.3.312 - 2026-12-29
 
 **A LoRA adapter as Hugging Face has it (PEFT) can be merged into a Qwen4-35B-A3B GGUF, without a conversion.** The engine is unchanged.
