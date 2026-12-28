@@ -745,6 +745,20 @@ static int plan_f(const Glm5Geometry& g) { return std::min(15, k_slots(g)); }
 // glm_expert_helper_price.hpp, which prices the expert helper by them too
 using strata::core::split_t;
 using strata::core::split_k;
+// the GPU's own experts of a route in the CPU / PCIe split (split_t's g_ms; STRATA_GLM_LANE_GPU_MS): counted, a lone
+// RAM-tier expert goes to the CPU where the split used to pull it over the link.  0.06 ms (gate/up + down of a V4.1 layer
+// on an RTX 5090) for GLM-5.x, DeepSeek V4 / V4.1, Hy4 and NemoChonk on CUDA; 0 elsewhere (Qwen3.8-Flash-Next 1% slower with it)
+static double lane_gpu_ms(const Glm5Geometry& g) {
+    static const double env = [] {
+        const char* v = getenv("STRATA_GLM_LANE_GPU_MS");
+        return v != nullptr && v[0] != '\0' ? std::max(0.0, std::atof(v)) : -1.0;
+    }();
+#if defined(STRATA_USE_HIP)
+    return std::max(0.0, env);
+#else
+    return env >= 0.0 ? env : g.arch == 0 || g.dsv4() || g.nc || g.is_hy4() ? 0.06 : 0.0;
+#endif
+}
 
 static float* fa_take(uint8_t*& at, size_t floats) {
     float* p = (float*) at;
@@ -806,8 +820,8 @@ bool Glm5Model::fast_setup(std::string& err) {
     // prompts 2,025 / 2,945 tok/s either way.  Set as 0: stream-k as before
     // qwen4exp and Inkling 2: PDL on by default on a discrete sm_120+ card too (pdl.hpp; STRATA_GLM_PDL=0: off).  Set
     // before any launch of this model; other models leave the discrete-card default off.  Inkling 2 Mini UD-Q4_K_XL,
-    // RTX 5090, with its token graph: 150.2 -> 162.8 tok/s, the same tokens
-    if (g_.q4x || g_.ink) strata::kernels::pdl_model_default_on();
+    // RTX 5090, with its token graph: 150.2 -> 162.8 tok/s, the same tokens.  NemoChonk Nano: 138.1 -> 139.7
+    if (g_.q4x || g_.ink || g_.nc) strata::kernels::pdl_model_default_on();
     if (g_.q4x && getenv("STRATA_MMQ_WHOLE_K") == nullptr) {
 #if defined(_WIN32)
         _putenv_s("STRATA_MMQ_WHOLE_K", "1");
@@ -4731,7 +4745,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         } else if (share >= 0.0) {
             k = f - (int) std::lround(share * f);
         } else {
-            k = split_k(f, c_ms, over_ms, pd_ms, tie_cpu);
+            k = split_k(f, c_ms, over_ms, pd_ms, tie_cpu, lane_gpu_ms(g));
         }
         plan |= (unsigned long long) k << (4 * f);
         tab += " " + std::to_string(k);
@@ -5958,8 +5972,9 @@ void Glm5Model::fast_replan() {
     std::string tab, was;
     for (int f = 0; f <= plan_f(g_); ++f) {
         const int k0 = (int) ((old >> (4 * f)) & 15ull);
-        const int k1 = split_k(f, c, over, p, tie_cpu);
-        int k = split_t(f, k1, c, over, p) < split_t(f, k0, c, over, p) * 0.97 ? k1 : k0;
+        const double gm = lane_gpu_ms(g_);
+        const int k1 = split_k(f, c, over, p, tie_cpu, gm);
+        int k = split_t(f, k1, c, over, p, gm) < split_t(f, k0, c, over, p, gm) * 0.97 ? k1 : k0;
         if (F->adapt_test) k = std::max(0, k0 - 1);   // (STRATA_GLM_PLAN_ADAPT_TEST: a smaller CPU share, to try the trial)
         cand |= (unsigned long long) k << (4 * f);
         tab += " " + std::to_string(k);
@@ -7573,10 +7588,19 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             // least recently used instead - route traces replayed through these rules (Maya-M, 3090 + 3060 split):
             // the aged counts keep experts that were frequent a while ago, the smaller half's pool most of all (VRAM
             // hits 55.7 -> 65.2 %, off-card experts a token 57.7 -> 45.4 on the 3060; 71.8 -> 64.6 on the 3090)
-            static const bool vram_lru = [] {
+            // The default for GLM-5.x and DeepSeek V4 / V4.1 on CUDA (RTX 5090 + Gen5 x16, 2026-12-29, six 256-token
+            // answers, ms a token; VRAM hits in brackets): V4.1 1214 UD-IQ1_M with DSpark 19.5 -> 16.5 (72 -> 79%),
+            // V4 0731 UD-Q2_K_XL 19.7 -> 17.6 (69 -> 73), GLM-5.3 32G96G 22.9 -> 20.8 (71 -> 74).  Qwen3.8-Flash-Next
+            // and NemoChonk the same either way: the counts, as before.  =counts: the counts everywhere
+            static const int vram_evict = [] {
                 const char* ve = getenv("STRATA_GLM_VRAM_EVICT");
-                return ve != nullptr && std::strcmp(ve, "lru") == 0;
+                return ve == nullptr || ve[0] == '\0' ? -1 : std::strcmp(ve, "lru") == 0 ? 1 : 0;
             }();
+#if defined(STRATA_USE_HIP)
+            const bool vram_lru = vram_evict == 1;
+#else
+            const bool vram_lru = vram_evict >= 0 ? vram_evict == 1 : g.arch == 0 || g.dsv4();
+#endif
             int v = -1;
             uint32_t bc = UINT32_MAX;
             uint64_t bt = UINT64_MAX;

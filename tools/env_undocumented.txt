@@ -64,7 +64,6 @@ STRATA_GLM_CPU_MULTI_CHECK  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_MULTI_HOT  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_MULTI_STAT  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_PAR  # src/core/glm_fast_path.cu
-STRATA_GLM_CPU_PLAN  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_SHARED  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_SPLIT  # src/core/glm_fast_path.cu
 STRATA_GLM_CPU_WAIT_BLOCKS  # src/kernels/cuda/glm_fast.cu

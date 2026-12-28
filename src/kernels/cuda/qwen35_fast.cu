@@ -2300,7 +2300,25 @@ __global__ void __launch_bounds__(256) hc4_fused_a_kernel(const float* __restric
                                                           const void* __restrict__ inject, bool inj_f32,
                                                           float* __restrict__ lo, float* __restrict__ inj_out,
                                                           float* __restrict__ sc_out, int inj_stride) {
-    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    // (the weights: nothing an earlier kernel writes - on their way before the PDL wait: this warp's row into L2, the
+    // norm's gamma into registers)
+    constexpr int kNe = kHcMaxHE / 4 / 256;   // (a thread's elements a stream, at most: unrolled, the loads in flight)
+    if (gridDim.y <= 2) {   // (a wider window's columns already share the rows: 27.5 -> 30.2 us a 5-column mix with it)
+        const int prow = blockIdx.x * 8 + (threadIdx.x >> 5), pin = hc * n_embd;
+        if (prow < lr) hc_prefetch_l2(down + (size_t) prow * pin, (size_t) pin * 2, threadIdx.x & 31);
+        else if (inject != nullptr && prow < lr + hc)
+            hc_prefetch_l2((const char*) inject + (size_t) (prow - lr) * pin * (inj_f32 ? 4 : 2), (size_t) pin * (inj_f32 ? 4 : 2),
+                           threadIdx.x & 31);
+    }
+    float gm[kNe][4];
+#pragma unroll
+    for (int ie = 0; ie < kNe; ++ie)
+#pragma unroll
+        for (int c = 0; c < 4; ++c) {
+            const int e = threadIdx.x + 256 * ie;
+            gm[ie][c] = e < n_embd ? gamma[(size_t) c * n_embd + e] : 0.0f;
+        }
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any read of what an earlier kernel writes)
     __shared__ __align__(16) float xs[kHcMaxHE];
     {   // column blockIdx.y of a window (hc4_fused_cols; the token path's grid has one row)
         const int t = blockIdx.y;
@@ -2319,7 +2337,10 @@ __global__ void __launch_bounds__(256) hc4_fused_a_kernel(const float* __restric
     float ss[4] = {0.0f, 0.0f, 0.0f, 0.0f}, w[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (out != nullptr)
         for (int c = 0; c < 4; ++c) w[c] = 2.0f * sigmoid_f(inj_prev[c] / (float) hc);
-    for (int e = threadIdx.x; e < n_embd; e += 256) {
+#pragma unroll
+    for (int ie = 0; ie < kNe; ++ie) {
+        const int e = threadIdx.x + 256 * ie;
+        if (e >= n_embd) break;
         const float o = out != nullptr ? out[e] : 0.0f;
 #pragma unroll
         for (int c = 0; c < 4; ++c) {
@@ -2353,9 +2374,12 @@ __global__ void __launch_bounds__(256) hc4_fused_a_kernel(const float* __restric
         }
     }
     __syncthreads();
-    for (int e = threadIdx.x; e < n_embd; e += 256) {
 #pragma unroll
-        for (int c = 0; c < 4; ++c) xs[c * n_embd + e] = xs[c * n_embd + e] * scs[c] * gamma[(size_t) c * n_embd + e];
+    for (int ie = 0; ie < kNe; ++ie) {
+        const int e = threadIdx.x + 256 * ie;
+        if (e >= n_embd) break;
+#pragma unroll
+        for (int c = 0; c < 4; ++c) xs[c * n_embd + e] = xs[c * n_embd + e] * scs[c] * gm[ie][c];
     }
     __syncthreads();
     const int lane = threadIdx.x & 31, row = blockIdx.x * 8 + (threadIdx.x >> 5), n_in = hc * n_embd;

@@ -22,31 +22,33 @@
 namespace strata::core {
 
 // a route's time with k of its f RAM-tier experts on the host: the slower of the PCIe lane and the CPU lane
-inline double split_t(int f, int k, double c_ms, double over_ms, double p_ms) {
-    return k == 0 ? p_ms * f : std::max(p_ms * (f - k), over_ms + c_ms * k);
+// g_ms: the GPU's own experts of the route, which run after the PCIe copies (they sit on the compute stream) but beside
+// the CPU lane - a lone RAM-tier expert on the CPU hides behind them, over the link it holds them up (0: not counted)
+inline double split_t(int f, int k, double c_ms, double over_ms, double p_ms, double g_ms = 0.0) {
+    return k == 0 ? p_ms * f + g_ms : std::max(p_ms * (f - k) + g_ms, over_ms + c_ms * k);
 }
 
 // the split's k for f: the least time; ties keep the PCIe lane - unless tie_cpu (fast_cpu_lane_setup's NEAR-TIES),
 // then the largest k within 5% of the best
-inline int split_k(int f, double c_ms, double over_ms, double p_ms, bool tie_cpu) {
+inline int split_k(int f, double c_ms, double over_ms, double p_ms, bool tie_cpu, double g_ms = 0.0) {
     int k = 0;
-    double best = p_ms * f;
+    double best = split_t(f, 0, c_ms, over_ms, p_ms, g_ms);
     for (int kk = 1; kk <= f; ++kk) {
-        const double t = split_t(f, kk, c_ms, over_ms, p_ms);
+        const double t = split_t(f, kk, c_ms, over_ms, p_ms, g_ms);
         if (t < best - 1e-9) {
             best = t;
             k = kk;
         }
     }
     for (int kk = f; kk > k && tie_cpu; --kk)
-        if (split_t(f, kk, c_ms, over_ms, p_ms) <= best * 1.05) return kk;
+        if (split_t(f, kk, c_ms, over_ms, p_ms, g_ms) <= best * 1.05) return kk;
     return k;
 }
 
 // the whole split table for f = 0..F (4 bits each), as fast_cpu_lane_setup derives it (tests)
-inline unsigned long long split_plan(int F, double c_ms, double over_ms, double p_ms, bool tie_cpu) {
+inline unsigned long long split_plan(int F, double c_ms, double over_ms, double p_ms, bool tie_cpu, double g_ms = 0.0) {
     unsigned long long plan = 0;
-    for (int f = 0; f <= std::min(F, 15); ++f) plan |= (unsigned long long) split_k(f, c_ms, over_ms, p_ms, tie_cpu) << (4 * f);
+    for (int f = 0; f <= std::min(F, 15); ++f) plan |= (unsigned long long) split_k(f, c_ms, over_ms, p_ms, tie_cpu, g_ms) << (4 * f);
     return plan;
 }
 

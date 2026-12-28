@@ -4772,14 +4772,18 @@ constexpr int GU_WARPS = 16;  // ... 2 gate + 2 up rows per warp (8 per warp mea
 // gate + up row pairs a warp).  A row's sum does not depend on how many rows a warp takes (rows_dot keeps one
 // accumulator a row, the same lane order), so every choice gives the same bits.  GB10 (2026-11-07, window on, medians
 // of 3, down rows 4): S1 16 -> 27.91 tok/s, 8 -> 28.27; UD-IQ2_XXS 16 -> 25.30, 8 -> 24.79; 32 -> 26.85 (S1, 1 run)
-#ifndef GLMF_GU_DEC_WARPS
-#define GLMF_GU_DEC_WARPS 16
-#endif
+// By the gate's type, where a choice measured faster (RTX 5090, 2026-12-29, 3 runs each way, the same tokens; plain
+// decode): MXFP4 (39) 8 - NemoChonk Nano 139.5 -> 141.1 tok/s, with the down's 2 rows 142.3; IQ3_XXS (18) 32 -
+// Qwen3.8-Flash-Next 118.6 -> 119.8.  Not measured for the other types: 16
+__host__ __device__ constexpr int gu_dec_warps(int tg) {
 #if defined(STRATA_USE_HIP)
-constexpr int GU_DEC_WARPS = GU_WARPS;   // (the RDNA kernels take their warps as a template argument)
+    return tg >= 0 ? GU_WARPS : GU_WARPS;   // (the RDNA kernels take their warps as a template argument)
+#elif defined(GLMF_GU_DEC_WARPS)
+    return tg >= 0 ? GLMF_GU_DEC_WARPS : GLMF_GU_DEC_WARPS;
 #else
-constexpr int GU_DEC_WARPS = GLMF_GU_DEC_WARPS;
+    return tg == 39 ? 8 : tg == 18 ? 32 : 16;
 #endif
+}
 
 // grid (n_ff / GU_ROWS, k [+ 1]): the extra row of blocks (blockIdx.y == k) computes the SHARED expert's down rows
 // into sh_out while the routed experts' blocks run - in moe_down it was a serial tail (~25 us of 72)
@@ -4792,7 +4796,7 @@ __attribute__((amdgpu_waves_per_eu(MINWAVES > 0 ? MINWAVES : 1)))
 __global__ void __launch_bounds__(NW * 32)
 #else
 template<int TG, int TU = TG>
-__global__ void __launch_bounds__(GU_DEC_WARPS * 32)
+__global__ void __launch_bounds__(gu_dec_warps(TG) * 32)
 #endif
 moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
                                                                     const block_q8_1* __restrict__ xq,
@@ -4806,7 +4810,7 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
                                                                     int colfast = 0) {
     STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
 #if !defined(STRATA_USE_HIP)
-    constexpr int NW = GU_DEC_WARPS;
+    constexpr int NW = gu_dec_warps(TG);
 #endif
     // colfast (a window's columns, STRATA_GLM_COLS_ORDER): the grid is (column, slot, chunk) instead of (chunk, slot,
     // column) - the columns' blocks of a row chunk run side by side, so an expert two columns share is read from DRAM
@@ -4916,14 +4920,20 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
 // the decode's moe_down_kernel: output rows a block (GLMF_DOWN_ROWS at build time: 2, 4 or 8 - n_embd % it == 0); a
 // row's sum and the experts' combine do not depend on it (the same bits).  GB10 (2026-11-07, window on, medians of 3):
 // S1 4 -> 27.91 tok/s, 8 -> 28.04; UD-IQ2_XXS 4 -> 25.30, 8 -> 25.78 (within the run-to-run noise; not measured on
-// a discrete card, so 4 stays the default); 2 -> 27.72 (S1, 1 run)
-#ifndef GLMF_DOWN_ROWS
-#define GLMF_DOWN_ROWS 4
+// a discrete card, so 4 stays the default); 2 -> 27.72 (S1, 1 run).  RTX 5090, 2026-12-29: MXFP4 (39) 2 rows
+// (NemoChonk's 768-wide latent: 192 blocks of 4 do not fill the card), Qwen3.8-Flash-Next's 2 rows 1% slower
+__host__ __device__ constexpr int down_rows(int td) {
+#if defined(GLMF_DOWN_ROWS)
+    return td >= 0 ? GLMF_DOWN_ROWS : GLMF_DOWN_ROWS;
+#elif defined(STRATA_USE_HIP)
+    return td >= 0 ? 4 : 4;
+#else
+    return td == 39 ? 2 : 4;
 #endif
-constexpr int DOWN_ROWS = GLMF_DOWN_ROWS;
+}
 
 #if defined(STRATA_USE_HIP)
-template<int TD, int NR = DOWN_ROWS, bool LUT = false, bool GLOBAL = false, bool DIRECT = false, bool WIDE = false>
+template<int TD, int NR = down_rows(TD), bool LUT = false, bool GLOBAL = false, bool DIRECT = false, bool WIDE = false>
 #else
 template<int TD>
 #endif
@@ -4937,7 +4947,7 @@ __global__ void __launch_bounds__(256) moe_down_kernel(MoeDev d, int k, int n_em
     const bool cf = ca != nullptr && colfast != 0;
     const int rblk = cf ? (int) blockIdx.z : (int) blockIdx.x, col = cf ? (int) blockIdx.x : (int) blockIdx.z;
 #if !defined(STRATA_USE_HIP)
-    constexpr int NR = DOWN_ROWS;
+    constexpr int NR = down_rows(TD);
 #else
     if ((int) blockIdx.x * NR >= n_embd) return;   // (grid_pad's blocks)
 #endif
@@ -7066,7 +7076,7 @@ bool gate_up_mixed(int gu_type, int up_type, const MoeDev& d, int k, int n_embd,
 #endif
 #define GLMF_GU2(G, U)                                                                                                  \
     if (gu_type == G && up_type == U) {                                                                                 \
-        GLMF_GU2_K(G, U)<<<grid, GU_DEC_WARPS * 32, 0, s>>>(d, kk, n_embd, n_ff, limit, X, H, SD, sh_type, SH, n_ff_sh,    \
+        GLMF_GU2_K(G, U)<<<grid, gu_dec_warps(G) * 32, 0, s>>>(d, kk, n_embd, n_ff, limit, X, H, SD, sh_type, SH, n_ff_sh,    \
                                                         sh_out, mc.ca, mc.xq_cs, mc.hq_cs, mc.shq_cs, mc.out_cs, cf);   \
         launch_check("moe_gate_up mixed");                                                                              \
         return true;                                                                                                    \
@@ -7135,7 +7145,7 @@ void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, flo
     const int kk = sh ? k : k + 1;   // no shared expert: no block has blockIdx.y == kk
     switch (gu_type) {
 #define GLMF_GU(T) \
-        case T: pdl_launch(moe_gate_up_kernel<T>, grid, GU_DEC_WARPS * 32, 0, s, d, kk, n_embd, n_ff, limit, X, H, SD, sh_type, SH, \
+        case T: pdl_launch(moe_gate_up_kernel<T>, grid, gu_dec_warps(T) * 32, 0, s, d, kk, n_embd, n_ff, limit, X, H, SD, sh_type, SH, \
                                                                      n_ff_sh, sh_out, mc.ca, mc.xq_cs, mc.hq_cs,      \
                                                                      mc.shq_cs, mc.out_cs, cf); break;
         GLMF_GU(16) GLMF_GU(18) GLMF_GU(19) GLMF_GU(23) GLMF_GU(10) GLMF_GU(11) GLMF_GU(17) GLMF_GU(22) GLMF_GU(21) GLMF_GU(29)
@@ -7450,7 +7460,7 @@ void down_impl(int d_type, const MoeDev& d, int k, int n_embd, int n_ff, size_t 
         return;
     }
 #endif
-    const int blocks = n_embd / DOWN_ROWS;   // n_embd % DOWN_ROWS == 0 (4096)
+    const int blocks = n_embd / down_rows(d_type);   // n_embd % it == 0 (4096)
     const auto* H = (const block_q8_1*) hq;
     const int cf = mc.ca != nullptr && mc.nc > 1 && cols_order_env() ? 1 : 0;
     const dim3 grid = cf ? dim3((unsigned) mc.nc, 1u, (unsigned) blocks)
