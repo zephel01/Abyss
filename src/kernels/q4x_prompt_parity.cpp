@@ -1,9 +1,12 @@
-// src/kernels/q4x_prompt_parity.cpp - Qwen4-35B-A3B's prompt kernels against the ones they replace, synthetic, no model.
+// src/kernels/q4x_prompt_parity.cpp - qwen4exp's prompt kernels (Qwen4-35B-A3B, Qwen3.8-Flash-Next) against the ones they replace, synthetic, no model.
 //   attention : qsa_group_attn + attn_merge_rows (rows share their K / V reads) against attn_decode_rows, both also
 //               against FP64 on the host for a few rows; selections that overlap like a prompt's, or not at all
+//               by_row: qsa_row_attn (each row over its own selection), 8 and 12 query heads a KV head
+//   gate mix  : hc4_gate_mix16 against the up product and hc4_mix16's arithmetic in FP64
 //   recurrence: gdn_scan's prompt kernel (32 rows and more) against a row at a time (its old kernel), and FP64
 // Usage: q4x_prompt_parity [reps=20]
 #include "strata/kernels/qsa_group_attn.hpp"
+#include "strata/kernels/qsa_row_attn.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 
 #include <algorithm>
@@ -59,8 +62,8 @@ double rel(const std::vector<float>& a, const std::vector<double>& b) {
     return std::sqrt(n / d);
 }
 
-bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt19937& rng) {
-    const int NH = 16, NKV = 2, D = 256, cap = 2051, HD = NH * D, KV = NKV * D;
+bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt19937& rng, bool by_row = false, int GH = 8) {
+    const int NKV = 2, NH = GH * NKV, D = 256, cap = 2051, HD = NH * D, KV = NKV * D;
     const float scale = 1.0f / 16.0f;
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::uniform_real_distribution<double> ud(0.0, 1.0);
@@ -93,13 +96,17 @@ bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt
     const int nsp = k::qsa_group_splits(rows, NKV);
     const auto fa = [&] { okb = q35::attn_decode_rows(dq, dk, dv, di, cap, ds, rows, cap, NH, NKV, D, scale, pa, oa, nullptr, 0, 0, true) && okb; };
     const auto fb = [&] {
+        if (by_row) {
+            okb = k::qsa_row_attn(dq, dk, dv, di, ds, cap, rows, NH, NKV, D, scale, ob, nullptr) && okb;
+            return;
+        }
         okb = k::qsa_group_attn(dq, dk, dv, di, ds, cap, rows, ctx, NH, NKV, D, scale, sc, pb, nsp, nullptr) && okb;
         q35::attn_merge_rows(pb, rows, NH, nsp, ob, nullptr);
     };
     const double ta = us(reps, fa), tb = us(reps, fb);
     if (!okb) { std::printf("attention: a kernel refused the shape\n"); return false; }
     const auto ha = down(oa, (size_t) rows * HD), hb = down(ob, (size_t) rows * HD);
-    const auto un = down((const int32_t*) sc, (rows + 7) / 8);
+    const int un = by_row ? 0 : down((const int32_t*) sc, 1)[0];
     // FP64 reference: 3 rows
     double ea = 0, eb = 0;
     for (int r : {0, rows / 2, rows - 1}) {
@@ -107,7 +114,7 @@ bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt
         const int w = st[(size_t) r * 4 + 3];
         for (int h = 0; h < NH; ++h) {
             std::vector<double> s(w);
-            const int g = h / 8;
+            const int g = h / GH;
             for (int j = 0; j < w; ++j) {
                 double a = 0;
                 for (int d = 0; d < D; ++d) a += (double) q[((size_t) r * NH + h) * D + d] * h2d(kc[((size_t) ids[(size_t) r * cap + j] * NKV + g) * D + d]);
@@ -132,9 +139,45 @@ bool attention(int ctx, int rows, double overlap, float sharp, int reps, std::mt
         all = std::isfinite(e) ? std::max(all, e) : 1e9;
     }
     const bool ok = all < 2e-3;
-    std::printf("attention ctx %d rows %d overlap %.2f sharp %.0f: union %d; rel. error old %.1e new %.1e, worst row new-old %.1e; "
-                "%.0f -> %.0f us (%.2fx) %s\n", ctx, rows, overlap, sharp, un[0], ea, eb, all, ta, tb, ta / tb, ok ? "OK" : "FAIL");
+    std::printf("attention %s heads %d ctx %d rows %d overlap %.2f sharp %.0f: union %d; rel. error old %.1e new %.1e, worst row new-old %.1e; "
+                "%.0f -> %.0f us (%.2fx) %s\n", by_row ? "by row" : "union", NH, ctx, rows, overlap, sharp, un, ea, eb, all, ta, tb, ta / tb, ok ? "OK" : "FAIL");
     for (void* p : {(void*) dk, (void*) dv, (void*) dq, (void*) di, (void*) ds, (void*) oa, (void*) ob, (void*) pa, (void*) pb, (void*) sc}) cudaFree(p);
+    return ok;
+}
+// T rows of the hyper-connection's up product and mix: gate = lo . W^T, x = mean_c xn[c] sigmoid(gate[c])
+bool gate_mix(int E, int LR, int T, int reps, std::mt19937& rng) {
+    const int HC = 4;
+    if (!q35::hc4_gate_mix16_ok(E, HC, LR)) { std::printf("gate mix: refused\n"); return false; }
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    std::vector<uint16_t> w((size_t) HC * E * LR), lo((size_t) T * LR), xn((size_t) T * HC * E);
+    for (auto& x : w) x = f2h(nd(rng) * 0.1f);
+    for (auto& x : lo) x = f2h(nd(rng));
+    for (auto& x : xn) x = f2h(nd(rng));
+    auto *dw = up(w), *dl = up(lo), *dx = up(xn);
+    float* m = dev<float>((size_t) T * E);
+    auto* m16 = dev<uint16_t>((size_t) T * E);
+    const double t = us(reps, [&] { q35::hc4_gate_mix16(dw, dl, LR, dx, E, T, m, m16, nullptr); });
+    const auto h = down(m, (size_t) T * E);
+    const auto h16 = down(m16, (size_t) T * E);
+    bool same = true;
+    for (size_t i = 0; i < h.size(); ++i) same &= h16[i] == f2h(h[i]) || std::fabs(h[i]) < 7e-5f;
+    std::vector<float> a;
+    std::vector<double> ref;
+    for (int s = 0; s < 3000; ++s) {
+        const int r = s < 8 ? (s & 1 ? T - 1 : 0) : (int) (rng() % T), e = s < 8 ? (s & 2 ? E - 1 : 0) : (int) (rng() % E);
+        double v = 0;
+        for (int c = 0; c < HC; ++c) {
+            double g = 0;
+            for (int i = 0; i < LR; ++i) g += h2d(lo[(size_t) r * LR + i]) * h2d(w[((size_t) c * E + e) * LR + i]);
+            v += h2d(xn[((size_t) r * HC + c) * E + e]) / (1.0 + std::exp(-g));
+        }
+        a.push_back(h[(size_t) r * E + e]);
+        ref.push_back(v / HC);
+    }
+    const double e = rel(a, ref);
+    const bool ok = e < 1e-6 && same;
+    std::printf("gate mix E %d rank %d T %d: rel. error %.1e, FP16 copy %s; %.0f us %s\n", E, LR, T, e, same ? "same" : "DIFFERS", t, ok ? "OK" : "FAIL");
+    for (void* p : {(void*) dw, (void*) dl, (void*) dx, (void*) m, (void*) m16}) cudaFree(p);
     return ok;
 }
 // T rows through gdn_scan in one call (the prompt kernel) and in calls of 16 rows (the old one, state carried over)
@@ -205,6 +248,15 @@ int main(int argc, char** argv) {
     ok &= attention(12288, 256, 0.8, 1, reps, rng);
     ok &= attention(20000, 61, 0.0, 3, reps, rng);
     ok &= attention(4096, 3, 0.5, 1, reps, rng);
+    for (int gh : {8, 12}) {
+        ok &= attention(32768, 256, 0.9, 1, reps, rng, true, gh);
+        ok &= attention(32768, 256, 0.9, 8, reps, rng, true, gh);
+        ok &= attention(20000, 61, 0.0, 3, reps, rng, true, gh);
+        ok &= attention(4096, 3, 0.5, 1, reps, rng, true, gh);
+    }
+    ok &= gate_mix(2560, 320, 1024, reps, rng);
+    ok &= gate_mix(2048, 256, 77, reps, rng);
+    ok &= gate_mix(2560, 320, 1, reps, rng);
     ok &= recurrence(1024, 0.01f, reps, rng);
     ok &= recurrence(1024, 1.0f, reps, rng);
     ok &= recurrence(33, 0.1f, reps, rng);

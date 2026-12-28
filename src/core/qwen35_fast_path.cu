@@ -553,15 +553,16 @@ bool Glm5Model::q4x_qsa_setup(std::string& err) {
     dm(&F->q4_step, 64);
     dm(&F->q4_pos, 256);
     // STRATA_Q4X_QSA_SHARE (default on): the prompt's rows in groups that read a cell's K / V once (qsa_group_attn.hpp;
-    // an FP16 cache, 8 query heads a KV head); 256 rows a launch up to 256K tokens (scores: 4 B a row and block)
+    // an FP16 cache, 8 query heads a KV head) or, with 12, each over its own cells (qsa_row_attn.hpp); 256 rows a launch up to 256K tokens (scores: 4 B a row and block)
     static const bool share = [] { const char* v = getenv("STRATA_Q4X_QSA_SHARE"); return v == nullptr || std::atoi(v) != 0; }();
     F->q4_grp = FastState::kQ4Grp;
     size_t shared_part = 0;
 #if !defined(STRATA_USE_HIP)
-    if (share && q35_kv_ == 0 && g.n_head == 8 * g.attn_head_kv && g.head_dim == 256) {
+    if (share && q35_kv_ == 0 && (g.n_head == 8 * g.attn_head_kv || g.n_head == 12 * g.attn_head_kv) && g.head_dim == 256) {
         if (ctx <= 262144) F->q4_grp = 256;
-        dm(&F->q4_pf_union, k::qsa_group_scratch_bytes(F->q4_grp, F->q4_cap));
-        shared_part = k::qsa_group_part_floats(F->q4_grp, g.n_head);
+        const bool grouped = g.n_head == 8 * g.attn_head_kv;   // (by row: no scratch, the pointer only says "on")
+        dm(&F->q4_pf_union, grouped ? k::qsa_group_scratch_bytes(F->q4_grp, F->q4_cap) : 256);
+        if (grouped) shared_part = k::qsa_group_part_floats(F->q4_grp, g.n_head);
     }
 #endif
     dm(&F->q4_pf_scores, (size_t) F->q4_grp * F->q4_max_blocks * 4);

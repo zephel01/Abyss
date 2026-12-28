@@ -7,6 +7,20 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.314 - 2026-12-29
+
+**Qwen3.8-Flash-Next reads long prompts ~50% faster (NVIDIA, Ampere and later).**
+- RTX 5090, ISTA-DASLab's IQ3_S, 64K context, through the server, v1.3.312 -> this version, tok/s: 5K tokens 4,760 -> 5,560, 19K 6,080 -> 9,460,
+  36K 6,430 -> 9,520, 64K 6,190 -> 9,720 (5K and 36K: the median of 3 runs; the others one). Writing speed: unchanged.
+- The attention runs on tensor cores for its 12 query heads a KV head (`STRATA_Q4X_QSA_ROW`), the hyper-connections' gates stay in registers
+  (`STRATA_Q4X_HC_MIX`), the mixers' Q4 - Q6 / IQ4 matrices are multiplied as int8 (`STRATA_PREFILL_Q8D_REQ`), IQ3_S experts use the engine's own
+  product, and a chunk of 8K tokens or more no longer gives a few experts to the CPU. cuBLAS is started at load, not in the first prompt (every model).
+- Quality after an 11,600-token context, 599 tokens against the one-token path: KL 0.0150 -> 0.0162, top-1 hits 56.8% -> 56.6%.
+- Qwen4-35B-A3B, Ornith-1.5, Qwen3.8-27B, Muse-Glimmer, DeepSeek V4.1, NemoChonk-Nano, llm-jp-4.2: the same answers and speed as v1.3.312.
+- Two of the kernels are adapted from Basalt (MIT) and Infernix (Apache-2.0): [third_party/basalt](third_party/basalt/README.md),
+  [third_party/infernix](third_party/infernix/README.md).
+- AMD: compiles with ROCm 10 (gfx1201, with the iGPU lane), not run on a card; the two new kernels are in the CUDA build only.
+
 ## v1.3.313 - 2026-12-29
 
 **Fixed: v1.3.311 and v1.3.312 did not compile on Linux with the iGPU lane on (ROCm's `hipcc` installed), AMD builds first of all.**

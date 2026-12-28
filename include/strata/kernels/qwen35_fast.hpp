@@ -170,6 +170,11 @@ void hc4_combine_norm16(float* R, const float* out, const float* inject, int inj
                         int n_embd, int hc, int T, uint16_t* xn, cudaStream_t s);
 void hc4_mix16(const uint16_t* xn, const float* gate, int n_embd, int hc, int T, float* mixed, uint16_t* mixed16,
                cudaStream_t s);
+/// The up product and hc4_mix16 in one launch: gate = lo16 [T][lr] . W16 [hc * n_embd][lr] (FP16, FP32 sums), hc = 4.
+/// _ok: the shape and the device (sm_80 and later; not HIP).
+bool hc4_gate_mix16_ok(int n_embd, int hc, int lr);
+void hc4_gate_mix16(const uint16_t* W16, const uint16_t* lo16, int lr, const uint16_t* xn, int n_embd, int T, float* mixed,
+                    uint16_t* mixed16, cudaStream_t s);
 void hc4_mix(const float* xn, const float* gate, int n_embd, int hc, int T, float* mixed, cudaStream_t s,
              void* xq = nullptr);   // xq: mixed's q8_1 too
 

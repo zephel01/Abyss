@@ -157,22 +157,25 @@ bool Glm5Model::nh_prompt_ok(std::string& why) {
     return why.empty();
 }
 
-void Glm5Model::nh_prompt_warm(void* blas) {
+void Glm5Model::prompt_blas_warm(void* blas) {
     // cuBLAS's first FP16 GEMM of a process took 172 ms (its own set-up; a prompt's every later one of ssm_in's size
-    // 0.5 ms): paid here, at load, on a product of zeros, so the first prompt does not wait for it
+    // 0.5 ms): paid here, at load, on a product of zeros, so the first prompt does not wait for it.
+    // The first FP32 one the same again (Qwen3.8-Flash-Next, RTX 5090: 151 + 157 ms of a 4K prompt's 1.14 s)
     const int n = 256;
     uint16_t* a = nullptr;
     float* c = nullptr;
-    if (cudaMalloc((void**) &a, (size_t) 2 * n * n * sizeof(uint16_t)) != cudaSuccess ||
+    if (cudaMalloc((void**) &a, (size_t) 2 * n * n * sizeof(float)) != cudaSuccess ||
         cudaMalloc((void**) &c, (size_t) n * n * sizeof(float)) != cudaSuccess) {
         cudaGetLastError();
         if (a != nullptr) cudaFree(a);
         return;
     }
-    cudaMemsetAsync(a, 0, (size_t) 2 * n * n * sizeof(uint16_t), fast_->cs);
+    cudaMemsetAsync(a, 0, (size_t) 2 * n * n * sizeof(float), fast_->cs);
     const float one = 1.0f, zero = 0.0f;
     cublasGemmEx((cublasHandle_t) blas, CUBLAS_OP_T, CUBLAS_OP_N, n, n, n, &one, a, CUDA_R_16F, n, a + (size_t) n * n,
                  CUDA_R_16F, n, &zero, c, CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+    const float* f = reinterpret_cast<const float*>(a);
+    cublasSgemm((cublasHandle_t) blas, CUBLAS_OP_T, CUBLAS_OP_N, n, n, n, &one, f, n, f + (size_t) n * n, n, &zero, c, n);
     cudaStreamSynchronize(fast_->cs);
     cudaFree(a);
     cudaFree(c);

@@ -1007,10 +1007,12 @@ bool supported(int t) {
 //   2026-12-23: IQ1_M 29 - dense layers only (ISTA-DASLab's Muse-Glimmer GSQ-RCO: 13 IQ1_M matrices, which MMQ lacks,
 //   took the FP16 path; a 2K prompt 674 -> 540 ms on IQ3_XXS, 707 -> 547 on IQ2_XS, batched-prompt KL against
 //   llama.cpp 0.000481 -> 0.000472 / 0.000427 -> 0.000421).
+//   2026-12-29: IQ3_S 21 - experts only (ISTA-DASLab's Qwen3.8-Flash-Next GSQ-RCO IQ3_S: 10 of 48 layers' gate/up;
+//   a 32K prompt +1.7%).
 // In neither: MXFP4 and NVFP4 (MMQ multiplies in FP4 there), IQ1_M experts (no MoE model measured with it yet: the
-// layer takes the FP16 path), Q4_1 / Q5_0, Q3_K, Q2_K, IQ3_S (faster in the kernel bench, no model run yet),
+// layer takes the FP16 path), Q4_1 / Q5_0, Q3_K, Q2_K (faster in the kernel bench, no model run yet),
 // Q8_0 (Qwen3.8-27B Q8_0 -5%).
-static const char* const kDefaultTypes = "16,17,18,22,19,20,42,23,12,13,14";
+static const char* const kDefaultTypes = "16,17,18,22,19,20,42,23,12,13,14,21";
 static const char* const kDefaultDense = "16,17,18,22,19,20,42,143,23,12,13,2,29";
 
 bool type_on(int type, bool mmq_built, bool dense) {

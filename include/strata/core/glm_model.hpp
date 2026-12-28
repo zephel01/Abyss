@@ -1193,7 +1193,7 @@ public:
     // decode; nh_prompt_mixer - a Mamba-2 / attention layer over a sub-batch's rows (x16: the normed rows' FP16; out:
     // the layer's output rows); nh_prompt_shared - a MoE layer's shared expert over the chunk's rows (into sh)
     bool nh_prompt_ok(std::string& why);
-    void nh_prompt_warm(void* blas);   // (cuBLAS's first FP16 GEMM, at load)
+    void prompt_blas_warm(void* blas);   // (cuBLAS's first FP16 and FP32 GEMMs, at load)
     bool nh_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* out, bool skip_output,
                          const Hy4PromptIo& io, std::string& err);
     bool nh_prompt_shared(int il, int T, int sub, float* sh, const Hy4PromptIo& io, std::string& err);
