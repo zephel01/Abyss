@@ -2831,8 +2831,11 @@ static int glm_pack_generate(const Options& o) {
     // draft a window, the edit task 55.5 -> 71.5 tok/s +28.8%, swe-bench text 64.4 -> 77.1 +19.8%, prose +1.0 / -0.7%;
     // margin 1.10 - at 1.02 prose -0.9 / -1.4%)
     // (Inkling 2 Mini's opt-in window, STRATA_INK_DRAFT=1: the repeats' adaptive windows too)
+    // (llama, 2026-12-28: every weight in VRAM, a window of 8 columns costs little more than a token - llm-jp-4.2-8b,
+    // RTX 5090, a file rewritten with one edit: see docs/MANUAL.md, STRATA_Q35_COPY_K)
     const bool spec_adapt = spec_adapt_env >= 0 ? spec_adapt_env != 0
-                                                : ds_v4 || glm53 || model.geometry().v41 || model.geometry().ink;
+                                                : ds_v4 || glm53 || model.geometry().v41 || model.geometry().ink ||
+                                                      model.geometry().llama;
     // STRATA_DS4_SPEC_GATE_FRESH (the gate's and the cost table's warm-up, below): default on with the wider windows
     // (V4 0731, V4.1 1017, GLM-5.3-Flash's opt-in window); with one draft a window (STRATA_DS4_SPEC_ADAPT=0) the old
     // gate - there the fresh gate let more windows through on prose (V4.1 JA256: 9 against 4, 33% kept) and cost 4%
@@ -3641,7 +3644,10 @@ static int glm_pack_generate(const Options& o) {
                 const int def = strata::core::Glm5Model::kVerifyMax - 1;
                 return v != nullptr ? std::max(0, std::min(def, std::atoi(v))) : def;
             }();
-            const bool copy = copy_k > d_max && model.geometry().q35_dense() && (model.q35_mtp_on() || model.dflash_on());
+            // (Qwen4-35B-A3B with its DFlash 2 too, 2026-12-28: its repeats stopped at 5 drafts - the edit prompt, RTX 5090)
+            const bool copy = copy_k > d_max && ((model.geometry().q35_dense() && (model.q35_mtp_on() || model.dflash_on())) ||
+                                                 (model.dflash_on() && model.dflash_cut_width()) ||
+                                                 (model.geometry().llama && !model.dspark_ready()));
             // (DFlash 2 on the dense qwen35, 2026-11-18: STRATA_Q35_DFLASH=<z-lab's GGUF>) with the NextN block loaded too,
             // a step's drafter is picked by their measured tokens a ms (drafting + verify time; the answer's first 16
             // steps go to the NextN block, untimed) - see inc / trial / rho below.  DFlash 2's block holds up to dfl_max

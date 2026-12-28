@@ -439,7 +439,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
         b(V->glm_dhq, (size_t) g.n_ff_dense / 32 * kQ8);
     }
     // muse: the scratch of the window's packed Q4_K GEMVs (mvn_kernel_q4p) - a call's widest activations, the FFN's h
-    if (ok && g.muse) {
+    if (ok && g.lag_dense()) {
         V->q4pack_n = gf::mvn_pack_bytes(std::max((int) g.n_ff_dense, (int) g.n_embd), TM);
         if (cudaMalloc(&V->q4pack, V->q4pack_n) != cudaSuccess) {
             cudaGetLastError();
@@ -506,7 +506,8 @@ bool Glm5Model::verify_alloc(std::string& err) {
     // (deepseek41, qwen35moe / qwen4exp: their windows are batched only - a set a column, up to kScrSets + 1 columns)
     // (inkling: every column its own set, so a full 8-row window - --parallel's batch above all - runs its experts in
     // the column-batched launches too; 7 columns and more went a launch a column, 4 launches each a layer)
-    const int NS = std::min(TM - 1, g.ink ? (int) VerifyBuf::kScrMax
+    // (and Qwen4-35B-A3B with its DFlash 2, whose 7 drafts make 8 columns: 7-8 columns took ~2 ms a window more)
+    const int NS = std::min(TM - 1, g.ink || (g.q4x && dflash_cut_width()) ? (int) VerifyBuf::kScrMax
                                           : g.v41 || g.qwen35() || g.arch == 0 ? (int) VerifyBuf::kScrSets : 3);
     V->scr_set[0] = fast_->md.scratch;
     if (ok && sstride > 0 && cudaMalloc(&V->scr, (size_t) NS * KS * sstride) == cudaSuccess) {
@@ -1788,7 +1789,7 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
         bool on;
         PackOn(void* p, size_t n) : on(p != nullptr) { if (on) gf::mvn_pack_scratch(p, n); }
         ~PackOn() { if (on) gf::mvn_pack_scratch(nullptr, 0); }
-    } pack_on(g.muse ? V->q4pack : nullptr, V->q4pack_n);
+    } pack_on(g.lag_dense() ? V->q4pack : nullptr, V->q4pack_n);
     static std::vector<std::string> names;
     if (prof && names.empty())
         for (int n = 1; n <= kVerifyMax; ++n)
@@ -1886,14 +1887,14 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
             float* gl = V->q35_qf + (size_t) TM * HD;   // (the gate logits: q35_qf's second half)
             // (muse: fast_laguna_attn's - mv's sums a column (q35_mvn, the token path's 2 warps a row on Q4_K), the gate
             // a channel's sigmoid, NORM RoPE pairs, attn_rows' per-row splits: a column the token's bits)
-            const bool mu = g.muse, sp2 = mu && Ly.aq.type == 12 && Ly.out.type == 12;
+            const bool mu = g.lag_dense(), sp2 = mu && Ly.aq.type == 12 && Ly.out.type == 12;
             const auto mvl = [&](const gf::MvJob* jj, int n) { return mu ? q35_mvn(jj, n, T, s) : gf::mvn(jj, n, T, s); };
             gf::MvJob j[4];
             j[0] = {Ly.aq.q, V->xq, V->x, V->q35_qf, nullptr, 1.0f, Ly.aq.type, (int) E, HDl};
             j[1] = {Ly.ak.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, Ly.ak.type, (int) E, KV};
             j[2] = {Ly.av.q, V->xq, V->x, V->q35_v, nullptr, 1.0f, Ly.av.type, (int) E, KV};
-            j[3] = {Ly.lag_g.q, V->xq, V->x, gl, nullptr, 1.0f, Ly.lag_g.type, (int) E, mu ? HDl : H};
-            if (sp2) gf::mv_force_split(2);
+            j[3] = {Ly.lag_g.q, V->xq, V->x, gl, nullptr, 1.0f, Ly.lag_g.type, (int) E, g.muse ? HDl : H};
+            if (sp2) gf::mv_force_split(g.q4k_split());
             const bool pok = mvl(j, g.hyv3 ? 3 : 4);
             if (sp2) gf::mv_force_split(-1);
             if (!pok) { err = "laguna verify: the attention projections"; return false; }
@@ -1907,11 +1908,11 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
                                       q35_kv_)))
                 lk::attn(V->q35_q, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, p0, T, swa ? g.n_swa : 0,
                          1.0f / std::sqrt((float) lk::kHeadDim), V->lag_part, lk::kMaxSplits, V->q35_ao, s, q35_kv_);
-            if (mu) strata::kernels::muse::sigmoid_gate(V->q35_ao, gl, (int64_t) T * HDl, s);
+            if (g.muse) strata::kernels::muse::sigmoid_gate(V->q35_ao, gl, (int64_t) T * HDl, s);
             else if (!g.hyv3) lk::gate_rows(V->q35_ao, gl, T, H, s);
             gf::quantize_q8_1(V->q35_ao, V->q35_aoq, T * HDl, s);
             gf::MvJob o = {Ly.out.q, V->q35_aoq, V->q35_ao, V->mixer, nullptr, 1.0f, Ly.out.type, HDl, (int) E};
-            if (sp2) gf::mv_force_split(2);
+            if (sp2) gf::mv_force_split(g.q4k_split());
             const bool ook = mvl(&o, 1);
             if (sp2) gf::mv_force_split(-1);
             if (!ook) { err = "laguna verify: attn_output"; return false; }
@@ -2046,8 +2047,8 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
                 }
                 gf::MvJob dn = {Ly.ffn_down.q, V->glm_dhq, hf ? V->glm_dg : nullptr, V->ffn, nullptr, 1.0f,
                                 Ly.ffn_down.type, FF, (int) E};
-                const bool sp2 = g.muse && Ly.ffn_down.type == 12;   // (fast_dense_ffn's: 2 warps a row)
-                if (sp2) gf::mv_force_split(2);
+                const bool sp2 = g.lag_dense() && Ly.ffn_down.type == 12;   // (fast_dense_ffn's: 2 warps a row)
+                if (sp2) gf::mv_force_split(g.q4k_split());
                 const bool dok = mvc(&dn, 1, "dense ffn down");
                 if (sp2) gf::mv_force_split(-1);
                 return dok;
@@ -2851,6 +2852,13 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 if (rows_attn && Ly.q4_pooled != nullptr && F->q4_pf_part != nullptr && T <= FastState::kQ4Grp) {
                     const bool sel_all = k::qsa_selection_width(p0 + 1, sh) < p0 + 1;
                     const bool dense_all = k::qsa_selection_width(p0 + T, sh) == p0 + T;
+                    const size_t pf_n = q35::attn_rows_part_floats(F->q4_grp, g.n_head, D, F->q4_cap);
+                    int w_lo = F->q4_cap, w_hi = 0;   // (the columns' selected cells)
+                    for (int t = 0; t < T; ++t) {
+                        const int w = (int) k::qsa_selection_width(p0 + t + 1, sh);
+                        w_lo = std::min(w_lo, w);
+                        w_hi = std::max(w_hi, w);
+                    }
                     if (sel_all) {
                         k::qsa_block_scores(Ly.q4_pooled, Ly.q4_dead, V->q4_iq, V->q4_steps, T, F->q4_max_blocks, sh,
                                             F->q4_pf_scores, (void*) s);
@@ -2859,10 +2867,17 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                         cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, V->q4_steps, T,
                                                           F->q4_cap, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part,
                                                           V->q35_ao, s, 0, q35_kv_);
+                        if (!cols_done)
+                            cols_done = q35::attn_split_rows(V->q35_q, Ly.kc, Ly.vc, F->q4_pf_ids, F->q4_cap, V->q4_steps, p0, T,
+                                                             w_lo, w_hi, g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part, pf_n,
+                                                             V->q35_ao, s, q35_kv_);
                     } else if (dense_all) {
                         cols_done = q35::attn_decode_rows(V->q35_q, Ly.kc, Ly.vc, nullptr, 0, V->q4_steps, T, (int) (p0 + T),
                                                           g.n_head, g.attn_head_kv, D, scale, F->q4_pf_part, V->q35_ao, s, 0,
                                                           q35_kv_);
+                        if (!cols_done)
+                            cols_done = q35::attn_split_rows(V->q35_q, Ly.kc, Ly.vc, nullptr, 0, nullptr, p0, T, 0, 0, g.n_head,
+                                                             g.attn_head_kv, D, scale, F->q4_pf_part, pf_n, V->q35_ao, s, q35_kv_);
                     }
                 }
                 for (int t = 0; t < T && !cols_done; ++t) {
@@ -3255,7 +3270,7 @@ static bool q35_exact(const Glm5Geometry& g) {
         return v == nullptr || std::atoi(v) != 0;
 #endif
     }();
-    return on && g.qwen35() && g.n_expert == 0 && (!g.laguna || g.muse) && !g.q4x;   // (muse: as the dense qwen35)
+    return on && g.qwen35() && g.n_expert == 0 && (!g.laguna || g.lag_dense()) && !g.q4x;   // (muse: as the dense qwen35)
 }
 
 bool Glm5Model::q35_mvn(const void* jobs, int n, int T, cudaStream_t s) {

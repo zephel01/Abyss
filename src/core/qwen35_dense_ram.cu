@@ -873,7 +873,7 @@ bool Glm5Model::q35d_place(std::string& err) {
     }
     // Muse-Glimmer: the modules of its prompt and token paths' kernels loaded now (module_warm.hpp) - lazily the first
     // prompt loaded them mid-way (~125 ms of a 2K prompt's 604).  After the placement: its reserve counts them
-    if (g.muse) {
+    if (g.lag_dense()) {   // (llama too)
         namespace sk = strata::kernels;
         for (void (*w)() : {sk::glmf::warm_module, sk::q35::warm_module, sk::glmb::warm_module, sk::lag::warm_module,
                             sk::fpa::warm_module, sk::ink::warm_module, sk::muse::warm_module,

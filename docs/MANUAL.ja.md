@@ -268,6 +268,13 @@ Meta の Muse-Glimmer-1.5-30B（ベータ、NVIDIA、GPU 1 枚、v1.3.279 から
 ./setup-deepseek.sh --model muse-glimmer-lucid --download-model   # mrfakename の abliterated INT4-Q4_K（15.7 GB）、v1.3.303
 ```
 
+LLM-jp の llm-jp-4.2-8b-thinking（日本語と英語の dense の 8B。ベータ、NVIDIA、GPU 1 枚、テキストのみ、v1.3.309。
+[llm-jp-4.2-8b-thinking](#llm-jp-42-8b-thinkingベータ)）: 開発元の Q4_K_M（`--quant BF16` で 17.2 GB）。Apache-2.0:
+
+```sh
+./setup-deepseek.sh --model llmjp42-8b --download-model   # llm-jp-4.2-8b-thinking-Q4_K_M.gguf（5.5 GB）
+```
+
 NVIDIA の Nemotron-Labs Cascade-3-30B-A3B（ベータ、NVIDIA、GPU 1 枚、テキストのみ、v1.3.283。
 [Nemotron-Labs Cascade-3-30B-A3B](#nemotron-labs-cascade-3-30b-a3bベータ)）: ファイル全体を VRAM に置く私たちの IQ4_NL。
 24〜32 GB の GPU 向け（`--quant Q4_0` で 18.9 GB、`--quant Q5_0` で 22.6 GB、こちらは 32 GB の GPU）。サンプリングは NVIDIA の
@@ -2384,6 +2391,40 @@ v1.3.303 の 2 つのキーは、別の PC（同じ GPU、Ryzen 9 9950X）と別
 モデルはメッセージごとに宛先を書きます: `self` は思考（`reasoning_content`）、`commentary` と `user` は回答。モデルの `atem`
 形式のツール呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの: 会話スロット。
 
+## llm-jp-4.2-8b-thinking（ベータ）
+
+エンジンは LLM-jp の llm-jp-4.2-8b-thinking（Apache-2.0。GGUF のアーキテクチャ `llama`）を動かします。日本語と英語の dense の
+8B で、32 層、クエリのヘッド 32、KV のヘッド 8、位置は 65,536 トークンまでです。`./setup-deepseek.sh --model llmjp42-8b` で
+開発元の [llm-jp/llm-jp-4.2-8b-thinking-GGUF](https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF)（コミット `65a67ff`）の `Q4_K_M`（5.5 GB、既定）か `--quant BF16`（17.2 GB）を
+入れ（SHA-256 で確かめます）、パックし、コンテキスト 65,536 とモデルカードのサンプリング（temperature 0.8、top_p 1.0、
+top_k 64）で `abyss-llmjp42-8b-q4_k_m.json` を書きます。NVIDIA だけ（CUDA。AMD の GPU ではまだ動かしていません）、GPU 1 枚、
+テキストのみ。`llama` のほかの GGUF はセットアップしません。アーキテクチャは読めますが、トークナイザーと会話の形式は
+このモデルのものです。
+
+**速度と精度。** RTX 5090、全部 VRAM、greedy、tok/s。llama.cpp は同じファイルの llama-bench。新しい文章では llama.cpp より
+遅く（生成で 3〜7%、プロンプトで 5〜45%）、文が繰り返すところでは速くなります。Q4_K_M でファイルを 1 か所だけ直して
+書き直すと 679 tok/s、下書きなしでは 242 です。KL は同じファイルでの 2 つのプログラムの差（6,132 位置）で、ファイル自体の
+劣化ではありません。llama.cpp どうしでも、flash attention を切るだけで Q4_K_M は 0.0045 動きます:
+
+| ファイル | プロンプト 2K / 8K / 32K（Abyss） | llama.cpp | 生成 Abyss / llama.cpp | llama.cpp との KL（トークン / プロンプトの経路） | 1 位のトークンの一致 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Q4_K_M`（**既定**、5.5 GB） | 16,250 / 14,370 / 9,100 | 17,137 / 15,477 / 10,683 | 248 / 266 | 0.0044 / 0.0030 | 98.2% |
+| `BF16`（17.2 GB） | 6,970 / 9,510 / 6,590 | 12,554 / 11,665 / 8,764 | 98 / 101 | 0.0003 / 0.0003 | 99.4% |
+
+**VRAM と長い文章。** Q4_K_M はコンテキスト 65,536 で、32 GB の GPU では約 14 GB を使います。12 GB に制限しても
+（`STRATA_GLM_VRAM_GB=12`、RTX 5090 で測定）生成の速度は同じ、8 GB では FFN の一部が RAM に行って 62〜115 tok/s です。答えの
+トークンは同じです。コンテキストは 65,536 まで使えますが、モデルが長い文章から拾える範囲はそれより短めです。説明書の中に
+置いた 1 つの事実を聞くと、9〜12K トークンの文章では 6 回中 6 回、22〜39K では 9 回中 3 回、60K では 3 回中 0 回当てました。
+llama.cpp も同じファイルで、当たりも外れも同じ答えです。
+
+**下書き。** ドラフターはありません。繰り返す文を 1 回の窓で最大 7 トークン写します（`STRATA_Q35_COPY_K`。
+`STRATA_DS4_SPEC=0` でオフ）。どちらでも答えのトークンは同じです。
+
+**サーバー。** `reasoning_effort` は low / medium / high（指定がなければテンプレートどおり medium。モデルカードの推奨は high）。
+思考はオフにできず、オフを頼む要求は low になります。モデルは OpenAI の Harmony 形式で書きます。`analysis` は
+`reasoning_content`、`final` は答え、関数の呼び出しは OpenAI / Anthropic のツール呼び出しとして返ります。まだのもの:
+2 枚目の GPU、会話スロット、ドラフター。
+
 ## Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
 エンジンは NVIDIA の Nemotron-Labs Cascade-3-30B-A3B（OpenMDW-1.1。GGUF のアーキテクチャ `nemotron_h_moe`）を、トークンの経路と
@@ -2683,7 +2724,7 @@ DGX Spark（v1.3.114）で生成が 21.0 → 22.8 tok/s になり、下書きの
 | `STRATA_DS4_DSPARK_THR` | 0.6 | 下書きに必要な確信度。下回る最初の下書きで窓を打ち切る（swe-bench: 0.7 で 61.3、0.8 で 59.8 tok/s、0.6 は 61.9。ds4 は 0.7）。v1.3.255 から、drafter が埋めなかった最初のスロットでも窓を打ち切る。`0` でも MTP の連鎖の空きスロットが窓に入らない（Qwen4 UD-Q4_K_XL は「glm router: invalid expert ID」で止まっていた） |
 | `STRATA_DS4_DSPARK_K` | 5 | 1 回の窓の下書きの上限（1〜5） |
 | `STRATA_SPEC_SAMPLING` | オフ | （qwen35 / qwen35moe の NextN ドラフター：Qwen3.8-27B、9B の各モデル、Ornith）サンプリングの要求で投機的サンプリングを使う。ドラフターが下書きをサンプリングで引き、窓は各下書きを確率 min(1, p/q) で残し、外れたら max(0, p − q) から引き直す。出るトークンの分布は下書きなしと完全に同じで、残る下書きが増える。`1`: seed を指定しない要求、`2`: seed つきの要求（と CLI の `--seed`）も。この場合、同じ seed の答えは前と変わる。greedy には影響しない。RTX 5090、Qwen3.8-27B UD-Q4_K_XL、9 seed × 512 トークン：温度 1.0 で +1.5 / +2.5 / +1.8%（コード / 英語 / 日本語）、0.6 で −0.5%。NextN のドラフターでは効果が小さい。`STRATA_SPEC_SAMPLING_DTEMP=<f>`: ドラフターが温度の f 倍で引く（0.5 / 0.7 は良くならなかった） |
-| `STRATA_Q35_COPY_K` | 7 | （NextN の下書き役がある dense の qwen35: Qwen3.8-27B、Qwen3.5-9B、MiMo-9B）文の繰り返しから写す下書きの最大数。写す元は、直近 4 回の 3 トークン一致のうち最も長いもの、または直前 8 トークンの表。本数は実測の当たり率と窓の時間から決め、NextN より得なときだけ使います。`0` で v1.3.170 より前（最大 5）。RTX 5090、Qwen3.8-27B L-Q4_0: edit +22.7%、swe-bench +52.2%、文章 +3〜6%。出力は下書きなしと同じ |
+| `STRATA_Q35_COPY_K` | 7 | （NextN の下書き役がある dense の qwen35: Qwen3.8-27B、Qwen3.5-9B、MiMo-9B。v1.3.309 から DFlash 2 つきの Qwen4-35B-A3B と、下書き役のない llm-jp-4.2-8b も）文の繰り返しから写す下書きの最大数。写す元は、直近 4 回の 3 トークン一致のうち最も長いもの、または直前 8 トークンの表。本数は実測の当たり率と窓の時間から決め、NextN より得なときだけ使います。`0` で v1.3.170 より前（最大 5）。RTX 5090、Qwen3.8-27B L-Q4_0: edit +22.7%、swe-bench +52.2%、文章 +3〜6%。Qwen4 の edit +30%（654 → 858 tok/s）。出力は下書きなしと同じ |
 | `STRATA_Q35_DFLASH` | （収まるときはセットアップが書く） | Qwen3.8-27B: z-lab の DFlash 2 下書き役の GGUF（`Qwen3.8-27B-DFlash2-Q4_K_M.gguf`）。ステップごとに実測の「トークン / ms」で NextN ブロックと選び分ける。モデルの FFN が一緒に VRAM に収まらないときは起動時に外す。RTX 5090 L-Q4_0: code +24.6%、think +20.3%、日本語は同じ（[Qwen3.8-27B](#qwen38-27bdense)）。未設定: NextN ブロックだけ |
 | `STRATA_Q35_DFLASH_KEEP` | 0 | `1`: FFN が一緒に VRAM に収まらなくても DFlash 2 を残す（FFN の行が RAM に回る。16 GB のカードでは遅くなる） |
 | `STRATA_Q35_DFLASH_PICK` | 0 | `1`: 毎ステップ DFlash 2、`2`: 毎ステップ NextN（比較用）。0: 実測で選ぶ |
@@ -2920,7 +2961,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_HY4_ENGRAM_DIRECT` | オフ | Hy4、Linux: Engram の表（約 63 GB から 96 バイトの行をランダムに読む）を O_DIRECT で読む。`STRATA_DS41_ENGRAM_DIRECT` と同じ読み方（dense tier が読むページをページキャッシュに残す）。O_DIRECT で開けない・読めない・短く終わったときは今までの pread に戻り、最初の 1 回だけ `hy4: Engram table 0: an O_DIRECT read ... - falling back to the buffered read` を出し、回数は `hy4 engram reads` の行（`STRATA_GLM_TIMING=1`、終了時）に出る。出力はオン・オフで同じ（#82 の続き） |
 | `STRATA_DS4_SPEC` | 1（オン） | prompt と応答から作る投機デコード。1 回に試す候補トークン数（1〜3。実測では 1 が最速）。`0` でオフ |
 | `STRATA_DS4_SPEC_GATE` | オン | リクエストの採用率が検証窓の分に見合わない間は候補を出さない。`0`: 常に出す |
-| `STRATA_DS4_SPEC_ADAPT` | DeepSeek V4 0731 と V4.1 1017 ではオン（`STRATA_GLM_WINDOW` をオンにした GLM-5.3-Flash も）、ほかのモデルではオフ | ドラフトモデルなしで、1 回の窓に最大 5 個の n-gram の下書きを出す。各位置は当たる割合が保たれている間だけ使い、幅は `STRATA_DS4_SPEC_COST` で決める（v1.3.145。DSpark の生成の繰り返しの部分だけ）。1 回の窓に 1 トークンとゲートの代わり。V4 0731: 書き換え / swe-bench の文 +20.9 / +11.9%、散文 +0.5 / −1.7%。V4.1 JA256 は pipelined の窓（v1.3.146）で書き換え / swe-bench の文 +28.8 / +19.8%、散文 +1.0 / −0.7%。`0` / `1` で固定 |
+| `STRATA_DS4_SPEC_ADAPT` | DeepSeek V4 0731、V4.1 1017、llm-jp-4.2-8b ではオン（`STRATA_GLM_WINDOW` をオンにした GLM-5.3-Flash も）、ほかのモデルではオフ | ドラフトモデルなしで、1 回の窓に最大 5 個の n-gram の下書きを出す。各位置は当たる割合が保たれている間だけ使い、幅は `STRATA_DS4_SPEC_COST` で決める（v1.3.145。DSpark の生成の繰り返しの部分だけ）。1 回の窓に 1 トークンとゲートの代わり。V4 0731: 書き換え / swe-bench の文 +20.9 / +11.9%、散文 +0.5 / −1.7%。V4.1 JA256 は pipelined の窓（v1.3.146）で書き換え / swe-bench の文 +28.8 / +19.8%、散文 +1.0 / −0.7%。`0` / `1` で固定 |
 | `STRATA_DS4_SPEC_GATE_FRESH` | `STRATA_DS4_SPEC_ADAPT` がオンのとき（V4 0731、V4.1 1017）オン、ほかはオフ | ゲートとコスト表の時間に、応答の最初の 16 ステップを入れない（prompt の直後はプールが prompt に貸した expert を取り戻すので 1 トークンが遅い。V4.1 JA256 で 21.3 ms、あとは 17.3 ms。窓が安く見えていた）。窓が続くときは 32 ステップに 1 回 1 トークンだけで進めて、その時間を測り直す（v1.3.145）。`0`: すべてのステップを数える |
 | `STRATA_DS4_SPEC_MIN` | 3 | 候補を探すときに一致させるトークン数（2〜4） |
 | `STRATA_DS4_SPEC_COST` | 繰り返しだけの生成（`STRATA_DS4_SPEC_ADAPT`）ではオン、ドラフトモデルありではオフ（v1.3.145） | 窓の大きさを、決まった規則ではなく、この機械での幅ごとのかかる時間と下書きが残る割合から決める（v1.3.117 で作り直し: 表はプロセスのあいだ持ち続け、幅ごとの時間は直近 16 回の中央値、1 トークンだけの時間もときどき測り直す）。`0` / `1` で固定 |

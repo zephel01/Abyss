@@ -266,6 +266,13 @@ unsloth's UD-Q4_K_XL for a 16-32 GB GPU (the FFN rows that do not fit go to RAM)
 ./setup-deepseek.sh --model muse-glimmer-lucid --download-model   # mrfakename's abliterated INT4-Q4_K (15.7 GB), v1.3.303
 ```
 
+LLM-jp's llm-jp-4.2-8b-thinking (a dense 8B for Japanese and English; beta, NVIDIA, one GPU, text only, v1.3.309;
+[llm-jp-4.2-8b-thinking](#llm-jp-42-8b-thinking-beta)): the makers' Q4_K_M (`--quant BF16`: 17.2 GB), Apache-2.0:
+
+```sh
+./setup-deepseek.sh --model llmjp42-8b --download-model   # llm-jp-4.2-8b-thinking-Q4_K_M.gguf (5.5 GB)
+```
+
 NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (beta, NVIDIA, one GPU, text only, v1.3.283;
 [Nemotron-Labs Cascade-3-30B-A3B](#nemotron-labs-cascade-3-30b-a3b-beta)): our IQ4_NL with the whole file in VRAM, for a
 24-32 GB GPU (`--quant Q4_0`: 18.9 GB; `--quant Q5_0`: 22.6 GB, a 32 GB GPU), with NVIDIA's sampling (temperature 1.0,
@@ -2507,6 +2514,40 @@ compare them with the llama.cpp numbers beside them, not with the rows above.
 off. The model addresses each message: `self` is the reasoning (`reasoning_content`), `commentary` and `user` the answer.
 Tool calls in the model's `atem` form come back as OpenAI / Anthropic tool calls. Not yet: conversation slots.
 
+## llm-jp-4.2-8b-thinking (beta)
+
+The engine runs LLM-jp's llm-jp-4.2-8b-thinking (Apache-2.0; GGUF architecture `llama`), a dense 8B for Japanese and
+English: 32 layers, 32 query and 8 KV heads, positions to 65,536 tokens. `./setup-deepseek.sh --model llmjp42-8b` sets up
+the makers' own [llm-jp/llm-jp-4.2-8b-thinking-GGUF](https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF) at commit `65a67ff` - `Q4_K_M` (5.5 GB, the default) or
+`--quant BF16` (17.2 GB) - checked against the SHA-256, the pack, and `abyss-llmjp42-8b-q4_k_m.json` with a 65,536 context
+and the model card's sampling (temperature 0.8, top_p 1.0, top_k 64). NVIDIA only (CUDA; it has not run on an AMD GPU), one
+GPU, text only. Other GGUFs of the `llama` architecture are not set up: the engine reads the architecture, but the
+tokenizer and the chat format here are this model's.
+
+**Speed and accuracy.** RTX 5090, all in VRAM, greedy, tok/s; llama.cpp is llama-bench on the same file. Abyss is slower
+than llama.cpp on new text (decode 3-7%, prompts 5-45%) and faster where the text repeats: with Q4_K_M a file rewritten
+with one edit runs at 679 tok/s, 242 without drafts. The KL compares the two programs on the same file (6,132 positions),
+not the file's own loss; llama.cpp against itself without flash attention gives 0.0045 on Q4_K_M:
+
+| file | prompt 2K / 8K / 32K, Abyss | llama.cpp | decode, Abyss / llama.cpp | KL to llama.cpp, token / prompt path | same top token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Q4_K_M` (**default**, 5.5 GB) | 16,250 / 14,370 / 9,100 | 17,137 / 15,477 / 10,683 | 248 / 266 | 0.0044 / 0.0030 | 98.2% |
+| `BF16` (17.2 GB) | 6,970 / 9,510 / 6,590 | 12,554 / 11,665 / 8,764 | 98 / 101 | 0.0003 / 0.0003 | 99.4% |
+
+**VRAM and long texts.** Q4_K_M with the 65,536 context takes about 14 GB on a 32 GB card. Held to 12 GB
+(`STRATA_GLM_VRAM_GB=12`, on the RTX 5090) it decodes as fast; held to 8 GB, with FFN rows in RAM, 62-115 tok/s; the answers
+are the same tokens. The context goes to 65,536, the model's attention to a long text does not: asked for one fact placed in
+a manual, it found it in 6 of 6 texts of 9-12K tokens, 3 of 9 of 22-39K and 0 of 3 of 60K. llama.cpp gives the same answers
+on the same file, right and wrong.
+
+**Drafts.** There is no drafter; text that repeats is copied, up to 7 tokens a window (`STRATA_Q35_COPY_K`;
+`STRATA_DS4_SPEC=0` turns it off). The answers are the same tokens either way.
+
+**Server.** `reasoning_effort` low / medium / high (medium when a request sets none, the template's own; the model card
+recommends high). Thinking cannot be turned off: a request that asks for it gets low. The model writes OpenAI's Harmony
+format: `analysis` comes back as `reasoning_content`, `final` as the answer, calls to functions as OpenAI / Anthropic tool
+calls. Not yet: a second GPU, conversation slots, a drafter.
+
 ## Nemotron-Labs Cascade-3-30B-A3B (beta)
 
 The engine runs NVIDIA's Nemotron-Labs Cascade-3-30B-A3B (OpenMDW-1.1; GGUF architecture `nemotron_h_moe`), a 30B MoE
@@ -2818,7 +2859,7 @@ the windows, the drafts and the acceptance, and the tokens a step.
 | `STRATA_DS4_DSPARK_THR` | 0.6 | the confidence a draft needs; the window stops at the first one below (swe-bench: 0.7 61.3, 0.8 59.8 tok/s against 0.6's 61.9; ds4 uses 0.7). From v1.3.255 the window also stops at the first slot the drafter did not fill, so `0` no longer lets an MTP chain's empty slots in (Qwen4 UD-Q4_K_XL stopped with "glm router: invalid expert ID") |
 | `STRATA_DS4_DSPARK_K` | 5 | drafts a window at most (1-5) |
 | `STRATA_SPEC_SAMPLING` | off | (qwen35 / qwen35moe NextN drafter: Qwen3.8-27B, the 9B models, Ornith) speculative sampling for sampled requests: the drafter samples its drafts and the window keeps each with probability min(1, p/q), else draws from max(0, p - q) - the tokens are distributed exactly as without drafts, and more drafts stay. `1`: requests without a seed; `2`: seeded ones (and the CLI's `--seed`) too, whose answer for a seed then changes. Greedy is never affected. RTX 5090, Qwen3.8-27B UD-Q4_K_XL, 9 seeds x 512 tokens: temperature 1.0 +1.5 / +2.5 / +1.8% (code / English / Japanese), 0.6 -0.5% - small with the NextN drafter. `STRATA_SPEC_SAMPLING_DTEMP=<f>`: the drafter draws at f x the temperature (0.5 / 0.7 measured no better) |
-| `STRATA_Q35_COPY_K` | 7 | (dense qwen35 with a NextN drafter: Qwen3.8-27B, Qwen3.5-9B, MiMo-9B) the most tokens a window copies from where the text repeats (the longest of the last 4 three-token matches, or the 8-token key table); the count is chosen from the measured hit rate and window time, and a copy window runs only when it beats the NextN rate. `0` = as before v1.3.170 (up to 5). RTX 5090, Qwen3.8-27B L-Q4_0: edit +22.7%, swe-bench +52.2%, prose +3-6%; outputs as without drafts |
+| `STRATA_Q35_COPY_K` | 7 | (dense qwen35 with a NextN drafter: Qwen3.8-27B, Qwen3.5-9B, MiMo-9B; from v1.3.309 Qwen4-35B-A3B with its DFlash 2 drafter and llm-jp-4.2-8b, which has none) the most tokens a window copies from where the text repeats (the longest of the last 4 three-token matches, or the 8-token key table); the count is chosen from the measured hit rate and window time, and a copy window runs only when it beats the NextN rate. `0` = as before v1.3.170 (up to 5). RTX 5090, Qwen3.8-27B L-Q4_0: edit +22.7%, swe-bench +52.2%, prose +3-6%; Qwen4 edit +30% (654 -> 858 tok/s); outputs as without drafts |
 | `STRATA_Q35_DFLASH` | (the setup writes it where it fits) | Qwen3.8-27B: z-lab's DFlash 2 drafter GGUF (`Qwen3.8-27B-DFlash2-Q4_K_M.gguf`), picked step by step against the NextN block by measured tokens a ms; dropped at the start when the model's FFN would not all fit in VRAM beside it. RTX 5090 L-Q4_0: code +24.6%, think +20.3%, Japanese the same ([Qwen3.8-27B](#qwen38-27b-dense)). Unset: the NextN block alone |
 | `STRATA_Q35_DFLASH_KEEP` | 0 | `1`: keep the DFlash 2 drafter when the FFN does not all fit in VRAM beside it (FFN rows go to RAM: slower on a 16 GB card) |
 | `STRATA_Q35_DFLASH_PICK` | 0 | `1`: DFlash 2 drafts every step; `2`: the NextN block every step (A/B); 0: the measured pick |
@@ -3055,7 +3096,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_HY4_ENGRAM_DIRECT` | off | Hy4, Linux: the Engram table's rows (96 bytes at random from a ~63 GB table) read with O_DIRECT, the same reader as `STRATA_DS41_ENGRAM_DIRECT` (the page cache keeps the pages the dense tier reads). A refused O_DIRECT open or a failed / short read falls back to the buffered pread, the first one logged once (`hy4: Engram table 0: an O_DIRECT read ... - falling back to the buffered read`) and all counted in the `hy4 engram reads` line (`STRATA_GLM_TIMING=1`, at exit). The output is the same either way (#82 follow-up) |
 | `STRATA_DS4_SPEC` | 1 (on) | speculative decoding from the prompt and the answer: draft tokens a step (1-3; 1 is the fastest measured); `0` off |
 | `STRATA_DS4_SPEC_GATE` | on | drop a draft while the request's acceptance does not pay for the verify window; `0`: always draft |
-| `STRATA_DS4_SPEC_ADAPT` | on for DeepSeek V4 0731 and V4.1 1017 (and GLM-5.3-Flash when `STRATA_GLM_WINDOW` is on), off for the other models | without a drafter: up to 5 n-gram drafts a window, each position used while its share right holds, the width by `STRATA_DS4_SPEC_COST` (v1.3.145; the DSpark decode's repeats alone) instead of one draft a window and the gate. V4 0731: edit / swe-bench text +20.9 / +11.9%, prose +0.5 / -1.7%; V4.1 JA256 with its pipelined window (v1.3.146): edit / swe-bench text +28.8 / +19.8%, prose +1.0 / -0.7%. `0` / `1` force it |
+| `STRATA_DS4_SPEC_ADAPT` | on for DeepSeek V4 0731, V4.1 1017 and llm-jp-4.2-8b (and GLM-5.3-Flash when `STRATA_GLM_WINDOW` is on), off for the other models | without a drafter: up to 5 n-gram drafts a window, each position used while its share right holds, the width by `STRATA_DS4_SPEC_COST` (v1.3.145; the DSpark decode's repeats alone) instead of one draft a window and the gate. V4 0731: edit / swe-bench text +20.9 / +11.9%, prose +0.5 / -1.7%; V4.1 JA256 with its pipelined window (v1.3.146): edit / swe-bench text +28.8 / +19.8%, prose +1.0 / -0.7%. `0` / `1` force it |
 | `STRATA_DS4_SPEC_GATE_FRESH` | on with `STRATA_DS4_SPEC_ADAPT` (V4 0731, V4.1 1017), off otherwise | the gate's and the cost table's times leave out an answer's first 16 steps (right after a prompt the pool takes back the experts the prompt borrowed and a token runs slower: V4.1 JA256 21.3 against 17.3 ms, which made windows look cheap), and every 32nd step of a run of windows goes alone to re-time the single token (v1.3.145); `0`: every step counts |
 | `STRATA_DS4_SPEC_MIN` | 3 | the tokens a draft's lookup matches (2-4) |
 | `STRATA_DS4_SPEC_COST` | on for the repeats-only decode (`STRATA_DS4_SPEC_ADAPT`), off with a drafter (v1.3.145) | the window's size from what each width costs here and how often drafts are kept, instead of fixed rules (v1.3.117: the tables live as long as the process, a width's cost is the median of its last 16 steps, the single token is re-timed now and then); `0` / `1` force it |

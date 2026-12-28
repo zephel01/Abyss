@@ -56,6 +56,7 @@ from serve.frontend import (CALL_START, V41_IMAGE, V41_IMAGE_SENTINEL, ChatTempl
                             INK_CALL, InklingCalls, ink_call_open,
                             MISTRAL_ARGS, MISTRAL_CALL_ID, MISTRAL_CALLS, MISTRAL_THINK, MistralCalls, mistral_call_open,
                             MUSE_EOM, MUSE_EOT, MUSE_MESSAGE, MUSE_START, MuseMessages, muse_call_open,
+                            HARMONY_END, HARMONY_STOPS, HarmonyMessages, harmony_call_open,
                             OutputParser, reasoning_tail_calls, thinking_signature,
                             anthropic_to_messages, effort_kwargs, effort_level, raon_effort, images_of, ja_system_prompt,
                             openai_to_messages,
@@ -2240,6 +2241,10 @@ class Service:
         muse = getattr(template, "muse", False)
         if muse:
             self.stop_ids |= set(_special_ids(MUSE_EOT) + _special_ids("<|end_of_text|>"))
+        # llm-jp-4.x (Harmony): the answer ends with <|return|>, a call with <|call|> (the messages between with <|end|>)
+        harmony = getattr(template, "harmony", False)
+        if harmony:
+            self.stop_ids |= set(sum((_special_ids(x) for x in HARMONY_STOPS), []))
         gemma = getattr(template, "gemma4", False)
         if gemma:
             # Gemma 4: a turn ends with <turn|>; after its calls it writes <|tool_response> (the results come from the
@@ -2251,7 +2256,7 @@ class Service:
                 self.stop_ids.add(eos)
         # (as the engine gets them: the template's turn end first - the answer-loop guard ends a turn with it)
         turn_end = ((_special_ids(GEMMA_END) if gemma else []) + (_special_ids("</s>") if mistral else []) +
-                    (_special_ids(MUSE_EOT) if muse else []) +
+                    (_special_ids(MUSE_EOT) if muse else []) + (_special_ids(HARMONY_STOPS[0]) if harmony else []) +
                     _special_ids(IM_END) + _special_ids("</assistant>") + _special_ids(HY4_END) +
                     _special_ids(LING_END) + _special_ids(HYMT_END) + _special_ids(GIGA_END) +
                     _special_ids(ERNIE_END) + _special_ids(XING_END))[:1]
@@ -2301,7 +2306,9 @@ class Service:
         # Muse-Glimmer: <|start|>, <|message|>, <|eom|> as ids - its messages are read on them (MuseMessages); the
         # reasoning message's <|eom|> is the think end (the engine's budget closes the reasoning with it, and the model
         # writes the next header itself)
-        mu = [_special_ids(x) if muse else [] for x in (MUSE_START, MUSE_MESSAGE, MUSE_EOM)]
+        # (Harmony: the same markers but the message's end, read by HarmonyMessages)
+        mu = [_special_ids(x) if muse or harmony else []
+              for x in (MUSE_START, MUSE_MESSAGE, HARMONY_END if harmony else MUSE_EOM)]
         self.muse_ids = [x[0] for x in mu] if all(mu) else None
         if self.muse_ids is not None:
             self.think_end_id = self.muse_ids[2]
@@ -2736,12 +2743,14 @@ class Service:
                 force = tools[0]["name"]
             prefill = ink_call_open(force) if force else ""
             prompt += prefill
-        elif force is not None and tools and getattr(self.template, "muse", False):
+        elif force is not None and tools and (getattr(self.template, "muse", False) or
+                                              getattr(self.template, "harmony", False)):
             # Muse-Glimmer: the prompt ends with <|start|>assistant - " to=NAME<|message|>" opens a named call's message
             # (MuseMessages reads its <atem:function_calls>); "any" leaves the recipient to the model
             if not force and len(tools) == 1 and tools[0].get("name"):
                 force = tools[0]["name"]
-            prefill = muse_call_open(force) if force else ""
+            opening = harmony_call_open if getattr(self.template, "harmony", False) else muse_call_open
+            prefill = opening(force) if force else ""   # (Harmony: " to=functions.NAME<|channel|>commentary ..")
             prompt += prefill
         elif force is not None and tools and getattr(self.template, "gemma4", False):
             # Gemma 4: <|tool_call>call:NAME{ (a named tool), or the block's opening for "any"
@@ -3235,7 +3244,8 @@ class Service:
         if mis is not None:                             # Mistral's calls: read on the ids too (MistralCalls)
             ink_calls = MistralCalls(self.tok, mis[0], mis[1], parser, call_id=mis[2], think=mis[3])
         if muse is not None:                            # Muse-Glimmer's messages: read on the ids (MuseMessages)
-            ink_calls = MuseMessages(self.tok, *muse, parser)
+            harmony = getattr(self.template, "harmony", False)
+            ink_calls = (HarmonyMessages if harmony else MuseMessages)(self.tok, *muse, parser)
         if muse is not None and prefill.startswith(" to=") and prefill.endswith(MUSE_MESSAGE):
             ink_calls.start_call(prefill[len(" to="):-len(MUSE_MESSAGE)])
             pre_events = []
@@ -3575,6 +3585,8 @@ class Service:
                             if note_hold is not None and not in_reasoning:
                                 note_tokens += 1
                             text, stopped = detok.push(t), False
+                            if muse is not None and isinstance(ink_calls, HarmonyMessages):
+                                text = ink_calls.text(text)   # (the body's first space is the tokenizer's)
                             if t in self.tag_text:
                                 text = text.replace(*self.tag_text[t])
                             if getattr(self, "ink_ids", None) is not None and t == self.ink_ids[3]:

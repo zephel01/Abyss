@@ -7,6 +7,19 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.309 - 2026-12-28
+
+**New: llm-jp-4.2-8b-thinking (LLM-jp; beta, NVIDIA). Qwen4-35B-A3B rewrites text it was given ~31% faster with its DFlash 2 drafter (NVIDIA).**
+- `./setup-deepseek.sh --model llmjp42-8b`: the makers' Q4_K_M (5.5 GB) or `--quant BF16` (17.2 GB), Apache-2.0; one NVIDIA GPU, text only. Its Unigram
+  tokenizer (the same ids as Hugging Face's on 915 texts) and OpenAI's Harmony format: `reasoning_effort` low / medium / high, tool calls.
+- RTX 5090, Q4_K_M: decode 248 tok/s (llama.cpp 266), prompts 2K / 8K / 32K at 16,250 / 14,370 / 9,100 (llama.cpp 17,137 / 15,477 / 10,683), a file
+  rewritten with one edit 679 tok/s. KL to llama.cpp on the same file 0.003-0.004 (BF16: 0.0003).
+- The model finds a fact in a text of up to ~12K tokens; from ~20-28K it often misses, with llama.cpp just the same (the same 9 of 18 questions).
+- Qwen4-35B-A3B with DFlash 2: where the text repeats, a window now copies up to 7 tokens instead of 5 (`STRATA_Q35_COPY_K`), and a window's attention is
+  split over more of the GPU. RTX 5090, UD-Q4_K_XL, v1.3.308 and this version in turns, tok/s: a code edit
+  658 -> 862, JSON 566 -> 598, code 524 -> 537, English prose 372 -> 372, Japanese 321 -> 322 and 267 -> 261 (two runs each). The answers are the same tokens.
+- AMD keeps its kernels; this version was not run there.
+
 ## v1.3.308 - 2026-12-28
 
 **Fixed: a past turn's reasoning was dropped when a client sent it back as `reasoning`; NemoChonk's prompts are now Mistral's own. Qwen4-35B-A3B reads prompts ~29% faster (NVIDIA).**

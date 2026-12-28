@@ -1802,22 +1802,28 @@ __global__ void __launch_bounds__(256) attn_window_kernel(const float* __restric
 // in one transposed butterfly (9 shuffles for 8 keys, not 5 a key), and the softmax runs per tile of 32 keys (one max
 // and one rescale a tile, not one a key); the tile's probabilities pass through shared memory to the P.V sums.
 // grid (ceil(T / RB), n_head_kv, n_chunks)
-template <int PW, int KV>
+// SEL: row r's keys are its own cells ids[r * ld .. + steps[r * 4 + 3]) (a QSA step record a row; one row a block: RB 1),
+// read in place - the same bits as over gather_rows' copy
+template <int PW, int KV, bool SEL = false>
 __global__ void __launch_bounds__(256) attn_split_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc,
                                                          const uint16_t* __restrict__ vc, int n_head, int n_head_kv,
                                                          int64_t p0, int T, float scale, float* __restrict__ part,
-                                                         int n_chunks, int chunk) {
+                                                         int n_chunks, int chunk, const int32_t* __restrict__ ids,
+                                                         int ld_ids, const int32_t* __restrict__ steps) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     __shared__ __align__(16) float sp[8][PW][32];
     __shared__ __align__(16) uint4 sk[32][kD / 8], sv[32][kD / 8];   // the tile's K / V rows (one KV head), FP16
     const int g = blockIdx.y, c = blockIdx.z, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int G = n_head / n_head_kv, RB = 8 * PW / G, r0 = blockIdx.x * RB, nr = min(RB, T - r0);
+    const int64_t kend = SEL ? (int64_t) steps[(size_t) r0 * 4 + 3] : p0 + r0 + nr;   // (the block's keys)
+    if constexpr (SEL) ids += (size_t) r0 * ld_ids;
     float qr[PW][8], acc[PW][8], m[PW], l[PW];
     int64_t lim[PW];   // a pair's last key (its row's position); -1: no pair
 #pragma unroll
     for (int j = 0; j < PW; ++j) {
         const int pi = warp * PW + j, r = pi / G, h = g * G + pi % G;
         const bool ok = r < nr;
-        lim[j] = ok ? p0 + r0 + r : -1;
+        lim[j] = !ok ? -1 : SEL ? kend - 1 : p0 + r0 + r;
         const float* qp = q + ((size_t) (r0 + (ok ? r : 0)) * n_head + h) * kD + lane * 8;
 #pragma unroll
         for (int e = 0; e < 8; ++e) {
@@ -1829,19 +1835,21 @@ __global__ void __launch_bounds__(256) attn_split_kernel(const float* __restrict
     }
     // the key a lane holds after the butterfly: lane bits 4, 3, 2 (bits 1, 0 hold copies)
     const int kk = ((lane >> 4) & 1) * 4 + ((lane >> 3) & 1) * 2 + ((lane >> 2) & 1);
-    const int64_t k0 = (int64_t) c * chunk, k1 = min(k0 + chunk, p0 + r0 + nr);
+    const int64_t k0 = (int64_t) c * chunk, k1 = min(k0 + chunk, kend);
     for (int64_t kt = k0; kt < k1; kt += 32) {
         const int nk = (int) min((int64_t) 32, k1 - kt);
 #pragma unroll
         for (int it = 0; it < 4; ++it) {   // 32 rows x 32 uint4 each for K and V, 256 threads
             const int idx = it * 256 + threadIdx.x, row = idx >> 5, col = idx & 31;
             const uint4 z = make_uint4(0, 0, 0, 0);
+            int64_t cell = kt + row;
+            if constexpr (SEL) cell = row < nk ? ids[cell] : 0;
             if constexpr (KV != 0) {
-                const size_t ch = (size_t) (kt + row) * n_head_kv + g;
+                const size_t ch = (size_t) cell * n_head_kv + g;
                 sk[row][col] = row < nk ? kv_ld8h<kv_kf(KV)>(kc, ch, col) : z;
                 sv[row][col] = row < nk ? kv_ld8h<kv_vf(KV)>(vc, ch, col) : z;
             } else {
-            const size_t off = ((size_t) (kt + row) * n_head_kv + g) * kD + col * 8;
+            const size_t off = ((size_t) cell * n_head_kv + g) * kD + col * 8;
             sk[row][col] = row < nk ? *reinterpret_cast<const uint4*>(kc + off) : z;
             sv[row][col] = row < nk ? *reinterpret_cast<const uint4*>(vc + off) : z;
             }
@@ -2929,13 +2937,46 @@ static bool attn_split(const float* q, const uint16_t* kc, const uint16_t* vc, i
     const int n_chunks = (int) ((n_keys + chunk - 1) / chunk);
     const dim3 grid((unsigned) ((T + RB - 1) / RB), (unsigned) n_head_kv, (unsigned) n_chunks);
     switch (PW) {
-#define Q35_SPLIT(n) case n: if (kv != 0) kv_switch(kv, [&](auto K) { attn_split_kernel<n, K()><<<grid, 256, 0, s>>>(q, kc, vc, n_head, n_head_kv, p0, T, scale, part, n_chunks, chunk); }); \
-                              else attn_split_kernel<n, 0><<<grid, 256, 0, s>>>(q, kc, vc, n_head, n_head_kv, p0, T, scale, part, n_chunks, chunk); break;
+#define Q35_SPLIT(n) case n: if (kv != 0) kv_switch(kv, [&](auto K) { pdl_launch(attn_split_kernel<n, K()>, grid, 256, 0, s, q, kc, vc, n_head, n_head_kv, p0, T, scale, part, n_chunks, chunk, nullptr, 0, nullptr); }); \
+                              else pdl_launch(attn_split_kernel<n, 0>, grid, 256, 0, s, q, kc, vc, n_head, n_head_kv, p0, T, scale, part, n_chunks, chunk, nullptr, 0, nullptr); break;
         Q35_SPLIT(1) Q35_SPLIT(2) Q35_SPLIT(3) Q35_SPLIT(4) Q35_SPLIT(5) Q35_SPLIT(6) Q35_SPLIT(7) Q35_SPLIT(8)
 #undef Q35_SPLIT
         default: return false;
     }
     pdl_launch(attn_merge_kernel, dim3((unsigned) n_head, (unsigned) T), kD, 0, s, part, n_chunks, out);
+    return true;
+}
+// attn_split's chunk for a row over n keys (its default sizes)
+static int split_chunk(int64_t n) {
+    const int64_t fit = (n + kMinChunks - 2) / (kMinChunks - 1);
+    return (int) ((std::max<int64_t>(std::max<int64_t>(64, n / 128), fit) + 31) / 32 * 32);
+}
+bool attn_split_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids, const int32_t* steps,
+                     int64_t p0, int rows, int min_ids, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
+                     float* part, size_t part_floats, float* out, cudaStream_t s, int kv) {
+    // (a debugging size or mode in the environment: the caller's per-row path)
+    static const bool plain = getenv("STRATA_Q35_ATTN") == nullptr && getenv("STRATA_Q35_ATTN_CHUNK") == nullptr &&
+                              getenv("STRATA_Q35_ATTN_PW") == nullptr && getenv("STRATA_Q35_ATTN_CHUNK_MIN") == nullptr;
+    if (!plain || rows < 1 || head_dim != kD || n_head_kv <= 0 || n_head != 16 * n_head_kv) return false;   // (a row a block)
+    // the rows' bits are attn_decode's when each row alone would take the same chunks: more, empty ones add zeros
+    const int64_t lo = ids != nullptr ? min_ids : p0 + 1, hi = ids != nullptr ? max_ids : p0 + rows;
+    const int chunk = split_chunk(hi);
+    if (lo < 1 || split_chunk(lo) != chunk) return false;
+    const int n_chunks = (int) ((hi + chunk - 1) / chunk);
+    if ((size_t) rows * n_head * n_chunks * (kD + 2) > part_floats) return false;
+    const dim3 grid((unsigned) rows, (unsigned) n_head_kv, (unsigned) n_chunks);
+    const auto go = [&](auto K) {
+        if (ids != nullptr)
+            pdl_launch(attn_split_kernel<2, K(), true>, grid, 256, 0, s, q, kc, vc, n_head, n_head_kv, p0, rows, scale, part,
+                       n_chunks, chunk, ids, ld_ids, steps);
+        else
+            pdl_launch(attn_split_kernel<2, K()>, grid, 256, 0, s, q, kc, vc, n_head, n_head_kv, p0, rows, scale, part, n_chunks,
+                       chunk, nullptr, 0, nullptr);
+    };
+    if (kv != 0) kv_switch(kv, go);
+    else go(std::integral_constant<int, 0>{});
+    pdl_launch(attn_merge_kernel, dim3((unsigned) n_head, (unsigned) rows), kD, 0, s, part, n_chunks, out);
+    check("attn_split_rows");
     return true;
 }
 size_t attn_part_floats(int n_head, int head_dim, int max_ctx) {

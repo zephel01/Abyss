@@ -189,6 +189,11 @@ TEKKEN_PATTERNS = (
     r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 )
+# The `llmjp4` tokenizer (llm-jp-4.x, GGUF tokenizer.ggml.model "t5" - llama.cpp's UGM): a SentencePiece Unigram model, not
+# BPE.  tokenizer.json: the normalizer puts U+2581 before the text and in place of every space, no pre-tokenizer, the
+# segmentation with the highest sum of token scores (Viterbi), a character no token covers as its UTF-8 bytes (<0xXX>;
+# a newline or tab too).  The text between two special tokens is one text: each gets its own leading U+2581, and the
+# first piece's leading space is dropped again when it is decoded (serve: HarmonyMessages)
 GEMMA4_SPACE = "\u2581"
 GEMMA4_SPLIT = r"[^\n]+|[\n]+"
 
@@ -216,7 +221,8 @@ class Tokenizer:
     gguf_add_bos = False   # from_gguf: the file's tokenizer.ggml.add_bos_token
 
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
-                 pre: str = "qwen35", special_ids: dict[str, int] | None = None):
+                 pre: str = "qwen35", special_ids: dict[str, int] | None = None,
+                 scores: list[float] | None = None):
         self.tokens = tokens
         self.pre = pre
         # Each supported scheme names a transcription of the vendored llama.cpp reference; an
@@ -232,12 +238,24 @@ class Tokenizer:
         if pre in ("deepseek3", "deepseek-v3"):   # (peasantsmith's DeepSeek V4.1 Maya GGUFs: llama-vocab.cpp gives DeepSeek
             pre = self.pre = "joyai-llm"           # V3's pre the same three expressions as joyai-llm, no clean_spaces)
         if pre not in ("qwen35", "glm4", "glm5", "joyai-llm", "laguna", "hy_v4", "inkling2", "bailingmoe2", "raon",
-                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3", "tekken"):
+                       "gigachat4", "ernie55", "gemma4", "llama-bpe", "tekken-num3", "tekken", "llmjp4"):
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, glm4, glm5, joyai-llm, laguna, "
-                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3, tekken"
+                             "hy_v4, inkling2, bailingmoe2, raon, gigachat4, ernie55, gemma4, llama-bpe, tekken-num3, tekken, llmjp4"
                              % pre)
         # gemma4: SentencePiece-style BPE over characters (GEMMA4_SPLIT above), no byte-level alphabet
-        self.spm = pre == "gemma4"
+        self.ugm = pre == "llmjp4"   # (a Unigram model: _encode_ugm; its spaces and byte tokens are written as gemma4's)
+        self.spm = pre == "gemma4" or self.ugm
+        self.scores = scores
+        if self.ugm:
+            if not scores or len(scores) != len(tokens) or not token_types:
+                raise ValueError("llmjp4: the tokenizer needs a score and a type for every token")
+            # what text may become: the NORMAL tokens (a control token's or <0xXX>'s spelling typed as text stays text)
+            self._ugm = {t: (scores[i], i) for i, t in enumerate(tokens) if token_types[i] == 1}
+            self._ugm_unk = min(s for s, _ in self._ugm.values()) - 10.0   # (tokenizers' and llama.cpp's penalty)
+            self._ugm_max = max(len(t) for t in self._ugm)
+            # two neighbouring characters no token holds side by side always part: the text is cut there and each piece
+            # solved (and remembered) alone - the same answer as one pass over the whole text
+            self._ugm_pairs = {t[k:k + 2] for t in self._ugm for k in range(len(t) - 1)}
         self.nfc = pre == "raon"   # (its tokenizer.json's NFC normalizer, on the text between special tokens)
         # glm4/glm5 and inkling2 set ignore_merges: an exact vocab hit emits the whole pre-token piece (Inkling 2's
         # tokenizer.json sets it; its o200k vocabulary has entries the merges cannot build - chffff, Aleksandr, VBORw)
@@ -315,10 +333,11 @@ class Tokenizer:
         if types and meta.get("pre") == "joyai-llm":   # DeepSeek V4 / V4.1: a pack exported by v1.3.29 kept the
             types = deepseek_special_types(tokens, types)   # ds4 GGUF's NORMAL chat tokens - fixed on load too
         # (merges.json: a vocabulary whose merges hold newlines - Gemma 4's newline runs - cannot be one merge a line)
-        merges = (json.loads((t / "merges.json").read_text(encoding="utf-8")) if (t / "merges.json").exists()
+        scores = json.loads((t / "scores.json").read_text()) if (t / "scores.json").exists() else None   # (llmjp4)
+        merges = ([] if meta.get("pre") == "llmjp4" else json.loads((t / "merges.json").read_text(encoding="utf-8")) if (t / "merges.json").exists()
                   else (t / "merges.txt").read_text(encoding="utf-8").split("\n"))
         tk = cls(tokens, merges, types,
-                 meta.get("pre", "qwen35"), meta.get("special_ids") or None)
+                 meta.get("pre", "qwen35"), meta.get("special_ids") or None, scores)
         # (extract() writes true for a tekken pack whose GGUF sets it: the server then starts a prompt with BOS)
         tk.add_bos = bool(meta.get("add_bos_token"))
         return tk
@@ -329,13 +348,20 @@ class Tokenizer:
         from gguf_reader import GGUFFile
         md = GGUFFile(pathlib.Path(path)).metadata
         need = ["tokenizer.ggml.tokens", "tokenizer.ggml.merges"]
+        if md.get("tokenizer.ggml.model") == "t5":
+            # (llm-jp-4's: the one Unigram vocabulary checked here - its spaces kept, a space put before the text, no
+            # precompiled character map; T5's own files differ in all three)
+            need = ["tokenizer.ggml.tokens", "tokenizer.ggml.scores", "tokenizer.ggml.token_type"]
+            if (md.get("tokenizer.ggml.precompiled_charsmap") or md.get("tokenizer.ggml.remove_extra_whitespaces")
+                    or not md.get("tokenizer.ggml.add_space_prefix")):
+                raise ValueError("a Unigram tokenizer with a character map or other space rules than llm-jp-4's")
         missing = [k for k in need if k not in md]
         if missing:
             raise ValueError("GGUF is missing %s; it does not carry a tokenizer" % ", ".join(missing))
         model = md.get("tokenizer.ggml.model")
-        if model not in ("gpt2", "gemma4"):
-            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2') or Gemma 4's (model 'gemma4'), got %r"
-                             % model)
+        if model not in ("gpt2", "gemma4", "t5"):
+            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), Gemma 4's (model 'gemma4') or llm-jp-4's "
+                             "Unigram one (model 't5'), got %r" % model)
         special = {k: int(md[k]) for k in md
                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
         tokens = list(md["tokenizer.ggml.tokens"])
@@ -355,7 +381,10 @@ class Tokenizer:
             # Uncensored: the vocabulary, merges and token types are Meta's file's, which names
             # "inkling2" - the same GPT-4o splits with ignore_merges, as the model's tokenizer.json sets it)
             pre = "inkling2"
-        tk = cls(tokens, list(md["tokenizer.ggml.merges"]), types, pre, special)
+        if model == "t5":
+            pre = "llmjp4"
+        tk = cls(tokens, list(md.get("tokenizer.ggml.merges") or []), types, pre, special,
+                 [float(x) for x in md["tokenizer.ggml.scores"]] if model == "t5" else None)
         tk.gguf_add_bos = bool(md.get("tokenizer.ggml.add_bos_token"))   # (extract: a tekken pack's add_bos_token)
         return tk
 
@@ -441,6 +470,45 @@ class Tokenizer:
                 got.append(bi)
         return tuple(got)
 
+    def _encode_ugm(self, piece: str) -> tuple:
+        """llmjp4: one piece (spaces already U+2581) -> the ids of its best segmentation (HF tokenizers' Unigram: from
+        the left, shorter tokens first, a later path only when it scores higher)."""
+        vocab, n, top, unk = self._ugm, len(piece), self._ugm_max, self._ugm_unk
+        best = [None] * (n + 1)   # (score, start, id) of the best path to each position
+        best[0] = (0.0, 0, None)
+        for a in range(n):
+            base = best[a][0]
+            one = False
+            for b in range(a + 1, min(n, a + top) + 1):
+                hit = vocab.get(piece[a:b])
+                if hit is not None:
+                    s = base + hit[0]
+                    if best[b] is None or s > best[b][0]:
+                        best[b] = (s, a, hit[1])
+                    one = one or b == a + 1
+            if not one:
+                s = base + unk
+                if best[a + 1] is None or s > best[a + 1][0]:
+                    best[a + 1] = (s, a, None)
+        out, at = [], n
+        while at > 0:
+            _, a, i = best[at]
+            if i is None:
+                out.extend(self.ids["<0x%02X>" % b] for b in reversed(piece[a:at].encode("utf-8", "replace")))
+            else:
+                out.append(i)
+            at = a
+        return tuple(reversed(out))
+
+    def _ugm_pieces(self, text: str) -> list[str]:
+        pairs, out, at = self._ugm_pairs, [], 0
+        for k in range(1, len(text)):
+            if text[k - 1:k + 1] not in pairs:
+                out.append(text[at:k])
+                at = k
+        out.append(text[at:])
+        return out
+
     def _encode_plain(self, text: str) -> list[int]:
         # a piece always encodes to the same ids, so they are remembered (a prompt repeats most of its words, and an
         # agent re-sends the whole conversation every turn); the memo is dropped whole when it grows past ~300K pieces
@@ -450,6 +518,15 @@ class Tokenizer:
         out: list[int] = []
         if self.nfc:
             text = unicodedata.normalize("NFC", text)
+        if self.ugm:
+            if not text:
+                return out
+            for piece in self._ugm_pieces(GEMMA4_SPACE + text.replace(" ", GEMMA4_SPACE)):
+                ids = memo.get(piece)
+                if ids is None:
+                    ids = memo[piece] = self._encode_ugm(piece)
+                out.extend(ids)
+            return out
         if self.spm:
             text = text.replace(" ", GEMMA4_SPACE)
         for piece in (split_sequential(text, self._seq) if self._seq else self._re.findall(text)):
@@ -589,6 +666,14 @@ class Tokenizer:
         return b
 
     def decode(self, ids: list[int], errors: str = "replace") -> str:
+        if self.ugm:   # (the space put before each text between special tokens is not the text's)
+            out, first = bytearray(), True
+            for i in ids:
+                b = self.token_bytes(i)
+                ctl = self.token_types[i] == 3
+                out += b[1:] if first and not ctl and self.token_types[i] == 1 and b[:1] == b" " else b
+                first = ctl
+            return out.decode("utf-8", errors=errors)
         return b"".join(self.token_bytes(i) for i in ids).decode("utf-8", errors=errors)
 
 
@@ -623,7 +708,7 @@ def extract(gguf_path, out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
     cfg = {
-        "model": "gemma4" if tk.pre == "gemma4" else "gpt2",
+        "model": "gemma4" if tk.pre == "gemma4" else "t5" if tk.ugm else "gpt2",
         "pre": tk.pre,
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
@@ -642,7 +727,7 @@ def extract(gguf_path, out_dir) -> dict:
                         else list(RAON_PATTERNS) if tk.pre == "raon"
                         else list(GIGACHAT4_PATTERNS) if tk.pre == "gigachat4"
                         else list(ERNIE55_PATTERNS) if tk.pre == "ernie55"
-                        else [GEMMA4_SPLIT] if tk.pre == "gemma4"
+                        else [GEMMA4_SPLIT] if tk.pre == "gemma4" else [] if tk.ugm
                         else list(LLAMA3_PATTERNS) if tk.pre == "llama-bpe"
                         else list(TEKKEN_PATTERNS) if tk.pre == "tekken" else QWEN35_PATTERN),
         "pre_pattern_source": (".ref/llama.cpp src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4; "
@@ -656,6 +741,7 @@ def extract(gguf_path, out_dir) -> dict:
                                "ERNIE 5.5 tokenizer.json pre_tokenizer Sequence (ernie55)" if tk.pre == "ernie55" else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_GEMMA4 (spaces as U+2581, BPE over characters, "
                                "<0xXX> byte fallback)" if tk.pre == "gemma4" else
+                               "none: a Unigram model (llm-jp-4's tokenizer.json; scores.json)" if tk.ugm else
                                "llama-vocab.cpp LLAMA_VOCAB_PRE_TYPE_LLAMA3 (llama-bpe; Xing4.1-Preview's tokenizer.json "
                                "Split regex)" if tk.pre == "llama-bpe" else
                                "the model's tokenizer.json Split regex (tekken: LLAMA_VOCAB_PRE_TYPE_TEKKEN)"
@@ -671,6 +757,8 @@ def extract(gguf_path, out_dir) -> dict:
         (out / "merges.txt").write_text("", encoding="utf-8")
     else:
         (out / "merges.txt").write_text("\n".join(merges), encoding="utf-8")
+    if tk.ugm:
+        (out / "scores.json").write_text(json.dumps(tk.scores), encoding="utf-8")
     (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
     (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     # the model's own chat template: fine-tunes change it (Swift 1.5 differs from Qwen3.8-Flash-Next's)

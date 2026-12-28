@@ -187,6 +187,12 @@ struct Glm5Geometry {
     // (norm_eps); the head's logits are times muse_logit_scale, then the final softcap (ink_softcap)
     bool muse = false;
     float muse_post_eps = 1e-8f, muse_logit_scale = 1.0f;
+    // llama (llm-jp-4.2-8b: a plain Llama - RMS norms, rotary attention without q / k norms or a gate, a SwiGLU FFN):
+    // laguna's layers with hyv3 set (no gate, no window), every layer dense, RoPE over NORM pairs as muse's
+    bool llama = false;
+    bool lag_dense() const { return muse || llama; }   // (laguna's dense models: mv's sums a window column, int8 prompt GEMMs)
+    int q4k_split() const { return llama ? 4 : 2; }        // (their Q4_K attention and down: warps a row; llm-jp-4.2 +2.4% at 4)
+    static bool from_gguf_llama(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
     static bool from_gguf_muse(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
     /// the logits' factor before the softcap (muse's logit_scale; 1 for every other model)
     float logit_scale() const { return muse ? muse_logit_scale : 1.0f; }

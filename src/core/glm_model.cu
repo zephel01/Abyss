@@ -622,6 +622,7 @@ bool Glm5Geometry::from_gguf(const strata::GgufFile& g, Glm5Geometry& out, std::
         return from_gguf_qwen35(g, out, err) && eog_from_gguf(g, out);
     if (g.get("qwen4exp.block_count")) return from_gguf_qwen4exp(g, out, err) && eog_from_gguf(g, out);
     if (g.get("laguna.block_count") || g.get("hy_v3.block_count")) return from_gguf_laguna(g, out, err) && eog_from_gguf(g, out);
+    if (g.get("llama.block_count")) return from_gguf_llama(g, out, err) && eog_from_gguf(g, out);
     if (g.get("muse-glimmer.block_count")) return from_gguf_muse(g, out, err) && eog_from_gguf(g, out);
     if (g.get("hy_v4_flash.block_count")) return from_gguf_hy4(g, out, err) && eog_from_gguf(g, out);
     if (g.get("inkling2_loop.block_count") || g.get("inkling2.block_count"))
@@ -1171,6 +1172,68 @@ bool Glm5Geometry::from_gguf_laguna(const strata::GgufFile& g, Glm5Geometry& out
             err = "laguna: a layer's head_count is not a multiple of head_count_kv";
             return false;
         }
+    out.n_head_kv.assign((size_t) out.n_layers, out.attn_head_kv);
+    out.indexer_full.assign((size_t) out.n_layers, 1);
+    out.comp_ratio.assign((size_t) out.n_layers, 0);
+    return true;
+}
+
+// llama (llama.cpp src/models/llama.cpp, a dense file: llm-jp-4.2-8b-thinking).  What the layers do not compute is
+// refused: experts, RoPE scaling (its keys or a rope_freqs tensor), biases, other head widths
+bool Glm5Geometry::from_gguf_llama(const strata::GgufFile& g, Glm5Geometry& out, std::string& err) {
+    const std::string p = "llama.";
+    const auto num = [&](const std::string& key, double def) -> double {
+        const auto* v = g.get(p + key);
+        return v != nullptr && v->is_num() ? v->num() : def;
+    };
+    out.arch = 2;
+    out.laguna = out.hyv3 = out.llama = true;
+    out.hc = 1;
+    out.n_embd = (int) num("embedding_length", 0);
+    out.n_layers = (int) num("block_count", 0);
+    out.nextn = 0;
+    const int n_head = (int) num("attention.head_count", 0);
+    out.attn_head_kv = (int) num("attention.head_count_kv", n_head);
+    out.head_dim = (int) num("attention.key_length", n_head > 0 ? out.n_embd / n_head : 0);
+    const int v_len = (int) num("attention.value_length", out.head_dim);
+    out.norm_eps = (float) num("attention.layer_norm_rms_epsilon", 1e-5);
+    out.n_rot = out.n_rot_swa = (int) num("rope.dimension_count", out.head_dim);
+    out.rope_base = out.rope_base_swa = (float) num("rope.freq_base", 10000.0);
+    out.n_swa = 0;
+    out.yarn_factor = 1.0f;
+    out.n_expert = out.n_exp_used = out.n_ff_exp = out.n_ff_shexp = out.n_shared = 0;
+    out.n_ff_dense = (int) num("feed_forward_length", 0);
+    out.dense_lead = out.n_layers + 1;   // (every layer dense)
+    out.swiglu_exp = out.swiglu_shexp = INFINITY;
+    // no delta-net layers: the GDN scratch at its smallest (as muse's)
+    out.ssm_state = 32;
+    out.ssm_k_heads = out.ssm_v_heads = 1;
+    out.ssm_inner = 32;
+    out.d_conv = 4;
+    out.kda_head_dim = out.head_dim;
+    if (const auto* v = g.get("tokenizer.ggml.tokens"); v && v->type == strata::MetaType::ARRAY) out.n_vocab = (int) v->count;
+    else out.n_vocab = (int) num("vocab_size", 0);
+    const auto* st = g.get(p + "rope.scaling.type");
+    if (num("expert_count", 0) != 0 || g.find("rope_freqs.weight") != nullptr || g.find("blk.0.rope_freqs.weight") != nullptr ||
+        num("rope.scaling.factor", 1.0) != 1.0 || num("rope.scale_linear", 1.0) != 1.0 ||
+        (st != nullptr && st->type == strata::MetaType::STRING && st->s != "none") ||
+        g.find("blk.0.attn_q.bias") != nullptr || g.find("blk.0.ffn_down.bias") != nullptr) {
+        err = "llama: experts, RoPE scaling or biases in the GGUF (only the plain dense layers are implemented)";
+        return false;
+    }
+    if (out.n_layers < 1 || out.n_embd <= 0 || out.n_embd % 256 != 0 || out.n_ff_dense <= 0 || out.n_ff_dense % 256 != 0 ||
+        out.n_vocab <= 0) {
+        err = "llama: block_count / embedding_length / feed_forward_length are off (the kernels take widths of 256s)";
+        return false;
+    }
+    if (out.head_dim != 128 || v_len != 128 || out.n_rot != 128 || n_head <= 0 || out.attn_head_kv <= 0 ||
+        n_head % out.attn_head_kv != 0) {
+        err = "llama: the attention kernels take head_dim 128, RoPE over the whole head and q heads a multiple of the KV heads";
+        return false;
+    }
+    out.n_head = n_head;
+    out.lag_heads.assign((size_t) out.n_layers, n_head);
+    out.lag_swa.assign((size_t) out.n_layers, 0);
     out.n_head_kv.assign((size_t) out.n_layers, out.attn_head_kv);
     out.indexer_full.assign((size_t) out.n_layers, 1);
     out.comp_ratio.assign((size_t) out.n_layers, 0);

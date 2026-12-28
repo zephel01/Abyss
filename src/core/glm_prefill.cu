@@ -1766,7 +1766,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
                     return std::clamp<size_t>(avail / 4, (size_t) 512 << 20, (size_t) 1536 << 20);
                 // (muse: half - its Q8_0 on a 32 GB card left ~2.4 GB, whose quarter read a 2K prompt in two chunks of
                 // 1792 + 256 tokens and 32K in 19; half: ~4K-token chunks, 1.5 GB still free after the placement)
-                return std::clamp<size_t>(g.muse ? av / 2 : av / 4, (size_t) 512 << 20, (size_t) 4 << 30);
+                return std::clamp<size_t>(g.lag_dense() ? av / 2 : av / 4, (size_t) 512 << 20, (size_t) 4 << 30);
             }
             if (stride_sum == 0) return avail;
             int64_t k = std::max<int64_t>(0, per - keep);
@@ -2151,7 +2151,7 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
         const int rows = [&] {
             const char* v = getenv("STRATA_Q35D_MMQ_ROWS");
             // (muse: 4096 - its 6656 x 19968 FFN at 8K tokens 4,059 -> 4,222 tok/s, 32K 3,682 -> 3,887; 8192: 3,853)
-            const int r = std::max(256, std::min(8192, v != nullptr ? std::atoi(v) : g_.muse ? 4096 : 2048)) / 256 * 256;
+            const int r = std::max(256, std::min(8192, v != nullptr ? std::atoi(v) : g_.lag_dense() ? 4096 : 2048)) / 256 * 256;
             return std::max(256, std::min(r, (int) (S->T + 255) / 256 * 256));
         }();
         const auto al = [](size_t b) { return (b + 255) / 256 * 256; };
@@ -5372,7 +5372,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 // (muse: the projections through MMQ / the own int8 GEMM where the dense FFN's buffers exist - the
                 // weights as stored, x as q8_1, as llama.cpp; FP16 GEMMs over the dequantized weights took 2.5x the time)
                 const auto proj = [&](const WSlot& w, int N, float* Y) {
-                    if (!g.muse || !mmq_gemm(w, N, E, xs, Y, tn)) hgemm_q(w, N, E, x16, E, Y, N, tn, 0.0f);
+                    if (!g.lag_dense() || !mmq_gemm(w, N, E, xs, Y, tn)) hgemm_q(w, N, E, x16, E, Y, N, tn, 0.0f);
                 };
                 proj(Ly.aq, HDq, B.qf);
                 proj(Ly.ak, KV, B.k);
@@ -5393,7 +5393,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                        Ly.k_norm, g.norm_eps, H, g.attn_head_kv, nr,
                                        swa ? F->lag_freq_swa : F->lag_freq, swa ? F->lag_mscale_swa : F->lag_mscale,
                                        pt0 + a, an, Ly.lag_ring, Ly.kc, Ly.vc, B.q + (size_t) a * HDq, s, cs,
-                                       q35_kv_, g.muse);
+                                       q35_kv_, g.lag_dense());
                     // the tensor-core kernel (prompt_flash_attn), else (HIP, under sm_80, STRATA_PROMPT_FA_OLD=1)
                     // the CUDA-core one
                     if (!strata::kernels::fpa::attn(B.q + (size_t) a * HDq, Ly.kc, Ly.vc, Ly.lag_ring, H,
@@ -5407,7 +5407,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 else if (!g.hyv3) lk::gate_rows(B.ao, gl, tn, H, s);
                 S->mark("lag_attn", s);
                 if (t0 + tn == T) dump_row("attn_gated-" + std::to_string(il), B.ao, HDq, tn - 1);
-                if (!skip_output && !(g.muse && mmq_gemm(Ly.out, E, HDq, B.ao, mixer, tn))) {
+                if (!skip_output && !(g.lag_dense() && mmq_gemm(Ly.out, E, HDq, B.ao, mixer, tn))) {
                     gb::f32_to_f16(B.ao, B.ao16, (int64_t) tn * HDq, s);
                     hgemm_q(Ly.out, E, HDq, B.ao16, HDq, mixer, E, tn, 0.0f);
                 }
@@ -8326,7 +8326,7 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
     int64_t min_n = 32;
     if (const char* mn = getenv("STRATA_GLM_PREFILL_MIN")) min_n = std::max<int64_t>(1, std::atoll(mn));
     if (!prefill_logits && (int64_t) tokens.size() < min_n) return false;
-    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || g_.nc || g_.ds32 || g_.muse || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
+    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || g_.nc || g_.ds32 || g_.lag_dense() || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
                            l0_ != 0 || l1_ != g_.n_layers)) {
         err = "prefill logits requires single-device DeepSeek V4.1, Inkling, Ling or MemT"; return false;
     }
@@ -8677,7 +8677,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                     else if (g.raon)   // (raon: the mean of the row's 4 streams, output_norm - the token path's head_prep)
                         gf::head_prep(pf_->R + (size_t) t * 4 * E, w_.at("output_norm.weight"), g.norm_eps, E,
                                       fast_->head_x, fast_->head_xq, fast_->cs);
-                    else if (g.nh || g.ling || g.ds32 || g.muse || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, ds32, muse, MemT's qwen35moe, the prism
+                    else if (g.nh || g.ling || g.ds32 || g.lag_dense() || (g.memt && !g.dsv4()) || g.prism_block > 0) {   // (ling, ds32, muse, MemT's qwen35moe, the prism
                         // dense qwen35: R's row takes the last FFN, output_norm - the token path's head input)
                         gf::rms_q8(pf_->R + (size_t) t * 4 * E, pf_->ffn + (size_t) t * E, w_.at("output_norm.weight"),
                                    g.norm_eps, E, fast_->head_x, fast_->head_xq, fast_->cs);

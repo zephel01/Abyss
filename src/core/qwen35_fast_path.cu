@@ -147,8 +147,10 @@ void Glm5Model::qwen35_bind(int il, std::string& missing) {
         if (!g.hyv3) Ly.lag_g = q("attn_gate.weight", E, g.muse ? (int64_t) H * D : H);   // (hy_v3: no output gate;
                                                                                           // muse: one a channel)
         Ly.out = q("attn_output.weight", (int64_t) H * D, E);
-        Ly.q_norm = f32("attn_q_norm.weight");
-        Ly.k_norm = f32("attn_k_norm.weight");
+        if (!g.llama) {
+            Ly.q_norm = f32("attn_q_norm.weight");
+            Ly.k_norm = f32("attn_k_norm.weight");
+        }
         if (g.muse) {   // (the sandwich norms' post norms)
             Ly.mu_post_a = f32("post_attention_norm.weight");
             Ly.mu_post_f = f32("post_ffw_norm.weight");
@@ -2118,13 +2120,13 @@ bool Glm5Model::fast_laguna_attn(int il, int64_t p64, std::string& err) {
     float* gl = g.muse ? F->q35_qf + HD : F->lag_gl;
     // (muse, Q4_K: the projections and attn_output 2 warps a row - with down, UD-Q4_K_XL 84.8 -> 87.0 tok/s; gate/up
     // slower so, Q8_0 no faster)
-    const bool sp2 = g.muse && Ly.aq.type == 12 && Ly.out.type == 12;
+    const bool sp2 = g.lag_dense() && Ly.aq.type == 12 && Ly.out.type == 12;
     gf::MvJob j[4];
     j[0] = {Ly.aq.q, F->xq, F->x, F->q35_qf, nullptr, 1.0f, Ly.aq.type, E, HD};
     j[1] = {Ly.ak.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.ak.type, E, KV};
     j[2] = {Ly.av.q, F->xq, F->x, F->q35_v, nullptr, 1.0f, Ly.av.type, E, KV};
     j[3] = {Ly.lag_g.q, F->xq, F->x, gl, nullptr, 1.0f, Ly.lag_g.type, E, g.muse ? HD : H};
-    if (sp2) gf::mv_force_split(2);
+    if (sp2) gf::mv_force_split(g.q4k_split());
     if (!gf::mv(j, g.hyv3 ? 3 : 4, s)) { err = "laguna: the attention projections"; return false; }
     if (F->prof_on) F->mark("lag_attn_mv");
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
@@ -2141,9 +2143,9 @@ bool Glm5Model::fast_laguna_attn(int il, int64_t p64, std::string& err) {
     float2* cs = swa ? F->lag_cs_swa : F->lag_cs;
     if (il == (swa ? F->lag_first_swa : F->lag_first)) lk::rope_table(fq, nr, ms, p64, 1, cs, s);   // (a token's first layer of its kind)
     lk::attn_prep_rows(F->q35_qf, F->q35_k, F->q35_v, Ly.q_norm, Ly.k_norm, g.norm_eps, H, g.attn_head_kv, nr, fq, ms,
-                       p64, 1, Ly.lag_ring, Ly.kc, Ly.vc, F->q35_q, s, cs, q35_kv_, g.muse);
+                       p64, 1, Ly.lag_ring, Ly.kc, Ly.vc, F->q35_q, s, cs, q35_kv_, g.lag_dense());
     // (muse: attn_rows - a row's splits its own, the verify window's rows sum as these; 4 warps a split's V rows)
-    if (!(g.muse && lk::attn_rows(F->q35_q, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, p64, 1, swa ? g.n_swa : 0,
+    if (!(g.lag_dense() && lk::attn_rows(F->q35_q, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, p64, 1, swa ? g.n_swa : 0,
                                   1.0f / std::sqrt((float) D), F->q35_part, lk::kMaxSplits, F->q35_ao, s, q35_kv_)))
         lk::attn(F->q35_q, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, p64, 1, swa ? g.n_swa : 0,
                  1.0f / std::sqrt((float) D), F->q35_part, lk::kMaxSplits, F->q35_ao, s, q35_kv_);
@@ -2243,8 +2245,8 @@ bool Glm5Model::fast_dense_ffn(int il, std::string& err) {
             if (!prism_in_ff(F->dg, FF, 1, FF, F->dhq, s)) { err = "prism: down's input"; return false; }
         } else gf::swiglu_q8(F->dg, F->du, g.swiglu_shexp, FF, F->dhq, s);
         gf::MvJob dn = {Ly.ffn_down.q, F->dhq, hf ? F->dg : nullptr, F->ffn, nullptr, 1.0f, Ly.ffn_down.type, FF, E};
-        const bool sp2 = g.muse && Ly.ffn_down.type == 12;   // (fast_laguna_attn's split: down's long rows too)
-        if (sp2) gf::mv_force_split(2);
+        const bool sp2 = g.lag_dense() && Ly.ffn_down.type == 12;   // (fast_laguna_attn's split: down's long rows too)
+        if (sp2) gf::mv_force_split(g.q4k_split());
         if (!gf::mv(&dn, 1, s)) { err = "qwen35: the dense FFN's down"; return false; }
         if (sp2) gf::mv_force_split(-1);
         if (F->prof_on) F->mark("q35_dense_down");

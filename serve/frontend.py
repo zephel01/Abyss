@@ -60,6 +60,23 @@ def keep_past_thinking(source: str) -> str:
                                 "loop.index0 > ns.last_query_index %}", source)
 
 
+def harmony_messages(messages: list[dict]) -> list[dict]:
+    """The messages as llm-jp's Harmony template takes them: every content a string, a tool result headed with its call's
+    name, and a calling turn with one text before its calls - the template writes either its content or its reasoning
+    there, as reasoning, and drops the other: with both, they go together."""
+    out = []
+    for m in ink_tool_names(messages):
+        m = dict(m, content=_text_of(m.get("content")) if m.get("content") else "")
+        if m.get("tool_calls"):
+            think = m.pop("reasoning_content", None)
+            if think:
+                m["content"] = think + ("\n\n" + m["content"] if m["content"].strip() else "")
+        else:
+            m.pop("tool_calls", None)
+        out.append(m)
+    return out
+
+
 def ink_tool_names(messages: list[dict]) -> list[dict]:
     """Inkling's template heads a tool result with the tool's name (<|message_tool|>NAME), from the message's name or
     its tool_call_id; the requests' tool messages carry neither here, so each result gets the name of the call it
@@ -176,6 +193,10 @@ class ChatTemplate:
         # <|message|> ... <|eom|> / <|eot|>), calls as <atem:function_calls>; reasoning_effort low / medium / high /
         # xhigh (xhigh when absent) as "Reasoning strength: <n>." in the system turn - there is no thinking off
         self.muse = "<|start|>assistant to=" in self.source and "atem:function_calls" in self.source
+        # llm-jp-4.x (OpenAI's Harmony format): messages on channels (<|start|>assistant<|channel|>analysis / commentary /
+        # final<|message|> ... <|end|> / <|return|>), a call as "to=functions.NAME" with JSON arguments, closed by
+        # <|call|>; reasoning_effort low / medium / high ("medium" when absent) - there is no thinking off
+        self.harmony = "chat_format=llm-jp-harmony" in self.source
 
     def arrange(self, messages: list[dict]) -> list[dict]:
         """The messages in the order and form the model's own tokenizer gives them, before the pictures are counted and
@@ -262,6 +283,23 @@ class ChatTemplate:
             messages = ink_tool_names(messages)   # (a result is headed with its call's name: <|start|>tool NAME)
             if tools:   # (the template reads either form; OpenAI's, as the others get it)
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
+        elif self.harmony:   # (the server's none / low / high / max: low / low / high / high; a raw "medium" too)
+            raw = kwargs.pop("effort_raw", None)
+            off = kwargs.pop("enable_thinking", True) is False
+            level = kwargs.pop("reasoning_effort", None)
+            effort = ("low" if off or level in ("none", "low") else raw if raw in ("low", "medium", "high") else
+                      "high" if level in ("high", "max") else None)
+            if effort:
+                kwargs["reasoning_effort"] = effort
+            off = False   # (no think block to close: the effort says it)
+            # (the template's "Current date" line: strftime_now is not in this environment)
+            kwargs.setdefault("conversation_start_date", time.strftime("%Y-%m-%d"))
+            messages = harmony_messages(messages)
+            if tools:   # (the template reads OpenAI's form, and a description of every tool)
+                tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
+                         for t in tools]
+                tools = [dict(t, function=dict(t["function"], description=t["function"].get("description") or ""))
                          for t in tools]
         elif self.giga:   # (GigaChat4: no effort levels - thinking on or off)
             kwargs.pop("effort_raw", None)
@@ -1928,6 +1966,73 @@ class MuseMessages:
             return []
         self.state = "between"
         return self._close(cut=True)
+
+
+# Harmony (OpenAI's format; llm-jp-4.x): a turn is messages <|start|>assistant[ to=RECIPIENT]<|channel|>CHANNEL[ to=
+# RECIPIENT][ <|constrain|> json]<|message|>BODY<|end|>, the last one closed by <|return|> (the answer) or <|call|> (a call)
+HARMONY_CHANNEL, HARMONY_CONSTRAIN, HARMONY_END = "<|channel|>", "<|constrain|>", "<|end|>"
+HARMONY_STOPS = ("<|return|>", "<|call|>")
+_HARMONY_TO = re.compile(r"(?:^|[\s>])to=([^\s<]+)")
+_HARMONY_CHANNEL = re.compile(r"<\|channel\|>\s*([A-Za-z_]+)")
+
+
+def harmony_call_open(name: str) -> str:
+    """A required call's opening as the template writes it, after the prompt's <|start|>assistant."""
+    return " to=functions." + name + HARMONY_CHANNEL + "commentary " + HARMONY_CONSTRAIN + " json" + MUSE_MESSAGE
+
+
+class HarmonyMessages(MuseMessages):
+    """llm-jp-4.x's messages out of the token stream (MuseMessages' states and markers): the header's channel says what
+    the body is - analysis: reasoning, final or commentary: the answer's text, a recipient in either place: a call
+    with JSON arguments.  `lead`: the next text token starts a body, whose first space is the tokenizer's, not text."""
+
+    def __init__(self, tok, start: int, message: int, end: int, parser: "OutputParser"):
+        super().__init__(tok, start, message, end, parser)
+        self.lead = False
+
+    @staticmethod
+    def recipient(header: str) -> str:
+        m = _HARMONY_TO.search(header)
+        if m:
+            return m.group(1)
+        m = _HARMONY_CHANNEL.search(header)
+        return "self" if m and m.group(1) == "analysis" else ""
+
+    def start_call(self, name: str) -> None:
+        """`name`: the header the prompt ends inside of (harmony_call_open, without its first " to=" and <|message|>)."""
+        super().start_call(self.recipient(" to=" + name))
+
+    def push(self, t: int) -> list[Event] | None:
+        evs = super().push(t)
+        if t == self.message:
+            self.lead = self.state in ("reason", "text")
+        return evs
+
+    def text(self, s: str) -> str:
+        """The caller's text of a token push() left to it."""
+        if self.lead:
+            self.lead = False
+            return s[1:] if s.startswith(" ") else s
+        return s
+
+    def _close(self, cut: bool = False) -> list[Event]:
+        body, to = self.tok.decode(self.body).strip(), self.name
+        self.body, self.name = [], ""
+        name = to[len("functions."):] if to.startswith("functions.") else to
+        args = None
+        try:
+            args = json.JSONDecoder().raw_decode(body)[0] if body else {}
+            if isinstance(args, str):    # (the object written as a JSON string)
+                args = json.loads(args) if args.strip() else {}
+        except ValueError:
+            if cut and body.startswith("{"):
+                return []                # (the output ended inside a call: never half a call as text)
+        if not (isinstance(args, dict) and name and self.parser._declared(name)):
+            return [Event("content", body)] if body else []   # (not a call this request can take: its text)
+        if self.parser.no_calls:
+            return [Event("calls_refused")]
+        self.parser.state, self.parser.lead = "content", True
+        return [Event("tool_call", call=ToolCall(name=name, arguments=args))]
 
 
 # Mistral (v11+ tokenizers; NemoChonk's v15): a call is [TOOL_CALLS]NAME[ARGS]{json}, one marker a call, the turn's

@@ -748,6 +748,18 @@ Meta が学習で合わせた INT4 の格子が失われます。`--quant Q4_K_M
 
 500 問なので、MMLU の 2 ポイント程度の差は誤差の範囲です。長い推論は測っていません。
 
+### llm-jp-4.2-8b-thinking（ベータ）
+
+LLM-jp の [llm-jp-4.2-8b-thinking](https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF)（Apache-2.0。GGUF のアーキテクチャ `llama`）: 日本語と英語の dense の 8B。開発元の GGUF を
+コミット `65a67ff` に固定しています（`./setup-deepseek.sh --model llmjp42-8b`。
+[MANUAL](MANUAL.ja.md#llm-jp-42-8b-thinkingベータ)）。NVIDIA、GPU 1 枚、テキストのみ。RTX 5090、全部 VRAM、tok/s。llama.cpp
+（llama-bench）は同じファイル。KL は 2 つのプログラムの差で、英語と日本語の文章とコードの 6,132 位置:
+
+| ファイル | プロンプト 2K / 8K / 32K（Abyss） | llama.cpp | 生成 Abyss / llama.cpp | llama.cpp との KL（トークン / プロンプトの経路） | 1 位のトークンの一致 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Q4_K_M`（**既定**、5.5 GB） | 16,250 / 14,370 / 9,100 | 17,137 / 15,477 / 10,683 | 248 / 266 | 0.0044 / 0.0030 | 98.2% |
+| `BF16`（17.2 GB） | 6,970 / 9,510 / 6,590 | 12,554 / 11,665 / 8,764 | 98 / 101 | 0.0003 / 0.0003 | 99.4% |
+
 ### Nemotron-Labs Cascade-3-30B-A3B（ベータ）
 
 NVIDIA の [Nemotron-Labs Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)（OpenMDW-1.1。

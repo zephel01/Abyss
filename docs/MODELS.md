@@ -773,6 +773,18 @@ as answered:
 
 With 500 questions, MMLU differences of ~2 points are within the noise. Long reasoning was not measured.
 
+### llm-jp-4.2-8b-thinking (beta)
+
+LLM-jp's [llm-jp-4.2-8b-thinking](https://huggingface.co/llm-jp/llm-jp-4.2-8b-thinking-GGUF) (Apache-2.0; GGUF architecture `llama`), a dense 8B for Japanese and English; the
+makers' own GGUFs, pinned to commit `65a67ff` (`./setup-deepseek.sh --model llmjp42-8b`;
+[MANUAL](MANUAL.md#llm-jp-42-8b-thinking-beta)). NVIDIA, one GPU, text only. RTX 5090, all in VRAM, tok/s, llama.cpp
+(llama-bench) on the same file; the KL is between the two programs, 6,132 positions of English and Japanese text and code:
+
+| file | prompt 2K / 8K / 32K, Abyss | llama.cpp | decode, Abyss / llama.cpp | KL to llama.cpp, token / prompt path | same top token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Q4_K_M` (**default**, 5.5 GB) | 16,250 / 14,370 / 9,100 | 17,137 / 15,477 / 10,683 | 248 / 266 | 0.0044 / 0.0030 | 98.2% |
+| `BF16` (17.2 GB) | 6,970 / 9,510 / 6,590 | 12,554 / 11,665 / 8,764 | 98 / 101 | 0.0003 / 0.0003 | 99.4% |
+
 ### Nemotron-Labs Cascade-3-30B-A3B (beta)
 
 NVIDIA's [Nemotron-Labs Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (OpenMDW-1.1;

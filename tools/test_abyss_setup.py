@@ -3296,6 +3296,73 @@ class MuseGlimmer(unittest.TestCase):
         self.assertIn("Muse-Glimmer-1.5-30B runs on NVIDIA GPUs only", fail.call_args.args[0])
 
 
+class LlmJp42(unittest.TestCase):
+    """--model llmjp42-8b (LLM-jp's llm-jp-4.2-8b-thinking GGUFs, one file a quant at the repo's top level, pinned to a
+    commit): the entry, the default Q4_K_M and --quant BF16, the config (the card's sampling), text and NVIDIA only."""
+    REV = "65a67ffcb6a89e8227fde913a473d7eeb86db184"
+
+    def test_the_entry(self):
+        m = A.MODELS["llmjp42-8b"]
+        self.assertEqual((m["repo"], m["quant"], m["revision"], m["folder"], m["quants"]),
+                         ("llm-jp/llm-jp-4.2-8b-thinking-GGUF", "Q4_K_M", self.REV, "", ("Q4_K_M", "BF16")))
+        self.assertEqual(m["files_by_quant"], {
+            "Q4_K_M": (("llm-jp-4.2-8b-thinking-Q4_K_M.gguf", 5499921408,
+                        "4eed346a5cea7985be814051375852179cfc7f4afbb1ebf5eb30ecea2df6a6ef"),),
+            "BF16": (("llm-jp-4.2-8b-thinking-BF16.gguf", 17185776416,
+                      "7405b84b4ff5ab86d9bb47963618b8338c02cccc58b932a525d95483fd303ef1"),)})
+        self.assertEqual(m["sampling"], {"temperature": 0.8, "top_p": 1.0, "top_k": 64})
+        self.assertTrue(m["nvidia_only"] and m["text_only"])
+
+    def setup_run(self, argv, quant):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            data = d / "data"
+            flat = data / "models" / "llm-jp" / "llm-jp-4.2-8b-thinking-GGUF"
+            flat.mkdir(parents=True)
+            name = f"llm-jp-4.2-8b-thinking-{quant}.gguf"
+            (flat / name).write_bytes(b"jp")
+            pack = flat / quant / "pack"
+            (pack / "tokenizer").mkdir(parents=True)
+            (pack / "native_experts.txt").write_text("x")
+            (pack / "tokenizer" / "chat_template.jinja").write_text("x")
+            gpu = {"index": 0, "name": "RTX 4090", "vram_gb": 24.0, "arch": "89", "count": 1}
+            pats = [mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "llmjp42-8b", "--data-dir", str(data),
+                                                    *argv]),
+                    mock.patch.object(A, "ROOT", d),
+                    mock.patch.dict(sys.modules, {"abyss": Namespace(gpu_tune=mock.Mock())}),
+                    mock.patch.object(A.S, "gpu_info", return_value=gpu), mock.patch.object(A.S, "ram_gb", return_value=32.0),
+                    mock.patch.object(A, "use_prebuilt", return_value=False), mock.patch.object(A, "build_engine"),
+                    mock.patch.object(A.S, "pip_install"), mock.patch.object(A.S, "llama_cpp_reasons", return_value=[]),
+                    mock.patch.object(A, "quant_files", side_effect=AssertionError("pinned: no file list")),
+                    mock.patch.object(A, "verified", return_value=True), mock.patch.object(A.S, "check_shards"),
+                    mock.patch.object(A.S, "download", side_effect=Hy4.no_fetch),
+                    mock.patch.object(A.S, "ask", side_effect=AssertionError("nothing to ask")),
+                    mock.patch.object(A.S, "run", side_effect=AssertionError("the pack is there")),
+                    mock.patch.object(A, "make_tools"), mock.patch.object(A.S, "step"), mock.patch.object(A.S, "say"),
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "warn"),
+                    mock.patch.object(A, "vision_sv_step", side_effect=AssertionError("text only"))]
+            with contextlib.ExitStack() as st:
+                for pt in pats:
+                    st.enter_context(pt)
+                self.assertEqual(A.main(), 0)
+            got = json.loads((d / f"abyss-llmjp42-8b-{quant.lower()}.json").read_text(encoding="utf-8"))
+        self.assertEqual(got["args"][:2], ["--glm-pack", str(pack)])
+        self.assertEqual((got["model_name"], got["sampling"]),
+                         ("llm-jp-4.2-8b-thinking", {"temperature": 0.8, "top_p": 1.0, "top_k": 64}))
+
+    def test_default_and_bf16(self):
+        self.setup_run([], "Q4_K_M")
+        self.setup_run(["--quant", "BF16"], "BF16")
+
+    def test_nvidia_only(self):
+        argv = ["abyss_setup.py", "--model", "llmjp42-8b", "--backend", "hip"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(A.S, "say"), mock.patch.object(A.S, "step"), \
+                mock.patch.object(A, "hip_engine", side_effect=AssertionError("no ROCm step")), \
+                mock.patch.object(A.S, "fail", side_effect=SystemExit) as fail, self.assertRaises(SystemExit):
+            A.main()
+        self.assertIn("runs on NVIDIA GPUs only", fail.call_args.args[0])
+
+
 class MuseGlimmerVariants(unittest.TestCase):
     """--model muse-glimmer-meta / -unc / -chips (Muse-Glimmer-1.5-30B from Meta and two other makers, one
     file a quant at each repo's top level, each repo pinned to a commit): the entries and their pinned files, the image

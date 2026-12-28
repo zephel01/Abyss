@@ -52,8 +52,9 @@ uint16_t f2h(float f) {   // round to nearest even FP16 (values here are small a
 
 // rows at positions pos0.., a cache of ctx cells; true: the same bytes
 // dense: the rows attend to every cell up to their own (no selection; old = attn_decode on the cache); hpw: heads a block
-bool run(int ctx, int64_t pos0, int rows, int reps, std::mt19937& rng, int hpw = 0, bool dense = false) {
-    const k::QsaShapes sh = k::qsa_real_shapes();
+bool run(int ctx, int64_t pos0, int rows, int reps, std::mt19937& rng, int hpw = 0, bool dense = false, int heads = 0) {
+    k::QsaShapes sh = k::qsa_real_shapes();
+    if (heads != 0) sh.n_head = heads;
     const int NH = (int) sh.n_head, NKV = (int) sh.n_head_kv, D = (int) sh.head_dim, KV = NKV * D, HD = NH * D;
     const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, sh);
     const float scale = 1.0f / std::sqrt((float) D);
@@ -86,7 +87,7 @@ bool run(int ctx, int64_t pos0, int rows, int reps, std::mt19937& rng, int hpw =
     ck(cudaMalloc(&oa, (size_t) rows * HD * 4), "m");
     ck(cudaMalloc(&ob, (size_t) rows * HD * 4), "m");
     ck(cudaMalloc(&part_a, q35::attn_part_floats(NH, D, ctx) * 4), "m");
-    ck(cudaMalloc(&part_b, q35::attn_rows_part_floats(rows, NH, D, cap) * 4), "m");
+    ck(cudaMalloc(&part_b, q35::attn_rows_part_floats(std::max(rows, 64), NH, D, cap) * 4), "m");
     ck(cudaMemset(oa, 0xff, (size_t) rows * HD * 4), "set");
     ck(cudaMemset(ob, 0x7f, (size_t) rows * HD * 4), "set");
     cudaStream_t s = nullptr;
@@ -102,6 +103,12 @@ bool run(int ctx, int64_t pos0, int rows, int reps, std::mt19937& rng, int hpw =
     };
     bool launched = true;
     const auto new_path = [&] {
+        if (heads != 0) {   // (Qwen4-35B-A3B's 16 heads a KV head: attn_split_rows)
+            launched = q35::attn_split_rows(dq, dkc, dvc, dense ? nullptr : dids, cap, dst, pos0, rows, width.front(),
+                                            *std::max_element(width.begin(), width.end()), NH, NKV, D, scale, part_b,
+                                            q35::attn_rows_part_floats(64, NH, D, cap), ob, s);
+            return;
+        }
         launched = q35::attn_decode_rows(dq, dkc, dvc, dense ? nullptr : dids, cap, dst, rows,
                                          dense ? *std::max_element(width.begin(), width.end()) : cap, NH, NKV, D, scale,
                                          part_b, ob, s, hpw);
@@ -247,6 +254,11 @@ int main(int argc, char** argv) {
     for (int rows : {1, 5}) ok = run(4096, 1200, rows, reps * 4, rng, 0, true) && ok;
     for (int rows : {1, 8}) ok = run(4096, 2042, rows, 0, rng, 2, true) && ok;
     ok = run(4096, 0, 3, 0, rng, 1, true) && ok;
+    // Qwen4-35B-A3B's windows (32 heads, 2 KV heads): the dense rows and the selections
+    for (int rows = 1; rows <= 8; ++rows) {
+        for (int p : {0, 60, 61, 700, 2040}) ok = run(4096, p, rows, p == 700 ? reps * 4 : 0, rng, 0, true, 32) && ok;
+        for (int p : {2051, 9000, 60000}) ok = run(65536, p, rows, p == 9000 ? reps * 4 : 0, rng, 0, false, 32) && ok;
+    }
     for (int T : {1, 3, 8}) ok = run_select(16384, 9000 + T, T, rng) && ok;
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

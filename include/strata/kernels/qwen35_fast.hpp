@@ -53,6 +53,12 @@ size_t attn_rows_part_floats(int rows, int n_head, int head_dim, int max_ids);
 bool attn_decode_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids,
                       const int32_t* steps, int rows, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
                       float* part, float* out, cudaStream_t s, int hpw = 0, int kv = 0, bool any_group = false);
+/// ... for 16 query heads a KV head (Qwen4-35B-A3B; attn_decode_rows declines it): ids null: row r over the cells
+/// 0 .. p0 + r, else over its selection (min_ids / max_ids: the rows' least and most cells).  Bit-identical to a row at a
+/// time.  part: part_floats floats.  false: nothing launched (another shape, or rows whose chunks would differ).
+bool attn_split_rows(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, int ld_ids, const int32_t* steps,
+                     int64_t p0, int rows, int min_ids, int max_ids, int n_head, int n_head_kv, int head_dim, float scale,
+                     float* part, size_t part_floats, float* out, cudaStream_t s, int kv = 0);
 /// attn_decode_rows' second half for partials made elsewhere (qsa_group_attn): part [rows][n_head][n_chunks][258]
 void attn_merge_rows(const float* part, int rows, int n_head, int n_chunks, float* out, cudaStream_t s);
 // (any_group: the shapes attn_decode runs its split kernel for too - a caller that does not need attn_decode's bits)

@@ -126,7 +126,8 @@ __global__ void __launch_bounds__(kD) prep_kernel(const float* __restrict__ q, c
     ss = 0.0f;
 #pragma unroll
     for (int i = 0; i < kD / 32; ++i) ss += sred[i];
-    const float xn = x * rsqrtf(ss / (float) kD + eps) * (is_q ? q_norm[d] : k_norm[d]);
+    // (llama: no q / k norms)
+    const float xn = q_norm == nullptr ? x : x * rsqrtf(ss / (float) kD + eps) * (is_q ? q_norm[d] : k_norm[d]);
     sv[d] = xn;
     __syncthreads();
     const int64_t p = p0 + t;
