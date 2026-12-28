@@ -329,7 +329,7 @@ int lane_down_blocks(int d_type, int n_embd) {
         const int rows = 32 * lane_q2k_nr();
         return n_embd % rows == 0 ? n_embd / rows : 0;
     }
-    const int nr = lane_dn_rdna(d_type) ? 2 : DOWN_ROWS;
+    const int nr = lane_dn_rdna(d_type) ? 2 : down_rows(d_type);
     return n_embd % (8 * nr) == 0 ? n_embd / (8 * nr) : 0;
 }
 bool lane_down(int d_type, const unsigned long long* plan_ptr, const float* plan_w, int k, int n_embd, int n_ff,
@@ -356,7 +356,7 @@ bool lane_down(int d_type, const unsigned long long* plan_ptr, const float* plan
         }
         return hipGetLastError() == hipSuccess;
     }
-    constexpr int NR = DOWN_ROWS;
+    constexpr int NR = down_rows(0);
     if (n_embd % (8 * NR) != 0) return false;
     const int blocks = n_embd / (8 * NR);
     switch (d_type) {
@@ -386,7 +386,7 @@ bool lane_dn_union(int d_type, const UnionPlan* up_d, int n_embd, int n_ff, size
         }
         return hipGetLastError() == hipSuccess;
     }
-    constexpr int NR = DOWN_ROWS;
+    constexpr int NR = down_rows(0);
     if (n_embd % (8 * NR) != 0) return false;
     *blocks = n_embd / (8 * NR);
     switch (d_type) {
