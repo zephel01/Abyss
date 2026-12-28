@@ -84,9 +84,12 @@ struct Set {
     const int32_t* host_bounds = nullptr;
     int row0 = 0;
     const void* xq = nullptr;
-    int64_t rows = 0;
+    int64_t rows = 0;                    // xq's rows
+    const int32_t* ids = nullptr;        // CUDA: activation row row0 + i is xq's row ids[i] (null: i) - every expert reads
+                                         // the tokens' rows in place, quantized once (HIP: must be null)
     float* dst = nullptr;
     int64_t ld = 0;
+    bool half = false;                   // CUDA, down: dst holds FP16 values (ld counts them)
 };
 
 /// The launch context: a small device table per launch.  One per prompt path; every launch of a context goes to the

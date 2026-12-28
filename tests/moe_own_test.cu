@@ -6,6 +6,7 @@
 //                                   a partial row tile; the activation quantizer; gate/up + SwiGLU and down
 //   moe_own_test --dump <file>      a set of real expert tensors the engine wrote (STRATA_PROMPT_OWN_DUMP=<file>):
 //                                   the same checks on them
+//   moe_own_test --part i n     (every n-th case from the i-th: n processes run the whole test side by side)
 //   moe_own_test --bench [type_gu type_d n_embd n_ff n_exp rows_per_expert]
 //                                   kernel time, own against MMQ (rows per expert: exponential around the mean)
 //
@@ -18,6 +19,7 @@
 #include "strata/prefill/moe_mmq.hpp"
 #endif
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -179,7 +181,10 @@ double silu_mul(double g, double u, double limit) {
 
 // The whole case: quantize, gate/up + SwiGLU, quantize, down - each stage against the reference of its own inputs.
 // -> false on a mismatch
+int g_part = 0, g_parts = 1, g_case = 0;   // --part i n: every n-th case from the i-th (the host reference takes minutes)
+
 bool run_case(const Case& c, const char* name, bool verbose, int ref_rows = 1 << 30) {
+    if (g_case++ % g_parts != g_part) return true;
     const int E = c.n_embd, FF = c.n_ff, rows = c.rows(), row0 = c.bounds.front();
     // (a down matrix with a tail - own::usable_tail: the activations' planes are FFp wide, zeros behind the row's FF)
     const int FFp = (FF + 127) / 128 * 128;
@@ -217,6 +222,52 @@ bool run_case(const Case& c, const char* name, bool verbose, int ref_rows = 1 <<
     const std::vector<float> h_h = down(h, (size_t) rows * FF), out_h = down(out, (size_t) rows * E);
 
     bool ok = true;
+#if !defined(STRATA_USE_HIP)
+    // Set::ids: the same activations quantized in another order and read by row number - the same bits.  Set::half: the
+    // same outputs, rounded to FP16
+    if (rows > 0) {
+        std::vector<int32_t> ids((size_t) rows);
+        std::vector<float> xr((size_t) rows * E);
+        for (int r = 0; r < rows; ++r) {
+            ids[(size_t) r] = rows - 1 - r;
+            std::copy(c.x.begin() + (size_t) r * E, c.x.begin() + (size_t) (r + 1) * E, xr.begin() + (size_t) (rows - 1 - r) * E);
+        }
+        int32_t* di = up(ids);
+        float* dx = up(xr);
+        float* h2 = dev<float>((size_t) rows * FF);
+        uint16_t* o2 = dev<uint16_t>((size_t) rows * E);
+        check(cudaMemset(h2, 0xFF, (size_t) rows * FF * sizeof(float)), "memset");
+        check(cudaMemset(o2, 0xFF, (size_t) rows * E * 2), "memset");
+        own::quantize(dx, nullptr, xq, E, E, rows, s, own::needs_sums(c.gu_type));
+        own::Set t = set;
+        t.xq = xq;
+        t.ids = di;
+        t.dst = h2;
+        t.ld = FF;
+        ctx.gate_up(t, c.gu_type, FF, E, c.up_off, c.limit, s);
+        t.xq = hq;
+        t.ids = nullptr;
+        t.dst = reinterpret_cast<float*>(o2);
+        t.ld = E;
+        t.half = true;
+        ctx.down(t, c.d_type, E, FF, c.down_off, s);
+        check(cudaDeviceSynchronize(), "sync");
+        const std::vector<float> h2h = down(h2, (size_t) rows * FF);
+        const std::vector<uint16_t> o2h = down(o2, (size_t) rows * E);
+        int64_t bad_ids = 0, bad_half = 0;
+        for (size_t i = 0; i < h2h.size(); ++i) bad_ids += std::memcmp(&h2h[i], &h_h[i], 4) != 0;
+        for (size_t i = 0; i < o2h.size(); ++i) {
+            const __half want = __float2half_rn(out_h[i]);
+            bad_half += std::memcmp(&want, &o2h[i], 2) != 0;
+        }
+        if (bad_ids != 0 || bad_half != 0) {
+            std::printf("%-28s FAIL  by row number: %lld values differ, FP16 outputs: %lld differ\n", name, (long long) bad_ids,
+                        (long long) bad_half);
+            ok = false;
+        }
+        cudaFree(di); cudaFree(dx); cudaFree(h2); cudaFree(o2);
+    }
+#endif
     int64_t q_bad = 0;
     Stat sg, sd;
     std::vector<int8_t> q;
@@ -510,6 +561,10 @@ int main(int argc, char** argv) {
             bench_case(c);
         }
         return bad ? 1 : 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--part") {
+        g_part = std::atoi(argv[2]);
+        g_parts = std::max(1, std::atoi(argv[3]));
     }
     std::mt19937 rng(20261116);
     const int types[] = {qt::IQ2_XXS, qt::IQ2_XS, qt::IQ2_S, qt::IQ3_XXS, qt::MXFP4, qt::IQ1_S, qt::IQ1_M, qt::IQ4_NL, qt::Q2_0, qt::IQ4_XS, qt::Q4_K, qt::Q6_K, qt::Q8_0, qt::NVFP4,

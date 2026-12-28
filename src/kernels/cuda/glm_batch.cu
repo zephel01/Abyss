@@ -2033,6 +2033,36 @@ __global__ void moe_combine_add_kernel(const float* __restrict__ out, int base, 
     }
 }
 
+// moe_combine_add over FP16 outputs (E a multiple of 4): a thread four values
+__global__ void moe_combine_add16_kernel(const uint16_t* __restrict__ out, int base, int lo, int hi,
+                                         const int* __restrict__ pos, const float* __restrict__ w, int k, int E,
+                                         float* __restrict__ ffn) {
+    const int t = blockIdx.x;
+    int at[strata::kernels::glmf::kMaxK];
+    float wt[strata::kernels::glmf::kMaxK];
+    int n = 0;
+    for (int j = 0; j < k; ++j) {
+        const int p = pos[t * k + j];
+        if (p >= lo && p < hi) {
+            at[n] = p - base;
+            wt[n++] = w[t * k + j];
+        }
+    }
+    if (n == 0) return;
+    for (int e = threadIdx.x * 4; e < E; e += blockDim.x * 4) {
+        float4 m = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        for (int j = 0; j < n; ++j) {
+            const uint2 u = *reinterpret_cast<const uint2*>(out + (size_t) at[j] * E + e);
+            const float2 a = __half22float2(*reinterpret_cast<const __half2*>(&u.x)), b = __half22float2(*reinterpret_cast<const __half2*>(&u.y));
+            m.x += wt[j] * a.x; m.y += wt[j] * a.y; m.z += wt[j] * b.x; m.w += wt[j] * b.y;
+        }
+        float4* f = reinterpret_cast<float4*>(ffn + (size_t) t * E + e);
+        float4 v = *f;
+        v.x += m.x; v.y += m.y; v.z += m.z; v.w += m.w;
+        *f = v;
+    }
+}
+
 __global__ void moe_combine_add2_kernel(const float* __restrict__ out, int base, int lo, int hi,
                                         const float* __restrict__ out2, int base2, int lo2, int hi2,
                                         const int* __restrict__ pos, const float* __restrict__ w, int k, int E,
@@ -2515,6 +2545,13 @@ void moe_combine_add(const float* out, int base, int lo, int hi, const int* pos,
     if (T <= 0 || hi <= lo) return;
     moe_combine_add_kernel<<<T, 256, 0, s>>>(out, base, lo, hi, pos, w, k, n_embd, ffn);
     check("moe_combine_add");
+}
+
+void moe_combine_add16(const uint16_t* out, int base, int lo, int hi, const int* pos, const float* w, int T, int k, int n_embd,
+                       float* ffn, cudaStream_t s) {
+    if (T <= 0 || hi <= lo) return;
+    moe_combine_add16_kernel<<<T, 256, 0, s>>>(out, base, lo, hi, pos, w, k, n_embd, ffn);
+    check("moe_combine_add16");
 }
 
 void moe_combine(const float* out, const int* pos, const float* w, const float* sh, int T, int k, int n_embd,

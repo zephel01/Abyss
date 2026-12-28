@@ -151,6 +151,9 @@ void swiglu_f16(const float* gate, const float* up, void* h16, int64_t n, float 
 /// ffn[t] = sum_j w[t][j] * out[pos[t*k + j]] + sh[t] (plan order, like the one-token combine).
 /// ffn[t] += sum_j w[t][j] * out[pos[t][j] - base] over the routes j of t whose sorted row pos[t][j] is in [lo, hi):
 /// a window of expert rows added as it fills (out holds sorted rows base, base + 1, ...).
+/// moe_combine_add over expert outputs kept as FP16 rows (n_embd a multiple of 4)
+void moe_combine_add16(const uint16_t* out, int base, int lo, int hi, const int* pos, const float* w, int T, int k, int n_embd,
+                       float* ffn, cudaStream_t s);
 void moe_combine_add(const float* out, int base, int lo, int hi, const int* pos, const float* w, int T, int k, int n_embd,
                      float* ffn, cudaStream_t s);
 void moe_combine(const float* out, const int* pos, const float* w, const float* sh, int T, int k, int n_embd,

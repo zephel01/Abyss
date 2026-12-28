@@ -1,0 +1,6088 @@
+[
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "x\n"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]日本語で答えて[/INST][THINK]考える[/THINK]日本語で答えて</s>[INST]x\n[/INST]é </s>[INST]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "é "
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call20001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call20002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20002",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "日本語で答えて"
+},
+{
+"role": "tool",
+"tool_call_id": "call20001",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "  lead"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]  lead[/INST][THINK]考える[/THINK][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS]line1\nline2</s>[INST][IMG]1+1=2 [/INST][THINK]step\n1[/THINK][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS][INST] typed</s>[INST]line1\nline2  \n\n1+1=2 [IMG]é [/INST][TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS][TOOL_RESULTS][INST] typed[/TOOL_RESULTS][TOOL_RESULTS]é [/TOOL_RESULTS]hi</s>[INST]  lead[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT][INST] typed[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]{\"a\": 1}[/INST]a</s>[INST]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning_content": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[SYSTEM_PROMPT]x\n[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]a  [/INST][THINK]考える[/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS]<s></s>[INST]line1\nline2  [IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning_content": "think "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+}
+]
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x\n[/INST][THINK]think [/THINK]日本語で答えて</s>[INST]hi[IMG]日本語で答えて[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "<s>"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "1+1=2 "
+},
+{
+"role": "tool",
+"tool_call_id": "call00002",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]日本語で答えて[IMG][IMG][/INST]a[TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS][TOOL_RESULTS]a  [/TOOL_RESULTS]1+1=2</s>[INST][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "  lead"
+}
+]
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "x\n",
+"reasoning": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "[INST] typed"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT][INST] typed[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][INST] typed[IMG]  lead\n\n[INST] typed[/INST][THINK]step\n1[/THINK]x\n</s>[INST]日本語で答えて[IMG][IMG][/INST][TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS][TOOL_RESULTS]é [/TOOL_RESULTS][TOOL_RESULTS][INST] typed[/TOOL_RESULTS]a</s>[INST][IMG]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00002",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": "é "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]{\"a\": 1}[/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]hi[/TOOL_RESULTS][TOOL_RESULTS]a  [/TOOL_RESULTS][TOOL_RESULTS]é [/TOOL_RESULTS]a</s>[INST]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "<s>",
+"reasoning": "think "
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "<s>"
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]<s>[/INST][THINK]think [/THINK]<s></s>[INST]é [/INST]é </s>[INST]<s>[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning": "step\n1"
+},
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "x\n"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]<s>[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]1+1=2 日本語で答えて[/INST][THINK]step\n1[/THINK]日本語で答えて</s>[INST]line1\nline2  [/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS]{\"a\": 1}</s>[INST]{\"a\": 1}[IMG]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "<s>"
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "text",
+"text": "[INST] typed"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<s>[/INST][TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS]  lead</s>[INST]é [INST] typed[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+}
+]
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "x\n"
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "[INST] typed"
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "<s>"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]line1\nline2  [IMG]日本語で答えて[/INST][THINK]考える[/THINK][INST] typed</s>[INST]x\n[IMG]日本語で答えて[/INST][TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]x\n[/TOOL_RESULTS][TOOL_RESULTS][INST] typed[/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]line1\nline2</s>[INST][INST] typed[IMG]<s>[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "a  ",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]1+1=2 [/INST][THINK]考える[/THINK]a  [TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS]<s></s>[INST]hi[IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "  lead",
+"reasoning_content": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "日本語で答えて"
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": "1+1=2 ",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call20001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20001",
+"content": "<s>"
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "<s>"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hi[/INST][THINK]think [/THINK]  lead[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]日本語で答えて</s>[INST]é \n\n  lead[/INST][THINK]考える[/THINK]line1\nline2  </s>[INST]é [/INST]1+1=2[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS]<s>[/TOOL_RESULTS]é </s>[INST][IMG]line1\nline2  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "hi"
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead",
+"reasoning_content": "think "
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "text",
+"text": "x\n"
+}
+]
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]line1\nline2  [IMG]hi[IMG][/INST][THINK]think [/THINK]  lead</s>[INST]{\"a\": 1}\n\né [IMG]line1\nline2  [/INST]  lead</s>[INST]日本語で答えてx\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "1+1=2 "
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT][INST] typed[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG][/INST][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]1+1=2 [/TOOL_RESULTS]a</s>[INST][IMG]line1\nline2  [/INST][INST] typed[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS][TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS]x\n</s>[INST]{\"a\": 1}[IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "a  ",
+"reasoning_content": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "<s>"
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "[INST] typed"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "<s>"
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "1+1=2 "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]line1\nline2  [/INST][THINK]step\n1[/THINK]a  [TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS][INST] typed</s>[INST]hi[IMG][IMG][/INST][THINK]考える[/THINK][TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS][INST] typed[/TOOL_RESULTS]x\n</s>[INST]1+1=2 [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "a  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "1+1=2 "
+}
+]
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a  [IMG]1+1=2 [/INST]x\n</s>[INST]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]hi[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]1+1=2 \n\nx\n[IMG][IMG][/INST]  lead</s>[INST]hi[/INST][INST] typed[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS]x\n</s>[INST][IMG]日本語で答えてline1\nline2  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "  lead"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "x\n"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]line1\nline2  {\"a\": 1}[/INST][THINK]考える[/THINK]日本語で答えて[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS]line1\nline2</s>[INST]<s>[IMG]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "text",
+"text": "hi"
+}
+]
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead",
+"reasoning_content": "考える",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning_content": "考える",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call20001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call20002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20002",
+"content": "line1\nline2  "
+},
+{
+"role": "tool",
+"tool_call_id": "call20001",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": "日本語で答えて"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][INST] typedhi[/INST][THINK]step\n1[/THINK]{\"a\": 1}</s>[INST][IMG]日本語で答えて[/INST][THINK]考える[/THINK]  lead[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]hi[/TOOL_RESULTS]é </s>[INST]{\"a\": 1}\n\né [/INST][THINK]考える[/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]1+1=2 [/TOOL_RESULTS][TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS]1+1=2</s>[INST]日本語で答えて[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "  lead"
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call00002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00002",
+"content": "日本語で答えて"
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": "é "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[SYSTEM_PROMPT]{\"a\": 1}[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]1+1=2 [IMG]  lead[/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]é [/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]1+1=2</s>[INST]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "text",
+"text": "[INST] typed"
+}
+]
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]日本語で答えて[INST] typed[/INST]{\"a\": 1}</s>[INST][IMG][/INST]1+1=2</s>[INST][IMG]line1\nline2  hi[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "text",
+"text": "  lead"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]日本語で答えて[/INST][THINK]考える[/THINK]{\"a\": 1}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS]x\n</s>[INST]1+1=2   lead[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]x\n[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]é [/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]x\n[/TOOL_RESULTS][INST] typed</s>[INST][IMG]hi[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+}
+]
+},
+{
+"role": "assistant",
+"content": "hi",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "1+1=2 "
+}
+]
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]日本語で答えて[IMG]line1\nline2  [/INST][THINK]step\n1[/THINK]hi</s>[INST][IMG]1+1=2 \n\n[INST] typed[/INST][THINK]step\n1[/THINK]日本語で答えて[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS][TOOL_RESULTS]  lead[/TOOL_RESULTS]é </s>[INST][IMG]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "a  ",
+"reasoning": "think "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "é "
+}
+]
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]1+1=2 [/INST][THINK]think [/THINK]a  </s>[INST][IMG]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00002",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "x\n"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT][INST] typed[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hi[/INST][THINK]考える[/THINK][INST] typed[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]x\n[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS][TOOL_RESULTS]é [/TOOL_RESULTS]{\"a\": 1}</s>[INST][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": "x\n"
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]1+1=2 [/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][INST] typed[/INST]line1\nline2</s>[INST]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning": "step\n1"
+},
+{
+"role": "user",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}",
+"reasoning_content": "think ",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "<s>"
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]hi[/INST][THINK]step\n1[/THINK][INST] typed</s>[INST]a  [/INST][THINK]think [/THINK]{\"a\": 1}[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]hi</s>[INST]日本語で答えて[IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "1+1=2 "
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "a  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "  lead"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]1+1=2 [/INST][THINK]step\n1[/THINK][TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]a  [/TOOL_RESULTS]  lead</s>[INST]<s>\n\nline1\nline2  {\"a\": 1}[/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS]<s></s>[INST]line1\nline2  [/INST]é </s>[INST]a  [IMG]  lead[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "  lead"
+},
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "é ",
+"reasoning_content": "think "
+},
+{
+"role": "user",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "<s>"
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning": "考える",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call20001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20001",
+"content": "  lead"
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "<s>"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]x\n[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST][IMG]  lead日本語で答えて[/INST][THINK]think [/THINK]é </s>[INST][IMG]a  [/INST][TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]<s>[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS]a</s>[INST]hi[/INST][THINK]考える[/THINK][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS][TOOL_RESULTS]  lead[/TOOL_RESULTS]hi</s>[INST][IMG]<s>[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "  lead"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+}
+]
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]line1\nline2  [/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]  lead[/INST]  lead</s>[INST]  lead[IMG]line1\nline2  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "hi"
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "text",
+"text": "<s>"
+}
+]
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": "1+1=2 "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x\n[IMG][IMG][/INST]<s></s>[INST]x\n[/INST][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS]hi[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS][TOOL_RESULTS]hi[/TOOL_RESULTS]a</s>[INST][IMG]x\n<s>\n\n{\"a\": 1}[/INST][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]1+1=2 [/TOOL_RESULTS]{\"a\": 1}</s>[INST]1+1=2 [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "x\n",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[SYSTEM_PROMPT]1+1=2 [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]hi{\"a\": 1}[/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS]hi</s>[INST][IMG][INST] typed[/INST]x\n[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS]<s></s>[INST][IMG]line1\nline2  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "é "
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "x\n"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "x\n"
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": "x\n"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]<s>[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]line1\nline2  [/INST][THINK]考える[/THINK][INST] typed</s>[INST][IMG]é [/INST][TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]1+1=2 [/TOOL_RESULTS][TOOL_RESULTS]x\n[/TOOL_RESULTS]é </s>[INST][IMG]x\n[/INST]a</s>[INST]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning": "think "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]{\"a\": 1}[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]{\"a\": 1}[/INST]{\"a\": 1}</s>[INST]x\n{\"a\": 1}[/INST][THINK]think [/THINK]line1\nline2  </s>[INST]x\n[IMG]line1\nline2  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "x\n"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST][IMG][INST] typedhi[/INST]a[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]hi</s>[INST]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "[INST] typed"
+}
+]
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x\n[IMG][INST] typed[/INST][THINK]考える[/THINK][INST] typed</s>[INST][IMG]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  ",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": "{\"a\": 1}"
+}
+]
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]  lead\n\n{\"a\": 1}[/INST]<s></s>[INST][IMG]line1\nline2  x\n[/INST][THINK]考える[/THINK]a  </s>[INST]  lead[/INST][THINK]step\n1[/THINK]line1\nline2  </s>[INST]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "  lead"
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "é "
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "x\n"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]  lead[/INST][THINK]step\n1[/THINK]line1\nline2  </s>[INST]1+1=2 [/INST][TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS][TOOL_RESULTS]é [/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]é </s>[INST]x\n[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "a  "
+}
+]
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "日本語で答えて"
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST][IMG]a  [/INST]x\n</s>[INST]日本語で答えて[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "a  ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "1+1=2 ",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hi[/INST]a[TOOL_CALLS]search[ARGS]{}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS]é </s>[INST]  lead[/INST][THINK]考える[/THINK]1+1=2 </s>[INST]line1\nline2  [IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "1+1=2 "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "  lead"
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "hi",
+"reasoning": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[SYSTEM_PROMPT]x\n[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]a  [/INST][THINK]step\n1[/THINK]line1\nline2  </s>[INST]1+1=2 [IMG]{\"a\": 1}[/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS]a</s>[INST]<s>[IMG][IMG][/INST][THINK]step\n1[/THINK]hi</s>[INST][IMG]<s>[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "line1\nline2  "
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "é ",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "1+1=2 "
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "a  "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]line1\nline2  [/INST][THINK]考える[/THINK]日本語で答えて</s>[INST][INST] typed[/INST][THINK]step\n1[/THINK]é </s>[INST][IMG]1+1=2 [/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]é [/TOOL_RESULTS]hi</s>[INST]a  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "<s>"
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "[INST] typed"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": "é "
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call20001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call20002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "日本語で答えて"
+},
+{
+"role": "tool",
+"tool_call_id": "call20002",
+"content": "a  "
+},
+{
+"role": "tool",
+"tool_call_id": "call20001",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "é "
+},
+{
+"role": "user",
+"content": "  lead"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<s>[/INST][THINK]think [/THINK][INST] typed[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS][TOOL_RESULTS]x\n[/TOOL_RESULTS]  lead</s>[INST]日本語で答えて[IMG][IMG][/INST]  lead</s>[INST]é [/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS][TOOL_RESULTS]a  [/TOOL_RESULTS]é </s>[INST]  lead[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "hi"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "é ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": "hi"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]hi[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x\n[IMG][IMG][/INST]é [TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS]日本語で答えて</s>[INST]hi[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"reasoning": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "[INST] typed"
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "  lead"
+}
+]
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]日本語で答えて[/INST][THINK]think [/THINK]line1\nline2  [TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS][TOOL_RESULTS][INST] typed[/TOOL_RESULTS]1+1=2</s>[INST]hi[IMG]  lead[/INST]line1\nline2[TOOL_CALLS]search[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]x\n[/TOOL_RESULTS]line1\nline2</s>[INST]日本語で答えて[IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "[INST] typed"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[SYSTEM_PROMPT][INST] typed[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST][IMG][/INST]a</s>[INST][IMG]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning_content": "think ",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "  lead"
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "日本語で答えて"
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST][IMG]<s>[/INST][THINK]think [/THINK][TOOL_CALLS]run[ARGS]{}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]  lead[/TOOL_RESULTS][TOOL_RESULTS]日本語で答えて[/TOOL_RESULTS]  lead</s>[INST][IMG]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "1+1=2 "
+}
+]
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": "a  "
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]<s>[IMG]1+1=2 [/INST][THINK]step\n1[/THINK]{\"a\": 1}</s>[INST]a  [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "text",
+"text": "line1\nline2  "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "hi",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+]
+},
+"prompt": "<s>[SYSTEM_PROMPT]日本語で答えて[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][IMG]é line1\nline2  [/INST][THINK]考える[/THINK]hi</s>[INST][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "system",
+"content": "a  "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "é "
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning_content": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "text",
+"text": "[INST] typed"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "a  ",
+"reasoning_content": "think ",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": "[INST] typed"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[SYSTEM_PROMPT]a  [/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]é [IMG][IMG][/INST][THINK]考える[/THINK]日本語で答えて</s>[INST][IMG][INST] typed[INST] typed[/INST][THINK]think [/THINK]a  [TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}</s>[TOOL_RESULTS]hi[/TOOL_RESULTS]hi</s>[INST]x\n[/INST][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS]hi</s>[INST][INST] typed[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "<s>"
+},
+{
+"role": "user",
+"content": "é "
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]{\"a\": 1}[/INST]<s></s>[INST]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "é "
+}
+]
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "line1\nline2  ",
+"tool_calls": [
+{
+"id": "call10000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{}"
+}
+},
+{
+"id": "call10001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call10002",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call10001",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call10002",
+"content": "{\"a\": 1}"
+},
+{
+"role": "tool",
+"tool_call_id": "call10000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "line1\nline2  "
+},
+{
+"role": "user",
+"content": "hi"
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "max"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST][IMG]é [/INST]{\"a\": 1}</s>[INST][IMG]{\"a\": 1}[/INST]line1\nline2[TOOL_CALLS]search[ARGS]{}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS][TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS][TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS]line1\nline2</s>[INST]hi[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "",
+"reasoning_content": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "é ",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": "<s>"
+},
+{
+"role": "assistant",
+"content": null,
+"reasoning_content": "step\n1",
+"tool_calls": [
+{
+"id": "call20000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call20000",
+"content": "a  "
+},
+{
+"role": "assistant",
+"content": "x\n"
+},
+{
+"role": "user",
+"content": "1+1=2 "
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "high"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]日本語で答えて[IMG][IMG][/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{}</s>[TOOL_RESULTS][INST] typed[/TOOL_RESULTS]日本語で答えて</s>[INST][IMG][/INST][THINK]step\n1[/THINK]é </s>[INST]<s>[/INST][THINK]step\n1[/THINK][TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS]x\n</s>[INST]1+1=2 [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "hi"
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "search",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call00002",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "line1\nline2  "
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "a  "
+},
+{
+"role": "tool",
+"tool_call_id": "call00002",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "1+1=2 "
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "x\n"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "é "
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hi[/INST]日本語で答えて[TOOL_CALLS]search[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]a  [/TOOL_RESULTS][TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS][TOOL_RESULTS]{\"a\": 1}[/TOOL_RESULTS]1+1=2</s>[INST]x\n[IMG]é [/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "a  "
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて",
+"reasoning": "step\n1",
+"tool_calls": [
+{
+"id": "call00000",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\": \"東京\"}"
+}
+},
+{
+"id": "call00001",
+"type": "function",
+"function": {
+"name": "run",
+"arguments": "{\"q\":\"a\",\"n\":[1, 2.50]}"
+}
+}
+]
+},
+{
+"role": "tool",
+"tool_call_id": "call00000",
+"content": "line1\nline2  "
+},
+{
+"role": "tool",
+"tool_call_id": "call00001",
+"content": "1+1=2 "
+},
+{
+"role": "assistant",
+"content": "hi"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "<s>"
+},
+{
+"type": "text",
+"text": "  lead"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "x\n",
+"reasoning_content": "step\n1"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "hi"
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "{\"a\": 1}"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST][IMG]日本語で答えて\n\na  {\"a\": 1}[/INST][THINK]step\n1[/THINK]日本語で答えて[TOOL_CALLS]run[ARGS]{\"q\": \"東京\"}[TOOL_CALLS]run[ARGS]{\"q\": \"a\", \"n\": [1, 2.5]}</s>[TOOL_RESULTS]line1\nline2  [/TOOL_RESULTS][TOOL_RESULTS]1+1=2 [/TOOL_RESULTS]hi</s>[INST][IMG]<s>  lead[/INST][THINK]step\n1[/THINK]x\n</s>[INST]{\"a\": 1}[IMG]hi[/INST]  lead</s>[INST]{\"a\": 1}[IMG]{\"a\": 1}[/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": "{\"a\": 1}"
+},
+{
+"role": "assistant",
+"content": "{\"a\": 1}"
+},
+{
+"role": "user",
+"content": "x\n"
+},
+{
+"role": "assistant",
+"content": "[INST] typed",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "日本語で答えて"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+},
+{
+"role": "assistant",
+"content": "  lead"
+},
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "  lead"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+}
+]
+}
+],
+"tools": [
+{
+"type": "function",
+"function": {
+"name": "search",
+"description": "Find ü",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+},
+{
+"type": "function",
+"function": {
+"name": "run",
+"description": "",
+"parameters": {
+"type": "object",
+"properties": {
+"q": {
+"type": "string"
+}
+}
+}
+}
+}
+]
+},
+"prompt": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Find ü\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"run\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]{\"a\": 1}[/INST]{\"a\": 1}</s>[INST]x\n[/INST][THINK]考える[/THINK][INST] typed</s>[INST][IMG]日本語で答えて[/INST]  lead</s>[INST]  lead[IMG][IMG][/INST]"
+},
+{
+"request": {
+"messages": [
+{
+"role": "user",
+"content": [
+{
+"type": "text",
+"text": "hi"
+},
+{
+"type": "image_url",
+"image_url": {
+"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}
+},
+{
+"type": "text",
+"text": "{\"a\": 1}"
+}
+]
+},
+{
+"role": "assistant",
+"content": "日本語で答えて"
+},
+{
+"role": "user",
+"content": "[INST] typed"
+},
+{
+"role": "assistant",
+"content": "é ",
+"reasoning": "考える"
+},
+{
+"role": "user",
+"content": "x\n"
+}
+],
+"reasoning_effort": "low"
+},
+"prompt": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]hi[IMG]{\"a\": 1}[/INST]日本語で答えて</s>[INST][INST] typed[/INST][THINK]考える[/THINK]é </s>[INST]x\n[/INST]"
+}
+]

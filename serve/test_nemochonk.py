@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from serve.frontend import (ChatTemplate, ContentGuard, MistralCalls, OutputParser, effort_kwargs,  # noqa: E402
+from serve.frontend import (anthropic_to_messages, ChatTemplate, ContentGuard, MistralCalls, OutputParser, effort_kwargs,  # noqa: E402
                             mistral_call_open, openai_to_messages)
 from serve.server import ByteTokenizer, Service, serve  # noqa: E402
 
@@ -95,7 +95,7 @@ class NemoChonkTemplate(unittest.TestCase):
         """The server's path (Service._prompt_ids): the request's messages guarded, rendered, restored."""
         messages, tools, kw = openai_to_messages(req)
         kw = {k: v for k, v in kw.items() if not k.startswith("_")}
-        messages, shown = self.guard.messages(messages, tools)
+        messages, shown = self.guard.messages(self.t.arrange(messages), tools)
         text, spans = self.guard.restore(self.t.render(messages, tools=shown, **kw))
         return text if tok is None else tok.encode_spans(text, spans)
 
@@ -113,6 +113,43 @@ class NemoChonkTemplate(unittest.TestCase):
         self.assertGreaterEqual(len(self.golden), 35)
         for c in self.golden:
             self.assertEqual(self.prompt(c["request"]), c["prompt"], c["name"])
+
+    def test_golden_turns(self):
+        """60 random conversations (pictures first and last, trailing spaces, past reasoning as reasoning_content and as
+        reasoning, parallel calls whose results come in another order) as mistral_common 1.13.1 writes them; the pictures'
+        rows as one [IMG]."""
+        turns = json.loads((ROOT / "tools" / "fixtures" / "nemochonk_chat_golden_turns.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(turns), 60)
+        for i, c in enumerate(turns):
+            self.assertEqual(self.prompt(c["request"]), c["prompt"], i)
+
+    def test_past_reasoning_names(self):
+        turn = lambda **k: [{"role": "user", "content": "a"}, dict({"role": "assistant", "content": "b"}, **k),
+                            {"role": "user", "content": "c"}]
+        want = "[THINK]why[/THINK]b</s>"
+        for k in ({"reasoning_content": "why"}, {"reasoning": "why"}, {"reasoning_content": "", "reasoning": "why"},
+                  {"content": [{"type": "thinking", "thinking": "why"}, {"type": "text", "text": "b"}]},
+                  {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "why"}]},
+                               {"type": "text", "text": "b"}]}):
+            self.assertIn(want, self.prompt({"messages": turn(**k)}), k)
+        # reasoning alone (a turn cut off before its answer) is a turn too
+        self.assertIn("[THINK]why[/THINK]</s>", self.prompt({"messages": turn(content="", reasoning="why")}))
+        # not text (the Responses style's {"effort": ..}): no reasoning
+        self.assertNotIn("[THINK]", self.prompt({"messages": turn(reasoning={"effort": "high"})}))
+
+    def test_results_in_call_order(self):
+        call = lambda i: {"id": i, "type": "function", "function": {"name": "f" + i, "arguments": "{}"}}
+        res = lambda i: {"role": "tool", "tool_call_id": i, "content": "r" + i}
+        req = lambda *order: {"messages": USER + [{"role": "assistant", "content": "", "tool_calls": [call("1"), call("2")]}]
+                              + [res(i) for i in order]}
+        self.assertEqual(self.prompt(req("2", "1")), self.prompt(req("1", "2")))
+        messages, _, _ = openai_to_messages(req("2", "9"))   # (an id of no call: left as sent)
+        self.assertEqual([m["content"] for m in messages if m["role"] == "tool"], ["r2", "r9"])
+        blocks = lambda *order: anthropic_to_messages({"messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": i, "name": "f" + i, "input": {}} for i in "12"]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": i, "content": "r" + i} for i in order]}]})[0]
+        self.assertEqual(blocks("2", "1"), blocks("1", "2"))
 
     def test_golden_ids(self):
         """The rendered prompts tokenized with the model's own vocabulary: mistral_common's ids, token for token."""

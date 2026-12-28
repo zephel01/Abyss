@@ -2708,6 +2708,7 @@ class Service:
         token's text inside them swapped for a sentinel (ContentGuard): that text goes back in as plain text, the
         template's own markers stay special.  v41_images (DeepSeek V4.1): each image is None in the ids, its place."""
         raw = os.environ.get("STRATA_RAW_SPECIALS") == "1"   # the old encode: every special's text a token
+        messages = self.template.arrange(messages)
         messages = fold_messages(messages)   # (PDF text's Kangxi / CJK radicals -> the ideographs: serve/radicals.py)
         if self.template.dsv4_0731:   # V4 0731: a Japanese request without a system message gets "answer in Japanese"
             messages = ja_system_prompt(messages)
@@ -2812,6 +2813,7 @@ class Service:
         if getattr(self.template, "hymt", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             # Hy-MT3: no level is the template's no_think (the prompt ends with <think></think>): the answer is content
             kwargs["enable_thinking"] = False
+        messages = self.template.arrange(messages)   # (before images_of: Mistral moves a picture)
         images = images_of(messages)
         v41_images = bool(images) and self.template.dsv4
         tail = []

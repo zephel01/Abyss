@@ -177,6 +177,11 @@ class ChatTemplate:
         # xhigh (xhigh when absent) as "Reasoning strength: <n>." in the system turn - there is no thinking off
         self.muse = "<|start|>assistant to=" in self.source and "atem:function_calls" in self.source
 
+    def arrange(self, messages: list[dict]) -> list[dict]:
+        """The messages in the order and form the model's own tokenizer gives them, before the pictures are counted and
+        the texts guarded (Mistral v15; every other template: as they are)."""
+        return mistral_arrange(messages) if self.mistral_effort else messages
+
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
         off = False
@@ -648,18 +653,87 @@ def _tool_none(messages: list[dict], kwargs: dict) -> list[dict]:
     return messages
 
 
+def past_reasoning(m: dict) -> str:
+    """A past assistant turn's reasoning, under the names clients send it back by: `reasoning_content` (what this server
+    writes; DeepSeek's name), `reasoning` (vLLM's and OpenRouter's), or Mistral's content parts {"type": "thinking",
+    "thinking": text or [{"type": "text", "text": ...}]}.  Dropped, the model reads its own history without the thinking
+    it was trained to find there, and the conversation cache no longer holds the prompt."""
+    for k in ("reasoning_content", "reasoning"):
+        if isinstance(m.get(k), str) and m[k]:
+            return m[k]
+    if m.get("role") != "assistant" or not isinstance(m.get("content"), list):
+        return ""
+    return "".join(_text_of(part.get("thinking")) for part in m["content"]
+                   if isinstance(part, dict) and part.get("type") == "thinking")
+
+
+def results_in_call_order(messages: list[dict], ids: dict[int, list]) -> list[dict]:
+    """The tool results after an assistant turn with several calls, in the order of its calls: the templates tell a
+    result by its place, and a client that ran the calls side by side may send them as they finished.  ids: id(message)
+    -> its call ids (an assistant turn's calls, a result's one).  A run with an unknown or repeated id stays as it is."""
+    out, i = list(messages), 0
+    while i < len(out):
+        calls = ids.get(id(out[i])) if out[i].get("role") == "assistant" else None
+        i += 1
+        j = i
+        while j < len(out) and out[j].get("role") == "tool":
+            j += 1
+        if calls and j - i > 1:
+            got = [(ids.get(id(m)) or [None])[0] for m in out[i:j]]
+            if len(set(got)) == len(got) and len(set(calls)) == len(calls) and all(g is not None and g in calls for g in got):
+                out[i:j] = [m for _, m in sorted(zip(got, out[i:j]), key=lambda x: calls.index(x[0]))]
+        i = max(i, j)
+    return out
+
+
+def mistral_arrange(messages: list[dict]) -> list[dict]:
+    """What mistral_common does to a request before its v15 tokenizer writes it, and ggml-org's template does not
+    (unsloth's does, but it sees the ContentGuard's text): a user turn of text whose only picture comes last has the
+    picture first, and an assistant turn of plain text, without reasoning, loses its trailing spaces.  A turn: the
+    messages of one role in a row.  Arranged messages come out as they are."""
+    out, i = list(messages), 0
+    while i < len(out):
+        role, j = out[i].get("role"), i + 1
+        while j < len(out) and out[j].get("role") == role and not out[j].get("_late_system"):
+            j += 1
+        turn = out[i:j]
+        if role == "user" and not turn[0].get("_late_system"):
+            items = [(k, n, p) for k, m in enumerate(turn) if isinstance(m.get("content"), list)
+                     for n, p in enumerate(m["content"]) if p.get("type") != "text" or p.get("text")]
+            pics = [x for x in items if x[2].get("type") == "image"]
+            texts = len(items) - len(pics) + sum(1 for m in turn if isinstance(m.get("content"), str) and m["content"])
+            if len(pics) == 1 and texts and items[-1] is pics[0] and \
+                    not any(m.get("content") for m in turn[pics[0][0] + 1:]):
+                k, n, pic = pics[0]
+                turn[k] = dict(turn[k], content=[p for q, p in enumerate(turn[k]["content"]) if q != n])
+                c = turn[0].get("content")
+                c = [{"type": "text", "text": c}] if isinstance(c, str) else list(c or [])
+                turn[0] = dict(turn[0], content=[pic] + c)
+        elif role == "assistant" and not any(m.get("reasoning_content") for m in turn):
+            for k in range(len(turn) - 1, -1, -1):
+                if isinstance(turn[k].get("content"), str) and turn[k]["content"]:
+                    turn[k] = dict(turn[k], content=turn[k]["content"].rstrip(" "))
+                    break
+        out[i:j] = turn
+        i = j
+    return out
+
+
 def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     """OpenAI Chat Completions -> (template messages, template tools, template kwargs)."""
-    messages = []
+    messages, ids = [], {}
     for m in req.get("messages", []):
         role = m.get("role")
         if role == "developer":
             role = "system"
         out = {"role": role, "content": _parts_of(m.get("content")) if role in ("user", "tool", "assistant") else _text_of(m.get("content"))}
-        if m.get("reasoning_content"):
-            out["reasoning_content"] = m["reasoning_content"]
+        if past_reasoning(m):
+            out["reasoning_content"] = past_reasoning(m)
+        if role == "tool":
+            ids[id(out)] = [m.get("tool_call_id")]
         if m.get("tool_calls"):
             calls = []
+            ids[id(out)] = [c.get("id") for c in m["tool_calls"]]
             for c in m["tool_calls"]:
                 fn = c.get("function", c)
                 args = fn.get("arguments")
@@ -675,6 +749,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         if role == "assistant" and not out["content"] and not out.get("tool_calls") and not out.get("reasoning_content"):
             continue   # an empty turn is not rendered: a history of them teaches the model to answer with nothing
         messages.append(out)
+    messages = results_in_call_order(messages, ids)
     tools = [t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
              for t in req.get("tools") or []] or None
     tc = req.get("tool_choice")
@@ -752,6 +827,7 @@ def anthropic_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dic
         messages.append({"role": "system", "content": _text_of(system)})
     shown, every = _anthropic_tools(req)
     by_name = {t["name"]: t for t in every}
+    ids = {}   # (results_in_call_order)
     for m in req.get("messages", []):
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "system"):
             continue
@@ -764,6 +840,7 @@ def anthropic_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dic
                 b.get("type") == "tool_result" for b in content):
             messages.append({"role": "user", "content": _parts_of(content)})
             continue
+        call_ids = []
         text, reasoning, calls, rest = [], [], [], []   # rest: the text and image blocks, in order (#41)
         for block in content:
             kind = block.get("type")
@@ -781,8 +858,10 @@ def anthropic_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dic
                 reasoning.append(raw if raw is not None else block.get("thinking", "") or "")
             elif kind == "tool_use":
                 calls.append({"function": {"name": block.get("name"), "arguments": block.get("input") or {}}})
+                call_ids.append(block.get("id"))
             elif kind == "tool_result":   # an image tool's result keeps its images, as role "tool" does on /v1/chat (#41)
                 messages.append({"role": "tool", "content": _result_content(block.get("content"), by_name)})
+                ids[id(messages[-1])] = [block.get("tool_use_id")]
         images = m.get("role") == "user" and _has_image(rest)
         if text or calls or reasoning or images:
             out = {"role": m["role"], "content": _parts_of(rest) if images else "".join(text)}
@@ -790,7 +869,9 @@ def anthropic_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dic
                 out["reasoning_content"] = "".join(reasoning)
             if calls:
                 out["tool_calls"] = calls
+                ids[id(out)] = call_ids
             messages.append(out)
+    messages = results_in_call_order(messages, ids)
     tools = shown or None
     kwargs = {}
     if every:

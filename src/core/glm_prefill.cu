@@ -56,6 +56,7 @@
 #endif
 #include "strata/prefill/moe_mmq.hpp"
 #if defined(STRATA_MOE_OWN)
+#include "strata/prefill/q8_dense.hpp"
 #include "strata/prefill/moe_own.hpp"
 #endif
 
@@ -716,6 +717,11 @@ struct Glm5Model::PrefillState {
     // (qwen35moe with STRATA_Q35_PROJ_MMQ=1: the same buffers, without dq_gu / dq_xq, for the mixers' projections only;
     // dq_kmax: their widest input, the bound mmq_gemm checks instead of the dense n_ff)
     int64_t dq_kmax = 0;
+    // qwen35 / qwen4exp: the mixers' Q8_0 products of 1,024 rows and more on q8d (q8_dense.hpp): the activations' buffer,
+    // q8_rows rows of up to q8_kmax values
+    void* q8_xq = nullptr;
+    int q8_rows = 0;
+    int64_t q8_kmax = 0;
     // HIP, STRATA_Q35D_MMQ unset: the first prompt times one layer's gate product on MMQ and on the FP16 path
     // (prefill_half); dq_off: MMQ was the slower by far - the FP16 products from then on (the buffers stay)
     bool dq_checked = false, dq_off = false;
@@ -2047,6 +2053,30 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             }
         }
     }
+#if defined(STRATA_MOE_OWN)
+    // STRATA_PREFILL_Q8D (default on; 0: cuBLAS's FP16 products): off too where it would be asked for nothing
+    if (static const bool q8_env = [] { const char* v = getenv("STRATA_PREFILL_Q8D"); return v == nullptr || std::atoi(v) != 0; }();
+        q8_env && g.qwen35() && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
+        bool any = false;
+        for (int il = l0_; il < l1_; ++il) {
+            const auto& Ly = fast_->L[(size_t) il];
+            any = any || (Ly.recr ? Ly.qkv.type == 8 || Ly.zg.type == 8 || Ly.ssm_o.type == 8 : Ly.aq.type == 8 || Ly.out.type == 8) ||
+                  (g.q4x && (Ly.hc4[0].up.type == 8 || Ly.hc4[1].up.type == 8));
+        }
+        const int64_t kmax = std::max<int64_t>({(int64_t) g.n_embd, (int64_t) g.ssm_inner, (int64_t) g.n_head * g.head_dim});
+        const int rows = (std::max(S->sub, 2048) + 127) / 128 * 128;   // (a later layout may take a wider sub-batch: mixer_sub)
+        if (any && cudaMalloc(&S->q8_xq, strata::prefill::q8d::bytes(rows, kmax)) == cudaSuccess) {
+            S->q8_rows = rows;
+            S->q8_kmax = kmax;
+        } else if (any) {
+            cudaGetLastError();
+            S->q8_xq = nullptr;
+        }
+        if (any)
+            std::fprintf(stderr, "glm prefill: CUDA%d the mixers' Q8_0 products on the int8 tensor cores: %s\n", dev_,
+                         S->q8_xq != nullptr ? "on" : "no room for their buffer - FP16 GEMMs");
+    }
+#endif
     std::fprintf(stderr, "glm prefill: CUDA%d chunks of %d tokens (--prefill %s; mixer sub-batches of %d), borrowing "
                          "%.0f MB of the expert pool while a prompt runs (activations %.0f, weight scratch %.0f, expert "
                          "staging %.0f, prestage %.0f: %d experts); disk landing ring %d experts (%.0f MB pinned)\n",
@@ -3311,6 +3341,7 @@ void Glm5Model::prefill_destroy() {
     if (S->h_bounds) cudaFreeHost(S->h_bounds);
     if (S->own && S->region) cudaFree(S->region);
     if (S->dq) cudaFree(S->dq);
+    if (S->q8_xq) cudaFree(S->q8_xq);
     delete S;
     pf_ = nullptr;
 }
@@ -3891,6 +3922,38 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // the decode once + cuBLAS beat exl3::gemm_rows, which decodes again for every 32 rows: KDA projections 2.3 vs
         // 3.3 s over 9 GPUs for a 6.4K-token prompt)
         const bool x3w = w.type == strata::kernels::exl3::kTypeEXL3;
+#if defined(STRATA_MOE_OWN)
+        namespace q8d = strata::prefill::q8d;
+        if (S->q8_xq != nullptr && w.type == 8 && w.q != nullptr && N >= 1024 && beta == 0.0f && Tn <= S->q8_rows &&
+            Kd <= S->q8_kmax && q8d::usable(N, Kd) && ldx % 8 == 0) {
+            q8d::quantize(X16, Kd, ldx, Tn, S->q8_xq, s);
+            const void* W = nullptr;
+            const int64_t need = ((int64_t) (q8d::bytes(N, Kd) / 2) + 127) / 128 * 128;
+            if (S->wc != nullptr && T > S->sub) {   // (unpacked once a layer, as the FP16 copies below)
+                for (const auto& p : S->wc_at)
+                    if (p.first == w.q) W = S->wc + p.second;
+                if (W == nullptr && S->wc_used + need <= S->wc_elems) {
+                    W = S->wc + S->wc_used;
+                    q8d::unpack(w.q, N, Kd, (void*) W, s);
+                    S->wc_at.emplace_back(w.q, S->wc_used);
+                    S->wc_used += need;
+                }
+            }
+            if (W != nullptr) {
+                q8d::gemm(W, N, Kd, S->q8_xq, Tn, Y, ldy, s);
+                return;
+            }
+            const int step = (int) std::min<int64_t>(N, S->w16_elems * 2 / (int64_t) q8d::bytes(128, Kd) * 128);
+            if (step >= 128) {
+                for (int r0 = 0; r0 < N; r0 += step) {
+                    const int n = std::min(step, N - r0);
+                    q8d::unpack((const uint8_t*) w.q + (size_t) r0 * (Kd / 32) * 34, n, Kd, S->w16, s);
+                    q8d::gemm(S->w16, n, Kd, S->q8_xq, Tn, Y + r0, ldy, s);
+                }
+                return;
+            }
+        }
+#endif
         if (S->wc != nullptr && T > S->sub && !x3w && w.q != nullptr) {   // (several sub-batches: widened once a layer)
             const uint16_t* W = nullptr;
             for (const auto& p : S->wc_at)
@@ -4020,6 +4083,35 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (inj_out != nullptr) hgemm_q(H.inject, g.hc, HE, Q.xn16, HE, inj_out + (size_t) t0 * g.hc, g.hc, tn, 0.0f);
             S->mark2("q4_hc.down", s);
             q35::silu_scale(Q.lo, tn * LR, 1.0f / (float) g.hc, s);
+#if defined(STRATA_MOE_OWN)
+            if (x16_only) {   // (the up product and the mix in one launch: the gates never reach memory)
+                namespace q8d = strata::prefill::q8d;
+                const void* W = nullptr;
+                if (S->q8_xq != nullptr && H.up.type == 8 && g.hc == 4 && E % 128 == 0 && LR <= S->q8_kmax && tn <= S->q8_rows &&
+                    q8d::usable(HE, LR)) {
+                    const int64_t need = ((int64_t) (q8d::bytes(HE, LR) / 2) + 127) / 128 * 128;
+                    if (S->wc != nullptr && T > hsub) {
+                        for (const auto& p : S->wc_at)
+                            if (p.first == H.up.q) W = S->wc + p.second;
+                        if (W == nullptr && S->wc_used + need <= S->wc_elems) {
+                            W = S->wc + S->wc_used;
+                            q8d::unpack(H.up.q, HE, LR, (void*) W, s, 4);
+                            S->wc_at.emplace_back(H.up.q, S->wc_used);
+                            S->wc_used += need;
+                        }
+                    } else if (need <= S->w16_elems) {
+                        q8d::unpack(H.up.q, HE, LR, S->w16, s, 4);
+                        W = S->w16;
+                    }
+                }
+                if (W != nullptr) {
+                    q8d::quantize(Q.lo, LR, LR, tn, S->q8_xq, s);
+                    q8d::gate_mix(W, HE, LR, S->q8_xq, tn, Q.xn16, S->x + (size_t) t0 * E, S->x16 + (size_t) t0 * E, s);
+                    S->mark2("q4_hc.up", s);
+                    continue;
+                }
+            }
+#endif
             gb::f32_to_f16(Q.lo, Q.lo16, (int64_t) tn * LR, s);
             hgemm_q(H.up, HE, LR, Q.lo16, LR, Q.gate, HE, tn, 0.0f);
             S->mark2("q4_hc.up", s);
@@ -4115,7 +4207,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         static const bool pf_any = [] { const char* v = getenv("STRATA_Q4X_QSA_ANY"); return v == nullptr || std::atoi(v) != 0; }();
         const int64_t wmax = sh.idx_top_k + sh.idx_block - 1;   // the rows below see every cell
         const int nd = (int) std::max<int64_t>(0, std::min<int64_t>(tn, wmax - pt0));
-        if (nd > 0) q35::attn_prompt(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd, scale, ao, s, q35_kv_);
+        // (the one-pass tensor-core kernel where it takes the cache's type, as qwen35's attention below)
+        static const bool old_attn = getenv("STRATA_Q35_PATTN") != nullptr;
+        if (nd > 0 && ((q35_kv_ != 0 && q35_kv_ != 2) || old_attn ||
+                       !strata::kernels::fpa::attn(q, Ly.kc, Ly.vc, 0, g.n_head, g.attn_head_kv, D, pt0, nd, 0, scale, ao, s, q35_kv_)))
+            q35::attn_prompt(q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd, scale, ao, s, q35_kv_);
         const int ns = tn - nd;
         if (ns <= 0) return true;
         float* iq = Q.iq;
@@ -6106,6 +6202,17 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             // 8K rows x 128 experts x 2688 - 150 of an 8K prompt's 857 ms)
             gb::router_f32((const float*) Ly.router, NE, S->x, T, E, M.logits, s);
         } else if (g.q4x && Ly.router_type == gf::kTypeF32) {   // (as nemotron_h: 0.004 -> 0.001 ms a token)
+#if !defined(STRATA_USE_HIP)
+            // x's FP16 rows times the weights as FP16, summed in FP32 (as the projections around it): 1.4 -> 0.17 ms a
+            // layer of 32K rows on an RTX 5090. STRATA_PREFILL_ROUTER_F32=1: the FP32 tile kernel
+            static const bool r32 = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
+            if (!r32) {
+                WSlot rw;
+                rw.q = decltype(rw.q)(Ly.router);
+                rw.type = gf::kTypeF32;
+                hgemm_q(rw, NE, E, S->x16, E, M.logits, NE, T, 0.0f);
+            } else
+#endif
             gb::router_f32((const float*) Ly.router, NE, S->x, T, E, M.logits, s);
         } else if (Ly.router_type == gf::kTypeF32) {   // (deepseek41, qwen35moe: an F32 router)
 #if defined(STRATA_USE_HIP)
@@ -6637,6 +6744,25 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         //      A set's rows go in contiguous with what it holds, else the window is added into ffn first (moe_combine_add)
         //      and starts at the set; a set larger than the window runs in parts at expert boundaries
         const int W = moe_window_rows((size_t) T, g);
+        // the wide window (CUDA, qwen35 / qwen4exp; every expert of the layer on the own GEMM, none on the CPU): the experts'
+        // outputs as FP16 rows over OUTP and the CPU rows' unused OUTPc - four times the rows, so a 32K chunk's sets add
+        // into ffn in 2-3 passes over it, not 11.  h's activations go to Xq then (x's are in x16: xq_once).
+        // STRATA_PREFILL_WIDE=0: FP32 rows in OUTP
+        int WW = W;
+#if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
+        static const bool wide_env = [] {
+            const char *v = getenv("STRATA_PREFILL_WIDE"), *o = getenv("STRATA_PREFILL_XQ_ONCE");
+            return (v == nullptr || std::atoi(v) != 0) && (o == nullptr || std::atoi(o) != 0);
+        }();
+        const bool wide = wide_env && g.qwen35() && !xact && cpu_nrows == 0 && n_light == 0 && M.GUX == nullptr && E % 4 == 0 &&
+                          4 * nff <= E && own_gate_up(Ly, g) && own_down(Ly, g) && !own_down_tail(Ly.d_type, g) && S->x16 != nullptr &&
+                          own::act_bytes(T, E, true) <= (size_t) T * E * 2 && M.OUTPc == M.OUTP + (size_t) W * E &&
+                          own::act_bytes(4 * (int64_t) W, nff, own::needs_sums(Ly.d_type)) <= act_bytes(W, E) &&
+                          getenv("STRATA_Q4X_FP4ACT") == nullptr && getenv("STRATA_PROMPT_OWN_DUMP") == nullptr;
+        if (wide) WW = 4 * W;
+#else
+        constexpr bool wide = false;
+#endif
         int wb = 0, w_lo = 0, w_hi = 0, n_flush = 0;
         // (the exact prompt, a chunk whose routed rows all fit the window: every row at its own place, one combine at
         // the end - the sets run in an order of their own, light before MMQ, and a window that moved with them added
@@ -6644,7 +6770,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         const bool xone = xact && (size_t) T * (size_t) K <= (size_t) W;
         const auto flush = [&]() {
             if (xone) return;
-            if (w_hi > w_lo) gb::moe_combine_add(M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E, S->ffn, s);
+            if (w_hi > w_lo && wide)
+                gb::moe_combine_add16((const uint16_t*) M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E, S->ffn, s);
+            else if (w_hi > w_lo) gb::moe_combine_add(M.OUTP, wb, w_lo, w_hi, M.pos, M.rw, T, K, E, S->ffn, s);
             if (w_hi > w_lo) ++n_flush;
             w_lo = w_hi = 0;
         };
@@ -6653,7 +6781,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 w_hi = std::max(w_hi, a + n);
                 return a;
             }
-            if (!(w_hi > w_lo && a == w_hi && a + n <= wb + W)) {
+            if (!(w_hi > w_lo && a == w_hi && a + n <= wb + WW)) {
                 flush();
                 wb = a;
                 w_lo = a;
@@ -6747,13 +6875,15 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         const int64_t dn_qk = strata::qt::blck_size((strata::qt::Type) Ly.d_type);
         const size_t dn_end = Ly.down_off + (size_t) E * (size_t) (nff / dn_qk) * strata::qt::type_size((strata::qt::Type) Ly.d_type);
         const int dn_over = (int) glmfast::mmq_down_over(Ly.d_type, nff);   // (expert_stride leaves room for it)
+        bool xq_done = false;   // (x is in x16 as int8 rows: run_set)
+        (void) xq_done;
         const auto run_set = [&](const uint8_t* wbase, int n_exp, size_t stride, const int* d_bounds, const int* hb,
                                  int r0) {
             // (FP4 activations: the set's matrices on 4 bytes - the kernels' loads; else this set stays exact)
             const int f4 = fp4t > 0 && (((uintptr_t) wbase | stride | Ly.down_off | (size_t) mmq::matrix_bytes(Ly.gu_type, nff, E)) & 3) == 0 ? fp4t : 0;
             for (int i0 = 0; i0 < n_exp;) {
                 int i1 = i0 + 1;   // (one expert never has more rows than T <= W)
-                while (i1 < n_exp && hb[i1 + 1] - hb[i0] <= W) ++i1;
+                while (i1 < n_exp && hb[i1 + 1] - hb[i0] <= WW) ++i1;
                 const int a = hb[i0], nrows = hb[i1] - a;
                 int max_rows = 0;
                 for (int i = i0; i < i1; ++i) max_rows = std::max(max_rows, hb[i + 1] - hb[i]);
@@ -6792,6 +6922,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                          nrows, own_dump);
                         }
                     }
+                    bool xq_all = false;   // (this part's activations are the chunk's, in x16)
                     own::Set os;
                     os.w = wbase + (size_t) i0 * stride;
                     os.stride = stride;
@@ -6809,10 +6940,22 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         fold.row_base = r0 + a;
                         own::fp4_quantize(S->x, M.row_tok + r0 + a, M.Xq, M.Xs, E, E, nrows, f4, s, &fold);
                     }
-                    else if (own_gu || own_split)
+                    else if (own_gu || own_split) {
+                        const bool sums = own::needs_sums(Ly.gu_type) || own::needs_sums(Ly.up_type);
+#if !defined(STRATA_USE_HIP)
+                        // every token's x quantized once a layer, the experts' products reading its row by its number: a
+                        // set's rows are the same tokens K times over.  Into x16, which nothing reads after the route and
+                        // the shared expert.  STRATA_PREFILL_XQ_ONCE=0: a copy a set (the same values)
+                        static const bool xq_once = [] { const char* v = getenv("STRATA_PREFILL_XQ_ONCE"); return v == nullptr || std::atoi(v) != 0; }();
+                        if (xq_once && g.qwen35() && S->x16 != nullptr && own::act_bytes(T, E, sums) <= (size_t) T * E * 2) {
+                            if (!xq_done) own::quantize(S->x, nullptr, S->x16, E, E, T, s, sums);
+                            xq_done = true;
+                            xq_all = true;
+                        } else
+#endif
                         own::quantize(S->x, M.row_tok + r0 + a, M.Xq, E, E, nrows, s,
-                                      own::needs_sums(Ly.gu_type) || own::needs_sums(Ly.up_type));
-                    else
+                                      sums);
+                    } else
 #endif
                     mmq::quantize(S->x, M.row_tok + r0 + a, M.Xq, Ly.gu_type, E, E, nrows, s, M.Xs);
                     S->mark("x_quant", s);
@@ -6820,7 +6963,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     // bound a is the part's first row, the destination through the row ids
                     // 2 * n_ff <= n_embd: the set's own OUTP rows hold its gate/up (else GUX: one part at a time, as
                     // the stream runs them)
-                    float* GU = M.GUX != nullptr ? M.GUX : M.OUTP + (size_t) o * E;
+                    // (wide: 2 n_ff floats fit an FP16 row)
+                    float* GU = M.GUX != nullptr ? M.GUX : wide ? M.OUTP + (size_t) o * (E / 2) : M.OUTP + (size_t) o * E;
+                    const int gu_ld = wide ? E / 2 : 2 * nff;
                     mmq::Product gu;
                     gu.w = wbase + (size_t) i0 * stride;
                     gu.type = Ly.gu_type;
@@ -6840,18 +6985,25 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     gu.dst = GU;
                     gu.ld_dst = 2 * nff;
                     gu.y_scale = M.Xs - a;
+#if defined(STRATA_MOE_OWN)
+                    const auto xq_set = [&] {   // (gate / up's activations: the set's own rows, or the chunk's by number)
+                        os.xq = xq_all ? (const void*) S->x16 : (const void*) M.Xq;
+                        os.rows = xq_all ? T : nrows;
+                        os.ids = xq_all ? M.row_tok + r0 + a : nullptr;
+                    };
+#endif
                     if (own_gu) {
 #if defined(STRATA_MOE_OWN)
-                        os.xq = M.Xq;
+                        xq_set();
                         os.dst = GU;
-                        os.ld = 2 * nff;
+                        os.ld = gu_ld;
                         S->oq->gate_up(os, Ly.gu_type, nff, E, mmq::matrix_bytes(Ly.gu_type, nff, E), g.lim_exp(il), s);
 #endif
                     } else if (own_split) {
 #if defined(STRATA_MOE_OWN)
                         // gate and up apart (two types, or NVFP4's scales before the SwiGLU): each into its half of the
                         // GU rows, as the MMQ path below
-                        os.xq = M.Xq;
+                        xq_set();
                         os.ld = 2 * nff;
                         os.dst = GU;
                         const size_t up_off = Ly.mixed() ? Ly.gu_bytes : mmq::matrix_bytes(Ly.gu_type, nff, E);
@@ -6913,10 +7065,13 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 zero_tails<<<i1 - i0, 128, 0, s>>>(const_cast<uint8_t*>(wbase) + (size_t) i0 * stride, stride,
                                                                    dn_end, dn_over, d_bounds + i0);
                         } else
-                            own::quantize(GU, nullptr, M.Hq, nff, 2 * nff, nrows, s, own::needs_sums(Ly.d_type));
+                            own::quantize(GU, nullptr, wide ? M.Xq : M.Hq, nff, gu_ld, nrows, s, own::needs_sums(Ly.d_type));
                         S->mark("x_quant", s);
-                        os.xq = M.Hq;
-                        os.dst = M.OUTP + (size_t) o * E;
+                        os.xq = wide ? M.Xq : M.Hq;
+                        os.rows = nrows;
+                        os.ids = nullptr;
+                        os.half = wide;
+                        os.dst = M.OUTP + (size_t) o * (wide ? E / 2 : E);
                         os.ld = E;
                         if (f4 > 0) {
                             if (!S->oq->fp4(os, M.Hs, f4, E, nff, Ly.down_off, s)) {

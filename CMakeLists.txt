@@ -509,11 +509,15 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # The prompt path's experts on Strata's own int8 tensor-core grouped GEMM (include/strata/prefill/moe_own.hpp):
     # no llama.cpp sources - third_party/ggml/ggml-common.h (the block layouts and codebooks) only.  CUDA: mma.sync;
     # HIP: WMMA on gfx11 / gfx12 (MMQ stays the default there).
-    add_library(strata_moe_own STATIC src/prefill/moe_own.cu)
+    add_library(strata_moe_own STATIC src/prefill/moe_own.cu src/prefill/q8_dense.cu)
     target_include_directories(strata_moe_own PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                                PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml ${_strata_gpu_include_directories})
     target_link_libraries(strata_moe_own PUBLIC ${_strata_gpu_runtime_target})
     target_link_libraries(strata_engine PUBLIC strata_moe_own)
+    # the prompt path's dense int8 product (include/strata/prefill/q8_dense.hpp) against FP64
+    add_executable(q8_dense_parity src/prefill/q8_dense_parity.cpp)
+    target_include_directories(q8_dense_parity PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(q8_dense_parity PRIVATE strata_moe_own ${_strata_gpu_runtime_target})
     target_compile_definitions(strata_engine PUBLIC STRATA_MOE_OWN=1)
   endif()
   if(STRATA_ENABLE_HIP)

@@ -7,6 +7,23 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.308 - 2026-12-28
+
+**Fixed: a past turn's reasoning was dropped when a client sent it back as `reasoning`; NemoChonk's prompts are now Mistral's own. Qwen4-35B-A3B reads prompts ~29% faster (NVIDIA).**
+- Every model: the server took a past answer's thinking only as `reasoning_content`. It now also takes `reasoning` (vLLM's and OpenRouter's name) and
+  Mistral's `thinking` content parts. What a past turn keeps of it is still the model's template's choice.
+- The web app sends past reasoning back too, a tool round's with that round. A long chat with a model that keeps it (NemoChonk, Qwen4) uses more context.
+- Every model: the results of parallel tool calls are put in the order of the calls when a client sends them as they finished (matched by id).
+- NemoChonk: a user turn's only picture, when it comes last, goes first, and a past plain answer loses its trailing spaces, as `mistral_common` does. 600
+  random conversations against `mistral_common` 1.13.1: 491 differed with ggml-org's template and 355 with unsloth's, none now. No new setup needed.
+- Prompt reading, RTX 5090, v1.3.307 and this version in turns, two runs each, tok/s: Qwen4-35B-A3B UD-Q4_K_XL 4K 12,940 -> 17,720, 32K 13,540 -> 17,410.
+  One run each at 32K: Ornith-1.5-35B-A3B 14,262 -> 15,028, Qwen3.8-Flash-Next 6,056 -> 6,259, Qwen3.8-27B 3,739 -> 3,773. Decode speed unchanged.
+- How: Q8_0 products as int8 on the tensor cores (`STRATA_PREFILL_Q8D`), the sparse attention's reads and writes in whole blocks, the experts' input
+  quantized once a layer (`STRATA_PREFILL_XQ_ONCE`), their outputs as FP16 (`STRATA_PREFILL_WIDE`), the router as an FP16 product
+  (`STRATA_PREFILL_ROUTER_F32=1`: the old one).
+- The prompt's rounding changes, so some Qwen4 answers come out worded differently; the KL to the token path stays where it was (0.024-0.027; 0.030 before).
+- AMD keeps its kernels; this version was not run there.
+
 ## v1.3.307 - 2026-12-28
 
 **Qwen4-35B-A3B decodes ~12% faster with its DFlash 2 drafter, Japanese ~16% (NVIDIA; measured on an RTX 5090).** The answers are the same tokens.

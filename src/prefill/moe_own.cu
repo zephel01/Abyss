@@ -140,6 +140,7 @@ struct KArgs {
     const uint8_t* xq;      // activations: int8 [rows][K]
     const float* xd;        // their scales [rows][K / 32]
     const float* xsum;      // their block sums (scale x the sum of the int8), the same shape
+    const int32_t* ids;     // the rows of xq (Set::ids), or null
     const int32_t* bounds;
     const int32_t* tiles;   // the tile table on the device, or null: itiles
     int32_t itiles[kInline + 1];
@@ -152,6 +153,7 @@ struct KArgs {
     int al4;                // the matrix (its experts, both of gate / up) starts on a multiple of 4
     int tmax;               // the shape's TC: an expert's last tile holds up to this many (tok_tiles)
     float limit;
+    int half;               // down (CUDA): dst is FP16
 };
 
 #if !defined(__HIPCC__)
@@ -240,7 +242,7 @@ template<int TY, int CF> struct Lay {
 // One tile of ng groups of 8 tokens (ng <= TC / 8: the loops over the groups are unrolled to that and each group is
 // skipped past ng - the sums stay in registers, a tile costs its own groups).  e: the expert; rt: the row tile; b0, b1:
 // the tile's first activation row and the expert's end.
-template<int TY, bool GLU, int CF>
+template<int TY, bool GLU, int CF, bool HALF>
 __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, int rt, int b0, int b1, int ng) {
     typedef Dec<TY> D;
     constexpr int NW = Cfg<CF>::NW, TC = Cfg<CF>::TC, NT = Cfg<CF>::NT, NG = TC / 8;
@@ -300,18 +302,28 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
                 if (k <= last2) cp16(dst + WD + k, p2 + 16 * k);
         }
     };
+    // the rows of xq behind this thread's tokens, read once
+    constexpr int XN = TC * 8 / NT;
+    int64_t xrow[XN], srow;
+    const auto xq_row = [&](int tok) -> int64_t {
+        const int i = min(b0 + tok, b1 - 1) - a.row0;
+        return a.ids != nullptr ? a.ids[i] : i;
+    };
+#pragma unroll
+    for (int k = 0; k < XN; ++k) xrow[k] = xq_row((int) (threadIdx.x + k * NT) >> 3);
+    srow = xq_row(threadIdx.x);
     const auto issue_x = [&](int h) {
         uint4* xd = xbuf + (h & 1) * TC * 8;
 #pragma unroll
         for (int k = 0; k < TC * 8 / NT; ++k) {
             const int i = threadIdx.x + k * NT, tok = i >> 3, word = i & 7;
             if (tok < ng * 8) {
-                const int64_t r = min(b0 + tok, b1 - 1) - a.row0;
+                const int64_t r = xrow[k];
                 cp16(xd + i, a.xq + r * a.K + (int64_t) h * 128 + word * 16);
             }
         }
         if (threadIdx.x < ng * 8) {
-            const int64_t r = min(b0 + (int) threadIdx.x, b1 - 1) - a.row0;
+            const int64_t r = srow;
             cp16(sbuf + (h & 1) * TC + threadIdx.x, a.xd + r * (a.K / 32) + (int64_t) h * 4);
             if constexpr (Sums<TY>::on) cp16(ubuf + (h & 1) * TC + threadIdx.x, a.xsum + r * (a.K / 32) + (int64_t) h * 4);
         }
@@ -480,7 +492,8 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
         for (int k = 0; k < 4; ++k) {
             const int tok = j * 8 + 2 * t + (k & 1), rr = g + 8 * (k >> 1);
             if (tok >= ntok) continue;
-            float* out = a.dst + (int64_t) (b0 + tok - a.row0) * a.ld;
+            const int64_t o = (int64_t) (b0 + tok - a.row0) * a.ld;
+            float* out = a.dst + o;
             if constexpr (GLU) {
                 const int row = rt * (NW * 16) + wp * 16 + rr;
                 if (row < a.w_rows) {
@@ -492,13 +505,15 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
 #pragma unroll
                 for (int f = 0; f < 2; ++f) {
                     const int row = rt * (NW * 32) + (2 * wp + f) * 16 + rr;
-                    if (row < a.w_rows) out[row] = acc[f][j][k];
+                    if (row >= a.w_rows) continue;
+                    if constexpr (HALF) reinterpret_cast<__half*>(a.dst)[o + row] = __float2half_rn(acc[f][j][k]);
+                    else out[row] = acc[f][j][k];
                 }
             }
         }
 }
 
-template<int TY, bool GLU, int CF>
+template<int TY, bool GLU, int CF, bool HALF>
 __global__ void __launch_bounds__(Cfg<CF>::NT) own_kernel(const KArgs a) {
     constexpr int NW = Cfg<CF>::NW;
     extern __shared__ uint4 smem[];
@@ -527,7 +542,7 @@ __global__ void __launch_bounds__(Cfg<CF>::NT) own_kernel(const KArgs a) {
     const int rt = a.order ? local / ntt : local % n_rt, ttl = a.order ? local % ntt : local / n_rt;
     const int b0 = a.bounds[e] + ttl * a.tc;
     const int ntok = ttl == ntt - 1 ? b1 - b0 : a.tc;   // (the expert's last tile: the rest, at most the shape's TC)
-    tile_body<TY, GLU, CF>(a, smem, e, rt, b0, b0 + ntok, (ntok + 7) / 8);
+    tile_body<TY, GLU, CF, HALF>(a, smem, e, rt, b0, b0 + ntok, (ntok + 7) / 8);
 }
 
 // the type takes the wide shape only: two fine CTAs do not fit an SM
@@ -543,16 +558,22 @@ STRATA_OWN_BOTH(16); STRATA_OWN_BOTH(17); STRATA_OWN_BOTH(18); STRATA_OWN_BOTH(2
 STRATA_OWN_BOTH(42); STRATA_OWN_BOTH(23); STRATA_OWN_BOTH(12); STRATA_OWN_BOTH(13); STRATA_OWN_BOTH(14);
 #undef STRATA_OWN_BOTH
 
-template<int TY, bool GLU, int CF>
-void launch_c(const KArgs& a, unsigned grid, cudaStream_t s) {
+template<int TY, bool GLU, int CF, bool HALF>
+void launch_h(const KArgs& a, unsigned grid, cudaStream_t s) {
     static bool once = false;
     if (!once) {
-        ck(cudaFuncSetAttribute(own_kernel<TY, GLU, CF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) Lay<TY, CF>::smem),
+        ck(cudaFuncSetAttribute(own_kernel<TY, GLU, CF, HALF>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) Lay<TY, CF>::smem),
            "shared memory size");
         once = true;
     }
-    own_kernel<TY, GLU, CF><<<grid, Cfg<CF>::NT, Lay<TY, CF>::smem, s>>>(a);
+    own_kernel<TY, GLU, CF, HALF><<<grid, Cfg<CF>::NT, Lay<TY, CF>::smem, s>>>(a);
     ck(cudaGetLastError(), GLU ? "gate_up" : "down");
+}
+template<int TY, bool GLU, int CF>
+void launch_c(const KArgs& a, unsigned grid, cudaStream_t s) {
+    if constexpr (!GLU)
+        if (a.half) return launch_h<TY, GLU, CF, true>(a, grid, s);
+    launch_h<TY, GLU, CF, false>(a, grid, s);
 }
 template<int TY, bool GLU>
 void launch_t(const KArgs& a, unsigned grid, int shape, cudaStream_t s) {
@@ -1222,6 +1243,7 @@ void Context::gate_up(const Set& s, int type, int64_t n_ff, int64_t n_embd, size
     a.stride = s.stride;
     a.up_off = (ptrdiff_t) up_off;
     a.al4 = align4() && (((uintptr_t) s.w | s.stride | up_off) & 3) == 0;
+    a.ids = s.ids;
     a.xq = (const uint8_t*) s.xq;
     a.xd = (const float*) ((const uint8_t*) s.xq + s.rows * n_embd);
     a.xsum = a.xd + s.rows * (n_embd / 32);
@@ -1246,6 +1268,7 @@ void Context::down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t 
     // multiple of 4)
     const int64_t Kp = (n_ff + 127) / 128 * 128;
     a.al4 = align4() && (((uintptr_t) a.w | s.stride) & 3) == 0 && Kp == n_ff;
+    a.ids = s.ids;
     a.xq = (const uint8_t*) s.xq;
     a.xd = (const float*) ((const uint8_t*) s.xq + s.rows * Kp);
     a.xsum = a.xd + s.rows * (Kp / 32);
@@ -1258,6 +1281,7 @@ void Context::down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t 
     a.K = (int) Kp;
     a.Kw = (int) n_ff;
     a.limit = 0.0f;
+    a.half = s.half ? 1 : 0;
     run<false>(s, type, a, tiles_, (cudaStream_t) stream);
 }
 

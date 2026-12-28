@@ -1615,21 +1615,31 @@ function apiMessages(msgs = messages, light = false) {
 }
 // An answer that used MCP tools goes back as the model wrote it: per round the text before the calls, the calls and
 // their results (as the model read them), then the rest - so the next question can build on what the tools found.
+// Its reasoning goes back too, a round's with that round (t.rat: where it stood at the call): the model's template
+// decides what a past turn keeps of it, and one that keeps it (NemoChonk, Qwen4) finds the turn as it wrote it.
 function assistantMessages(m) {
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
-  if (!ran.length) return m.text ? [{role: "assistant", content: m.text}] : [];
+  const think = m.reasoning || "";
+  const turn = (content, why) => ({role: "assistant", content, ...(why ? {reasoning_content: why} : {})});
+  if (!ran.length) return m.text ? [turn(m.text, think)] : [];
   const out = [];
-  let pos = 0;
+  let pos = 0, rpos = 0;
+  const reasonTo = (end) => {   // (the blank line between two rounds is the page's own)
+    const why = think.slice(rpos, end);
+    const own = rpos && why.startsWith("\n\n") ? why.slice(2) : why;
+    rpos = Math.max(rpos, end);
+    return own;
+  };
   for (const r of [...new Set(ran.map((t) => t.round))]) {
     const calls = ran.filter((t) => t.round === r);
     const at = Math.min(Math.max(pos, calls[0].at || 0), m.text.length);
-    out.push({role: "assistant", content: m.text.slice(pos, at).trim(),
+    out.push({...turn(m.text.slice(pos, at).trim(), reasonTo(Math.min(calls[0].rat || 0, think.length))),
               tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
     for (const t of calls) out.push({role: "tool", tool_call_id: t.id, content: t.result});
     pos = at;
   }
   const rest = m.text.slice(pos).trim();
-  if (rest) out.push({role: "assistant", content: rest});
+  if (rest) out.push(turn(rest, reasonTo(think.length)));
   return out;
 }
 
