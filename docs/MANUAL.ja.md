@@ -674,6 +674,23 @@ Abyss は実行時の LoRA を持ちません。`tools/q4_lora_merge.py` は、l
   `--lora` との KL は 0.0328 で、計算のゆらぎ 0.0327 と同じです（LoRA なしでは 0.0561）。316 個の重みが対象のとき、VRAM は
   +3.3 GB、生成は 55.0 → 45.8 tok/s です。
 
+**Hugging Face の PEFT 形式の LoRA**（`adapter_config.json` + `adapter_model.safetensors`）は、Qwen4-35B-A3B と Qwen3.8-Flash-Next の
+GGUF なら、変換せずに合成できます。LoRA の GGUF の代わりに、フォルダを渡します。
+
+```sh
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00002.gguf <LoRA のフォルダ> <out>/<base>-00001-of-00002.gguf --check
+mkdir -p <out>
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00002.gguf <LoRA のフォルダ> <out>/<base>-00001-of-00002.gguf
+ln -s <元のフォルダ>/<n-gram テーブル> <out>/   # シャード 2 か、unsloth の engram の .gguf_file
+.venv/bin/python tools/iq_pack.py --gguf <out>/<base>-00001-of-00002.gguf --out <out>/pack --fast
+```
+
+- 対象は注意層（`q/k/v/o_proj`）、デルタネット（`in_proj_qkv/z/a/b`、`out_proj`）、共有エキスパート、`lm_head` です。rsLoRA と、
+  rank / alpha の個別指定にも対応します。エキスパート、DoRA、bias、`modules_to_save`、そのほかの部分を含む LoRA は、何も書かずに断ります。
+- 置き場所は Qwen の元の重みと照合しました（全種類の行列で差は 0.6〜0.9%。Q8_0 の丸めの分です）。
+- [InfronAI の Cyber](https://huggingface.co/InfronAI/Qwen4-35B-A3B-Cyber)（rank 32、190 か所、うち 0 でないのは 64）を unsloth の UD-Q4_K_XL に合成して試しました
+  （RTX 5090）。合成は 14 秒で、大きさは同じです。同じモデルの別の GGUF、Flash-Next、AMD では未確認です。
+
 ### 軽い dense pack（attention の射影を Q6_K か Q5_K に）
 
 decode は 1 トークンごとに dense の重み全部（UD-Q2_K_XL で 6.6 GB）を読み、そのうち 4.6 GB が各層の Q8_0 の 3 つ

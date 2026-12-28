@@ -675,6 +675,23 @@ and hard-links the rest; the base is not touched.
   llama.cpp's `--lora`: KL 0.0328, its run-to-run floor 0.0327 (without the adapter 0.0561). With 316 tensors covered:
   +3.3 GB of VRAM, decode 55.0 -> 45.8 tok/s.
 
+**A PEFT adapter as Hugging Face has it** (`adapter_config.json` + `adapter_model.safetensors`) goes into a Qwen4-35B-A3B or
+Qwen3.8-Flash-Next GGUF without a conversion: give its folder in place of the adapter's GGUF.
+
+```sh
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00002.gguf <adapter folder> <out>/<base>-00001-of-00002.gguf --check
+mkdir -p <out>
+.venv/bin/python tools/q4_lora_merge.py <base>-00001-of-00002.gguf <adapter folder> <out>/<base>-00001-of-00002.gguf
+ln -s <base's folder>/<the n-gram table> <out>/   # shard 2, or unsloth's engram .gguf_file
+.venv/bin/python tools/iq_pack.py --gguf <out>/<base>-00001-of-00002.gguf --out <out>/pack --fast
+```
+
+- Covered: the attention (`q/k/v/o_proj`), the delta net (`in_proj_qkv/z/a/b`, `out_proj`), the shared expert and `lm_head`; rsLoRA, rank and
+  alpha patterns. Refused before anything is written: the routed experts, DoRA, bias terms, `modules_to_save`, any other part.
+- The places were checked against Qwen's own weights (every kind of matrix, 0.6-0.9% apart, which is Q8_0's rounding).
+- Tried with [InfronAI's Cyber adapter](https://huggingface.co/InfronAI/Qwen4-35B-A3B-Cyber) (rank 32, 190 parts, 64 of them not zero) on unsloth's UD-Q4_K_XL, RTX 5090:
+  14 s to merge, the same size. On other bases of the same model it has not been tried; Flash-Next and AMD: not run.
+
 ### A lighter dense pack (the attention projections at Q6_K or Q5_K)
 
 Every decoded token reads all of the dense weights (6.6 GB in UD-Q2_K_XL), and 4.6 GB of that is three Q8_0 tensors a

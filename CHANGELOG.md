@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.312 - 2026-12-29
+
+**A LoRA adapter as Hugging Face has it (PEFT) can be merged into a Qwen4-35B-A3B GGUF, without a conversion.** The engine is unchanged.
+- `tools/q4_lora_merge.py` takes the adapter's folder (`adapter_config.json` + `adapter_model.safetensors`) where it took a llama.cpp LoRA GGUF; the base is
+  a qwen4exp GGUF (Qwen4-35B-A3B; Qwen3.8-Flash-Next has the same layout, not tried). The steps are in the [MANUAL](docs/MANUAL.md).
+- Covered: the attention, the delta net (its parts go into the GGUF's fused matrices, the value heads reordered), the shared expert, `lm_head`; rsLoRA,
+  rank and alpha patterns. Refused before anything is written: the routed experts, DoRA, bias terms, `modules_to_save`, any other part.
+- Checked: each kind of matrix put through the same table equals Qwen's own weights to Q8_0's rounding (0.6-0.9%). InfronAI's Qwen4-35B-A3B-Cyber (rank 32)
+  on unsloth's UD-Q4_K_XL, RTX 5090: 14 s to merge, the same size. AMD: not run.
+- v1.3.311's speeds below are now in tok/s.
+
 ## v1.3.311 - 2026-12-29
 
 **DeepSeek V4 / V4.1 and GLM-5.3-Flash write ~17-28% faster when the experts do not all fit in VRAM; NemoChonk-Nano +5% (NVIDIA).**
@@ -14,9 +25,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   more of the experts a text uses stay in VRAM (V4.1 1214: 72 -> 78%).
 - A lone expert missing from VRAM goes to the CPU, which works beside the GPU; a copy over PCIe held the GPU up (`STRATA_GLM_LANE_GPU_MS`; those
   models, Hy4 and NemoChonk).
-- RTX 5090, Ryzen 9 9950X, six questions with 256-token answers through the server, mean ms a token of two runs (32G96G V4 and NemoChonk: one), v1.3.310 -> this version: DeepSeek
-  V4.1 1214 UD-IQ1_M with DSpark 19.2 -> 15.0, V4 0731 32G96G 18.1 -> 14.5, V4 0731 UD-Q2_K_XL with DSpark 19.7 -> 15.7, GLM-5.3-Flash 32G96G
-  23.1 -> 19.7, Hy4.1-flash IQ2_M 17.0 -> 16.2, NemoChonk-Nano 7.08 -> 6.76. GLM-5.4 with these set by hand already: the same speed.
+- RTX 5090, Ryzen 9 9950X, six questions with 256-token answers through the server, tok/s (from the mean time a token of 2-3 runs; 32G96G V4 and NemoChonk: one),
+  v1.3.310 -> this version: DeepSeek V4.1 1214 UD-IQ1_M with DSpark 52 -> 66, V4 0731 32G96G 55 -> 69, V4 0731 UD-Q2_K_XL with DSpark 51 -> 64,
+  GLM-5.3-Flash 32G96G 43 -> 51, Hy4.1-flash IQ2_M 59 -> 62, NemoChonk-Nano 141 -> 148. GLM-5.4 with these set by hand already: the same speed.
 - Qwen3.8-Flash-Next about +1%: a smaller step in its hyper-connections and experts. Qwen4-35B-A3B and Ornith-1.5: the same speed.
 - With `STRATA_DETERMINISTIC=1` the answers are the same tokens as v1.3.310's on nine models. DeepSeek V4.1's setup leaves out some experts that are not
   in memory (`STRATA_GLM_TAIL_SKIP`), so its answers change with where the experts are: this version leaves out fewer (0.70 -> 0.10 a token), and
