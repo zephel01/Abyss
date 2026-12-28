@@ -20,6 +20,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 - Two of the kernels are adapted from Basalt (MIT) and Infernix (Apache-2.0): [third_party/basalt](third_party/basalt/README.md),
   [third_party/infernix](third_party/infernix/README.md).
 - AMD: compiles with ROCm 10 (gfx1201, with the iGPU lane), not run on a card; the two new kernels are in the CUDA build only.
+- The prebuilt archives carry the licenses of the adapted code (`LICENSES-THIRD-PARTY.txt`: ggml, exllamav3, Basalt, Infernix); earlier ones lacked it.
 
 ## v1.3.313 - 2026-12-29
 
