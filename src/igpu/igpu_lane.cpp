@@ -317,7 +317,7 @@ static int lane_q2k_nr() {
 }
 
 // The RDNA dot (rows_dot_rdna: the signs expanded in registers, the grid in LDS) at 2 rows a warp for the i-quants it
-// has (16 / 18 / 22), else rows_dot at DOWN_ROWS.  lane_bench on the Radeon 8060S, 4 experts a call: IQ2_S (GLM-5.3
+// has (16 / 18 / 22), else rows_dot at down_rows(d_type).  lane_bench on the Radeon 8060S, 4 experts a call: IQ2_S (GLM-5.3
 // -Flash) 60.9 -> 56.3 us, IQ3_XXS (DeepSeek V4) 66.1 -> 62.6, the sums bit-identical; 8 lanes a row (fewer shuffles)
 // and the rows staged in LDS by 16-byte loads were slower.  ABYSS_IGPU_DN_LEGACY=1: rows_dot at 4 rows for every type
 static bool lane_dn_rdna(int d_type) {
@@ -329,7 +329,7 @@ int lane_down_blocks(int d_type, int n_embd) {
         const int rows = 32 * lane_q2k_nr();
         return n_embd % rows == 0 ? n_embd / rows : 0;
     }
-    const int nr = lane_dn_rdna(d_type) ? 2 : DOWN_ROWS;
+    const int nr = lane_dn_rdna(d_type) ? 2 : down_rows(d_type);
     return n_embd % (8 * nr) == 0 ? n_embd / (8 * nr) : 0;
 }
 bool lane_down(int d_type, const unsigned long long* plan_ptr, const float* plan_w, int k, int n_embd, int n_ff,
@@ -356,12 +356,12 @@ bool lane_down(int d_type, const unsigned long long* plan_ptr, const float* plan
         }
         return hipGetLastError() == hipSuccess;
     }
-    constexpr int NR = DOWN_ROWS;
+    const int NR = down_rows(d_type);
     if (n_embd % (8 * NR) != 0) return false;
     const int blocks = n_embd / (8 * NR);
     switch (d_type) {
 #define LANE_DN(T) \
-        case T: lane_down_kernel<T, NR><<<blocks, 256, 0, s>>>(plan_ptr, plan_w, k, n_ff, down_off, H, out, done); break;
+        case T: lane_down_kernel<T, down_rows(T)><<<blocks, 256, 0, s>>>(plan_ptr, plan_w, k, n_ff, down_off, H, out, done); break;
         LANE_DN(16) LANE_DN(18) LANE_DN(19) LANE_DN(23) LANE_DN(10) LANE_DN(11) LANE_DN(17) LANE_DN(22) LANE_DN(21)
         LANE_DN(29) LANE_DN(12) LANE_DN(13) LANE_DN(14) LANE_DN(39)
 #undef LANE_DN
@@ -370,7 +370,7 @@ bool lane_down(int d_type, const unsigned long long* plan_ptr, const float* plan
     return hipGetLastError() == hipSuccess;
 }
 // the union down (lane_dn_union_kernel) where lane_down would run lane_down_kernel for the type: the RDNA dot at 2 rows
-// for 16 / 18 / 22, rows_dot at DOWN_ROWS for the others it has; the Q2_K lane group kernel (another sum order) and the
+// for 16 / 18 / 22, rows_dot at down_rows(d_type) for the others it has; the Q2_K lane group kernel (another sum order) and the
 // types lane_down leaves to moe_down are not here (false: the caller runs lane_down a column).  blocks: how many count in done
 bool lane_dn_union(int d_type, const UnionPlan* up_d, int n_embd, int n_ff, size_t down_off, const void* hq, size_t hq_cs,
                    float* out, size_t out_cs, unsigned int* done, int* blocks, hipStream_t s) {
@@ -386,12 +386,12 @@ bool lane_dn_union(int d_type, const UnionPlan* up_d, int n_embd, int n_ff, size
         }
         return hipGetLastError() == hipSuccess;
     }
-    constexpr int NR = DOWN_ROWS;
+    const int NR = down_rows(d_type);
     if (n_embd % (8 * NR) != 0) return false;
     *blocks = n_embd / (8 * NR);
     switch (d_type) {
 #define LANE_DN_U(T) \
-        case T: lane_dn_union_kernel<T, NR, false><<<*blocks, 256, 0, s>>>(up_d, n_ff, down_off, H, hq_cs, out, out_cs, done); break;
+        case T: lane_dn_union_kernel<T, down_rows(T), false><<<*blocks, 256, 0, s>>>(up_d, n_ff, down_off, H, hq_cs, out, out_cs, done); break;
         LANE_DN_U(16) LANE_DN_U(18) LANE_DN_U(19) LANE_DN_U(23) LANE_DN_U(10) LANE_DN_U(11) LANE_DN_U(17) LANE_DN_U(22) LANE_DN_U(21)
         LANE_DN_U(29) LANE_DN_U(12) LANE_DN_U(13) LANE_DN_U(14) LANE_DN_U(39)
 #undef LANE_DN_U
