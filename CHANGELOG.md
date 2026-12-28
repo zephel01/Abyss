@@ -7,6 +7,18 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.310 - 2026-12-29
+
+**Muse-Glimmer and Qwen3.8-Flash-Next rewrite text they were given faster, without a drafter too (NVIDIA).**
+- Where the text repeats, a window now copies up to 7 tokens (`STRATA_Q35_COPY_K`) on Muse-Glimmer and Qwen3.8-Flash-Next, with or without a drafter, and on
+  NemoChonk-Nano with its MTP block. The measured hit rate and window times choose the count, so text that does not repeat keeps its speed.
+- RTX 5090, v1.3.309 and this version in turns, two runs each, a code file rewritten with one edit, tok/s: Muse-Glimmer Heretic Q4_K_M 145 -> 382,
+  Flash-Next IQ3_S 156 -> 199 (with DFlash 2 202 -> 215), NemoChonk-Nano UD-Q4_K_XL with MTP 147 -> 149. New code: 85, 125 -> 126 (178 -> 186), 170.
+- Through the server, chat questions with 256-token answers, one run each: Flash-Next edit 145 -> 183, JSON 140 -> 144, the other four within 2%;
+  Muse-Glimmer, which thinks first, edit 102 -> 116, JSON 98 -> 108, the other four +0-2%.
+- The answers are the same tokens in every run, also on Qwen4-35B-A3B, Ornith-1.5-35B-A3B, Qwen3.8-27B, DeepSeek V4.1 1214 and llm-jp-4.2-8b.
+- AMD keeps the old windows; this version was not run there.
+
 ## v1.3.309 - 2026-12-28
 
 **New: llm-jp-4.2-8b-thinking (LLM-jp; beta, NVIDIA). Qwen4-35B-A3B rewrites text it was given ~31% faster with its DFlash 2 drafter (NVIDIA).**

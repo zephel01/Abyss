@@ -2833,9 +2833,16 @@ static int glm_pack_generate(const Options& o) {
     // (Inkling 2 Mini's opt-in window, STRATA_INK_DRAFT=1: the repeats' adaptive windows too)
     // (llama, 2026-12-28: every weight in VRAM, a window of 8 columns costs little more than a token - llm-jp-4.2-8b,
     // RTX 5090, a file rewritten with one edit: see docs/MANUAL.md, STRATA_Q35_COPY_K)
+    // (2026-12-28: the repeats' windows of up to 7 drafts on more models - copy_new, see copy below)
+#if defined(STRATA_USE_HIP)
+    const bool copy_new = false;   // (not measured on AMD)
+#else
+    const bool copy_new = model.geometry().muse || model.geometry().llama || (model.geometry().q4x && model.geometry().n_expert > 0) ||
+                          (model.geometry().nc && model.q35_mtp_on());
+#endif
     const bool spec_adapt = spec_adapt_env >= 0 ? spec_adapt_env != 0
                                                 : ds_v4 || glm53 || model.geometry().v41 || model.geometry().ink ||
-                                                      model.geometry().llama;
+                                                      model.geometry().llama || (copy_new && !model.dspark_ready());
     // STRATA_DS4_SPEC_GATE_FRESH (the gate's and the cost table's warm-up, below): default on with the wider windows
     // (V4 0731, V4.1 1017, GLM-5.3-Flash's opt-in window); with one draft a window (STRATA_DS4_SPEC_ADAPT=0) the old
     // gate - there the fresh gate let more windows through on prose (V4.1 JA256: 9 against 4, 33% kept) and cost 4%
@@ -3645,7 +3652,12 @@ static int glm_pack_generate(const Options& o) {
                 return v != nullptr ? std::max(0, std::min(def, std::atoi(v))) : def;
             }();
             // (Qwen4-35B-A3B with its DFlash 2 too, 2026-12-28: its repeats stopped at 5 drafts - the edit prompt, RTX 5090)
-            const bool copy = copy_k > d_max && ((model.geometry().q35_dense() && (model.q35_mtp_on() || model.dflash_on())) ||
+            // (and from v1.3.310, NVIDIA: Muse-Glimmer and Qwen3.8-Flash-Next with or without a drafter, NemoChonk-Nano with its
+            // MTP block (not Ornith-1.5-35B-A3B: no gain on six chat answers).  Here a short match - three tokens the text happens
+            // to share - starts at a share of 0.5, not 0.8 (new code drafted 9 windows that kept 15% and lost 4%), and
+            // the measured rates decide alone, without the floor d_ngp: one guessed token kept 57% of the time pays)
+            const bool copy_earn = copy_new && !(model.geometry().q4x && model.dflash_cut_width());
+            const bool copy = copy_k > d_max && (copy_earn || (model.geometry().q35_dense() && (model.q35_mtp_on() || model.dflash_on())) ||
                                                  (model.dflash_on() && model.dflash_cut_width()) ||
                                                  (model.geometry().llama && !model.dspark_ready()));
             // (DFlash 2 on the dense qwen35, 2026-11-18: STRATA_Q35_DFLASH=<z-lab's GGUF>) with the NextN block loaded too,
@@ -3726,6 +3738,8 @@ static int glm_pack_generate(const Options& o) {
             double ng_tab[2][kNg];
             for (auto& r : ng_tab)
                 for (double& x : r) x = 0.8;
+            if (copy_earn)
+                for (double& x : ng_tab[0]) x = 0.5;
             double* ng_pp = ng_tab[0];
             int64_t n_cw[kNg + 1] = {};   // copy: the repeats' windows by drafts
             int64_t n_ngw = 0, n_ngd = 0, n_nga = 0;   // the repeats' windows, drafts, accepted
@@ -4090,7 +4104,7 @@ static int glm_pack_generate(const Options& o) {
                     int ml = 0;
                     dr.propose(room_rep, ng, copy ? &ml : nullptr);
                     ng_pp = ng_tab[copy && ml >= 16 ? 1 : 0];
-                    rep = !ng.empty() && ng_pp[0] >= d_ngp;
+                    rep = !ng.empty() && (copy_earn || ng_pp[0] >= d_ngp);   // (copy_earn: by the measured rates alone)
                     double pc = 1.0;
                     for (k = 0; rep && k < (int) ng.size() && (k == 0 || pc * ng_pp[k] >= d_ngc); ++k) {
                         pc *= ng_pp[k];
