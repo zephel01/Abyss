@@ -3627,12 +3627,10 @@ __device__ void warp_topk_scan(const float* sel, int E, int k, int* out) {
 // reductions instead of five shuffle pairs.  The scores as order-preserving keys (-0 as +0: equal scores, equal
 // keys).  The same ids in the same order as the scan (both are the k first of one total order; checked against it
 // over every E / k / tie / -inf / -0 pattern).  RTX 5090, Qwen3.8's k = 10 of 512: 8.8k -> 5.0k cycles
-#if !defined(STRATA_USE_HIP)
 __device__ __forceinline__ unsigned topk_key(float v) {
     const unsigned u = __float_as_uint(v == 0.0f ? 0.0f : v);
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
-#endif
 __device__ void warp_topk(const float* sel, int E, int k, int* out) {
 #if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const int lane = threadIdx.x & 31;
@@ -3684,7 +3682,53 @@ __device__ void warp_topk(const float* sel, int E, int k, int* out) {
 // 4.0k cycles (k 8: 5.9k -> 3.7k).  Every thread calls it (it syncs); cand: 8 kMaxK words of shared memory
 // (an entry as one 64-bit word: its key above, ~index below - "beats" is then one unsigned compare)
 __device__ __forceinline__ void block_topk512(const float* sel, int E, int k, int* out, unsigned long long* cand) {
-#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(STRATA_USE_HIP)
+    // 32-bit keys (half the LDS reads of the 64-bit words): on a tie the entry before wins, and an entry's position says
+    // which one that is - its index in A; in B the slot, as the slices are in index order and a slice's slots in rank order
+    __shared__ __align__(16) unsigned s_c[512];
+    unsigned* ck = (unsigned*) cand;         // the candidates' keys, then their indices (8 kMaxK each)
+    unsigned* ci = ck + 8 * kMaxK;
+    const int tid = threadIdx.x;
+    for (int e = tid; e < 512; e += blockDim.x) s_c[e] = e < E ? topk_key(sel[e]) : 0u;
+    for (int c = tid; c < 8 * kMaxK; c += blockDim.x) ck[c] = 0u;
+    if (tid < k) out[tid] = -1;
+    __syncthreads();
+    // how many of keys[0, n) beat the entry at position `at` (n a multiple of 4, 16-byte aligned)
+    const auto beaten = [](const unsigned* keys, int n, int at, unsigned key) {
+        const uint4* v4 = (const uint4*) keys;
+        int r = 0;
+#pragma unroll 4
+        for (int q = 0; q < n / 4; ++q) {
+            const uint4 v = v4[q];
+            const unsigned t = q < at / 4 ? key - 1u : key;   // (an equal key before the entry beats it; key > 0)
+            r += v.x > t;
+            r += v.y > t;
+            r += v.z > t;
+            r += v.w > t;
+        }
+        const uint4 o = v4[at / 4];   // (... and those before it in its own four)
+        r += ((at & 3) > 0 && o.x == key) + ((at & 3) > 1 && o.y == key) + ((at & 3) > 2 && o.z == key);
+        return r;
+    };
+    for (int e = tid; e < E; e += blockDim.x) {
+        const unsigned key = s_c[e];
+        const int r = beaten(s_c + (e & ~63), 64, e & 63, key);   // (past E: 0, below every entry)
+        if (r < k) {
+            ck[(e >> 6) * k + r] = key;
+            ci[(e >> 6) * k + r] = (unsigned) e;
+        }
+    }
+    __syncthreads();
+    const int nc = 8 * k;
+    if (tid < nc) {
+        const unsigned key = ck[tid];
+        if (key > 0x007fffffu) {   // (-inf's key, or an empty slot: no expert)
+            const int r = beaten(ck, nc, tid, key);
+            if (r < k) out[r] = (int) ci[tid];
+        }
+    }
+    __syncthreads();
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     __shared__ __align__(16) unsigned long long s_c[512];
     const int tid = threadIdx.x;
     for (int e = tid; e < 512; e += blockDim.x)
@@ -3775,7 +3819,7 @@ __global__ void __launch_bounds__(ROUTE_THREADS) topk_time_kernel(const float* s
     if (threadIdx.x == 0) *cyc = t / (unsigned long long) reps;
 }
 
-// STRATA_GLM_ROUTE_PROF=1 (diagnostics, CUDA): thread 0 of the route block sums SM cycles per phase (0 start, 1 x / prev
+// STRATA_GLM_ROUTE_PROF=1 (diagnostics; HIP: at exit): thread 0 of the route block sums SM cycles per phase (0 start, 1 x / prev
 // error, 2 scores, 3 top-k, 4 next-layer prediction, 5 lookahead + table loads, 6 plan, 7 request + fence, 8 the seq
 // publish) and prints the means every 43,000 routes
 #if !defined(STRATA_USE_HIP)
@@ -3793,7 +3837,15 @@ __device__ unsigned long long g_route_prof[10];
         }                                                                                                     \
     }
 #else
-#define ROUTE_PROF(i)
+// (HIP: no device printf; the host prints the sums at exit, moe_route_cols)
+__device__ unsigned long long g_route_prof[10];
+#define ROUTE_PROF(i)                                                          \
+    if (a.prof && tid == 0) {                                                  \
+        const unsigned long long t_ = clock64();                               \
+        if ((i) > 0) atomicAdd(&g_route_prof[(i)], t_ - prof_t);               \
+        prof_t = t_;                                                           \
+        if ((i) == 8) atomicAdd(&g_route_prof[0], 1ull);                       \
+    }
 #endif
 // COLS (moe_route_cols_kernel): one block a column of a verify window, the columns' routes in one launch.  The scores
 // and the top-k of every column run at once; the part that reads and writes the shared state - the tables, the
@@ -4376,7 +4428,12 @@ __device__ __forceinline__ void route_body(const RouteArgs& a, unsigned int* syn
         const int d2 = (tid - 96) / kMaxK, i = (tid - 96) % kMaxK;
         rq->ahead[d2][i] = d2 < a.n_ahead && i < a.k ? s_ah[d2][i] : (short) -1;
     }
+#if defined(__HIPCC__)
+    // (every wave waits for its own stores; thread 0's system fence after the barrier then covers the block's)
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#else
     __threadfence_system();
+#endif
     __syncthreads();
     ROUTE_PROF(7)
     if (tid == 0) {
@@ -7013,6 +7070,19 @@ bool moe_route_cols(const float* logits, size_t logit_stride, const float* bias,
     }
     pdl_launch(moe_route_cols_kernel, nc, ROUTE_THREADS, 0, s, c);
     launch_check("moe_route_cols");
+#if defined(STRATA_USE_HIP)
+    if (static bool reg = false; prof && !reg) {   // (the windows' graphs replay the launch: the sums at exit)
+        reg = true;
+        std::atexit([] {
+            unsigned long long v[10] = {};
+            if (hipMemcpyFromSymbol(v, HIP_SYMBOL(g_route_prof), sizeof v) != hipSuccess || v[0] == 0) return;
+            const double n = (double) v[0];
+            fprintf(stderr, "route prof (cycles a route, %.0f routes): x %.0f | scores %.0f | topk %.0f | pred %.0f | "
+                            "ahead+tab %.0f | plan %.0f | rq+fence %.0f | publish %.0f\n", n, v[1] / n, v[2] / n, v[3] / n,
+                    v[4] / n, v[5] / n, v[6] / n, v[7] / n, v[8] / n);
+        });
+    }
+#endif
     return true;
 }
 

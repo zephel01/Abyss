@@ -109,6 +109,42 @@ __global__ void rms_norm_weighted_kernel(float* __restrict__ x, const float* __r
     for (int64_t c = lane; c < cols; c += 32) r[c] = (w ? r[c] * w[c] : r[c]) * inv;
 }
 
+#if defined(STRATA_USE_HIP)
+/// ... a few LONG rows (a draft's hidden state: one row of 8,192): one wave walking a row waited for every load
+/// (R9700: 72-110 us).  A block a row: 8 waves bring it into shared memory, wave 0 adds it in the order the kernel above
+/// does (the same bits), 8 waves write it back.
+constexpr int kLongRow = 8192;
+__global__ void __launch_bounds__(256) rms_norm_weighted_long_kernel(float* __restrict__ x, const float* __restrict__ w,
+                                                                     int cols, float eps) {
+    __shared__ float s_x[kLongRow];
+    __shared__ float s_inv;
+    const int tid = threadIdx.x, lane = tid & 31;
+    float* r = x + (size_t) blockIdx.x * cols;
+    constexpr int N = kLongRow / 256;
+    float g[N];
+#pragma unroll
+    for (int i = 0; i < N; ++i) {
+        const int c = tid + 256 * i;
+        g[i] = w && c < cols ? w[c] : 1.0f;
+        if (c < cols) s_x[c] = r[c];
+    }
+    __syncthreads();
+    if (tid < 32) {
+        float acc = 0.0f;
+        for (int c = lane; c < cols; c += 32) acc += s_x[c] * s_x[c];
+        for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xFFFFFFFFu, acc, off);
+        if (lane == 0) s_inv = rsqrtf(acc / (float) cols + eps);
+    }
+    __syncthreads();
+    const float inv = s_inv;
+#pragma unroll
+    for (int i = 0; i < N; ++i) {
+        const int c = tid + 256 * i;
+        if (c < cols) r[c] = (w ? s_x[c] * g[i] : s_x[c]) * inv;
+    }
+}
+#endif
+
 void sync_if_needed(void* stream, const char* what) {
     if (stream != nullptr) return;
     const cudaError_t e = cudaDeviceSynchronize();
@@ -318,6 +354,14 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     // launching a block per row for a 2-row call.
     const unsigned warps_per_block = 4;
     const unsigned grid = (unsigned) ((rows + warps_per_block - 1) / warps_per_block);
+#if defined(STRATA_USE_HIP)
+    if (rows <= 8 && cols >= 1024 && cols <= kLongRow) {
+        rms_norm_weighted_long_kernel<<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, w, (int) cols, eps);
+        check_launch("rms_norm_weighted");
+        sync_if_needed(stream, "rms_norm_weighted");
+        return;
+    }
+#endif
     rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, (cudaStream_t) stream>>>(x, w, rows, cols, eps);
     check_launch("rms_norm_weighted");
     sync_if_needed(stream, "rms_norm_weighted");

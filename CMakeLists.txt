@@ -613,6 +613,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(hip_mvn_rows PRIVATE third_party/ggml)
     target_link_libraries(hip_mvn_rows PRIVATE strata_kernels strata_hip_runtime)
     add_test(NAME hip_mvn_rows COMMAND hip_mvn_rows)
+    # the route's top-k by ranks over the block against one wave's scan: the same ids
+    add_executable(hip_route_topk src/kernels/topk_parity.cpp)
+    target_link_libraries(hip_route_topk PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_route_topk COMMAND hip_route_topk 4000)
+    add_executable(hip_norm_long tests/hip/norm_long.cpp)
+    target_link_libraries(hip_norm_long PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_norm_long COMMAND hip_norm_long)
     set_tests_properties(hip_expert_kernel_parity PROPERTIES TIMEOUT 120)
     # the Decode expert helper (STRATA_GLM_EXPERT_HELPER, #77) without a model: its answers against the same kernels
     # on the model's GPU - two visible cards, or the helper on the one card itself (`hip_expert_helper --bench` times it)
