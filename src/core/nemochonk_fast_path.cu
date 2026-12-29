@@ -34,6 +34,7 @@
 #include "strata/kernels/giga_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/pdl.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/qtypes.hpp"
 
@@ -639,7 +640,8 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
         return true;
     };
     struct ScqReset { bool& f; ~ScqReset() { f = false; } } scq_reset{nc_scq_done_};   // (the MTP block's own MoE quantizes)
-    for (int il = l0_; il < l1_; ++il) {
+    const auto run = [&](int a0, int a1) {
+    for (int il = a0; il < a1; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (force != nullptr && il > 0) nc_force(s, force, il - 1, p, state_, hc, E);
         const bool mq = Ly.recr ? quantized(Ly.q.type) || quantized(Ly.k.type) || quantized(Ly.v.type) ||
@@ -678,6 +680,74 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
             else nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);
         }
         if (dumps) nc_dump(s, "l_out", il, state_, (int64_t) hc * E);
+    }
+    return true;
+    };
+    // STRATA_NC_GRAPH=1: each run of GDP layers (their launches' arguments never change: the state is updated in place) as
+    // one CUDA graph; the MQA layers between them take the position and run as launches.  A capture that fails leaves the
+    // run as launches
+    static const bool graph_env = [] { const char* v = getenv("STRATA_NC_GRAPH"); return v != nullptr && std::atoi(v) != 0; }();
+    const bool graph = graph_env && fuse && !F->prof_on && !F->disk_lane;
+    if (graph) {   // (no paced tier copies from inside the layers: what is queued goes now, as inkling's token graph)
+        F->kda_graph_on = true;
+        F->bg_drain(s, SIZE_MAX);
+        if (F->copy2 != nullptr) F->bg_drain(s, SIZE_MAX, 3, F->copy2);
+    }
+    for (int a0 = l0_; a0 < l1_;) {
+        int a1 = a0 + 1;
+        const bool rec = F->L[(size_t) a0].recr;
+        while (a1 < l1_ && F->L[(size_t) a1].recr == rec) ++a1;
+        if (!graph || !rec) {
+            if (!run(a0, a1)) return false;
+            a0 = a1;
+            continue;
+        }
+        auto& gm = F->nc_graphs[a0];
+        if (gm.plan != F->cpu_plan) {   // (the plan changes only at a token's end)
+            gm = FastState::NcGraph();
+            gm.plan = F->cpu_plan;
+        }
+        if (!gm.made) {
+            gm.made = true;
+            const uint64_t e0 = F->expected;
+            const auto pend0 = pend;
+            std::string ge;
+            bool ok = gm.g.begin(s, ge);
+            if (ok) {
+                {
+                    strata::kernels::PdlCapture pc(strata::kernels::pdl_enabled());
+                    ok = run(a0, a1);
+                }
+                const cudaError_t ce = cudaGetLastError();
+                if (!ok || ce != cudaSuccess) {
+                    cudaGraph_t junk = nullptr;
+                    cudaStreamEndCapture(s, &junk);
+                    if (junk) cudaGraphDestroy(junk);
+                    ok = false;
+                } else {
+                    ok = gm.g.end(s, ge);
+                }
+            }
+            cudaGetLastError();
+            gm.requests = F->expected - e0;
+            F->expected = e0;
+            gm.M = pend.M; gm.w = pend.w; gm.u = pend.u;
+            pend = pend0;
+            gm.bad = !ok;
+            if (!ok) {
+                std::fprintf(stderr, "nemochonk: layers %d-%d did not capture (%s%s) - launches\n", a0, a1 - 1, ge.c_str(), err.c_str());
+                err.clear();
+                gm.g = CapturedGraph();
+            }
+        }
+        if (gm.bad) {
+            if (!run(a0, a1)) return false;
+        } else {
+            if (!gm.g.launch(s, err)) return false;
+            F->expected += gm.requests;
+            pend = {gm.M, gm.w, gm.u};
+        }
+        a0 = a1;
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk: output_norm.weight / hc_head_read.weight"; return false; }

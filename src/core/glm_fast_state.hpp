@@ -1112,6 +1112,14 @@ struct Glm5Model::FastState {
     const unsigned int* hc_cpu_seq = nullptr;
     const void* hc_cpu_ans = nullptr;
     glmfast::LayerGraphs kda_graphs;
+    struct NcGraph {   // nemochonk's runs of GDP layers (STRATA_NC_GRAPH): the graph, the update it leaves for the next read
+        CapturedGraph g;
+        unsigned long long plan = 0;
+        uint64_t requests = 0;
+        const float *M = nullptr, *w = nullptr, *u = nullptr;
+        bool made = false, bad = false;
+    };
+    std::map<int, NcGraph> nc_graphs;   // by the run's first layer
 #if defined(STRATA_USE_HIP)
     // qwen4exp's token path as graphs (STRATA_HIP_GRAPH, fast_q4x_layers): a run of layers without a position argument
     // (the delta-net layers between two attention layers) one graph, keyed by its first layer; the key's signature (the
