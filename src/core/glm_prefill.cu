@@ -32,6 +32,7 @@
 #include "strata/kernels/exl3.hpp"
 #include "strata/kernels/gemma4_fast.hpp"
 #include "../kernels/cuda/gdn_prompt.hpp"
+#include "strata/prefill/i8_tile.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/glm_batch.hpp"
 #include "strata/kernels/inkling_fast.hpp"
@@ -98,6 +99,7 @@ namespace strata::core {
 
 namespace gb = strata::kernels::glmb;
 namespace mmq = strata::prefill::mmq;
+namespace i8t = strata::prefill::i8t;
 #if defined(STRATA_MOE_OWN)
 namespace own = strata::prefill::own;
 #endif
@@ -716,6 +718,10 @@ struct Glm5Model::PrefillState {
     // gate|up rows (2 n_ff floats each, h in the first n_ff after the SwiGLU), x and h as q8_1, the row map, bounds
     void* dq = nullptr;
     int dq_rows = 0;
+    // the same products with the weights unpacked to int8 first (i8_tile.hpp): a layer half's matrices, inside dq
+    uint8_t* i8_w = nullptr;
+    size_t i8_bytes = 0, i8_used = 0;
+    std::vector<std::pair<const void*, size_t>> i8_at;
     float* dq_gu = nullptr;
     uint8_t *dq_xq = nullptr, *dq_hq = nullptr;
     int32_t *dq_iota = nullptr, *dq_bounds = nullptr;
@@ -2190,7 +2196,12 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
             return std::max(256, std::min(r, (int) (S->T + 255) / 256 * 256));
         }();
         const auto al = [](size_t b) { return (b + 255) / 256 * 256; };
-        const size_t b_gu = al((size_t) rows * 2 * FF * sizeof(float)), b_xq = al(act_bytes(rows, E)),
+        // (the unpacked FFN's rows are h alone, FP16: the rest of the gate / up rows holds the layer's int8 weights)
+        static const int i8_env = [] { const char* v = getenv("STRATA_DENSE_I8"); return v == nullptr ? 1 : std::atoi(v); }();
+        const size_t b_h = al((size_t) rows * FF * sizeof(uint16_t));
+        const size_t b_i8 = i8_env != 0 && i8t::ok() && i8t::usable(FF, E) && i8t::usable(E, FF)
+                                ? 2 * al(i8t::w_bytes(FF, E)) + al(i8t::w_bytes(E, FF)) : 0;
+        const size_t b_gu = std::max(al((size_t) rows * 2 * FF * sizeof(float)), b_i8 > 0 ? b_h + b_i8 : 0), b_xq = al(act_bytes(rows, E)),
                      b_hq = al(act_bytes(rows, FF)), b_io = al(((size_t) rows + kIdsPad) * sizeof(int32_t)),
                      b_bd = 256;
         void* d = nullptr;
@@ -2202,6 +2213,7 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
             S->dq = d;
             S->dq_rows = rows;
             S->dq_gu = (float*) b; b += b_gu;
+            if (b_i8 > 0) { S->i8_w = (uint8_t*) S->dq_gu + b_h; S->i8_bytes = b_gu - b_h; }
             S->dq_xq = b; b += b_xq;
             S->dq_hq = b; b += b_hq;
             S->dq_iota = (int32_t*) b; b += b_io;
@@ -4064,11 +4076,42 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     // Y[t][N] = X[t][Kd] (F32 rows, contiguous) . W[N][Kd]^T through MMQ (the weights as stored, X as q8_1) - the dense
     // qwen35's projections, where its FFN buffers exist (prefill_setup_own); false: not taken (the caller's FP16 GEMM)
+    // STRATA_DENSE_I8 (RTX 50): a dense model's products over int8 weights unpacked once a layer half and chunk
+    // (i8_tile.hpp) - from i8_min tokens a chunk on, under which the unpacking costs more than it saves.  i8_pack: the
+    // packed matrix, null: not taken
+    static const int i8_min = [] { const char* v = getenv("STRATA_DENSE_I8_MIN"); return v == nullptr ? 1024 : std::max(1, std::atoi(v)); }();
+    static const int i8_part = [] { const char* v = getenv("STRATA_DENSE_I8"); return v == nullptr ? 1 : std::atoi(v); }();   // 2: the FFN alone, 3: the projections alone
+    const auto i8_reset = [&] { S->i8_at.clear(); S->i8_used = 0; };
+    const auto i8_pack = [&](const WSlot& w, int64_t N, int64_t Kd) -> const void* {
+        if (S->i8_w == nullptr || T < i8_min || w.q == nullptr || w.type == 8 || !int8_dense(w.type, N, Kd) || !i8t::usable(N, Kd)) return nullptr;
+        for (const auto& p : S->i8_at)
+            if (p.first == w.q) return S->i8_w + p.second;
+        const size_t need = (i8t::w_bytes(N, Kd) + 255) / 256 * 256;
+        const int64_t step = std::min<int64_t>(N, S->w16_elems / Kd);
+        if (S->i8_used + need > S->i8_bytes || step < 1) return nullptr;
+        uint8_t* d = S->i8_w + S->i8_used;
+        for (int64_t r0 = 0; r0 < N; r0 += step) {
+            const int64_t n = std::min(step, N - r0);
+            strata::kernels::dequant_f16(w.type, w.q, r0, n, Kd, S->w16, s);
+            i8t::pack_w(S->w16, r0, n, N, Kd, d, s);
+        }
+        S->i8_at.emplace_back(w.q, S->i8_used);
+        S->i8_used += need;
+        return d;
+    };
     const auto mmq_gemm = [&](const WSlot& w, int N, int Kd, const float* X, float* Y, int Tn) -> bool {
         if (S->dq == nullptr || S->dq_off || !int8_dense(w.type, N, Kd) || Kd % 512 != 0 || N % 128 != 0 ||
             Kd > (S->dq_kmax > 0 ? S->dq_kmax : (int64_t) g.n_ff_dense) ||
             w.q == nullptr)
             return false;
+        if (const void* W = i8_part != 2 ? i8_pack(w, N, Kd) : nullptr) {
+            for (int t0 = 0; t0 < Tn; t0 += S->dq_rows) {
+                const int tn = std::min(S->dq_rows, Tn - t0);
+                i8t::pack_x(X + (size_t) t0 * Kd, tn, Kd, Kd, S->dq_hq, s);
+                i8t::gemm(W, N, Kd, S->dq_hq, tn, Y + (size_t) t0 * N, N, s);
+            }
+            return true;
+        }
         for (int t0 = 0; t0 < Tn; t0 += S->dq_rows) {
             const int tn = std::min(S->dq_rows, Tn - t0);
             const int32_t hb[2] = {0, tn};
@@ -5370,6 +5413,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         if (S->dt_on && !dt_layer(il, ia + 1 < n_app && !(kv_cut >= 0 && il + 1 > kv_cut) ? il_next : -1, err))
             return false;
         const auto& Ly = F->L[(size_t) il];
+        i8_reset();
         const bool skip_output = (tail_skip && il == g.n_layers - 1) || il == kv_cut;
         if (S->trace) cudaEventRecord(S->tr[(size_t) il].start, s);
         // (the layer before sent its x down quantized from S->mixer: the copy ends before this layer's mixer writes it)
@@ -6149,7 +6193,20 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 std::fprintf(stderr, "glm prefill: CUDA%d dense FFN %s / %s / %s (layer %d on): own int8 GEMM for%s%s%s\n", dev_,
                              strata::qt::type_name(dffn[0].type), strata::qt::type_name(dffn[1].type),
                              strata::qt::type_name(dffn[2].type), il, og ? " gate" : "", ou ? " up" : "", od ? " down" : "");
-            for (int t0 = 0; t0 < T; t0 += S->dq_rows) {
+            i8_reset();
+            const void *wg = nullptr, *wu = nullptr, *wd = nullptr;
+            if (S->i8_w != nullptr && i8_part != 3 && !prism_l(il) && std::isinf(g.lim_shexp(il)) && (wg = i8_pack(dffn[0], FF, E)) != nullptr &&
+                (wu = i8_pack(dffn[1], FF, E)) != nullptr)
+                wd = i8_pack(dffn[2], E, FF);
+            for (int t0 = 0; t0 < T && wd != nullptr; t0 += S->dq_rows) {
+                const int tn = std::min(S->dq_rows, T - t0);
+                uint16_t* h = reinterpret_cast<uint16_t*>(S->dq_gu);
+                i8t::pack_x(S->x + (size_t) t0 * E, tn, E, E, S->dq_xq, s);
+                i8t::gate_up(wg, wu, FF, E, S->dq_xq, tn, h, FF, s);
+                i8t::pack_x(h, tn, FF, FF, S->dq_hq, s);
+                i8t::gemm(wd, E, FF, S->dq_hq, tn, S->ffn + (size_t) t0 * E, E, s);
+            }
+            for (int t0 = wd != nullptr ? T : 0; t0 < T; t0 += S->dq_rows) {
                 const int tn = std::min(S->dq_rows, T - t0);
                 const int32_t hb[2] = {0, tn};
                 cudaMemcpyAsync(S->dq_bounds, hb, sizeof hb, cudaMemcpyHostToDevice, s);

@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.320 - 2026-12-29
+
+**Muse-Glimmer, Qwen3.8-27B and llm-jp read prompts 1.25 - 1.67x as fast (NVIDIA RTX 50 series).**
+- Dense models' FFN and projections run over weights unpacked to int8 first, a layer and chunk at a time (`STRATA_DENSE_I8`; `0`: as before), for chunks of 1,024
+  tokens and more. RTX 5090, through the server, tok/s: Muse-Glimmer 1.5 30B Q4_K_M 33K 4,440 -> 7,410, 4.8K 4,580 -> 7,340; Qwen3.8-27B GSQ-RCO IQ3_S 36K
+  3,910 -> 5,870, 5.1K 4,380 -> 6,270; llm-jp-4.2-8B Q4_K_M 32K 8,000 -> 10,050, 4K 13,860 -> 20,780.
+- The product keeps one scale a 128 activation values, where the kernel it is adapted from (Basalt, MIT, after ninfer, Apache-2.0; `third_party/`) has one a row:
+  that moved the answers ~5x as far. The answers can still differ in wording from v1.3.319's: against the token path KL 0.0009 -> 0.0017 (Muse), 0.0006 -> 0.0010
+  (27B), 0.0013 -> 0.0069 (llm-jp, half of it one position that the FP16 products move as well). Text generation, MoE models, older NVIDIA cards and AMD are
+  unchanged.
+
 ## v1.3.319 - 2026-12-29
 
 **Qwen4, Qwen3.8 and Ornith read prompts 4 - 8% faster (NVIDIA RTX 50 series).**
