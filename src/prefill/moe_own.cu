@@ -611,6 +611,12 @@ void launch_t(const KArgs& a, unsigned grid, int shape, cudaStream_t s) {
 #else
 #define STRATA_OWN_W11 0
 #endif
+// a barrier for the block's LDS alone (__syncthreads also waits for the global loads in flight and drops the L0 cache)
+__device__ __forceinline__ void ow_sync() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+}
 typedef int ow_i2 __attribute__((ext_vector_type(2)));
 typedef int ow_i4 __attribute__((ext_vector_type(4)));
 typedef int ow_i8 __attribute__((ext_vector_type(8)));
@@ -717,7 +723,7 @@ __global__ void __launch_bounds__(HNT) own_kernel(const KArgs a) {
     const uint8_t* sp2[2] = {};
     float hd[2];
     for (int h = 0; h < n_h; ++h) {
-        __syncthreads();   // everyone is done with the buffers of half chunk h - 1 (and the codebook is in place)
+        ow_sync();   // everyone is done with the buffers of half chunk h - 1 (and the codebook is in place)
         const int c = h / HPW;
         if (h % HPW == 0) {
             uint4* dst = wbuf + threadIdx.x * WS;
@@ -740,7 +746,7 @@ __global__ void __launch_bounds__(HNT) own_kernel(const KArgs a) {
             sbuf[threadIdx.x] = *(const uint4*) (a.xd + rr * (a.K / 32) + (int64_t) h * 4);
             if constexpr (Sums<TY>::on) ubuf[threadIdx.x] = *(const uint4*) (a.xsum + rr * (a.K / 32) + (int64_t) h * 4);
         }
-        __syncthreads();
+        ow_sync();
         if (h % HPW == 0) {
 #pragma unroll
             for (int f = 0; f < 2; ++f) {
@@ -855,6 +861,296 @@ __global__ void __launch_bounds__(HNT) own_kernel(const KArgs a) {
                 }
             }
         }
+}
+
+// ---------------------------------------------------------------- gfx12: each matrix decoded once
+// own_kernel decodes a row again for every 64 tokens.  Here a first launch decodes the set's matrices once - int8 in the
+// WMMA's operand order, 512-byte tiles of 16 rows x 32 values, and the tiles' scales - and a second one multiplies from
+// them: a block is 8 waves of two 16-row fragments over 64 tokens.  own_kernel's sums in its order
+template<int TY> struct Once {   // the planes of 16 floats a tile: the scale(s), the offset
+    static constexpr bool two = Dec<TY>::SUB == 16 || Fs16<TY>::on;
+    static constexpr bool on = !Ofs16<TY>::on && !(two && Sums<TY>::on);
+    static constexpr int MODE = two ? 1 : Sums<TY>::on ? 2 : 0, NP = MODE == 0 ? 1 : 2;
+};
+struct Img { uint8_t* w; float* s; int frags; };   // [expert][fragment][K / 32] tiles; frags: a matrix's (gate, then up)
+constexpr int OWT = 512;
+
+template<int TY, bool GLU>
+__global__ void __launch_bounds__(32) once_decode_kernel(const KArgs a, const Img m) {
+    typedef Dec<TY> D;
+    constexpr int WH = HLay<TY>::WH, W2 = HLay<TY>::W2, HPW = D::WCH / 128, SPH = 4, NP = Once<TY>::NP;
+    const int e = blockIdx.y, fr = blockIdx.x, lane = threadIdx.x, r = lane & 15, hi = lane >> 4;
+    if (a.bounds[e + 1] <= a.bounds[e]) return;
+    const uint32_t* grid = D::table();
+    const bool up = fr >= m.frags;
+    const int row = min((up ? fr - m.frags : fr) * 16 + r, a.w_rows - 1), n32 = a.K / 32;
+    const size_t row_bytes = (size_t) (a.K / D::WCH) * Rng<TY>::RB;
+    const uint8_t* rowp = a.w + (size_t) e * a.stride + (up ? a.up_off : (ptrdiff_t) 0) + (size_t) row * row_bytes;
+    const size_t at = ((size_t) e * (GLU ? 2 : 1) * m.frags + fr) * n32;
+    uint8_t* w = m.w + at * OWT + lane * 16;
+    float* sc = m.s + at * NP * 16 + r;
+    const uint8_t *sp = nullptr, *hp = nullptr, *sp2 = nullptr;
+    float hd = 0.0f;
+    for (int h = 0; h < a.K / 128; ++h) {
+        if (h % HPW == 0) {
+            const int c = h / HPW;
+            sp = rowp + Rng<TY>::dat(c);
+            if constexpr (W2 > 0) sp2 = rowp + Rng2<TY>::dat2(c);
+            if constexpr (WH > 0) {
+                hp = rowp + Rng<TY>::hdr(c);
+                hd = D::head(hp);
+            } else {
+                hd = D::head(sp);
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < SPH; ++i) {
+            Step st[2];   // (a lane's 8 values of each 16: steps 0 and 1 in the wave's first half, 2 and 3 in the other)
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+                const int t = 2 * hi + u;
+                if constexpr (W2 > 0) st[u] = D::step_h(sp, hp, h / HPW, (h % HPW) * SPH + i, t, hd, sp2);
+                else if constexpr (WH > 0) st[u] = D::step_h(sp, hp, h / HPW, (h % HPW) * SPH + i, t, hd);
+                else st[u] = D::step(sp, (h % HPW) * SPH + i, t, hd, grid);
+            }
+            const int k = h * SPH + i;
+            *(uint4*) (w + (size_t) k * OWT) = make_uint4(st[0].lo, st[1].lo, st[0].hi, st[1].hi);
+            if (hi == 0) {
+                float* q = sc + (size_t) k * NP * 16;
+                if constexpr (Fs16<TY>::on) {
+                    q[0] = st[0].s;
+                    q[16] = st[0].s2;
+                } else if constexpr (D::SUB == 16) {
+                    q[0] = (float) st[0].m0 * hd;
+                    q[16] = (float) st[0].m1 * hd;
+                } else {
+                    q[0] = st[0].s;
+                    if constexpr (Sums<TY>::on) q[16] = st[0].o;
+                }
+            }
+        }
+    }
+}
+
+typedef float ow_f8 __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ ow_i8 wmma12(ow_i2 a, ow_i2 b, ow_i8 c) {
+#if STRATA_OWN_W12
+    return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a, true, b, c, false);
+#else
+    (void) a; (void) b;
+    __builtin_trap();
+    return c;
+#endif
+}
+
+constexpr int ONW = 8, ONT = ONW * 32;   // (4 waves: the same within 10%)
+template<int MODE, bool GLU, bool HALF>
+__global__ void __launch_bounds__(ONT) once_kernel(const KArgs a, const Img m) {
+    constexpr int XF = HTC / (ONW * 4);   // (XF: the 16-byte pieces of x a thread brings)
+    constexpr int NP = MODE == 0 ? 1 : 2, XS = 128 + 16;   // (XS: a token's bytes in LDS)
+    __shared__ __align__(16) uint8_t xbuf[HTC * XS];
+    __shared__ __align__(16) uint4 sbuf[HTC], ubuf[MODE == 2 ? HTC : 1];
+    constexpr int FT = GLU ? ONW : ONW * 2;   // a block's fragments of a matrix
+    const int n_rt = (m.frags + FT - 1) / FT;
+    const auto tile_at = [&](int i) { return a.tiles != nullptr ? a.tiles[i] : a.itiles[i]; };
+    int lo = 0, hi_e = a.n;
+    {
+        const int tt0 = blockIdx.x / n_rt;
+        while (hi_e - lo > 1) {
+            const int mid = (lo + hi_e) / 2;
+            if (tile_at(mid) <= tt0) lo = mid;
+            else hi_e = mid;
+        }
+    }
+    const int e = lo, local = (int) blockIdx.x - tile_at(e) * n_rt, ntt = tile_at(e + 1) - tile_at(e);
+    const int rt = local % n_rt, ttl = local / n_rt;
+    const int b0 = a.bounds[e] + ttl * a.tc;
+    const int ntok = ttl == ntt - 1 ? a.bounds[e + 1] - b0 : a.tc, ng = (ntok + 15) / 16;
+    const int tid = threadIdx.x, lane = tid & 31, wp = tid >> 5, r = lane & 15, hi = lane >> 4;
+    const int n32 = a.K / 32, n_h = a.K / 128;
+    // the wave's fragments: gate and up of the same rows, or two of the matrix's
+    int fr[2];
+    fr[0] = GLU ? rt * FT + wp : rt * FT + 2 * wp;
+    fr[1] = GLU ? fr[0] + m.frags : fr[0] + 1;
+    const bool idle = fr[0] >= m.frags;
+    if (!GLU && fr[1] >= m.frags) fr[1] = fr[0];   // (its rows are not written)
+    const size_t em = (size_t) e * (GLU ? 2 : 1) * m.frags;
+    const uint8_t* w[2];
+    const float* sc[2];
+#pragma unroll
+    for (int f = 0; f < 2; ++f) {
+        w[f] = m.w + (em + (idle ? 0 : fr[f])) * n32 * OWT + lane * 16;
+        sc[f] = m.s + (em + (idle ? 0 : fr[f])) * n32 * NP * 16 + 8 * hi;
+    }
+    // a token's row of the activations
+    const auto xrow = [&](int tok) -> int64_t {
+        const int b = b0 + min(tok, ntok - 1) - a.row0;
+        return a.ids != nullptr ? (int64_t) a.ids[b] : (int64_t) b;
+    };
+    // thread t: 16 bytes of tokens t / 8 + 4 ONW f
+    int64_t xo[XF];
+#pragma unroll
+    for (int f = 0; f < XF; ++f) xo[f] = xrow((tid >> 3) + f * ONW * 4) * a.K + (tid & 7) * 16;
+    const int64_t d0 = tid < HTC ? xrow(tid) * (a.K / 32) : 0;
+    uint4 xr[XF], dr = {}, ur = {};
+    const auto fetch = [&](int h) {
+#pragma unroll
+        for (int f = 0; f < XF; ++f) xr[f] = *(const uint4*) (a.xq + xo[f] + (int64_t) h * 128);
+        if (tid < HTC) {
+            dr = *(const uint4*) (a.xd + d0 + (int64_t) h * 4);
+            if constexpr (MODE == 2) ur = *(const uint4*) (a.xsum + d0 + (int64_t) h * 4);
+        }
+    };
+    ow_f8 acc[2][HNG];
+#pragma unroll
+    for (int f = 0; f < 2; ++f)
+#pragma unroll
+        for (int j = 0; j < HNG; ++j) acc[f][j] = 0.0f;
+    ow_i4 wn[2];
+    ow_f8 sn[2][NP];
+    const auto load = [&](int k) {
+#pragma unroll
+        for (int f = 0; f < 2; ++f) {
+            wn[f] = *(const ow_i4*) (w[f] + (size_t) k * OWT);
+#pragma unroll
+            for (int q = 0; q < NP; ++q) sn[f][q] = *(const ow_f8*) (sc[f] + ((size_t) k * NP + q) * 16);
+        }
+    };
+    load(0);
+    fetch(0);
+    for (int h = 0; h < n_h; ++h) {
+        ow_sync();
+#pragma unroll
+        for (int f = 0; f < XF; ++f) *(uint4*) (xbuf + ((tid >> 3) + f * ONW * 4) * XS + (tid & 7) * 16) = xr[f];
+        if (tid < HTC) {
+            sbuf[tid] = dr;
+            if constexpr (MODE == 2) ubuf[tid] = ur;
+        }
+        if (h + 1 < n_h) fetch(h + 1);
+        ow_sync();
+        if (idle) continue;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {   // (32 values: their weights loaded one step ahead, no more held - registers)
+            ow_i4 wa[2];
+            ow_f8 sa[2][NP];
+#pragma unroll
+            for (int f = 0; f < 2; ++f) {
+                wa[f] = wn[f];
+#pragma unroll
+                for (int q = 0; q < NP; ++q) sa[f][q] = sn[f][q];
+            }
+            if (h * 4 + i + 1 < n32) load(h * 4 + i + 1);
+#pragma unroll
+            for (int j = 0; j < HNG; ++j) {
+                if (j >= ng) break;
+                const int tok = j * 16 + r;
+                const float xs = ((const float*) &sbuf[tok])[i];
+                const uint8_t* xp = xbuf + tok * XS + i * 32 + 8 * hi;
+                const ow_i2 b_lo = *(const ow_i2*) xp, b_hi = *(const ow_i2*) (xp + 16);
+                const ow_i8 z = 0;
+#pragma unroll
+                for (int f = 0; f < 2; ++f) {
+                    const ow_i4 g = wa[f];
+                    ow_i8 d = wmma12(g.xy, b_lo, z);
+                    if constexpr (MODE == 1) {
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) acc[f][j][k] = fmaf((float) d[k] * sa[f][0][k], xs, acc[f][j][k]);
+                        d = wmma12(g.zw, b_hi, z);
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) acc[f][j][k] = fmaf((float) d[k] * sa[f][1][k], xs, acc[f][j][k]);
+                    } else {
+                        d = wmma12(g.zw, b_hi, d);
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) acc[f][j][k] = fmaf((float) d[k] * sa[f][0][k], xs, acc[f][j][k]);
+                        if constexpr (MODE == 2) {
+                            const float us = ((const float*) &ubuf[tok])[i];
+#pragma unroll
+                            for (int k = 0; k < 8; ++k) acc[f][j][k] = fmaf(-sa[f][1][k], us, acc[f][j][k]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (idle) return;
+#pragma unroll
+    for (int j = 0; j < HNG; ++j)
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            const int tok = j * 16 + r, rr = 8 * hi + k;
+            if (tok >= ntok) continue;
+            const int64_t o = (int64_t) (b0 + tok - a.row0) * a.ld;
+            if constexpr (GLU) {
+                const int row = fr[0] * 16 + rr;
+                if (row < a.w_rows) {
+                    const float gt = fminf(acc[0][j][k], a.limit);
+                    const float up = fminf(fmaxf(acc[1][j][k], -a.limit), a.limit);
+                    a.dst[o + row] = (gt / (1.0f + expf(-gt))) * up;
+                }
+            } else {
+#pragma unroll
+                for (int f = 0; f < 2; ++f) {
+                    const int row = (rt * FT + 2 * wp + f) * 16 + rr;
+                    if (row < a.w_rows) {
+                        if constexpr (HALF) reinterpret_cast<_Float16*>(a.dst)[o + row] = (_Float16) acc[f][j][k];
+                        else a.dst[o + row] = acc[f][j][k];
+                    }
+                }
+            }
+        }
+}
+
+// the decoded matrices' scratch, one a device: allocated at the first use, kept
+// (32 MB: the decoded weights stay in the card's 64 MB L3 between the two launches - 64 experts of 2 x 512 x 2048 on an
+// AI PRO R9700: 0.57 ms at 32 MB, 0.91 at 64, 0.72 at 16, 1.8 at 8)
+constexpr size_t kOnceBytes = (size_t) 32 << 20;
+uint8_t* once_scratch() {
+    static uint8_t* buf[64] = {};
+    static bool tried[64] = {};
+    static const bool on = [] {   // STRATA_PROMPT_OWN_ONCE=0: own_kernel alone
+        const char* v = getenv("STRATA_PROMPT_OWN_ONCE");
+        return v == nullptr || std::atoi(v) != 0;
+    }();
+    int dev = 0;
+    if (!on || hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return nullptr;
+    if (!tried[dev]) {
+        tried[dev] = true;
+        hipDeviceProp_t p{};
+        if (hipGetDeviceProperties(&p, dev) != hipSuccess || std::strncmp(p.gcnArchName, "gfx12", 5) != 0) return nullptr;
+        if (cudaMalloc(&buf[dev], kOnceBytes) != cudaSuccess) {
+            cudaGetLastError();
+            buf[dev] = nullptr;
+        }
+    }
+    return buf[dev];
+}
+template<int TY> size_t once_expert_bytes(const KArgs& a, bool glu) {
+    return (size_t) ((a.w_rows + 15) / 16) * (glu ? 2 : 1) * (a.K / 32) * (OWT + (size_t) Once<TY>::NP * 64);
+}
+// the set (a.n experts) through the two launches; `tiles`: its token tiles
+template<int TY, bool GLU>
+void once_launch(const KArgs& a, unsigned tiles, uint8_t* buf, cudaStream_t s) {
+    Img m;
+    m.frags = (a.w_rows + 15) / 16;
+    m.w = buf;
+    m.s = (float*) (buf + (size_t) a.n * (GLU ? 2 : 1) * m.frags * (a.K / 32) * OWT);
+    once_decode_kernel<TY, GLU><<<dim3((unsigned) (m.frags * (GLU ? 2 : 1)), (unsigned) a.n), 32, 0, s>>>(a, m);
+    ck(cudaGetLastError(), "decode");
+    constexpr int FT = GLU ? ONW : ONW * 2;
+    const unsigned grid = tiles * (unsigned) ((m.frags + FT - 1) / FT);
+    if (!GLU && a.half) once_kernel<Once<TY>::MODE, GLU, !GLU><<<grid, ONT, 0, s>>>(a, m);
+    else once_kernel<Once<TY>::MODE, GLU, false><<<grid, ONT, 0, s>>>(a, m);
+    ck(cudaGetLastError(), GLU ? "gate_up (decoded once)" : "down (decoded once)");
+}
+template<typename F> bool once_type(int type, F&& f) {   // f(the type as a constant) for the types Once covers
+    switch (type) {
+#define OW_CASE(T) case T: if constexpr (Once<T>::on) { f(std::integral_constant<int, T>{}); return true; } else return false;
+        OW_CASE(16) OW_CASE(17) OW_CASE(18) OW_CASE(22) OW_CASE(19) OW_CASE(29) OW_CASE(20) OW_CASE(42) OW_CASE(143)
+        OW_CASE(23) OW_CASE(12) OW_CASE(13) OW_CASE(14) OW_CASE(8) OW_CASE(40) OW_CASE(2) OW_CASE(3) OW_CASE(6)
+        OW_CASE(11) OW_CASE(10) OW_CASE(21) OW_CASE(39)
+#undef OW_CASE
+        default: return false;
+    }
 }
 
 template<int TY> struct Wide { static constexpr bool on = false, fine_only = true; };   // (one shape here)
@@ -1064,6 +1360,27 @@ bool usable_tail(int t, int64_t rows, int64_t cols) {
 #endif
 }
 
+bool decode_once() {
+#if defined(__HIPCC__)
+    return once_scratch() != nullptr;
+#else
+    return false;
+#endif
+}
+bool sets_wide(int t, int64_t rows, int64_t cols, bool glu) {
+#if defined(__HIPCC__)
+    KArgs a{};
+    a.w_rows = (int) rows;
+    a.K = (int) cols;
+    size_t per = 0;
+    return usable(t, rows, cols) && once_type(t, [&](auto T) { per = once_expert_bytes<decltype(T)::value>(a, glu); }) &&
+           per <= kOnceBytes && once_scratch() != nullptr;
+#else
+    (void) t; (void) rows; (void) cols; (void) glu;
+    return true;
+#endif
+}
+
 size_t act_bytes(int64_t rows, int64_t cols, bool sums) {
     return (size_t) rows * (size_t) cols + (size_t) rows * (size_t) (cols / 32) * (sums ? 8 : 4);
 }
@@ -1124,6 +1441,37 @@ void run(const Set& s, int type, KArgs& a, int32_t*& tiles, cudaStream_t st) {
         std::exit(1);
     }
     if (tiles == nullptr) ck(cudaMalloc(&tiles, (size_t) 1025 * sizeof(int32_t)), "tile table");
+#if defined(__HIPCC__)
+    if (uint8_t* buf = once_scratch(); buf != nullptr) {
+        size_t per = 0;
+        const bool took = once_type(type, [&](auto T) { per = once_expert_bytes<decltype(T)::value>(a, GLU); });
+        if (took && per <= kOnceBytes) {
+            const int step = (int) std::min<size_t>(1024, kOnceBytes / per);
+            for (int e0 = 0; e0 < s.n; e0 += step) {
+                KArgs p = a;
+                p.n = std::min(step, s.n - e0);
+                p.w = a.w + (size_t) e0 * a.stride;
+                p.bounds = a.bounds + e0;
+                p.tc = p.tmax = HTC;
+                const int32_t* hb = s.host_bounds + e0;
+                long total = 0;
+                for (int e = 0; e < p.n; ++e) total += tok_tiles(hb[e + 1] - hb[e], HTC, HTC);
+                if (total == 0) continue;
+                if (p.n <= kInline) {
+                    p.tiles = nullptr;
+                    p.itiles[0] = 0;
+                    for (int e = 0; e < p.n; ++e) p.itiles[e + 1] = p.itiles[e] + tok_tiles(hb[e + 1] - hb[e], HTC, HTC);
+                } else {
+                    tiles_kernel<<<1, 256, 0, st>>>(p.bounds, tiles, p.n, HTC, HTC);
+                    ck(cudaGetLastError(), "tiles");
+                    p.tiles = tiles;
+                }
+                once_type(type, [&](auto T) { once_launch<decltype(T)::value, GLU>(p, (unsigned) total, buf, st); });
+            }
+            return;
+        }
+    }
+#endif
     // The tile shape and the tokens a tile, from a small cost model fitted to measurements (tests/moe_own_test
     // --bench, RTX 5090): a tile's time is its decode (about 6 token groups' worth; 3 to 10 choose alike) plus its token groups; the GPU
     // runs `slots` tiles at once; up to two rounds are whole rounds (a launch of 176 coarse tiles on 170 SMs took

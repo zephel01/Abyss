@@ -3,7 +3,7 @@
 // C[i + j ldc] = alpha sum_k A[k + i lda] B[k + j ldb] + beta C: i < m runs along a weight's rows, j < n along the
 // tokens, both operands are read along k (the cuBLAS call shape OP_T / OP_N the engine uses everywhere).
 //
-// Two kernels:
+// Three kernels (the third, wmma_ksplit_kernel, is wmma's for a few weight rows on gfx12):
 //   wmma - 16-bit inputs on the matrix cores, F32 accumulation.  A block holds 128 i x 128 j, eight waves of 32 i x
 //          64 j (2 x 4 fragments of 16 x 16), k in steps of 32 through LDS with the next step's loads in registers.
 //          The fragment's "M" side is the tokens (j) and its "N" side the weight rows (i), so a lane's results are one
@@ -89,6 +89,14 @@ __device__ __forceinline__ void tile_of(int& bi, int& bj) {
     const int gs = gx - first < G ? gx - first : G, in = lin % per;
     bi = first + in % gs;
     bj = in / gs;
+}
+
+// a barrier that orders the block's LDS alone: __syncthreads also waits for every global load in flight (the next step's,
+// started early for this) and drops the L0 cache, and nothing here shares global memory between a block's threads
+__device__ __forceinline__ void sync_lds() {
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 }
 
 // ================================================================ wmma
@@ -180,12 +188,11 @@ __global__ void __launch_bounds__(WNT) wmma_kernel(const Args a) {
         for (int y = 0; y < 2; ++y)
 #pragma unroll
             for (int e = 0; e < 8; ++e) acc[x][y][e] = 0.0f;
-    fetch(0);
-    put();
-    __syncthreads();
+    if (K > 0) fetch(0);
     for (int k0 = 0; k0 < K; k0 += WK) {
-        const bool more = k0 + WK < K;
-        if (more) fetch(k0 + WK);
+        put();   // (then the next step's loads, under this step's products: 5-7% shorter than loads before the write)
+        if (k0 + WK < K) fetch(k0 + WK);
+        sync_lds();
 #pragma unroll
         for (int s = 0; s < WK / 16; ++s) {
 #if ABYSS_HG_W12
@@ -220,11 +227,7 @@ __global__ void __launch_bounds__(WNT) wmma_kernel(const Args a) {
                 for (int y = 0; y < 2; ++y) acc[x][y] = mma<BF>(fa[x], fb[y], acc[x][y]);
 #endif
         }
-        __syncthreads();
-        if (more) {
-            put();
-            __syncthreads();
-        }
+        sync_lds();
     }
     (void) hi;
 #pragma unroll
@@ -247,6 +250,78 @@ __global__ void __launch_bounds__(WNT) wmma_kernel(const Args a) {
                 store_c(p, v);
             }
         }
+}
+
+// ================================================================ wmma, few weight rows (gfx12)
+// Few i leave wmma_kernel a handful of blocks, each a walk over the whole of k: most of the card idles.  Here a block's KS
+// waves share one tile of 16 NI i x 64 j, each a 1 / KS of k, their sums added in the waves' order; the operands come
+// straight from memory in the matrix cores' layout, KU steps of 16 k at a time
+constexpr int KU = 2;
+template <bool BF, typename TO, int NI, int KS>
+__global__ void __launch_bounds__(32 * KS) wmma_ksplit_kernel(const Args a) {
+    constexpr int TI = NI * 16, TJ = 64;
+    __shared__ float red[KS > 1 ? TJ : 1][KS > 1 ? TI : 1];
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, r16 = lane & 15, hi = lane >> 4;
+    int bi, bj;
+    tile_of(bi, bj);
+    const int i0 = bi * TI, j0 = bj * TJ, K = a.k;
+    const uint16_t* A = (const uint16_t*) a.A + (size_t) blockIdx.z * a.sA;
+    const uint16_t* B = (const uint16_t*) a.B + (size_t) blockIdx.z * a.sB;
+    const int ks = (K + 15) / 16, k1 = (int) ((long long) ks * wave / KS) * 16, k2 = (int) ((long long) ks * (wave + 1) / KS) * 16;
+    // (a row past the end reads the last one: its results are not stored)
+    const uint16_t *pa[NI], *pb[4];
+#pragma unroll
+    for (int y = 0; y < NI; ++y) pa[y] = A + (size_t) min(i0 + 16 * y + r16, a.m - 1) * a.lda + 8 * hi;
+#pragma unroll
+    for (int x = 0; x < 4; ++x) pb[x] = B + (size_t) min(j0 + 16 * x + r16, a.n - 1) * a.ldb + 8 * hi;
+    fv8 acc[4][NI];
+#pragma unroll
+    for (int x = 0; x < 4; ++x)
+#pragma unroll
+        for (int y = 0; y < NI; ++y) acc[x][y] = 0.0f;
+    for (int k = k1; k < k2; k += 16 * KU) {
+        uint4 fa[KU][4], fb[KU][NI];
+#pragma unroll
+        for (int u = 0; u < KU; ++u) {
+#pragma unroll
+            for (int x = 0; x < 4; ++x) fa[u][x] = *reinterpret_cast<const uint4*>(pb[x] + k + 16 * u);
+        }
+#pragma unroll
+        for (int u = 0; u < KU; ++u) {
+#pragma unroll
+            for (int y = 0; y < NI; ++y) fb[u][y] = *reinterpret_cast<const uint4*>(pa[y] + k + 16 * u);
+        }
+#pragma unroll
+        for (int u = 0; u < KU; ++u)
+#pragma unroll
+            for (int x = 0; x < 4; ++x)
+#pragma unroll
+                for (int y = 0; y < NI; ++y) acc[x][y] = mma<BF>(&fa[u][x], &fb[u][y], acc[x][y]);
+    }
+    TO* C = (TO*) a.C + (size_t) blockIdx.z * a.sC;
+#pragma unroll
+    for (int w = 0; w < KS; ++w) {
+        if (w == wave)
+#pragma unroll
+            for (int x = 0; x < 4; ++x)
+#pragma unroll
+                for (int y = 0; y < NI; ++y)
+#pragma unroll
+                    for (int e = 0; e < 8; ++e) {
+                        const int j = 16 * x + 8 * hi + e, i = 16 * y + r16;
+                        float v = acc[x][y][e];
+                        if constexpr (KS > 1) {
+                            if (w > 0) v += red[j][i];
+                            if (w < KS - 1) { red[j][i] = v; continue; }
+                        }
+                        if (i0 + i >= a.m || j0 + j >= a.n) continue;
+                        TO* p = C + (size_t) (j0 + j) * a.ldc + (i0 + i);
+                        v *= a.alpha;
+                        if (a.beta != 0.0f) v += a.beta * load_c(p);
+                        store_c(p, v);
+                    }
+        if constexpr (KS > 1) sync_lds();
+    }
 }
 
 // ================================================================ plain
@@ -314,7 +389,7 @@ __global__ void __launch_bounds__(256) plain_kernel(const Args a) {
     plain_fetch<TI, R, VEC>(A, a.lda, mi, K, 0, tid, va);
     plain_fetch<TI, R, VEC>(B, a.ldb, nj, K, 0, tid, vb);
     put();
-    __syncthreads();
+    sync_lds();
     for (int k0 = 0; k0 < K; k0 += PK) {
         const bool more = k0 + PK < K;
         if (more) {
@@ -334,10 +409,10 @@ __global__ void __launch_bounds__(256) plain_kernel(const Args a) {
 #pragma unroll
                 for (int y = 0; y < R; ++y) acc[x][y] = __builtin_fmaf(ai[x], bj[y], acc[x][y]);
         }
-        __syncthreads();
+        sync_lds();
         if (more) {
             put();
-            __syncthreads();
+            sync_lds();
         }
     }
 #pragma unroll
@@ -416,9 +491,24 @@ void launch_plain(const Args& a, int batch, hipStream_t s) {
 }
 
 template <bool BF, typename TO>
-void launch_wmma(const Args& a, int batch, hipStream_t s) {
+void launch_wmma(const Args& a, int batch, bool gfx12, hipStream_t s) {
     const bool vec = aligned(a.A, 16) && aligned(a.B, 16) && a.lda % 8 == 0 && a.ldb % 8 == 0 && a.sA % 8 == 0 &&
                      a.sB % 8 == 0;
+    // STRATA_HIP_GEMM_KSPLIT=0: every product on wmma_kernel
+    static const bool ks_on = !env_off("STRATA_HIP_GEMM_KSPLIT");
+    if (gfx12 && ks_on && vec && a.n >= 64 && a.k >= 1024 && a.k % (16 * KU * 8) == 0) {
+        const auto grid = [&](int ni) {
+            return dim3((unsigned) ((a.m + 16 * ni - 1) / (16 * ni)), (unsigned) ((a.n + 63) / 64), (unsigned) batch);
+        };
+        if (a.m <= 32) {
+            wmma_ksplit_kernel<BF, TO, 1, 8><<<grid(1), 32 * 8, 0, s>>>(a);
+            return;
+        }
+        if (a.m <= 256 && a.k >= 4096) {
+            wmma_ksplit_kernel<BF, TO, 4, 2><<<grid(4), 32 * 2, 0, s>>>(a);
+            return;
+        }
+    }
     const dim3 g((unsigned) ((a.m + WI - 1) / WI), (unsigned) ((a.n + WJ - 1) / WJ), (unsigned) batch);
     if (vec) wmma_kernel<BF, TO, true><<<g, WNT, 0, s>>>(a);
     else wmma_kernel<BF, TO, false><<<g, WNT, 0, s>>>(a);
@@ -495,7 +585,7 @@ bool own_gemm(hipStream_t s, int m, int n, int k, float alpha, const void* A, hi
         launch_plain<float, float>(a, batch, s);
     } else {
         const Kern kk = kern_of(stream_device(s));
-        const bool bf = at == HIP_R_16BF;
+        const bool bf = at == HIP_R_16BF, g12 = kk == Kern::wmma12;
         if (kk == Kern::plain) {
             if (bf) {
                 if (oh) launch_plain<uint16_t, __half>(a, batch, s);
@@ -506,11 +596,11 @@ bool own_gemm(hipStream_t s, int m, int n, int k, float alpha, const void* A, hi
             }
         } else {
             if (bf) {
-                if (oh) launch_wmma<true, __half>(a, batch, s);
-                else launch_wmma<true, float>(a, batch, s);
+                if (oh) launch_wmma<true, __half>(a, batch, g12, s);
+                else launch_wmma<true, float>(a, batch, g12, s);
             } else {
-                if (oh) launch_wmma<false, __half>(a, batch, s);
-                else launch_wmma<false, float>(a, batch, s);
+                if (oh) launch_wmma<false, __half>(a, batch, g12, s);
+                else launch_wmma<false, float>(a, batch, g12, s);
             }
         }
     }

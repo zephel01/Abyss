@@ -45,6 +45,12 @@ size_t act_bytes(int64_t rows, int64_t cols, bool sums = false);
 bool act_natural_order();
 /// The type's products read the activations' block sums: quantize its activations with `sums`.
 bool needs_sums(int ggml_type);
+/// HIP, gfx12: the kernels that decode each matrix once run on the current device (their 32 MB scratch is there;
+/// STRATA_PROMPT_OWN_ONCE=0: not).  false on the NVIDIA backend.
+bool decode_once();
+/// A product of this matrix ([rows, cols]; `glu`: the gate/up pair) takes Set::ids and Set::half: always on the NVIDIA
+/// backend; on HIP where the decode-once kernels run it (gfx12).
+bool sets_wide(int ggml_type, int64_t rows, int64_t cols, bool glu);
 /// (tests: false = the kernels that read a matrix on a multiple of 2 only, also for one on a multiple of 4)
 void test_align4(bool on);
 /// Row i of the output is row ids[i] of x (row i when ids is null); x has `ld` floats a row.  xq: 16-byte aligned.
@@ -86,10 +92,10 @@ struct Set {
     const void* xq = nullptr;
     int64_t rows = 0;                    // xq's rows
     const int32_t* ids = nullptr;        // CUDA: activation row row0 + i is xq's row ids[i] (null: i) - every expert reads
-                                         // the tokens' rows in place, quantized once (HIP: must be null)
+                                         // the tokens' rows in place, quantized once (HIP: sets_wide)
     float* dst = nullptr;
     int64_t ld = 0;
-    bool half = false;                   // CUDA, down: dst holds FP16 values (ld counts them)
+    bool half = false;                   // down: dst holds FP16 values, ld counts them (HIP: sets_wide)
 };
 
 /// The launch context: a small device table per launch.  One per prompt path; every launch of a context goes to the
