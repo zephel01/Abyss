@@ -4440,7 +4440,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #if defined(STRATA_USE_HIP)
             const bool by_row = row_env != 0;   // (gfx12, where q4x_qsa_setup found the kernel; the union kernel is CUDA's)
 #else
-            const bool by_row = row_env >= 0 ? row_env != 0 : g.n_head == 12 * g.attn_head_kv;
+            // (8 query heads a KV head: from an RTX 50 on, where it was measured - 32K 20,100 -> 21,700 tok/s against the
+            // groups below; older cards keep the groups)
+            const bool by_row = row_env >= 0 ? row_env != 0 : g.n_head == 12 * g.attn_head_kv || k::qsa_row_attn_first();
 #endif
             if (by_row && F->q4_pf_union != nullptr &&
                 k::qsa_row_attn(q + (size_t) (nd + r0) * HDq, Ly.kc, Ly.vc, F->q4_pf_ids, st, F->q4_cap, ng, g.n_head,

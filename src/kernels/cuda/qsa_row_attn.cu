@@ -47,6 +47,9 @@ __device__ __forceinline__ void ldsm_t(uint32_t* r, const void* p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(sa(p)));
 }
+__device__ __forceinline__ void ldsm_t2(uint32_t* r, const void* p) {
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];\n" : "=r"(r[0]), "=r"(r[1]) : "r"(sa(p)));
+}
 __device__ __forceinline__ void cp16(void* sm, const void* gm, bool ok) {   // (not ok: 16 zero bytes)
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sa(sm)), "l"(gm), "r"(ok ? 16 : 0));
 }
@@ -266,6 +269,191 @@ qsa_row_attn_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc
 #endif
 }
 
+// Eight query heads a KV head: the cells are the products' first side (16) and the heads the second (8), so no row of a
+// product is a zero row - half the products of the kernel above.  A warp has one tile buffer, K's, then V's: two blocks fit
+// a unit's shared memory, and one computes while the other waits.  The probabilities turn through shared memory.
+struct Smem8 {
+    alignas(16) unsigned char q[8 * ROWB];
+    alignas(16) unsigned char stage[NWARP][TILEB];   // (the merge's rows overlay q and stage)
+    alignas(16) __half p[NWARP][16][8];              // [cell][head]
+    float qmax[NWARP], mw[NWARP][8], lw[NWARP][8];
+};
+static_assert(NWARP * 8 * OSTRIDE * 4 <= 8 * ROWB + NWARP * TILEB);
+
+__global__ void __launch_bounds__(THREADS, 2)
+qsa_row_attn8_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc, const uint16_t* __restrict__ vc,
+                     const int32_t* __restrict__ ids, const int32_t* __restrict__ steps, int cap, int n_head_kv,
+                     float scale_log2, float* __restrict__ out) {
+#if STRATA_RA_SM80
+    constexpr int G = 8;
+    extern __shared__ __align__(16) unsigned char raw[];
+    Smem8& S = *reinterpret_cast<Smem8*>(raw);
+    const int kvh = blockIdx.x, qi = blockIdx.y, n_head = n_head_kv * G;
+    q += ((size_t) qi * n_head + kvh * G) * HD;
+    out += ((size_t) qi * n_head + kvh * G) * HD;
+    ids += (size_t) qi * cap;
+    const int n = steps[(size_t) qi * 4 + 3];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5, gid = lane >> 2, lid = lane & 3;
+
+    float qm = 0.0f;   // (q's power of two: the kernel above)
+#pragma unroll
+    for (int i = t; i < G * HD / 4; i += THREADS) {
+        const float4 v = reinterpret_cast<const float4*>(q)[i];
+        qm = fmaxf(qm, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, o));
+    if (lane == 0) S.qmax[warp] = qm;
+    __syncthreads();
+    qm = fmaxf(fmaxf(S.qmax[0], S.qmax[1]), fmaxf(S.qmax[2], S.qmax[3]));
+    int qe = 0;
+    if (qm > 0.0f) frexpf(qm, &qe);
+    const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
+#pragma unroll
+    for (int r = warp; r < G; r += NWARP)
+#pragma unroll
+        for (int k = 0; k < HD / 32; ++k) {
+            const int d = lane + 32 * k;
+            *reinterpret_cast<__half*>(S.q + swz(r, d >> 3) + 2 * (d & 7)) = __float2half_rn(q[(size_t) r * HD + d] * qup);
+        }
+    __syncthreads();
+
+    const int n_tiles = (n + TILE - 1) / TILE, mine = warp < n_tiles ? (n_tiles - warp + NWARP - 1) / NWARP : 0;
+    unsigned char* const st = S.stage[warp];
+    const auto cell_of = [&](int j) -> int {
+        const int c = (warp + j * NWARP) * TILE + (lane & 15);
+        return j < mine && c < n ? ids[c] : -1;
+    };
+    const auto issue = [&](int cell, const uint16_t* pool) {
+#pragma unroll
+        for (int row = 0; row < TILE; ++row) {
+            const int c = __shfl_sync(0xffffffffu, cell, row);
+            cp16(st + swz(row, lane), pool + (c >= 0 ? ((size_t) c * n_head_kv + kvh) * HD + lane * 8 : 0), c >= 0);
+        }
+        asm volatile("cp.async.commit_group;\n" ::);
+    };
+    const auto wait = [] {
+        asm volatile("cp.async.wait_group 0;\n" ::);
+        __syncwarp();
+    };
+
+    float o[16][4];   // [16 dims b: dims gid, gid + 8][heads 2 lid, + 1]
+#pragma unroll
+    for (int b = 0; b < 16; ++b) o[b][0] = o[b][1] = o[b][2] = o[b][3] = 0.0f;
+    float m0 = -INFINITY, m1 = -INFINITY, l0 = 0.0f, l1 = 0.0f;   // of heads 2 lid, + 1
+    int cell = cell_of(0);
+    if (mine > 0) issue(cell, kc);
+    const int mat = lane >> 3, r8 = lane & 7;
+    for (int j = 0; j < mine; ++j) {
+        wait();
+        float sc[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // [cells gid, gid + 8][heads]
+#pragma unroll
+        for (int kb = 0; kb < HD / 16; kb += 2) {
+            uint32_t b[4];
+            ldsm(b, S.q + swz(r8, 2 * kb + mat));
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+                uint32_t a[4];
+                ldsm(a, st + swz(r8 + ((mat & 1) << 3), 2 * (kb + u) + (mat >> 1)));
+                mma(sc, a, b + 2 * u);
+            }
+        }
+        __syncwarp();   // K is used: V comes in under the softmax
+        issue(cell, vc);
+        cell = cell_of(j + 1);
+
+        const int c0 = (warp + j * NWARP) * TILE + gid;
+        const bool in0 = c0 < n, in1 = c0 + 8 < n;
+        sc[0] = in0 ? sc[0] * qdown : -INFINITY;
+        sc[1] = in0 ? sc[1] * qdown : -INFINITY;
+        sc[2] = in1 ? sc[2] * qdown : -INFINITY;
+        sc[3] = in1 ? sc[3] * qdown : -INFINITY;
+        float b0 = fmaxf(sc[0], sc[2]), b1 = fmaxf(sc[1], sc[3]);
+#pragma unroll
+        for (int x = 4; x < 32; x <<= 1) {
+            b0 = fmaxf(b0, __shfl_xor_sync(0xffffffffu, b0, x));
+            b1 = fmaxf(b1, __shfl_xor_sync(0xffffffffu, b1, x));
+        }
+        const float n0 = fmaxf(m0, b0), n1 = fmaxf(m1, b1);
+        const float al0 = m0 == -INFINITY ? 0.0f : ex2(m0 - n0), al1 = m1 == -INFINITY ? 0.0f : ex2(m1 - n1);
+        m0 = n0;
+        m1 = n1;
+        const float p0 = ex2(sc[0] - n0), p1 = ex2(sc[1] - n1), p2 = ex2(sc[2] - n0), p3 = ex2(sc[3] - n1);
+        l0 = l0 * al0 + (p0 + p2);
+        l1 = l1 * al1 + (p1 + p3);
+        *reinterpret_cast<uint32_t*>(&S.p[warp][gid][2 * lid]) = pack_h2(p0, p1);
+        *reinterpret_cast<uint32_t*>(&S.p[warp][gid + 8][2 * lid]) = pack_h2(p2, p3);
+        if (!__all_sync(0xffffffffu, al0 == 1.0f && al1 == 1.0f))
+#pragma unroll
+            for (int b = 0; b < 16; ++b) {
+                o[b][0] *= al0;
+                o[b][1] *= al1;
+                o[b][2] *= al0;
+                o[b][3] *= al1;
+            }
+        wait();   // V is in, and p written
+        uint32_t pb[2];
+        ldsm_t2(pb, &S.p[warp][r8 + ((mat & 1) << 3)][0]);
+#pragma unroll
+        for (int b = 0; b < 16; ++b) {
+            uint32_t a[4];   // (V turned: 16 dims by 16 cells)
+            ldsm_t(a, st + swz(r8 + ((mat >> 1) << 3), 2 * b + (mat & 1)));
+            mma(o[b], a, pb);
+        }
+        __syncwarp();
+        if (j + 1 < mine) issue(cell, kc);
+    }
+
+    // the four partial softmaxes, as above
+#pragma unroll
+    for (int x = 4; x < 32; x <<= 1) {
+        l0 += __shfl_xor_sync(0xffffffffu, l0, x);
+        l1 += __shfl_xor_sync(0xffffffffu, l1, x);
+    }
+    if (gid == 0) {
+        S.mw[warp][2 * lid] = m0;
+        S.mw[warp][2 * lid + 1] = m1;
+        S.lw[warp][2 * lid] = l0;
+        S.lw[warp][2 * lid + 1] = l1;
+    }
+    __syncthreads();
+    float M0 = -INFINITY, M1 = -INFINITY;
+#pragma unroll
+    for (int w = 0; w < NWARP; ++w) {
+        M0 = fmaxf(M0, S.mw[w][2 * lid]);
+        M1 = fmaxf(M1, S.mw[w][2 * lid + 1]);
+    }
+    const float f0 = m0 == -INFINITY ? 0.0f : ex2(m0 - M0), f1 = m1 == -INFINITY ? 0.0f : ex2(m1 - M1);
+    float* const mrg = reinterpret_cast<float*>(raw);
+#pragma unroll
+    for (int b = 0; b < 16; ++b) {
+        float *const r0 = mrg + (warp * G + 2 * lid) * OSTRIDE + 16 * b + gid, *const r1 = r0 + OSTRIDE;
+        r0[0] = o[b][0] * f0;
+        r1[0] = o[b][1] * f1;
+        r0[8] = o[b][2] * f0;
+        r1[8] = o[b][3] * f1;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int i = t; i < G * HD / 4; i += THREADS) {
+        const int r = i / (HD / 4), d = (i % (HD / 4)) * 4;
+        float L = 0.0f, M = -INFINITY;
+        float4 a = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+        for (int w = 0; w < NWARP; ++w) M = fmaxf(M, S.mw[w][r]);
+#pragma unroll
+        for (int w = 0; w < NWARP; ++w) {
+            const float mw = S.mw[w][r];
+            L += mw == -INFINITY ? 0.0f : S.lw[w][r] * ex2(mw - M);
+            const float4 v = *reinterpret_cast<const float4*>(mrg + (w * G + r) * OSTRIDE + d);
+            a.x += v.x; a.y += v.y; a.z += v.z; a.w += v.w;
+        }
+        const float inv = L > 0.0f ? 1.0f / L : 0.0f;
+        *reinterpret_cast<float4*>(out + (size_t) r * HD + d) = make_float4(a.x * inv, a.y * inv, a.z * inv, a.w * inv);
+    }
+#endif
+}
+
 #if defined(__HIPCC__)
 // ---- RDNA4: the same block on the matrix cores (v_wmma_f32_16x16x16_f16, wave32), in place of the mma.sync / cp.async
 // body above.  An operand lane l holds k 8 (l / 16) .. + 7 of row l % 16, a result lane D[8 (l / 16) + e][l % 16] (own_gemm.cu's
@@ -447,8 +635,11 @@ bool ready() {
     if (state[dev] == 0) {
         int major = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-        const bool ok = major >= 8 && cudaFuncSetAttribute(qsa_row_attn_kernel<G>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                                           (int) sizeof(Smem)) == cudaSuccess;
+        bool ok = major >= 8;
+        if constexpr (G == 8)
+            ok = ok && cudaFuncSetAttribute(qsa_row_attn8_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem8)) == cudaSuccess;
+        else
+            ok = ok && cudaFuncSetAttribute(qsa_row_attn_kernel<G>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)) == cudaSuccess;
         if (!ok) cudaGetLastError();
         state[dev] = ok ? 1 : 2;
     }
@@ -463,6 +654,15 @@ bool qsa_row_attn_ok(int n_head, int n_head_kv, int head_dim) {
     return (n_head == 8 * n_head_kv || n_head == 12 * n_head_kv || n_head == 16 * n_head_kv) && ready<0>();
 #else
     return (n_head == 12 * n_head_kv && ready<12>()) || (n_head == 8 * n_head_kv && ready<8>());
+#endif
+}
+bool qsa_row_attn_first() {
+#if defined(__HIPCC__)
+    return true;
+#else
+    int dev = 0, major = 0;
+    return cudaGetDevice(&dev) == cudaSuccess &&
+           cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 12;
 #endif
 }
 bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
@@ -480,7 +680,7 @@ bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const 
     if (n_head == 12 * n_head_kv && ready<12>())
         qsa_row_attn_kernel<12><<<grid, THREADS, sizeof(Smem), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
     else if (n_head == 8 * n_head_kv && ready<8>())
-        qsa_row_attn_kernel<8><<<grid, THREADS, sizeof(Smem), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
+        qsa_row_attn8_kernel<<<grid, THREADS, sizeof(Smem8), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
     else
         return false;
 #endif
