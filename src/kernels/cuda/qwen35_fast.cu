@@ -3218,6 +3218,11 @@ void gdn_scan(float* state, const float* h, int T, int C, const float* gate, con
         check("gdn_scan_rows");
         return;
     }
+#else
+    if (T >= 32 && gdn_scan_tc(state, h, T, C, gate, beta, S, h_k, h_v, o, s)) {   // (gdn_tc.cu, gfx12; STRATA_Q35_GDN_TC=0: below)
+        check("gdn_scan_tc");
+        return;
+    }
 #endif
     static const bool sb = gdn_hip_sb("STRATA_HIP_GDN_SB");
     if (sb)

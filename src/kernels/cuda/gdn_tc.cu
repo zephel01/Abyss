@@ -1,4 +1,4 @@
-// The gated delta net's recurrence for a prompt's rows on tensor cores (sm_80+, CUDA only): q35::gdn_scan's outputs and
+// The gated delta net's recurrence for a prompt's rows on tensor cores (sm_80+; RDNA4's matrix cores: the second half): q35::gdn_scan's outputs and
 // state, 32 rows a chunk.  Ported from Strata v0.2.37's src/prefill/gdn_tc.cuh (MIT, Copyright (c) 2026 Niko1221 and the
 // Strata contributors; see LICENSE): its prep and its 8-column scan with three-pass products, the head count a template
 // argument here, the output unscaled as gdn_scan's.
@@ -518,6 +518,341 @@ bool gdn_scan_tc(float* state, const float* h, int T, int C, const float* gate, 
     const int tiles = want == 2 || want == 4 ? want : d.sms >= 4 * h_v ? 4 : 2;
     if (h_v == 32) launch<32>(state, h, T, gate, beta, o, sc, tiles, s);
     else launch<48>(state, h, T, gate, beta, o, sc, tiles, s);
+    cudaEventRecord(d.ev, s);
+    return true;
+}
+}  // namespace strata::kernels::q35
+#elif defined(__HIPCC__)
+// ---- RDNA4: the same chunks on the matrix cores (v_wmma_f32_16x16x16_f16, wave32).  An operand lane l holds k
+// 8 (l / 16) .. + 7 of row (or column) l % 16, a result lane D[8 (l / 16) + e][l % 16]: a result is the next product's second
+// operand as it lies.  So a wave owns 16 columns of a v head's state in registers and needs no shared memory and no barrier; a
+// column's scale is its own (its two lanes).  First operands come from memory in the lanes' order (images of 16 x 16 tiles).
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+
+namespace strata::kernels::q35 {
+namespace {
+typedef _Float16 gh8 __attribute__((ext_vector_type(8)));
+typedef float gf8 __attribute__((ext_vector_type(8)));
+typedef float gf8u __attribute__((ext_vector_type(8), aligned(4)));
+constexpr int S = 128, HK = 16, L = 32;      // state side, k heads, rows a chunk
+constexpr int kSuper = 512, NB = kSuper / L; // rows a prep + scan pair (the scratch's size), its chunks
+constexpr int TL = 256;                      // a tile's values
+
+__device__ __forceinline__ gf8 mm(gh8 a, gh8 b, gf8 c) {
+#if defined(__GFX12__)
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+#else
+    __builtin_trap();   // (the host asks for gfx12)
+    return c;
+#endif
+}
+struct HL { gh8 h, l; };   // x = hi + lo
+__device__ __forceinline__ HL split(gf8 x) {
+    HL r;
+    r.h = __builtin_convertvector(x, gh8);
+    r.l = __builtin_convertvector(x - __builtin_convertvector(r.h, gf8), gh8);
+    return r;
+}
+// a tile of an image, its lo values `lo` past the hi ones
+__device__ __forceinline__ HL ldt(const _Float16* img, int lo, int tile, int lane) {
+    const _Float16* p = img + tile * TL + lane * 8;
+    return {*reinterpret_cast<const gh8*>(p), *reinterpret_cast<const gh8*>(p + lo)};
+}
+__device__ __forceinline__ void stt(_Float16* img, int lo, int tile, int lane, const HL& v) {
+    _Float16* p = img + tile * TL + lane * 8;
+    *reinterpret_cast<gh8*>(p) = v.h;
+    *reinterpret_cast<gh8*>(p + lo) = v.l;
+}
+__device__ __forceinline__ gf8 mm3(const HL& a, const HL& b, gf8 c) {   // (the small terms first)
+    c = mm(a.h, b.l, c);
+    c = mm(a.l, b.h, c);
+    return mm(a.h, b.h, c);
+}
+__device__ __forceinline__ float pow2(int e) { return __builtin_bit_cast(float, (e + 127) << 23); }   // |e| < 127
+__device__ __forceinline__ int scale_exp(float m) {   // m 2^e in [2^14, 2^15), as above
+    const int e = 14 - ((__builtin_bit_cast(int, m) >> 23) - 127);
+    return m == 0.0f ? 0 : (e < -40 ? -40 : (e > 40 ? 40 : e));
+}
+template <int N>
+__device__ __forceinline__ float col_max(const gf8 (&t)[N]) {   // the column's largest |x| (its other lane is 16 on)
+    float m = 0.0f;
+#pragma unroll
+    for (int i = 0; i < N; ++i)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) m = fmaxf(m, fabsf(t[i][e]));
+    return fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 16));
+}
+
+// the scratch of kSuper rows: a chunk and v head's T and P [hi, lo][2 x 2 tiles] (T x 2^et, P x 2^8), its rows' beta, e^gamma and
+// e^(gammaL - gamma) [3][L] and 2^-et; a chunk and k head's K, Q [2 x 8 tiles] and K^T [8 x 2 tiles], hi and lo, x 2^8
+struct Scratch { _Float16* tp; float* sc; _Float16* kq; float* te; };
+constexpr int kLT = L * L, kLK = L * S;
+constexpr size_t scratch_bytes(int hv) {
+    return (size_t) NB * hv * (4 * kLT * 2 + 3 * L * 4 + 4) + (size_t) NB * HK * 6 * kLK * 2;
+}
+
+// a block (a wave) a chunk and k head
+template <int HV>
+__global__ void __launch_bounds__(32) gdn_wmma_prep_kernel(const float* __restrict__ h, const float* __restrict__ gate,
+                                                           const float* __restrict__ beta, Scratch o, int t0, int T) {
+    constexpr int C = (2 * HK + HV) * S;
+    __shared__ __align__(16) _Float16 kt[2][S][L];   // K^T hi, lo
+    __shared__ float g[2][L][L], a[L][L], rg[L], rb[L];   // k_t.k_i, q_t.k_i; A; the rows' gate and beta
+    const int ch = blockIdx.x, qh = blockIdx.y, lane = threadIdx.x, r16 = lane & 15, h0 = (lane >> 4) * 8;
+    const int tb = t0 + ch * L, n = min(L, T - tb);
+    _Float16* img = o.kq + ((size_t) ch * HK + qh) * 6 * kLK;
+    gf8 gk[3], gq[3];   // tiles (0, 0), (1, 0), (1, 1)
+#pragma unroll
+    for (int x = 0; x < 3; ++x) gk[x] = gq[x] = 0.0f;
+#pragma unroll
+    for (int kk = 0; kk < S / 16; ++kk) {
+        HL k[2], q[2];
+#pragma unroll
+        for (int m = 0; m < 2; ++m) {
+            const int t = 16 * m + r16;
+            gf8 kv = 0.0f, qv = 0.0f;
+            if (t < n) {   // (past the end: zero rows)
+                const float* row = h + (size_t) (tb + t) * C + qh * S + 16 * kk + h0;
+                qv = *reinterpret_cast<const gf8u*>(row);
+                kv = *reinterpret_cast<const gf8u*>(row + HK * S);
+            }
+            k[m] = split(kv * 256.0f);
+            q[m] = split(qv * 256.0f);
+            stt(img, kLK, 8 * m + kk, lane, k[m]);
+            stt(img + 2 * kLK, kLK, 8 * m + kk, lane, q[m]);
+#pragma unroll
+            for (int e = 0; e < 8; ++e) {
+                kt[0][16 * kk + h0 + e][t] = k[m].h[e];
+                kt[1][16 * kk + h0 + e][t] = k[m].l[e];
+            }
+        }
+        gk[0] = mm3(k[0], k[0], gk[0]);
+        gk[1] = mm3(k[1], k[0], gk[1]);
+        gk[2] = mm3(k[1], k[1], gk[2]);
+        gq[0] = mm3(q[0], k[0], gq[0]);
+        gq[1] = mm3(q[1], k[0], gq[1]);
+        gq[2] = mm3(q[1], k[1], gq[2]);
+    }
+#pragma unroll
+    for (int x = 0; x < 3; ++x) {
+        const int mt = x > 0, nt = x > 1;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            g[0][16 * mt + h0 + e][16 * nt + r16] = gk[x][e] * pow2(-16);
+            g[1][16 * mt + h0 + e][16 * nt + r16] = gq[x][e] * pow2(-16);
+        }
+    }
+    __syncwarp();
+#pragma unroll
+    for (int kk = 0; kk < S / 16; ++kk)
+#pragma unroll
+        for (int ks = 0; ks < 2; ++ks)
+            stt(img + 4 * kLK, kLK, 2 * kk + ks, lane,
+                {*reinterpret_cast<const gh8*>(&kt[0][16 * kk + r16][16 * ks + h0]),
+                 *reinterpret_cast<const gh8*>(&kt[1][16 * kk + r16][16 * ks + h0])});
+    // a lane a column i of T and P; row t's place in a tile image
+    const int i = lane;
+    const auto at = [&](int t) { return ((t >> 4) * 2 + (i >> 4)) * TL + ((t & 15) + 16 * ((i & 15) >> 3)) * 8 + (i & 7); };
+    for (int j = 0; j < HV / HK; ++j) {
+        const int vh = qh + j * HK;
+        const size_t cv = (size_t) ch * HV + vh;
+        rg[i] = i < n ? gate[(size_t) (tb + i) * HV + vh] : 0.0f;
+        const float b = i < n ? beta[(size_t) (tb + i) * HV + vh] : 0.0f;
+        rb[i] = b;
+        __syncwarp();
+        float gam[L], run = 0.0f, mine = 0.0f;   // the gates' running sum
+#pragma unroll
+        for (int t = 0; t < L; ++t) {
+            run += rg[t];
+            gam[t] = run;
+            if (t == i) mine = run;
+        }
+        float* sc = o.sc + cv * 3 * L;
+        sc[i] = b;
+        sc[L + i] = expf(mine);
+        sc[2 * L + i] = expf(run - mine);
+        _Float16* th = o.tp + cv * 4 * kLT;
+#pragma unroll
+        for (int t = 0; t < L; ++t) {
+            const float d = i <= t ? expf(gam[t] - mine) : 0.0f, p = i <= t ? d * g[1][t][i] * 256.0f : 0.0f;
+            const _Float16 hi = (_Float16) p;
+            th[2 * kLT + at(t)] = hi;
+            th[3 * kLT + at(t)] = (_Float16) (p - (float) hi);
+            a[t][i] = i < t ? rb[t] * d * g[0][t][i] : 0.0f;
+        }
+        __syncwarp();
+        float tv[L];   // T's column i by forward substitution
+#pragma unroll
+        for (int t = 0; t < L; ++t) tv[t] = t == i ? 1.0f : 0.0f;
+#pragma unroll
+        for (int k = 0; k < L - 1; ++k)
+#pragma unroll
+            for (int t = k + 1; t < L; ++t) tv[t] = fmaf(-a[t][k], tv[k], tv[t]);
+        float mx = 0.0f;
+#pragma unroll
+        for (int t = 0; t < L; ++t) mx = fmaxf(mx, fabsf(tv[t]));
+#pragma unroll
+        for (int d = 16; d > 0; d >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, d));
+        const int et = scale_exp(mx);
+#pragma unroll
+        for (int t = 0; t < L; ++t) {
+            const float x = tv[t] * pow2(et);
+            const _Float16 hi = (_Float16) x;
+            th[at(t)] = hi;
+            th[kLT + at(t)] = (_Float16) (x - (float) hi);
+        }
+        if (i == 0) o.te[cv] = pow2(-et);
+        __syncwarp();
+    }
+}
+
+// a block a v head, a wave 16 of its columns
+template <int HV>
+__global__ void __launch_bounds__(S / 16 * 32) gdn_wmma_scan_kernel(float* __restrict__ state, const float* __restrict__ h, Scratch in,
+                                                                   float* __restrict__ out, int t0, int nch, int T) {
+    constexpr int C = (2 * HK + HV) * S;
+    const int vh = blockIdx.x, qh = vh % HK, lane = threadIdx.x & 31, r16 = lane & 15, h0 = (lane >> 4) * 8;
+    const int c = (threadIdx.x >> 5) * 16 + r16;
+    constexpr size_t rs = (size_t) HV * S;
+    float* col = state + (size_t) h0 * rs + (size_t) vh * S + c;
+    gf8 s[S / 16];
+#pragma unroll
+    for (int kk = 0; kk < S / 16; ++kk)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) s[kk][e] = col[(size_t) (16 * kk + e) * rs];
+    for (int ch = 0; ch < nch; ++ch) {
+        const int c0 = t0 + ch * L, n = min(L, T - c0);
+        const _Float16* img = in.kq + ((size_t) ch * HK + qh) * 6 * kLK;
+        const size_t cv = (size_t) ch * HV + vh;
+        const _Float16 *th = in.tp + cv * 4 * kLT, *ph = th + 2 * kLT;
+        const float* sc = in.sc + cv * 3 * L;
+        // X = K S and Y0 = Q S, x 2^(8 + es)
+        const int es = scale_exp(col_max(s));
+        gf8 x[2], o[2];
+        x[0] = x[1] = o[0] = o[1] = 0.0f;
+#pragma unroll
+        for (int kk = 0; kk < S / 16; ++kk) {
+            const HL f = split(s[kk] * pow2(es));
+#pragma unroll
+            for (int m = 0; m < 2; ++m) {
+                x[m] = mm3(ldt(img, kLK, 8 * m + kk, lane), f, x[m]);
+                o[m] = mm3(ldt(img + 2 * kLK, kLK, 8 * m + kk, lane), f, o[m]);
+            }
+        }
+        // Y = beta (V - e^gamma X), D = T Y
+        gf8 y[2], eg[2], d[2];
+#pragma unroll
+        for (int m = 0; m < 2; ++m) {
+            const int t = 16 * m + h0;
+            gf8 v = 0.0f;
+#pragma unroll
+            for (int e = 0; e < 8; ++e)
+                if (t + e < n) v[e] = h[(size_t) (c0 + t + e) * C + (2 * HK + vh) * S + c];
+            eg[m] = *reinterpret_cast<const gf8u*>(sc + L + t);
+            y[m] = *reinterpret_cast<const gf8u*>(sc + t) * (v - eg[m] * pow2(-(8 + es)) * x[m]);
+        }
+        const auto tri = [&](const _Float16* p, const gf8 (&b)[2], gf8 (&r)[2]) {   // r += M b, M lower triangular
+            const HL b0 = split(b[0]), b1 = split(b[1]);
+            r[0] = mm3(ldt(p, kLT, 0, lane), b0, r[0]);
+            r[1] = mm3(ldt(p, kLT, 2, lane), b0, r[1]);
+            r[1] = mm3(ldt(p, kLT, 3, lane), b1, r[1]);
+        };
+        const int ey = scale_exp(col_max(y));
+        y[0] *= pow2(ey);
+        y[1] *= pow2(ey);
+        d[0] = d[1] = 0.0f;
+        tri(th, y, d);
+        const float iy = pow2(-ey) * in.te[cv];
+        d[0] *= iy;
+        d[1] *= iy;
+        // O = e^gamma Y0 + P D, x 2^(8 + ed)
+        const int ed = scale_exp(col_max(d));
+        const float iD = pow2(-(ed + 8));
+#pragma unroll
+        for (int m = 0; m < 2; ++m) {
+            o[m] *= eg[m] * pow2(ed - es);
+            d[m] *= pow2(ed);
+        }
+        tri(ph, d, o);
+#pragma unroll
+        for (int m = 0; m < 2; ++m)
+#pragma unroll
+            for (int e = 0; e < 8; ++e)
+                if (16 * m + h0 + e < n) out[(size_t) (c0 + 16 * m + h0 + e) * rs + (size_t) vh * S + c] = o[m][e] * iD;
+        // S = e^gammaL S + K^T (e^(gammaL - gamma) D)
+        const float gl = sc[2 * L - 1] * pow2(ed + 8);
+        HL f[2];
+#pragma unroll
+        for (int m = 0; m < 2; ++m) f[m] = split(d[m] * *reinterpret_cast<const gf8u*>(sc + 2 * L + 16 * m + h0));
+#pragma unroll
+        for (int kk = 0; kk < S / 16; ++kk) {
+            gf8 z = s[kk] * gl;
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) z = mm3(ldt(img + 4 * kLK, kLK, 2 * kk + ks, lane), f[ks], z);
+            s[kk] = z * iD;
+        }
+    }
+#pragma unroll
+    for (int kk = 0; kk < S / 16; ++kk)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) col[(size_t) (16 * kk + e) * rs] = s[kk][e];
+}
+
+// a device's scratch, allocated at the first use and kept; `ev` marks its last use (another stream waits for it)
+struct Dev { int state = 0; int hv = 0; unsigned char* buf = nullptr; cudaEvent_t ev = nullptr; cudaStream_t last = nullptr; };
+std::mutex g_mu;
+Dev g_dev[64];
+
+template <int HV>
+void launch(float* state, const float* h, int T, const float* gate, const float* beta, float* o, const Scratch& sc, cudaStream_t s) {
+    for (int t0 = 0; t0 < T; t0 += kSuper) {
+        const int nch = (std::min(kSuper, T - t0) + L - 1) / L;
+        gdn_wmma_prep_kernel<HV><<<dim3((unsigned) nch, HK), 32, 0, s>>>(h, gate, beta, sc, t0, T);
+        gdn_wmma_scan_kernel<HV><<<HV, S / 16 * 32, 0, s>>>(state, h, sc, o, t0, nch, T);
+    }
+}
+}  // namespace
+
+bool gdn_scan_tc(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S_, int h_k, int h_v,
+                 float* o, cudaStream_t s) {
+    static const bool off = [] { const char* v = std::getenv("STRATA_Q35_GDN_TC"); return v != nullptr && std::atoi(v) == 0; }();
+    if (off || S_ != S || h_k != HK || (h_v != 32 && h_v != 48) || C != (2 * HK + h_v) * S) return false;
+    int dev = -1;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    std::lock_guard<std::mutex> lk(g_mu);
+    Dev& d = g_dev[dev];
+    if (d.state == 0) {
+        hipDeviceProp_t p;
+        const bool ok = hipGetDeviceProperties(&p, dev) == hipSuccess && std::strncmp(p.gcnArchName, "gfx12", 5) == 0 &&
+                        cudaEventCreateWithFlags(&d.ev, cudaEventDisableTiming) == cudaSuccess;
+        if (!ok) cudaGetLastError();
+        d.state = ok ? 1 : -1;
+    }
+    if (d.state < 0) return false;
+    if (d.buf == nullptr || d.hv < h_v) {
+        if (d.buf != nullptr) { cudaEventSynchronize(d.ev); cudaFree(d.buf); d.buf = nullptr; }
+        if (cudaMalloc(&d.buf, scratch_bytes(h_v)) != cudaSuccess) {   // no room: the FP32 kernel from here on
+            cudaGetLastError();
+            d.buf = nullptr;
+            d.state = -1;
+            return false;
+        }
+        d.hv = h_v;
+    }
+    if (d.last != s) cudaStreamWaitEvent(s, d.ev, 0);
+    d.last = s;
+    Scratch sc;
+    unsigned char* p = d.buf;
+    sc.tp = reinterpret_cast<_Float16*>(p); p += (size_t) NB * h_v * 4 * kLT * 2;
+    sc.kq = reinterpret_cast<_Float16*>(p); p += (size_t) NB * HK * 6 * kLK * 2;
+    sc.sc = reinterpret_cast<float*>(p); p += (size_t) NB * h_v * 3 * L * 4;
+    sc.te = reinterpret_cast<float*>(p);
+    if (h_v == 32) launch<32>(state, h, T, gate, beta, o, sc, s);
+    else launch<48>(state, h, T, gate, beta, o, sc, s);
     cudaEventRecord(d.ev, s);
     return true;
 }
