@@ -48,6 +48,7 @@
 #include "strata/kernels/ds32_fast.hpp"
 #include "strata/kernels/raon_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/native_ple_postops.hpp"
@@ -2802,6 +2803,16 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                  q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
                                  q, Ly.nv_scale, Ly.up_type);
             if (F->prof_on) F->mark("vn_gate_up");
+            if (Ly.dn_col) {
+                strata::kernels::fp4s::Args a;
+                a.cols = V->cols_d;
+                a.k = g.n_exp_used; a.n_embd = X; a.n_ff = g.n_ff_exp;
+                a.down_off = Ly.down_off;
+                a.hq = V->hq; a.hq_cs = V->hq_n;
+                a.out = yl; a.out_cs = (size_t) X;
+                a.part = nc_sp_part_; a.cnt = nc_sp_cnt_;
+                strata::kernels::fp4s::down(a, T, q);
+            } else
             gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
                               nullptr, yl, (size_t) X, q, Ly.nv_scale);
             if (F->prof_on) F->mark("vn_down");

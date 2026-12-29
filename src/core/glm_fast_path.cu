@@ -1091,7 +1091,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                 Ly.dn_bytes = (size_t) nl.fmt.d_row * (size_t) g.exp_dim();
                 Ly.down_off = Ly.gu_bytes + Ly.up_bytes;
                 Ly.blob = Ly.gu_bytes + Ly.up_bytes + Ly.dn_bytes;
-                static const bool nc_sparse = [] { const char* v = getenv("STRATA_NC_SPARSE"); return v != nullptr && std::atoi(v) != 0; }();
+                static const bool nc_sparse = [] { const char* v = getenv("STRATA_NC_SPARSE"); return v == nullptr || std::atoi(v) != 0; }();
                 Ly.dn_col = nc_sparse && g.nc && !g.nh && Ly.up_bytes == 0 && strata::kernels::cpu::cpu_avx512_ok() &&
                             strata::kernels::fp4s::supported(Ly.d_type, (int) g.exp_dim(), (int) g.n_ff_exp);
                 if (!gf::moe_supported(Ly.gu_type) || !gf::moe_supported(Ly.up_type) || !gf::moe_supported(Ly.d_type) ||
@@ -7157,6 +7157,14 @@ void Glm5Model::fast_read_part(int il, int e, int role, uint8_t* blob, int chunk
     const size_t len = role == 2 ? Ly.dn_bytes : role == 1 ? Ly.up_bytes : Ly.gu_bytes;
     const size_t piece = ((len + (size_t) n_chunks - 1) / (size_t) n_chunks + 4095) & ~(size_t) 4095;
     const size_t c0 = std::min(len, (size_t) chunk * piece), c1 = std::min(len, c0 + piece);
+    if (Ly.dn_col && role == 2 && c1 > c0) {   // (the columns' order needs the whole matrix: this piece of it)
+        static thread_local std::vector<uint8_t> m;
+        m.resize(len);
+        read_slice(sh, off, len, m.data());
+        strata::kernels::cpu::fp4_colmajor(m.data(), (int) g_.exp_dim(), (int) g_.n_ff_exp);
+        std::memcpy(blob + Ly.down_off + c0, m.data() + c0, c1 - c0);
+        return;
+    }
     if (c1 > c0)
         read_slice(sh, off + c0, c1 - c0, blob + (role == 0 ? 0 : role == 1 ? Ly.gu_bytes : Ly.down_off) + c0);
 }

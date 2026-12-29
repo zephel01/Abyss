@@ -18,6 +18,7 @@
 // experts.  STRATA_GLM_NO_PREFILL=1 keeps the token-at-a-time prompt (A/B).
 #include "glm_fast_state.hpp"
 #include "glm_pool_pin.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/dsv4_fast.hpp"
 #include "strata/kernels/ernie_fast.hpp"
 #include "strata/kernels/dsv41_fast.hpp"
@@ -7389,6 +7390,20 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 std::fprintf(stderr, "glm prefill: the FP4 experts' down did not fit\n");
                                 std::exit(1);
                             }
+                        } else if (Ly.dn_col) {   // (the tiers hold 32-column groups: back to rows, as many experts as w16 takes)
+                            const int m = std::max(1, (int) ((size_t) S->w16_elems * 2 / Ly.dn_bytes));
+                            own::Set od = os;
+                            od.w = S->w16;
+                            od.stride = Ly.dn_bytes;
+                            for (int j = i0; j < i1; j += m) {
+                                od.n = std::min(m, i1 - j);
+                                od.bounds = d_bounds + j;
+                                od.host_bounds = hb + j;
+                                if (hb[j + od.n] == hb[j]) continue;
+                                strata::kernels::fp4s::to_rows(wbase + (size_t) j * stride + Ly.down_off, stride, S->w16, Ly.dn_bytes, od.n, (int) E,
+                                                               (int) nff, d_bounds + j, s);
+                                S->oq->down(od, Ly.d_type, E, nff, 0, s);
+                            }
                         } else
                             S->oq->down(os, Ly.d_type, E, nff, Ly.down_off, s);
                         S->mark("x_down", s);
@@ -7914,7 +7929,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             // nemochonk's host rows in the token path's arithmetic (the default, STRATA_NC_PREFILL_CPU=2; lane_q81: q8_1
             // activations, the device kernels' integer and float steps); 1: ggml-cpu's dots (native_expert)
             static const int nc_cpu_mode = [] { const char* v = getenv("STRATA_NC_PREFILL_CPU"); return v ? std::atoi(v) : 2; }();
-            const bool ncq = g.nc && nc_cpu_mode != 1 && kc::lane_q81_fast(nf.gu_type) && kc::lane_q81_fast(nf.d_type) &&
+            const bool ncq = g.nc && nc_cpu_mode != 1 && kc::lane_q81_fast(nf.gu_type) && (Ly.dn_col || kc::lane_q81_fast(nf.d_type)) &&
                              kc::lane_q81_act_bytes(XEc) <= kA;
             const size_t kH = std::max<size_t>(std::max<size_t>(kc::kNativeHBytes, F->cpu_hb),
                                                ncq ? (kc::lane_q81_act_bytes(nff) + 63) & ~(size_t) 63 : 0);
@@ -7995,7 +8010,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         h[(size_t) t] = S->c_hq.data() + (size_t) (b + t) * kH;
                         o[(size_t) t] = S->out_h + (size_t) (b + t) * E;
                     }
-                    for (int t0 = 0; t0 < cnt; t0 += 64)
+                    if (Ly.dn_col)
+                        kc::fp4_colmajor_rows(cpu_set[(size_t) j].ram + Ly.down_off, XEc, (int) nff, h.data(), cnt, o.data(), r0, r0 + kDn);
+                    else for (int t0 = 0; t0 < cnt; t0 += 64)
                         kc::lane_q81_rows(nf.d_type, cpu_set[(size_t) j].ram + Ly.down_off, nf.d_row, nff, h.data() + t0,
                                           std::min(64, cnt - t0), o.data() + t0, r0, r0 + kDn);
                 });

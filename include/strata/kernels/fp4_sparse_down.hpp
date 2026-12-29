@@ -28,4 +28,7 @@ struct Args {
 };
 bool supported(int d_type, int n_embd, int n_ff);
 bool down(const Args& a, int T, cudaStream_t s);
+/// n experts' down matrices (w + i * stride) back to rows of MXFP4 blocks at dst + i * dst_stride, the experts with rows in
+/// the chunk (bounds[i] < bounds[i + 1])
+bool to_rows(const void* w, size_t stride, void* dst, size_t dst_stride, int n, int n_embd, int n_ff, const int* bounds, cudaStream_t s);
 }  // namespace strata::kernels::fp4s

@@ -168,10 +168,50 @@ __global__ void __launch_bounds__(WARPS * 32, 3) down_kernel(const Args a) {
         if (plan_ptr[i] != 0ull) s += plan_w[i] * __ldcg(part + (size_t) i * E + r0 + tid);
     a.out[(size_t) col * a.out_cs + r0 + tid] = s;
 }
+
+// back to rows (ggml's MXFP4 blocks) for the prompt's product: a block writes 64 rows x 16 groups of an expert (272 bytes a
+// row: whole 16-byte words) through shared memory
+__global__ void __launch_bounds__(256) to_rows_kernel(const uint8_t* __restrict__ w, size_t stride, uint8_t* __restrict__ dst,
+                                                      size_t dst_stride, int E, int ng, const int* __restrict__ bounds) {
+    __shared__ __align__(16) uint8_t sm[64][272];
+    const int seg = blockIdx.x % (ng / 16), chunk = blockIdx.x / (ng / 16), e = blockIdx.y;
+    if (bounds[e + 1] == bounds[e]) return;   // (no rows this chunk: never read)
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const uint8_t* wd = w + (size_t) e * stride;
+    const size_t cs = (size_t) E / 2;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const int gi = warp + 8 * j;
+        const uint8_t* G = wd + (size_t) (seg * 16 + gi) * E * 17;
+        const uint8_t* C = G + E + chunk * 32 + lane;
+        uint8_t *lo = sm[lane] + gi * 17, *hi = sm[lane + 32] + gi * 17;
+        lo[0] = __ldg(G + chunk * 64 + lane);
+        hi[0] = __ldg(G + chunk * 64 + 32 + lane);
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const uint32_t a = __ldg(C + (size_t) i * cs), b = __ldg(C + (size_t) (i + 16) * cs);
+            lo[1 + i] = (uint8_t) ((a & 15u) | (b & 15u) << 4);
+            hi[1 + i] = (uint8_t) (a >> 4 | (b & 0xF0u));
+        }
+    }
+    __syncthreads();
+    uint8_t* d = dst + (size_t) e * dst_stride + (size_t) chunk * 64 * ng * 17 + (size_t) seg * 272;
+    for (int u = threadIdx.x; u < 64 * 17; u += 256)
+        *(uint4*) (d + (size_t) (u / 17) * ng * 17 + (u % 17) * 16) = ((const uint4*) sm[u / 17])[u % 17];
+}
 }  // namespace
 
+bool to_rows(const void* w, size_t stride, void* dst, size_t dst_stride, int n, int n_embd, int n_ff, const int* bounds, cudaStream_t s) {
+    const int ng = n_ff / 32;
+    to_rows_kernel<<<dim3((unsigned) (n_embd / 64 * (ng / 16)), (unsigned) n), 256, 0, s>>>((const uint8_t*) w, stride, (uint8_t*) dst,
+                                                                                         dst_stride, n_embd, ng, bounds);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) std::fprintf(stderr, "fp4_sparse_down to_rows: %s\n", cudaGetErrorString(e));
+    return e == cudaSuccess;
+}
+
 bool supported(int d_type, int n_embd, int n_ff) {
-    return d_type == 39 && n_embd % 128 == 0 && n_ff % 32 == 0 && n_ff <= kMaxFF && n_embd <= 8192;
+    return d_type == 39 && n_embd % 128 == 0 && n_ff % 512 == 0 && n_ff <= kMaxFF && n_embd <= 8192;
 }
 bool down(const Args& a, int T, cudaStream_t s) {
     static const int ch_env = [] { const char* v = getenv("STRATA_NC_SPARSE_CH"); return v ? std::atoi(v) : 0; }();
@@ -186,5 +226,6 @@ bool down(const Args& a, int T, cudaStream_t s) {
 #else
 bool supported(int, int, int) { return false; }
 bool down(const Args&, int, cudaStream_t) { return false; }
+bool to_rows(const void*, size_t, void*, size_t, int, int, int, const int*, cudaStream_t) { return false; }
 #endif
 }  // namespace strata::kernels::fp4s
