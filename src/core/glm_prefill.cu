@@ -51,6 +51,7 @@
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_group_attn.hpp"
+#include "strata/kernels/verify_kernels.hpp"
 #include "strata/kernels/qsa_row_attn.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/rope.hpp"
@@ -317,6 +318,19 @@ __global__ void zero_tails(uint8_t* base, size_t stride, size_t off, int n, cons
     uint8_t* p = base + (size_t) blockIdx.x * stride + off;
     for (int i = threadIdx.x; i < n; i += blockDim.x) p[i] = 0;
 }
+// dst row t * hc + c = [a row t | b row (t, c)] (E FP16 values each; swap: [b | a]) - the draft layer's eh_proj input
+__global__ void cat_streams_kernel(const uint16_t* __restrict__ a, const uint16_t* __restrict__ b, uint16_t* __restrict__ dst,
+                                   int E, int hc, bool swap) {
+    const size_t r = blockIdx.x;
+    const uint4* pa = reinterpret_cast<const uint4*>(a + r / hc * E);
+    const uint4* pb = reinterpret_cast<const uint4*>(b + r * E);
+    uint4* d = reinterpret_cast<uint4*>(dst + r * 2 * E);
+    const int n = E / 8;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        d[swap ? n + i : i] = pa[i];
+        d[swap ? i : n + i] = pb[i];
+    }
+}
 // dst row r = src row tok[r] (n floats each): the host experts' x rows, gathered before they go down
 __global__ void gather_rows(const float* __restrict__ src, const int* __restrict__ tok, int rows, int n,
                             float* __restrict__ dst) {
@@ -506,6 +520,11 @@ bool own_type(int type) {
 // faster in the check, or within 1.25x where the wide output window comes with it (Qwen4-35B-A3B on an AI PRO R9700: a 30K prompt 8-10% shorter).
 // Without those kernels auto neither times nor takes it there (own_kernel: 2-3x MMQ's time).
 enum HipExperts { kXpAuto = -1, kXpMmq = 0, kXpOwn = 1, kXpFp16 = 2 };
+// STRATA_PREFILL_ROUTER_F32=1: qwen4exp's prompt router in FP32
+static bool q4x_router_f32() {
+    static const bool on = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
 static bool hip_gfx12() {   // the current device is an RDNA4 one
 #if defined(STRATA_USE_HIP)
     int dev = 0;
@@ -765,6 +784,7 @@ struct Glm5Model::PrefillState {
     // (a 32K chunk has 32 - the widening took as long as the products).  wc_at: a stored weight's place, for one layer
     uint16_t* wc = nullptr;
     int64_t wc_elems = 0, wc_used = 0;
+    std::vector<int32_t> mtp_next;   // (q4_mtp_gemm: the rows' next tokens until their copy is done)
     std::vector<std::pair<const void*, int64_t>> wc_at;
     float* w32 = nullptr;
     int64_t w32_elems = 0;
@@ -5396,7 +5416,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             double own_edge = 1.5;   // (own is taken when its time x own_edge is under MMQ's)
 #if defined(STRATA_MOE_OWN)
             // (wide_type's shape: up to 1.25x MMQ's time here - its FP16 window and x quantized once are not in the check)
-            if (hip_gfx12()) own_edge = r_min > 32 ? 0.8 : 1.0;
+            // (a short first prompt has one expert's few rows to time: ~1.22x there, a coin's toss at 1.25 - and a long
+            // prompt later is 11% slower on MMQ, Qwen4 on an R9700)
+            if (hip_gfx12()) own_edge = r_min > 32 ? (n < 4 || R < 1024 ? 0.625 : 0.8) : 1.0;
 #endif
             if (own_good && (double) t_own * own_edge < tm) pick = kXpOwn;
             const bool f16_wins = (double) t_f16 * 1.5 < tm || ((double) t_f16 <= tm && r_f16 < r_mmq);
@@ -6471,8 +6493,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #if !defined(STRATA_USE_HIP)
             // x's FP16 rows times the weights as FP16, summed in FP32 (as the projections around it): 1.4 -> 0.17 ms a
             // layer of 32K rows on an RTX 5090. STRATA_PREFILL_ROUTER_F32=1: the FP32 tile kernel
-            static const bool r32 = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
-            if (!r32) {
+            if (!q4x_router_f32()) {
                 WSlot rw;
                 rw.q = decltype(rw.q)(Ly.router);
                 rw.type = gf::kTypeF32;
@@ -6489,6 +6510,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             blas_ck(cublasSgemm(S->blas, CUBLAS_OP_T, CUBLAS_OP_N, NE, T, E, &one, (const float*) Ly.router, E, S->x, E,
                                 &zero, M.logits, NE),
                     "router sgemm");
+#endif
+#if defined(STRATA_USE_HIP)
+        } else if (g.q4x && Ly.router_type == gf::kTypeBF16 && hip_gfx12() && !q4x_router_f32()) {
+            // (the FP32 product took 4.9 ms a layer of 30K rows on an R9700: x's FP16 rows on the matrix cores, as below)
+            WSlot rw;
+            rw.q = decltype(rw.q)(Ly.router);
+            rw.type = gf::kTypeBF16;
+            hgemm_q(rw, NE, E, S->x16, E, M.logits, NE, T, 0.0f);
 #endif
         } else {
             sgemm_bf16(Ly.router, NE, E, S->x, E, M.logits, NE, T, 1.0f);
@@ -8329,6 +8358,85 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             }
         }
     }
+    // qwen4exp's draft layer over rows [0, n) of R, a mixer sub-batch at a time with the trunk's matrix products (its
+    // own path: 64 rows a call through the decode's GEMVs and a wait each - an eighth of a 64K prompt on an R9700).
+    // Only drafts read these rows.  STRATA_Q4X_MTP_GEMM: 1 / 0 (default: a GGUF's block on AMD).  1 done, 0 not taken, -1 err
+    const auto q4_mtp_gemm = [&](int64_t at, int n, const int32_t* next, std::string& e) -> int {
+        static const int env = [] { const char* v = getenv("STRATA_Q4X_MTP_GEMM"); return v == nullptr ? -1 : std::atoi(v); }();
+        Q4xMtpRowSet r;
+        if (env == 0 || g.hc != 4 || E % 8 != 0 || !q4x_mtp_row_set(r)) return 0;
+#if defined(STRATA_USE_HIP)
+        const bool dflt = r.eh.q != nullptr;   // (a GGUF's block; Flash-Next's runtime files were not run on AMD: 1 asks)
+#else
+        const bool dflt = false;
+#endif
+        if (env < 0 && !dflt) return 0;
+        const int HC = g.hc, HE = HC * E, LR = g.hc_lr, KV = g.attn_head_kv * g.head_dim;
+        struct Bufs { float *emb, *hn, *R, *lo, *x, *k, *v; uint16_t *emb16, *cat, *lo16, *x16; } b{};
+        const auto carve = [&](Carve& c, size_t t) {
+            b.emb = c.take<float>(t * E);           // (then the embedding branch's rows)
+            b.emb16 = c.take<uint16_t>(t * E);
+            b.hn = c.take<float>(t * HE);           // (then the hidden branch's rows, then the gates)
+            b.R = c.take<float>(t * HE);
+            b.cat = c.take<uint16_t>(t * HE * 3);   // (the hidden rows as FP16, then eh_proj's input; the normed streams)
+            b.lo = c.take<float>(t * LR);
+            b.lo16 = c.take<uint16_t>(t * LR);
+            b.x = c.take<float>(t * E);
+            b.x16 = c.take<uint16_t>(t * E);
+            b.k = c.take<float>(t * KV);
+            b.v = c.take<float>(t * KV);
+        };
+        Carve head{S->uni};
+        int* tok = head.take<int>((size_t) n);
+        int step = std::min(S->sub, n);
+        for (;; step /= 2) {
+            if (step < 64) return 0;
+            Carve q = head;
+            carve(q, (size_t) step);
+            if (q.off <= S->uni_bytes) break;
+        }
+        if (n < 64) return 0;
+        S->mtp_next.assign(next, next + n);
+        cudaMemcpyAsync(tok, S->mtp_next.data(), (size_t) n * sizeof(int), cudaMemcpyHostToDevice, s);
+        S->wc_at.clear();   // (the last layer's widened weights: no reader left)
+        S->wc_used = 0;
+        for (int t0 = 0; t0 < n; t0 += step) {
+            const int tn = std::min(step, n - t0);
+            Carve c = head;
+            carve(c, (size_t) tn);
+            if (!strata::kernels::glmf::embed_rows_q(F->emb_tab_d ? pack_emb_type_ : 8, F->emb_tab_d ? F->emb_tab_d : F->emb_q8_d, tok + t0, tn,
+                                       E, b.emb, s)) { e = "q4x mtp: the embedding rows"; return -1; }
+            strata::kernels::rms_norm_weighted(b.emb, r.enorm, tn, E, g.norm_eps, (void*) s);
+            gb::f32_to_f16(b.emb, b.emb16, (int64_t) tn * E, s);
+            cudaMemcpyAsync(b.hn, S->R + (size_t) t0 * HE, (size_t) tn * HE * 4, cudaMemcpyDeviceToDevice, s);
+            strata::kernels::rms_norm_weighted(b.hn, r.hnorm, tn, HE, g.norm_eps, (void*) s);
+            uint16_t* hn16 = b.cat + (size_t) tn * HE * 2;
+            gb::f32_to_f16(b.hn, hn16, (int64_t) tn * HE, s);
+            if (r.eh.q != nullptr) {
+                cat_streams_kernel<<<tn * HC, 128, 0, s>>>(b.emb16, hn16, b.cat, E, HC, r.eh_swap);
+                for (int i = 0; i < HC; ++i)   // (tn rows a product, as every other one here)
+                    hgemm_q(r.eh, E, 2 * E, b.cat + (size_t) i * tn * 2 * E, 2 * E, b.R + (size_t) i * tn * E, E, tn, 0.0f);
+            } else {
+                hgemm_q(r.fe, E, E, b.emb16, E, b.emb, E, tn, 0.0f);
+                for (int i = 0; i < HC; ++i)
+                    hgemm_q(r.fh, E, E, hn16 + (size_t) i * tn * E, E, b.hn + (size_t) i * tn * E, E, tn, 0.0f);
+                strata::kernels::add_streams_broadcast(b.hn, b.emb, b.R, E, HC, tn, (void*) s);
+            }
+            uint16_t* xn16 = b.cat;
+            q35::hc4_combine_norm16(b.R, nullptr, nullptr, HC, r.hc_norm, g.norm_eps, E, HC, tn, xn16, s);
+            hgemm_q(r.down, LR, HE, xn16, HE, b.lo, LR, tn, 0.0f);
+            q35::silu_scale(b.lo, tn * LR, 1.0f / (float) HC, s);
+            gb::f32_to_f16(b.lo, b.lo16, (int64_t) tn * LR, s);
+            hgemm_q(r.up, HE, LR, b.lo16, LR, b.hn, HE, tn, 0.0f);
+            q35::hc4_mix16(xn16, b.hn, E, HC, tn, b.x, b.x16, s);
+            hgemm_q(r.k, KV, E, b.x16, E, b.k, KV, tn, 0.0f);
+            hgemm_q(r.v, KV, E, b.x16, E, b.v, KV, tn, 0.0f);
+            q35::attn_kv_rows(b.k, b.v, r.k_norm, g.norm_eps, g.attn_head_kv, g.head_dim, g.n_rot, g.rope_base, at + t0, tn,
+                              r.kc, r.vc, s);
+        }
+        q35_row_done_ = std::max(q35_row_done_, at + n - 1);
+        return 1;
+    };
     // ---- the NextN block's caches for these positions (the half that carries it): position p reads h_p and the
     //      embedding of the token at p + 1, so only the cache-writing half of the block runs - eh_proj, the attention
     //      norm, kv_a and the indexer's key/gate - no queries, no attention, no FFN
@@ -8348,7 +8456,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 q35::hc4_combine_norm(S->R + (size_t) r0 * g.hc * E, S->ffn + (size_t) r0 * E, S->post + (size_t) r0 * g.hc,
                                       g.hc, F->q4_head[0], g.norm_eps, E, g.hc, std::min(grp, Tv - r0), xn, s);
             std::vector<int32_t> nx(next_ids, next_ids + Tv);
-            if (!q4x_mtp_rows(p0, Tv, S->R, (size_t) g.hc * E, nx.data(), err)) return false;
+            const int done = q4_mtp_gemm(p0, Tv, nx.data(), err);
+            if (done < 0 || (done == 0 && !q4x_mtp_rows(p0, Tv, S->R, (size_t) g.hc * E, nx.data(), err))) return false;
             S->mark("mtp_rows", s);
         }
     }

@@ -841,12 +841,12 @@ __device__ __forceinline__ uint2 quant_load8(const void* p) {
     memcpy(&words, p, sizeof(words));   // GGUF super-blocks are only 2-byte aligned (memcpy: MSVC has no __builtin_memcpy, #39)
     return words;
 }
-template<int T> constexpr int sign_count = T == 22 ? 256 : 128;
+template<int T> constexpr int sign_count = T == 22 || T == 21 ? 256 : 128;
 template<int T>
 __device__ __forceinline__ void load_signs(uint4* signs) {
     for (int i = threadIdx.x; i < sign_count<T>; i += blockDim.x) {
         unsigned b = i;
-        if constexpr (T != 22) b |= (__popc(b) & 1) << 7;
+        if constexpr (T != 22 && T != 21) b |= (__popc(b) & 1) << 7;
         unsigned lo = 0, hi = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
@@ -946,6 +946,24 @@ template<> __device__ __forceinline__ float dw_rdna<22>(const uint8_t* row, int 
     }
     const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
     return __half2float(bq2->d) * x.d * sumi;
+}
+template<> __device__ __forceinline__ float dw_rdna<21>(const uint8_t* row, int kbx, int iqs,
+    const XV& x, const uint32_t* tab, const uint4* sign_tab, bool direct, bool wide) {
+    (void) wide;
+    const block_iq3_s* bq3 = (const block_iq3_s*) row + kbx;
+    const int2 qs = make_int2(get_int_b2(bq3->qs, iqs), get_int_b2(bq3->qs, iqs + 1));
+    const int qh = bq3->qh[iqs / 2];
+    const int sg = get_int_b2(bq3->signs, iqs / 2);
+    int sumi = 0;
+#pragma unroll
+    for (int l0 = 0; l0 < 8; l0 += 2) {
+        const uint32_t g0 = tab[pk_u8(qs, l0 + 0) | ((qh << (8 - l0)) & 0x100)], g1 = tab[pk_u8(qs, l0 + 1) | ((qh << (7 - l0)) & 0x100)];
+        const uint4 signs = direct ? direct_signs(pk_u8(sg, l0 / 2), false) : sign_tab[pk_u8(sg, l0 / 2)];
+        sumi = __dp4a((int) ((g0 ^ signs.x) + signs.y), x.u[l0 + 0], sumi);
+        sumi = __dp4a((int) ((g1 ^ signs.z) + signs.w), x.u[l0 + 1], sumi);
+    }
+    sumi *= 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
+    return __half2float(bq3->d) * x.d * sumi;
 }
 template<int T, int NR>
 __device__ __forceinline__ void rows_dot_rdna(const uint8_t* const* rows, const block_q8_1* x,
@@ -4835,6 +4853,33 @@ __host__ __device__ constexpr int gu_dec_warps(int tg) {
 #endif
 }
 
+#if defined(STRATA_USE_HIP)
+// n_in <= 512 (Qwen4's experts' down): a row's 16 sub-blocks fill half a wave, so the wave's halves take NR rows each
+// (rows: the half's own).  The sums are warp_sum's without the step that would add the other half's zeros
+template<int T, int NR, bool LUT>
+__device__ __forceinline__ void rows_dot_half(const uint8_t* const* rows, const block_q8_1* x, int n_in, int lane,
+                                              const uint32_t* tab, float* s) {
+    static_assert(F<T>::ipb == 8);   // (one q8_1 block a sub-block: the i-quants)
+    const int l = lane & 15;
+    float acc[NR] = {};
+    if (l < n_in / 32) {
+        const XV xv = load_xv(x + l);
+#pragma unroll
+        for (int r = 0; r < NR; ++r) {
+            if constexpr (LUT) acc[r] += dw_rdna<T>(rows[r], l / 8, 2 * (l % 8), xv, tab, nullptr, true, false);
+            else acc[r] += dw<T>(rows[r], l / 8, F<T>::step * (l % 8), xv, tab);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        float v = acc[r];
+#pragma unroll
+        for (int o = 8; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+        s[r] = v;
+    }
+}
+#endif
+
 // grid (n_ff / GU_ROWS, k [+ 1]): the extra row of blocks (blockIdx.y == k) computes the SHARED expert's down rows
 // into sh_out while the routed experts' blocks run - in moe_down it was a serial tail (~25 us of 72)
 // TU: up's type when it differs from gate's (a mixed layer: unsloth's UD-IQ1_S Qwen3.8 keeps IQ2_S gate + IQ2_XXS up in
@@ -4927,7 +4972,8 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
     } else {
 #if defined(STRATA_USE_HIP)
     if constexpr (GLOBAL) tab = TG == 16 ? (const uint32_t*) iq2xxs_grid :
-                                TG == 18 ? (const uint32_t*) iq3xxs_grid : (const uint32_t*) iq2s_grid;
+                                TG == 18 ? (const uint32_t*) iq3xxs_grid :
+                                TG == 21 ? (const uint32_t*) iq3s_grid : (const uint32_t*) iq2s_grid;
     if constexpr (LUT) {
         rows_dot_rdna<TG, 2 * RPW>(rows, xq, n_embd, lane, tab, s_sign, s, DIRECT, WIDE);
     } else
@@ -4983,7 +5029,8 @@ __host__ __device__ constexpr int down_rows(int td) {
 }
 
 #if defined(STRATA_USE_HIP)
-template<int TD, int NR = down_rows(TD), bool LUT = false, bool GLOBAL = false, bool DIRECT = false, bool WIDE = false>
+template<int TD, int NR = down_rows(TD), bool LUT = false, bool GLOBAL = false, bool DIRECT = false, bool WIDE = false,
+         bool HALF = false>
 #else
 template<int TD>
 #endif
@@ -5044,6 +5091,25 @@ __global__ void __launch_bounds__(256) moe_down_kernel(MoeDev d, int k, int n_em
     const size_t drb = rbytes<TD>(n_ff);
     // warp w computes expert w, then w + 8 (top-k above 8: qwen4exp's 10)
     for (int warp = threadIdx.x >> 5; warp < 8 || warp < k; warp += 8) {
+#if defined(STRATA_USE_HIP)
+        if constexpr (HALF) {   // (n_ff <= 512: rows_dot_half)
+            constexpr int NH = NR / 2;
+            const int h0 = (lane >> 4) * NH;
+            float sh[NH];
+#pragma unroll
+            for (int j = 0; j < NH; ++j) sh[j] = 0.0f;
+            if (warp < k && s_ptr[warp] != 0ull) {
+                const uint8_t* rh[NH];
+#pragma unroll
+                for (int j = 0; j < NH; ++j) rh[j] = (const uint8_t*) s_ptr[warp] + down_off + (size_t) (r0 + h0 + j) * drb;
+                rows_dot_half<TD, NH, LUT>(rh, hq + (size_t) warp * (n_ff / 32), n_ff, lane, s_tab, sh);
+            }
+            if ((lane & 15) == 0 && warp < kMaxK)
+#pragma unroll
+                for (int j = 0; j < NH; ++j) s_part[warp][h0 + j] = sh[j];
+            continue;
+        }
+#endif
         float s[NR];
         if (warp < k && s_ptr[warp] != 0ull) {
             const uint8_t* rows[NR];
@@ -5052,7 +5118,8 @@ __global__ void __launch_bounds__(256) moe_down_kernel(MoeDev d, int k, int n_em
             const uint32_t* tab = s_tab;
 #if defined(STRATA_USE_HIP)
             if constexpr (GLOBAL) tab = TD == 16 ? (const uint32_t*) iq2xxs_grid :
-                                        TD == 18 ? (const uint32_t*) iq3xxs_grid : (const uint32_t*) iq2s_grid;
+                                        TD == 18 ? (const uint32_t*) iq3xxs_grid :
+                                        TD == 21 ? (const uint32_t*) iq3s_grid : (const uint32_t*) iq2s_grid;
             if constexpr (LUT) {
                 rows_dot_rdna<TD, NR>(rows, hq + (size_t) warp * (n_ff / 32), n_ff, lane, tab, s_sign, s, DIRECT, WIDE);
             } else
@@ -7128,10 +7195,10 @@ void launch_expert_gu(const MoeDev& d, int k, int n_embd, int n_ff, float limit,
                 n_ff_sh, n_embd, sh_out + (size_t) c * mc.out_cs);
     }
 }
-template<int T, int NR, bool GLOBAL = false, bool LUT = true, bool DIRECT = false, bool WIDE = false>
+template<int T, int NR, bool GLOBAL = false, bool LUT = true, bool DIRECT = false, bool WIDE = false, bool HALF = false>
 void launch_expert_down(const MoeDev& d, int k, int n_embd, int n_ff, size_t off, const void* hq,
                const float* sh, float* out, cudaStream_t s, const MoeCols& mc = MoeCols{}) {
-    pdl_launch(moe_down_kernel<T, NR, LUT, GLOBAL, DIRECT, WIDE>, dim3((unsigned) grid_pad(n_embd / NR, 8), 1u, (unsigned) mc.nc),
+    pdl_launch(moe_down_kernel<T, NR, LUT, GLOBAL, DIRECT, WIDE, HALF>, dim3((unsigned) grid_pad(n_embd / NR, 8), 1u, (unsigned) mc.nc),
                                                        256, 0, s, d, k, n_embd, n_ff, off, (const block_q8_1*) hq, sh,
                                                                     out, mc.ca, mc.hq_cs, mc.out_cs, 0);
 }
@@ -7209,6 +7276,18 @@ void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, flo
             launch_expert_gu<22, 16, false, true, false, true>(d, k, n_embd, n_ff, limit,
                 xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, mc);
         launch_check("moe_gate_up RDNA V4.1");
+        return;
+    }
+    // Qwen4-35B-A3B's 2048 / 512: IQ3_XXS / IQ3_S gate/up the same LDS-grid kernel - 8 experts (hip_expert_kernel_bench
+    // --sweep --shape 2048x512), an AI PRO R9700 (gfx1201) 17.4 / 15.6 -> 14.0 / 12.1 us; bit-identical.
+    if ((gu_type == 18 || gu_type == 21) && n_embd == 2048 && n_ff == 512 && ra == RdnaArch::gfx1201) {
+        if (gu_type == 18)
+            launch_expert_gu<18, 16, false, true, false, true>(d, k, n_embd, n_ff, limit,
+                xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, mc);
+        else
+            launch_expert_gu<21, 16, false, true, false, true>(d, k, n_embd, n_ff, limit,
+                xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s, mc);
+        launch_check("moe_gate_up RDNA Qwen4");
         return;
     }
     // (any shape of whole super-blocks: DeepSeek V4.1's 5120 / 2304 too - the kernel takes the shape at run time;
@@ -7297,7 +7376,7 @@ void gate_up(Variant v, int type, const MoeDev& d, int k, int n_embd, int n_ff, 
     else if (v == Variant::waves8) launch_expert_gu<T, 8>(d,k,n_embd,n_ff,limit,xq,hq,sh_down,sh_type,sh_hq,n_ff_sh,sh_out,s); \
     else if (v == Variant::global_grid) launch_expert_gu<T, 16, true>(d,k,n_embd,n_ff,limit,xq,hq,sh_down,sh_type,sh_hq,n_ff_sh,sh_out,s); \
     else launch_expert_gu<T, 16>(d,k,n_embd,n_ff,limit,xq,hq,sh_down,sh_type,sh_hq,n_ff_sh,sh_out,s); break;
-    switch (type) { BENCH_GU(16) BENCH_GU(17) BENCH_GU(18) BENCH_GU(22)
+    switch (type) { BENCH_GU(16) BENCH_GU(17) BENCH_GU(18) BENCH_GU(21) BENCH_GU(22)
         default: std::fprintf(stderr, "expert bench: unsupported type %d\n", type); std::abort(); }
 #undef BENCH_GU
     launch_check("expert bench gate/up");
@@ -7318,11 +7397,18 @@ void down(Variant v, int type, const MoeDev& d, int k, int n_embd, int n_ff, siz
     else if (v == Variant::global_rows8) launch_expert_down<T, 8, true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
     else if (v == Variant::rows2) launch_expert_down<T, 2>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
     else if (v == Variant::rows8) launch_expert_down<T, 8>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
+    else if (v == Variant::half8) launch_expert_down<T,8,false,true,true,false,true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
+    else if (v == Variant::half16) launch_expert_down<T,16,false,true,true,false,true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
     else if (v == Variant::global_grid) launch_expert_down<T, 4, true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
     else launch_expert_down<T, 4>(d,k,n_embd,n_ff,off,hq,sh,out,s); break;
-    switch (type) { BENCH_DN(16) BENCH_DN(17) BENCH_DN(18) BENCH_DN(22)
+#define BENCH_DN_PLAIN(T) case T: \
+    if (v == Variant::half8) launch_expert_down<T,8,false,false,false,false,true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
+    else if (v == Variant::half16) launch_expert_down<T,16,false,false,false,false,true>(d,k,n_embd,n_ff,off,hq,sh,out,s); \
+    else launch_expert_down<T,4,false,false>(d,k,n_embd,n_ff,off,hq,sh,out,s); break;
+    switch (type) { BENCH_DN(16) BENCH_DN(17) BENCH_DN(18) BENCH_DN(21) BENCH_DN(22) BENCH_DN_PLAIN(23)
         default: std::fprintf(stderr, "expert bench: unsupported type %d\n", type); std::abort(); }
 #undef BENCH_DN
+#undef BENCH_DN_PLAIN
     launch_check("expert bench down");
 }
 } // namespace hip_expert_bench
@@ -7537,6 +7623,18 @@ void down_impl(int d_type, const MoeDev& d, int k, int n_embd, int n_ff, size_t 
             default: launch_expert_down<22, 4, false, true, true>(d, k, n_embd, n_ff, down_off, hq, sh_out, out, s, mc); break;
         }
         launch_check("moe_down RDNA V4.1");
+        return;
+    }
+    // Qwen4-35B-A3B's 2048 / 512: a down row is 16 sub-blocks, half a wave, so the wave's halves take their own rows
+    // (rows_dot_half; 16 rows a block) - 8 experts (hip_expert_kernel_bench --sweep --shape 2048x512), IQ3_S / IQ4_XS:
+    // an AI PRO R9700 (gfx1201) 14.1 / 14.1 -> 7.3 / 8.7 us; bit-identical.
+    if ((d_type == 18 || d_type == 21 || d_type == 23) && n_embd == 2048 && n_ff == 512 && ra == RdnaArch::gfx1201) {
+        switch (d_type) {
+            case 18: launch_expert_down<18, 16, false, true, true, false, true>(d, k, n_embd, n_ff, down_off, hq, sh_out, out, s, mc); break;
+            case 21: launch_expert_down<21, 16, false, true, true, false, true>(d, k, n_embd, n_ff, down_off, hq, sh_out, out, s, mc); break;
+            default: launch_expert_down<23, 16, false, false, false, false, true>(d, k, n_embd, n_ff, down_off, hq, sh_out, out, s, mc); break;
+        }
+        launch_check("moe_down RDNA Qwen4");
         return;
     }
     // IQ3_XXS down regresses on gfx1151; let it use the original dispatch below.

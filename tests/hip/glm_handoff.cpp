@@ -60,8 +60,8 @@ int main() {
     gf::MoeResponse* response = nullptr;
     gf::CpuAnswer* answer = nullptr;
     CHECK(hipHostMalloc((void**) &ring, sizeof(*ring) * gf::kRingSize + sizeof(int), hipHostMallocMapped));
-    CHECK(hipHostMalloc((void**) &response, sizeof(*response), hipHostMallocMapped));
-    CHECK(hipHostMalloc((void**) &answer, sizeof(*answer), hipHostMallocMapped));
+    CHECK(hipHostMalloc((void**) &response, sizeof(*response) * gf::kCpuAnswers, hipHostMallocMapped));
+    CHECK(hipHostMalloc((void**) &answer, sizeof(*answer) * gf::kCpuAnswers, hipHostMallocMapped));
     CHECK(hipHostGetDevicePointer(&d.ring, ring, 0));
     auto* route_error = (volatile int*) (ring + gf::kRingSize);
     d.route_error = (volatile int*) ((gf::MoeRequest*) d.ring + gf::kRingSize);
@@ -76,8 +76,8 @@ int main() {
     std::vector<unsigned long long> table(2 * E + gf::kSpares);
     for (int cpu = 0; cpu < 2; ++cpu) {
         std::memset(ring, 0, sizeof(*ring) * gf::kRingSize);
-        std::memset(response, 0, sizeof(*response));
-        std::memset(answer, 0, sizeof(*answer));
+        std::memset(response, 0, sizeof(*response) * gf::kCpuAnswers);
+        std::memset(answer, 0, sizeof(*answer) * gf::kCpuAnswers);
         CHECK(hipMemset(d.seq, 0, 4));
         // Nonzero RAM-tier addresses are identifiers only; this test never fetches
         // or dereferences expert blobs. All eight RAM hits go to the CPU lane.
@@ -122,12 +122,14 @@ int main() {
             }
             if (cpu) {
                 for (int e = 0; e < N; ++e) if (request->x[e] != values[e]) return 8;
-                for (int e = 0; e < N; ++e) answer->part[e] = values[e];
-                __atomic_store_n(&answer->seq, (unsigned int) r, __ATOMIC_RELEASE);
+                auto* a = answer + (r % gf::kCpuAnswers);   // (the slot the device waits on)
+                for (int e = 0; e < N; ++e) a->part[e] = values[e];
+                __atomic_store_n(&a->seq, (unsigned int) r, __ATOMIC_RELEASE);
             } else {
-                response->cpu = 1;
-                for (int e = 0; e < N; ++e) response->cpu_part[e] = values[e];
-                __atomic_store_n(&response->seq, (unsigned int) r, __ATOMIC_RELEASE);
+                auto* a = response + (r % gf::kCpuAnswers);
+                a->cpu = 1;
+                for (int e = 0; e < N; ++e) a->cpu_part[e] = values[e];
+                __atomic_store_n(&a->seq, (unsigned int) r, __ATOMIC_RELEASE);
             }
             CHECK(hipStreamSynchronize(stream)); // only after publishing the host answer
             CHECK(hipMemcpy(got.data(), cpu ? output : d.cpu_part, N * 4, hipMemcpyDeviceToHost));

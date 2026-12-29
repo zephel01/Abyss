@@ -28,7 +28,8 @@ namespace {
 constexpr int NE = 8, POOLS = 5, CALLS = 60, ROUNDS = 7;
 int EMB = 4096, FF = 2048;   // (--shape)
 int pools_used = POOLS;      // (--pools n <= 5: less VRAM, e.g. beside a running engine)
-bool has_variants(int t) { return t == 16 || t == 17 || t == 18 || t == 22; }
+bool has_variants(int t) { return t == 16 || t == 17 || t == 18 || t == 21 || t == 22; }
+bool has_half(int t) { return FF <= 512 && (has_variants(t) || t == 23); }
 void check(hipError_t e, const char* what) {
     if (e != hipSuccess) {
         std::fprintf(stderr, "%s: %s (no processes will be stopped)\n", what, hipGetErrorString(e));
@@ -59,6 +60,9 @@ float half_float(uint16_t b) {
 int block_bytes(int t) {
     switch (t) {
         case 10: return sizeof(block_q2_K);
+        case 12: return sizeof(block_q4_K);
+        case 21: return sizeof(block_iq3_s);
+        case 23: return sizeof(block_iq4_xs);
         case 14: return sizeof(block_q6_K);
         case 16: return sizeof(block_iq2_xxs);
         case 19: return sizeof(block_iq1_s);
@@ -84,6 +88,10 @@ void weights(uint8_t* dst, size_t bytes, int t, std::mt19937& rng) {
             continue;
         }
         std::memcpy(dst + i + (t == 14 ? bs - 2 : t == 10 ? bs - 4 : 0), &d, 2);
+        if (t == 12) {   // Q4_K's dmin (after d), finite too
+            const uint16_t m = half_bits((1 + (rng() % 1024)) / 65536.f);
+            std::memcpy(dst + i + 2, &m, 2);
+        }
         if (t == 10) {   // Q2_K's dmin, finite too
             const uint16_t m = half_bits((1 + (rng() % 1024)) / 65536.f);
             std::memcpy(dst + i + bs - 2, &m, 2);
@@ -148,6 +156,8 @@ const char* name(V v) {
         case V::direct_lds: return "direct_lds";
         case V::direct_rows4: return "direct_rows4";
         case V::direct_lds_rows4: return "direct_lds_rows4";
+        case V::half8: return "half8";
+        case V::half16: return "half16";
     }
     std::abort();
 }
@@ -228,13 +238,14 @@ bool run(int gu_type, int dn_type, bool parity_only, bool shared_mode, bool swee
     const std::vector<V> gu_variants = sweep && has_variants(gu_type) ? std::vector<V>{
         V::signs, V::waves8, V::global_grid, V::global_plain, V::global_waves8, V::split_shared,
         V::direct_signs, V::vector_load, V::occupancy8, V::direct_lds, V::production} : std::vector<V>{V::production};
-    const std::vector<V> dn_variants = sweep && has_variants(dn_type) ? std::vector<V>{
+    std::vector<V> dn_variants = sweep && has_variants(dn_type) ? std::vector<V>{
         V::signs, V::rows2, V::rows8, V::global_grid, V::global_plain, V::global_rows2, V::global_rows8,
         V::direct_signs, V::vector_load, V::direct_lds, V::direct_rows4, V::direct_lds_rows4,
         V::production} : std::vector<V>{V::production};
+    if (sweep && has_half(dn_type)) { dn_variants.push_back(V::half8); dn_variants.push_back(V::half16); }
     // (a type without variants: production against itself)
     const V gu_base = has_variants(gu_type) ? V::baseline : V::production;
-    const V dn_base = has_variants(dn_type) ? V::baseline : V::production;
+    const V dn_base = has_variants(dn_type) || has_half(dn_type) ? V::baseline : V::production;
     bool ok = true;
     // Include k<8, absent experts, CPU/shared branches, zero activations and unclamped SwiGLU.
     const int cases = parity_only ? 6 : 1;

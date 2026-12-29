@@ -129,6 +129,11 @@ void route(const float* logits, const float* bias, int n_expert, int k, float w_
            const int* hash = nullptr, const int* toks = nullptr,
            const float* bias_vl = nullptr, const unsigned char* img = nullptr,   // img[t] = 1: row t uses bias_vl
            int n_group = 0, int topk_group = 0);   // n_group > 1 (Ling): group-limited, the best topk_group groups kept
+/// route by the kernel of eight waves a row, for every case (RDNA cards take the plain one with a wave a row: the same
+/// bytes, tests/hip/route_wave.cpp)
+void route_ref(const float* logits, const float* bias, int n_expert, int k, float w_scale, bool norm_w, int T, int* ids,
+               float* w, cudaStream_t s, int gating, const int* hash, const int* toks, const float* bias_vl,
+               const unsigned char* img, int n_group, int topk_group);
 /// Per expert: counts[e] and the stable rank (in (t, j) order) of every routed entry (rank[t*k + j]).
 void expert_count(const int* ids, int n, int n_expert, int* counts, int* rank, cudaStream_t s);
 /// dst[i] = src[i] by the SMs: dst may be pinned host memory, written over the bus without a copy engine (a small

@@ -1624,7 +1624,7 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
     const float stop_below = [this] {
         const char* v = getenv("STRATA_Q35_MTP_MIN");
         if (v == nullptr) v = getenv("STRATA_DS4_DSPARK_THR");
-        return v != nullptr ? (float) std::atof(v) : g_.q4x ? 0.75f : 0.5f;
+        return v != nullptr ? (float) std::atof(v) : g_.q4x ? q4x_mtp_thr() : 0.5f;
     }();
     cudaStream_t s = F->cs;
     const int64_t p = q35_pend_pos_;

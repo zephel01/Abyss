@@ -9,12 +9,16 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## v1.3.321 - 2026-12-29
 
-**Ornith reads prompts 20 - 24% faster, Flash-Next and Qwen4 up to 5% (NVIDIA RTX 50 series).**
+**Ornith reads prompts 20 - 24% faster, Flash-Next and Qwen4 up to 5% (NVIDIA RTX 50 series); Qwen4 and Flash-Next faster on AMD RDNA4.**
 - The delta-net and attention layers' large products run over weights unpacked to int8 once a layer and chunk (`STRATA_PROJ_I8`; `0`: as before), with a scale a 128
   values on both sides. RTX 5090, through the server, tok/s: Ornith-1.5-35B Q4_K 32K 16,340 -> 19,540, 4K 21,120 -> 26,270; Qwen3.8-Flash-Next IQ3_S 36K
   11,340 -> 11,900; Qwen4-35B-A3B UD-Q4_K_XL 36K 19,650 -> 20,410, 5.1K 19,340 -> 20,000.
 - The answers can differ in wording from v1.3.320's. Against the token path over 4,200 positions they stay about as close: KL 0.0183 -> 0.0200 (Ornith), 0.0176 ->
-  0.0187 (Flash-Next), 0.0277 -> 0.0276 (Qwen4). Text generation, dense models, older NVIDIA cards and AMD are unchanged.
+  0.0187 (Flash-Next), 0.0277 -> 0.0276 (Qwen4). Text generation, dense models and older NVIDIA cards are unchanged.
+- AMD RDNA4 (measured on an AI PRO R9700, on the AMD branch before this merge): the QSA block scores, the hyper-connection mix, the BF16 router and the MTP drafter's
+  prompt rows on the matrix cores, the choice of experts with a wave a row. Server, 5K / 19K / 60K prompts, tok/s: Qwen4-35B-A3B 4,157 / 5,060 / 4,681 ->
+  4,900 / 6,450 / 6,480, Qwen3.8-Flash-Next 1,384 / 2,512 / 2,507 -> 1,424 / 2,698 / 2,856.
+- AMD, Qwen4-35B-A3B text generation: MTP drafts from a confidence of 0.5 (126.6 -> 131.0 tok/s) and faster expert kernels on gfx1201 (131.2 -> 134.9), the same text.
 
 ## v1.3.320 - 2026-12-29
 

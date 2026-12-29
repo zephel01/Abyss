@@ -1900,6 +1900,84 @@ __global__ void __launch_bounds__(256) route_kernel(const float* __restrict__ lo
     }
 }
 
+#if defined(__HIPCC__)
+// route_kernel for the plain case (no hash layer, no groups) with a wave a row: a lane keeps its PER scores in registers
+// and a round is one maximum over the wave - no barrier between eight waves (R9700, 30K rows of 256 experts, top 8: 5.2
+// -> 0.19 ms).  The same choice (ties to the lower index) and the same double sums in the same order: the same bytes
+template <int PER>
+__global__ void __launch_bounds__(32) route_wave_kernel(const float* __restrict__ logits, const float* __restrict__ bias,
+                                                        int E, int k, float w_scale, int norm_w, int* __restrict__ ids,
+                                                        float* __restrict__ w, int gating, const float* __restrict__ bias_vl,
+                                                        const unsigned char* __restrict__ img) {
+    const int t = blockIdx.x, lane = threadIdx.x;
+    if (img != nullptr && img[t] != 0 && bias_vl != nullptr) bias = bias_vl;
+    __shared__ float s_v[strata::kernels::glmf::kMaxK];
+    __shared__ double s_d[strata::kernels::glmf::kMaxK];
+    __shared__ int s_i[strata::kernels::glmf::kMaxK];
+    float p[PER], sel[PER];
+    int bad = 0;
+#pragma unroll
+    for (int j = 0; j < PER; ++j) {
+        const int e = j * 32 + lane;
+        p[j] = 0.0f;
+        sel[j] = -INFINITY;
+        if (e >= E) continue;
+        const float x = logits[(size_t) t * E + e];
+        p[j] = gating == 2 || gating == 3 ? x : gating == 1 ? sqrtf(x > 20.0f ? x : logf(1.0f + expf(x))) : 1.0f / (1.0f + expf(-x));
+        sel[j] = (gating == 4 ? x : p[j]) + (bias ? bias[e] : 0.0f);
+        bad |= !isfinite(x) || !isfinite(sel[j]);
+    }
+    for (int r = 0; r < k; ++r) {
+        float bv = -INFINITY;
+        int bj = 0;
+#pragma unroll
+        for (int j = 0; j < PER; ++j)
+            if (sel[j] > bv) { bv = sel[j]; bj = j; }   // (ties: the lower j is the lower index)
+        float mv = bv;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) mv = fmaxf(mv, __shfl_xor_sync(0xffffffffu, mv, o));
+        // the lowest index that holds the maximum
+        int bi = bv == mv && mv != -INFINITY ? bj * 32 + lane : 0x7fffffff;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) bi = min(bi, __shfl_xor_sync(0xffffffffu, bi, o));
+        bad |= bi == 0x7fffffff;
+        if (bi == bj * 32 + lane && bv == mv) {
+            s_i[r] = bi;
+            s_v[r] = p[bj];
+#pragma unroll
+            for (int j = 0; j < PER; ++j)
+                if (j == bj) sel[j] = -INFINITY;
+        }
+    }
+    __syncwarp();
+    if (__ballot_sync(0xffffffffu, bad != 0) != 0) {   // (no counts from an invalid row: the host rejects the prompt)
+        if (lane < k) {
+            ids[(size_t) t * k + lane] = -1;
+            w[(size_t) t * k + lane] = 0.0f;
+        }
+        return;
+    }
+    if (lane >= k) return;   // (a lane a chosen expert from here; every lane adds the k terms in the same order)
+    double d = (double) s_v[lane];
+    if (gating == 2) {
+        float mx = -INFINITY;
+        for (int i = 0; i < k; ++i) mx = fmaxf(mx, s_v[i]);
+        d = exp(d - (double) mx);
+    }
+    s_d[lane] = d;
+    __syncwarp();
+    double sum = 0.0;
+    for (int i = 0; i < k; ++i) sum += s_d[i];
+    ids[(size_t) t * k + lane] = s_i[lane];
+    if (gating == 2) {
+        w[(size_t) t * k + lane] = (float) (d / sum * w_scale);
+    } else {
+        const float inv = (float) (norm_w ? 1.0 / fmax(sum, 6.103515625e-5) : 1.0);
+        w[(size_t) t * k + lane] = (float) (d * inv * w_scale);
+    }
+}
+#endif
+
 __global__ void __launch_bounds__(256) expert_count_kernel(const int* __restrict__ ids, int n, int* __restrict__ counts,
                                                            int* __restrict__ rank) {
     const int e = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -2467,6 +2545,23 @@ void rms_rows(const float* in, const float* w, float eps, int T, int n_embd, flo
 void route(const float* logits, const float* bias, int n_expert, int k, float w_scale, bool norm_w, int T, int* ids,
            float* w, cudaStream_t s, int gating, const int* hash, const int* toks, const float* bias_vl,
            const unsigned char* img, int n_group, int topk_group) {
+    if (T <= 0) return;
+#if defined(__HIPCC__)
+    // STRATA_HIP_ROUTE_WAVE=0: the kernel below for every case
+    static const bool wave = [] { const char* v = getenv("STRATA_HIP_ROUTE_WAVE"); return v == nullptr || std::atoi(v) != 0; }();
+    if (wave && hash == nullptr && n_group <= 1 && n_expert <= 512 && k <= strata::kernels::glmf::kMaxK && k <= n_expert) {
+        if (n_expert <= 128) route_wave_kernel<4><<<T, 32, 0, s>>>(logits, bias, n_expert, k, w_scale, norm_w ? 1 : 0, ids, w, gating, bias_vl, img);
+        else if (n_expert <= 256) route_wave_kernel<8><<<T, 32, 0, s>>>(logits, bias, n_expert, k, w_scale, norm_w ? 1 : 0, ids, w, gating, bias_vl, img);
+        else route_wave_kernel<16><<<T, 32, 0, s>>>(logits, bias, n_expert, k, w_scale, norm_w ? 1 : 0, ids, w, gating, bias_vl, img);
+        check("route");
+        return;
+    }
+#endif
+    route_ref(logits, bias, n_expert, k, w_scale, norm_w, T, ids, w, s, gating, hash, toks, bias_vl, img, n_group, topk_group);
+}
+void route_ref(const float* logits, const float* bias, int n_expert, int k, float w_scale, bool norm_w, int T, int* ids,
+               float* w, cudaStream_t s, int gating, const int* hash, const int* toks, const float* bias_vl,
+               const unsigned char* img, int n_group, int topk_group) {
     if (T <= 0) return;
     route_kernel<<<T, 256, 0, s>>>(logits, bias, n_expert, k, w_scale, norm_w ? 1 : 0, ids, w, gating, hash, toks,
                                    bias_vl, img, n_group, topk_group);
