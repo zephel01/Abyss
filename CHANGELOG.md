@@ -7,6 +7,20 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.315 - 2026-12-29
+
+**A prompt that starts a new conversation begins sooner, and long prompts read a little faster (NVIDIA; Linux for the first point).**
+- RTX 5090, Qwen3.8-Flash-Next IQ3_S, 64K context, through the server, v1.3.314 -> this version, tok/s: 5K tokens right after a 36K conversation
+  5,470 - 5,550 -> 6,350 - 6,360, 36K tokens 9,300 - 9,520 -> 9,770 - 9,880. Writing speed: the same or slightly faster.
+- The conversation in the model is set aside in 2 MB pages: 1.07 GB of page-locked memory in 50 ms instead of 180 (`STRATA_HOST_HUGE`; every model
+  that keeps conversations in RAM).
+- With RAM for every expert and 16 GB over, RAM also keeps copies of the experts VRAM holds, so one that leaves VRAM is not copied
+  (`STRATA_GLM_RAM_FULL`). This uses more RAM: Flash-Next IQ3_S 47 GB, Qwen4-35B-A3B Q4_K_XL and Ornith-1.5 about 20 GB. `STRATA_GLM_RAM_FULL=0`: as before.
+- The prompt's embedding and n-gram table rows are decoded on the GPU (`STRATA_PREFILL_RAW_ROWS`).
+- The same answers as v1.3.314 on Qwen4-35B-A3B, Ornith-1.5, Qwen3.8-27B, Muse-Glimmer, Flash-Next, NemoChonk-Nano and llm-jp-4.2, and on
+  DeepSeek V4.1 with the same RAM size.
+- AMD: compiles with ROCm 10 (gfx1201, with the iGPU lane), not run on a card; the first two points are NVIDIA only by default.
+
 ## v1.3.314 - 2026-12-29
 
 **Qwen3.8-Flash-Next reads long prompts ~50% faster (NVIDIA, Ampere and later).**

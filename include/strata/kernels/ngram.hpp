@@ -161,6 +161,12 @@ public:
     /// as ONE reader request - page dedupe and sort across the whole batch, the reader's full queue depth.  Not
     /// while a single-token `issue` is pending.  The mapped mode gathers row by row.
     bool gather_batch(const uint32_t* rows, size_t n_tokens, float* out, std::string& err);
+    /// Ram mode, a table of a ggml type the GPU can decode: the rows as they are stored, for a caller that decodes them
+    /// itself (row_type: that ggml type, else -1).  gather_raw copies the rows of tokens [t0, t1) of `rows` (16 each) to
+    /// out + t * 16 * row_bytes(); from several threads at once if their ranges do not overlap.
+    int row_type() const;
+    int row_bytes() const;
+    void gather_raw(const uint32_t* rows, size_t t0, size_t t1, uint8_t* out) const;
     /// gather_batch in two halves, for a caller with other work between them: issue_batch queues the reads (one batch
     /// in flight a table, apart from the single-token issue), collect_batch waits and dequantizes into `out`.
     bool issue_batch(const uint32_t* rows, size_t n_tokens);

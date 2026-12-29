@@ -532,6 +532,29 @@ bool PleTable::collect(float* out2560, std::string& err) {
     return true;
 }
 
+int PleTable::row_bytes() const { return impl_->rb; }
+int PleTable::row_type() const {
+    if (impl_->mode != PleIo::Ram || impl_->res == nullptr) return -1;
+    switch (impl_->kind) {
+    case Impl::kIq4Nl: return 20;
+    case Impl::kQ8_0: return 8;
+    default: return -1;   // (the separate engram files' other types: gather_batch)
+    }
+}
+void PleTable::gather_raw(const uint32_t* rows, size_t t0, size_t t1, uint8_t* out) const {
+    // (every row a cache miss, most of them a TLB miss too: asked for 24 rows ahead; a row outside the table: zeros,
+    // which decode to zeros in every type row_type names - as gather_batch)
+    const size_t rb = (size_t) impl_->rb, n1 = t1 * PLE_N_HEADS;
+    for (size_t i = t0 * PLE_N_HEADS; i < n1; ++i) {
+        if (i + 24 < n1 && rows[i + 24] < impl_->n_rows) {
+            const uint8_t* p = impl_->data + (size_t) rows[i + 24] * rb;
+            STRATA_PLE_PREFETCH(p);
+            STRATA_PLE_PREFETCH(p + rb - 1);
+        }
+        if (rows[i] < impl_->n_rows) std::memcpy(out + i * rb, impl_->data + (size_t) rows[i] * rb, rb);
+        else std::memset(out + i * rb, 0, rb);
+    }
+}
 bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) {
     if (impl_->pending) { err = "PleTable::gather_batch while a token is in flight"; return false; }
     const size_t n = n_tokens * (size_t) PLE_N_HEADS;
