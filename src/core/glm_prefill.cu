@@ -1313,6 +1313,12 @@ static std::pair<int64_t, int64_t> weight_scratch(const Glm5Geometry& g, bool ha
 }
 static constexpr size_t kPfWorkspace = (size_t) 16 << 20;   // cuBLAS
 
+// a prompt's embedding and PLE rows decoded on the GPU
+static bool raw_rows_on() {
+    static const bool on = [] { const char* v = getenv("STRATA_PREFILL_RAW_ROWS"); return v == nullptr || std::atoi(v) != 0; }();
+    return on;
+}
+
 // a mixer projection the int8 GEMM (q8_dense.hpp) multiplies: Q8_0 as stored, and - qwen4exp, STRATA_PREFILL_Q8D_REQ - a type
 // of 4-6 bits decoded and rounded to int8 with a scale a 32 values, once a layer
 static bool q8d_type(int t, const Glm5Geometry& g) {
@@ -2615,7 +2621,7 @@ bool Glm5Model::lend_slots(const std::function<bool(int, int)>& take, char state
             int rs = -1;
             if (F->shadow_on)
                 for (int s2 = 0; s2 < R.n && rs < 0; ++s2)
-                    if (R.st[(size_t) s2] == FastState::kRFree && R.key[(size_t) s2] >= -1) rs = s2;
+                    if (R.st[(size_t) s2] == FastState::kRFree && !F->shadow_live(R, s2)) rs = s2;
             for (int s2 = 0; s2 < R.n && rs < 0; ++s2)
                 if (R.st[(size_t) s2] == FastState::kRFree) rs = s2;
             if (F->shadow_on) ++F->shadow_copied;
@@ -4198,20 +4204,38 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         const k::PleConsts& consts = F->ple_c;
         std::vector<uint32_t> rows((size_t) T * k::PLE_N_HEADS);
         k::ngram_rows(S->toks_h.data(), prev.data(), T, consts, rows.data());
-        if (F->ple_pf_n < (size_t) T * E) {
+        // (a table in RAM: the rows go to the GPU as they are stored and are decoded there - 47 MB instead of 335 for a
+        // 32K chunk, no FP32 rows on the host; STRATA_PREFILL_RAW_ROWS=0: decoded on the host)
+        const int rt = raw_rows_on() ? F->ple->row_type() : -1;
+        const bool raw = rt >= 0 && k::dequant_bf16_supported(rt) && g.ple_hd % 32 == 0;
+        const size_t rtok = (size_t) k::PLE_N_HEADS * F->ple->row_bytes();   // a token's rows
+        const size_t pf_want = raw ? ((size_t) T * rtok + 3) / 4 : (size_t) T * E;
+        if (F->ple_pf_n < pf_want) {
             if (!glmfast::cuda_ok(cudaStreamSynchronize(s), "glm prompt PLE buffer", e)) return false;
-            if (!glmfast::host_rows_grow(F->ple_pf_h, F->ple_pf_n, F->ple_pf_pageable, (size_t) T * E,
+            if (!glmfast::host_rows_grow(F->ple_pf_h, F->ple_pf_n, F->ple_pf_pageable, pf_want,
                                          "glm prefill: qwen4exp's PLE rows", e))
                 return false;
         }
         // (the previous chunk's copies out of it are long done: every MoE layer syncs the stream)
-        if (!F->ple->gather_batch(rows.data(), (size_t) T, F->ple_pf_h, e)) { e = "qwen4exp: PLE: " + e; return false; }
+        if (raw) {
+            uint8_t* out = reinterpret_cast<uint8_t*>(F->ple_pf_h);
+            const int nj = F->workers != nullptr && T >= 256 ? 16 : 1;
+            const auto job = [&](int j) { F->ple->gather_raw(rows.data(), (size_t) T * j / nj, (size_t) T * (j + 1) / nj, out); };
+            if (nj > 1) F->workers->run(nj, job);
+            else job(0);
+        } else if (!F->ple->gather_batch(rows.data(), (size_t) T, F->ple_pf_h, e)) { e = "qwen4exp: PLE: " + e; return false; }
         for (int t0 = 0; t0 < T; t0 += S->sub) {
             const int tn = std::min(S->sub, T - t0);
             Carve c{S->uni};
             Q4xBufs Q = carve_q4x(c, (size_t) tn, g);
-            cudaMemcpyAsync(Q.emb, F->ple_pf_h + (size_t) t0 * E, (size_t) tn * E * sizeof(float), cudaMemcpyHostToDevice, s);
-            gb::f32_to_f16(Q.emb, Q.emb16, (int64_t) tn * E, s);
+            if (raw) {
+                cudaMemcpyAsync(Q.emb, reinterpret_cast<const uint8_t*>(F->ple_pf_h) + (size_t) t0 * rtok, (size_t) tn * rtok,
+                                cudaMemcpyHostToDevice, s);
+                k::dequant_f16(rt, Q.emb, 0, tn, E, Q.emb16, s);
+            } else {
+                cudaMemcpyAsync(Q.emb, F->ple_pf_h + (size_t) t0 * E, (size_t) tn * E * sizeof(float), cudaMemcpyHostToDevice, s);
+                gb::f32_to_f16(Q.emb, Q.emb16, (int64_t) tn * E, s);
+            }
             hgemm_q(F->ple_key_w, HE, E, Q.emb16, E, Q.key, HE, tn, 0.0f);
             hgemm_q(F->ple_val_w, E, E, Q.emb16, E, Q.val, E, tn, 0.0f);
             k::native_ple_postops_batch(Q.key, S->R + (size_t) t0 * HE, Q.val, F->ple_hist, F->ple_w, Q.qn, Q.gated,
@@ -6743,11 +6767,22 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 S->seed_upd.push_back({F->rtab_key(ckey), 0ull});
                 // (a free RAM slot instead, its copy down at once beside the products, measured slower: V4 0731 4K
                 // prompts 829 -> 815 tok/s - the copies down cost the link's staging copies the same either way)
-                F->ram_of[(size_t) vkey] = c.rs;
-                RC.key[(size_t) c.rs] = vkey;
-                RC.tick[(size_t) c.rs] = F->clock;
-                S->seed_upd.push_back({F->rtab_key(vkey), (unsigned long long) (RC.base + (size_t) c.rs * RC.stride)});
-                seeds.push_back(SeedSwap{c.src, v, c.rs});
+                // (the full RAM tier: the resident's bytes are down there already - its slot goes live, the staged expert's
+                // stays as that one's shadow, and nothing is copied down)
+                const bool sh = F->ram_full && F->ram_of[(size_t) vkey] < 0 && F->shadow_ok(RC, vkey);
+                const int rs = sh ? F->shadow_of[(size_t) vkey] : c.rs;
+                if (sh) {
+                    F->shadow_of[(size_t) vkey] = -1;
+                    RC.st[(size_t) rs] = FastState::kRHold;
+                    RC.st[(size_t) c.rs] = FastState::kRFree;
+                    F->shadow_keep(RC, c.rs, ckey);
+                    ++F->shadow_used;
+                }
+                F->ram_of[(size_t) vkey] = rs;
+                RC.key[(size_t) rs] = vkey;
+                RC.tick[(size_t) rs] = F->clock;
+                S->seed_upd.push_back({F->rtab_key(vkey), (unsigned long long) (RC.base + (size_t) rs * RC.stride)});
+                seeds.push_back(SeedSwap{c.src, v, sh ? -1 : c.rs});
             }
             S->seeded += seeds.size();
             S->seed_layers += !seeds.empty();
@@ -6758,6 +6793,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         const auto seed_down = [&](const std::vector<int>& idx, cudaEvent_t ev) {
             cudaStreamWaitEvent(S->seed_s, ev, 0);
             for (int q : idx)
+                if (seeds[(size_t) q].rs >= 0)
                 cudaMemcpyAsync(RC.base + (size_t) seeds[(size_t) q].rs * RC.stride, P.slot_ptr(seeds[(size_t) q].v),
                                 Ly.blob, cudaMemcpyDeviceToHost, S->seed_s);
         };
@@ -8636,7 +8672,15 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
         // the rows by the disk workers' threads (a 32K chunk's rows took ~100 ms on one thread, the GPU idle);
         // STRATA_GLM_PREFILL_EMB_PAR=0: one thread
         static const bool emb_par = [] { const char* v = getenv("STRATA_GLM_PREFILL_EMB_PAR"); return v == nullptr || std::atoi(v) != 0; }();
+        // (qwen35 and its relatives: the table's rows as they are stored, decoded on the GPU - R holds nothing yet)
+        const bool raw = raw_rows_on() && g.qwen35() && strata::kernels::dequant_bf16_supported(pack_emb_type_) && E % 256 == 0 &&
+                         row_b <= (size_t) E * sizeof(float) && !has_image_rows() && !prism_on();
         const auto row = [&](int t) {
+            if (raw) {
+                std::memcpy(reinterpret_cast<uint8_t*>(S->emb_h) + (size_t) t * row_b,
+                            pack_emb_src_ + (size_t) tokens[(size_t) (i + t)] * row_b, row_b);
+                return;
+            }
             tt->to_float(pack_emb_src_ + (size_t) tokens[(size_t) (i + t)] * row_b, S->emb_h + (size_t) t * E, E);
             if (const float* img = image_row(pos_start + i + t))   // an image's row in place of its <|image|> token
                 std::memcpy(S->emb_h + (size_t) t * E, img, (size_t) E * sizeof(float));
@@ -8655,7 +8699,11 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                          std::chrono::duration<double, std::milli>(emb_tb - emb_ta).count(),
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emb_tb).count());
         // the embedding lands in x (free until the first layer's gates write it) and fans out to the 4 streams
-        cudaMemcpyAsync(S->x, S->emb_h, (size_t) T * E * sizeof(float), cudaMemcpyHostToDevice, fast_->cs);
+        if (raw) {
+            cudaMemcpyAsync(S->R, S->emb_h, (size_t) T * row_b, cudaMemcpyHostToDevice, fast_->cs);
+            strata::kernels::dequant_f32(pack_emb_type_, S->R, 0, T, E, S->x, fast_->cs);
+        } else
+            cudaMemcpyAsync(S->x, S->emb_h, (size_t) T * E * sizeof(float), cudaMemcpyHostToDevice, fast_->cs);
         if (S->toks_d != nullptr)   // (pageable source: the copy completes before the call returns)
             cudaMemcpyAsync(S->toks_d, tokens.data() + i, (size_t) T * sizeof(int), cudaMemcpyHostToDevice, fast_->cs);
         // deepseek41: which rows of the chunk are images (the router's exp_probs_b_vl); none: route takes the plain bias

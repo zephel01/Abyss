@@ -157,6 +157,7 @@ jobs:
           ls -la "$d"
           cp LICENSE "$d/LICENSE-Abyss.txt"
           cp ops/prebuilt/NOTICE-NVIDIA.txt "$d/"
+          python3 ops/prebuilt/third_party.py "$d/LICENSES-THIRD-PARTY.txt"
           python3 - "$d" <<'EOF'
           import json, os, sys
           d = sys.argv[1]
@@ -265,6 +266,8 @@ jobs:
           Get-ChildItem $d | Format-Table Name, Length
           Copy-Item LICENSE "$d\LICENSE-Abyss.txt"
           Copy-Item ops\prebuilt\NOTICE-NVIDIA.txt $d
+          python ops/prebuilt/third_party.py "$d\LICENSES-THIRD-PARTY.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $files = (Get-ChildItem $d | ForEach-Object Name) + "PREBUILT.json" | Sort-Object
           @{ version = (Get-Content VERSION -Raw).Trim(); commit = $env:GITHUB_SHA; platform = "windows-x64";
              cuda = $env:CUDA_MM; archs = @(86, 89, 120); driver_min = 580; driver_recommended = 610;

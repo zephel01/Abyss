@@ -791,6 +791,7 @@ struct Glm5Model::FastState {
     // that is still there means nobody wrote the slot since.  The prompt path's lending (lend_slots' park) then puts
     // an expert that leaves VRAM into the RAM tier by a table edit, not a D2H copy (the weights never change).
     bool shadow_on = false;
+    bool ram_full = false;       // STRATA_GLM_RAM_FULL: the tier has a slot for every expert, VRAM's residents' as shadows
     std::vector<int> shadow_of;  // key -> the free RAM slot holding its bytes, -1 (checked against the slot's mark)
     uint64_t shadow_used = 0, shadow_copied = 0, shadow_bad = 0;
     static int shadow_mark(int key) { return -(key + 2); }
@@ -798,6 +799,11 @@ struct Glm5Model::FastState {
         if (!shadow_on) return false;
         const int rs = shadow_of[(size_t) key];
         return rs >= 0 && rs < R.n && R.st[(size_t) rs] == kRFree && R.key[(size_t) rs] == shadow_mark(key);
+    }
+    // a free slot whose mark still counts (not a second copy, or one of an expert the tier holds in another slot)
+    bool shadow_live(const RamClass& R, int rs) const {
+        const int k = -R.key[(size_t) rs] - 2;
+        return k >= 0 && ram_of[(size_t) k] < 0 && shadow_of[(size_t) k] == rs;
     }
     // a slot that goes free with `key`'s whole bytes in it (the caller frees it: st = kRFree)
     void shadow_keep(RamClass& R, int rs, int key) {

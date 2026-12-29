@@ -628,7 +628,7 @@ Maya's GLM-5.3-Flash runner, expert tiers, prompt path, server and dashboard are
 (llama.cpp's `deepseek4` architecture) and V4.1 (`deepseek41`) are added next to GLM-5.3-Flash. Maya's own README and documentation are kept in
 [docs/maya/](docs/maya/README.md). The DeepSeek V4 math follows [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
 implementation, and the quantized model is [unsloth](https://huggingface.co/unsloth)'s. The V4.1 port follows
-antirez's DwarfStar (ds4) and llama.cpp's V4.1 pull request; its GGUFs are nazeshinjite's and mrfakename's, and its
+antirez's DwarfStar (ds4; MIT, [third_party/ds4](third_party/ds4/README.md)) and llama.cpp's V4.1 pull request; its GGUFs are nazeshinjite's and mrfakename's, and its
 quality reference is Lucebox's held-out set. The DSpark drafter is DeepSeek's (the official V4 Flash drafter),
 extracted with [Entrpi/ds4](https://github.com/Entrpi/ds4)'s `gguf-tools` and published as GGUF by bleysg (MIT); its
 forward follows antirez's ds4 and llama.cpp's dflash. EXL3 support is Maya's (@needmorevram), after

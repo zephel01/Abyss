@@ -2140,7 +2140,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         }
         F->left.assign((size_t) NL * g.n_expert, 0);
         std::vector<size_t> cls_stride;
-        std::vector<double> cls_weight;
+        std::vector<double> cls_weight, cls_full;   // (cls_full: every expert of the class)
         for (int il = l0_; il < lt_; ++il) {
             if (!F->L[(size_t) il].moe) continue;
             const size_t st = (F->L[(size_t) il].blob + 4095u) & ~(size_t) 4095u;
@@ -2151,8 +2151,10 @@ bool Glm5Model::fast_setup(std::string& err) {
                 c = (int) cls_stride.size();
                 cls_stride.push_back(st);
                 cls_weight.push_back(0.0);
+                cls_full.push_back(0.0);
             }
             F->layer_rc[(size_t) il] = c;
+            cls_full[(size_t) c] += (double) g.n_expert * (double) st;
             // (the experts its main slots cannot hold: the pool's lendable tail counts as not held - a prompt
             // borrows it, and the experts there go to RAM meanwhile, prefill_lend)
             // (elastic KV: only the core slots count - the elastic ranks' experts come to this tier when the KV
@@ -2365,6 +2367,29 @@ bool Glm5Model::fast_setup(std::string& err) {
                 return false;
             }
         const bool tier_numa = !F->md.ram_direct || numa_nodes().size() >= 2;
+        // THE FULL TIER (STRATA_GLM_RAM_FULL; NVIDIA, a discrete card, the whole model on one GPU): with RAM for every
+        // expert and 16 GB over, the tier has a slot for the ones VRAM holds too, and their bytes stay there as shadows
+        // (glm_fast_state.hpp): what leaves VRAM - for a prompt's buffers, or for a warmer expert - is a table edit, not a
+        // copy down the link.  Exclusive tiers save RAM a 64 GB machine does not have; a 192 GB one read 4 GB back a prompt
+        {
+            double fsum = 0;
+            for (double w : cls_full) fsum += w;
+            const char* v = getenv("STRATA_GLM_RAM_FULL");
+            const char* sv = getenv("STRATA_GLM_LEND_SHADOW");
+#if defined(STRATA_USE_HIP)
+            const bool def = false;
+#else
+            const bool def = true;
+#endif
+            const bool want = v != nullptr && v[0] != '\0' ? std::atoi(v) != 0 : def;
+            F->ram_full = want && !(sv != nullptr && sv[0] == '0') && !F->unified_memory && !F->ram_resident && !staging_only &&
+                          part_ == 0 && l0_ == 0 && l1_ >= g.n_layers && wsum > 0 && fsum > wsum &&
+                          (double) budget >= fsum + 16.0 * 1073741824.0;
+            if (F->ram_full) {
+                if (!F->shadow_on) F->shadow_of.assign((size_t) NL * g.n_expert, -1);
+                F->shadow_on = true;
+            }
+        }
         F->rc.assign(cls_stride.size(), FastState::RamClass{});
         std::vector<int64_t> cls_least(cls_stride.size(), 0);
         for (size_t c = 0; c < cls_stride.size() && wsum > 0; ++c) {
@@ -2377,7 +2402,9 @@ bool Glm5Model::fast_setup(std::string& err) {
             // card: 288 of 288 slots a layer, or a split across many GPUs) that is a few spares' worth - below the floor
             // for a class of one layer (the NextN block), which then never allocated and stopped the start ("did not
             // allocate")
-            const int64_t cap = std::max<int64_t>(1, (int64_t) (cls_weight[c] / (double) R.stride)) + 16;
+            const int64_t cap = std::max<int64_t>(1, (int64_t) ((F->ram_full ? std::max(cls_full[c], cls_weight[c]) : cls_weight[c]) /
+                                                               (double) R.stride)) + 16;
+            if (F->ram_full) n = cap;   // (the budget holds every class whole)
             n = std::min<int64_t>(n, cap);
             const int64_t least = std::min<int64_t>(16, cap);   // the floor, or the whole cap when that is smaller
             void* p = nullptr;
@@ -5421,7 +5448,7 @@ bool Glm5Model::fast_warm(std::string& err) {
             const auto& P = F->lp[(size_t) J.il];
             const int c = F->layer_rc[(size_t) J.il];
             const int key = J.il * g.n_expert + J.e;
-            if (c < 0 || F->slot_of[(size_t) key] < P.n_main || rleft[(size_t) c] <= 0) continue;
+            if (c < 0 || (F->slot_of[(size_t) key] < P.n_main && !F->ram_full) || rleft[(size_t) c] <= 0) continue;
             auto& R = F->rc[(size_t) c];
             while (rend[(size_t) c] >= 0 && R.st[(size_t) rend[(size_t) c]] != FastState::kRFree) --rend[(size_t) c];
             if (rend[(size_t) c] < 0) continue;
@@ -7615,6 +7642,26 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             }
             if (v < 0) break;
             const int vkey = il * g.n_expert + P.key[(size_t) v];
+            if (F->ram_full && F->ram_of[(size_t) vkey] < 0 && F->shadow_ok(R, vkey)) {
+                // its bytes are in RAM already: the slot is a spare at once, as a dropped expert's below
+                const int rs = F->shadow_of[(size_t) vkey];
+                F->shadow_of[(size_t) vkey] = -1;
+                upd(F->tab_key(vkey), 0ull);
+                F->slot_of[(size_t) vkey] = -1;
+                R.key[(size_t) rs] = vkey;
+                R.tick[(size_t) rs] = F->clock;
+                R.st[(size_t) rs] = FastState::kRHold;
+                F->ram_of[(size_t) vkey] = rs;
+                upd(F->rtab_key(vkey), (unsigned long long) (R.base + (size_t) rs * R.stride));
+                ++P.evictions;
+                P.st[(size_t) v] = FastState::kSpare;
+                P.key[(size_t) v] = -1;
+                P.spare[j] = v;
+                upd(F->spare_key(il, j), (unsigned long long) P.slot_ptr(v));
+                F->demotions.fetch_add(1, std::memory_order_relaxed);
+                ++F->shadow_used;
+                continue;
+            }
             // demote it into the RAM tier: a free slot, else the RAM tier's victim (if colder than it)
             int rs = -1;
             uint32_t rc_min = UINT32_MAX;
@@ -7622,7 +7669,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
                 if (R.st[(size_t) s2] == FastState::kRFree) {
                     rs = s2;
                     rc_min = 0;
-                    break;
+                    if (!F->ram_full || !F->shadow_live(R, s2)) break;   // (not another expert's shadow, if there is one)
                 }
             if (rs < 0 && F->ram_resident) {
                 // no free RAM slot: keep the VRAM expert (nothing drops to disk); the spare is refilled later
@@ -8113,11 +8160,27 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
                     ++filled;
                 } else if (c.cold_slot >= 0 && (decayed ? c.hot > c.cold + bg_dmargin
                                                         : (uint64_t) c.hot >= (uint64_t) bg_ratio * std::max<uint32_t>((uint32_t) c.cold, 1u) + bg_margin)) {
+                    const int vkey = c.il * NE + P.key[(size_t) c.cold_slot];
+                    if (F->ram_full && F->ram_of[(size_t) vkey] < 0 && F->shadow_ok(R, vkey)) {   // (as step 3: no copy)
+                        const int rs = F->shadow_of[(size_t) vkey];
+                        F->shadow_of[(size_t) vkey] = -1;
+                        upd(F->tab_key((size_t) vkey), 0ull);
+                        F->slot_of[(size_t) vkey] = -1;
+                        R.key[(size_t) rs] = vkey;
+                        R.tick[(size_t) rs] = F->clock;
+                        R.st[(size_t) rs] = FastState::kRHold;
+                        F->ram_of[(size_t) vkey] = rs;
+                        upd(F->rtab_key((size_t) vkey), (unsigned long long) (R.base + (size_t) rs * R.stride));
+                        P.st[(size_t) c.cold_slot] = FastState::kFree;
+                        P.key[(size_t) c.cold_slot] = -1;
+                        ++F->shadow_used;
+                        ++issued;
+                        continue;
+                    }
                     int rs = -1;
                     for (int s2 = 0; s2 < R.n && rs < 0; ++s2)
                         if (R.st[(size_t) s2] == FastState::kRFree) rs = s2;
                     if (rs < 0) continue;
-                    const int vkey = c.il * NE + P.key[(size_t) c.cold_slot];
                     P.st[(size_t) c.cold_slot] = FastState::kDraining;   // (still live in VRAM until the copy landed)
                     R.st[(size_t) rs] = FastState::kRDemote;
                     R.key[(size_t) rs] = vkey;
