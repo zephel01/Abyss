@@ -1497,8 +1497,12 @@ static bool cols_order_env() {
 //    R9700, DeepSeek V4.1 UD-IQ1_S decode, rocprofv3): slower - 8.78 ms a token split 4 ways, 8.2 split 2, 7.45 one
 //    warp a row (475 -> 562 GB/s).  (Measured and not taken: DeepSeek V4.1's F32 routers, 384 rows, 4 warps a row on
 //    gfx12 - 19.3 -> 18.6 us, a small GEMV's floor there)
+//  - rows_wave: a verify window's Q8_0 rows two or four a warp (mvn_kernel_t2) from 2 columns, the same bits.  gfx12
+//    (AI PRO R9700, Qwen4-35B-A3B, 3 columns, rocprofv3): 2048 x 1024 21 -> 7 us, 4096 x 2048 32 -> 24 (float rows four
+//    a warp: slower, 8.8 -> 16.7).  RTX 5090: slower for Q8_0 (mvn_mv).  STRATA_GLM_MVN_ROWS_WAVE (0 / 1) overrides
 struct MvTune {
     bool q6k_split = true;
+    bool rows_wave = false;
 };
 static const MvTune& mv_tune() {
     static thread_local int dev = -1;
@@ -1516,11 +1520,15 @@ static const MvTune& mv_tune() {
         const bool gfx12 = std::strncmp(arch, "gfx12", 5) == 0;   // RDNA 4 (gfx1200 / gfx1201)
         const bool gfx1100 = std::strncmp(arch, "gfx1100", 7) == 0; // RX 7900 XT / XTX: 1 warp a row measured best (abyss_gpu_tune)
         t.q6k_split = !(gfx12 || gfx1100);
+        t.rows_wave = gfx12;
 #else
         std::snprintf(arch, sizeof arch, "sm_%d%d", prop.major, prop.minor);
 #endif
     }
     if (const char* v = getenv("STRATA_GLM_MV_Q6K_SPLIT")) t.q6k_split = std::atoi(v) != 0;
+#if defined(STRATA_USE_HIP)
+    if (const char* v = getenv("STRATA_GLM_MVN_ROWS_WAVE")) t.rows_wave = std::atoi(v) != 0;
+#endif
     std::fprintf(stderr, "glm fast: dense GEMV tune for device %d (%s, %d CUs): Q6_K %s\n", d, arch,
                  prop.multiProcessorCount, t.q6k_split ? "4 warps a row (up to 4,096 blocks)" : "a warp a row");
     return t;
@@ -6090,8 +6098,11 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             // only by default: Q8_0 measured slower two rows a warp - RTX 5090, synthetic rows, 7 columns: 6656 x 19968
             // 145 -> 270 us, 19968 x 6656 gate+up 227 -> 284, while Q4_K / Q5_K / Q6_K gained 15-32%.  =2: Q8_0 too)
             static const int two_env = [] { const char* v = getenv("STRATA_GLM_MVN_2ROW"); return v == nullptr ? 1 : std::atoi(v); }();
-            const bool two = two_env != 0 && nc >= 3 && (T == 12 || T == 14 || T == 13 || (T == 8 && two_env == 2));
-            static const int rows_w = [] { const char* v = getenv("STRATA_GLM_MVN_ROWS"); return v && std::atoi(v) == 4 ? 4 : 2; }();
+            const bool q8w = T == 8 && two_env == 1 && mv_tune().rows_wave;
+            const bool two = two_env != 0 && ((nc >= 3 && (T == 12 || T == 14 || T == 13 || (T == 8 && two_env == 2))) || q8w);
+            static const int rows_env = [] { const char* v = getenv("STRATA_GLM_MVN_ROWS"); return v ? (std::atoi(v) == 4 ? 4 : 2) : 0; }();
+            // (rows_wave: four where the split leaves short parts on many rows - a shared expert's gate + up)
+            const int rows_w = rows_env != 0 ? rows_env : q8w && split == 4 && acc >= 64 ? 4 : 2;
             // Q4_K with a pack scratch set (gf::mvn_pack_scratch - Muse-Glimmer's verify window): the activations packed
             // a dot call, mvn_kernel_q4p - the same bits.  STRATA_GLM_MVN_PACK=0: off; =n: from n columns (default 2)
             static const int pack_min = [] { const char* v = getenv("STRATA_GLM_MVN_PACK"); return v == nullptr ? 2 : std::atoi(v); }();
@@ -6163,8 +6174,14 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
 #define GF_MVNR(TT, SP, NC)                                                              \
                 { if (rows_w == 4) mvn_kernel_t2<TT, SP, NC, 4><<<acc, 256, 0, s>>>(b);  \
                   else mvn_kernel_t2<TT, SP, NC, 2><<<acc, 256, 0, s>>>(b); }
+#if defined(STRATA_USE_HIP)
+#define GF_MVNR_2(TT, SP) case 2: GF_MVNR(TT, SP, 2) break;
+#else
+#define GF_MVNR_2(TT, SP)
+#endif
 #define GF_MVN2(TT, SP)                                                                  \
                 switch (nc) {                                                            \
+                    GF_MVNR_2(TT, SP)                                                    \
                     case 3: GF_MVNR(TT, SP, 3) break;                                    \
                     case 4: GF_MVNR(TT, SP, 4) break;                                    \
                     case 5: GF_MVNR(TT, SP, 5) break;                                    \
@@ -6183,6 +6200,7 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
 #undef GF_MVN2T
 #undef GF_MVN2
 #undef GF_MVNR
+#undef GF_MVNR_2
                 continue;
             }
 #define GF_MVNS(TT, SP)                                                                  \
