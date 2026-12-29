@@ -1112,6 +1112,9 @@ struct Glm5Model::FastState {
     const unsigned int* hc_cpu_seq = nullptr;
     const void* hc_cpu_ans = nullptr;
     glmfast::LayerGraphs kda_graphs;
+    // nemochonk's fork (STRATA_NC_FORK): a layer's routed experts run on nc_side beside the mixer and the shared expert
+    cudaStream_t nc_side = nullptr;
+    cudaEvent_t nc_ev_fork = nullptr, nc_ev_join = nullptr;
     struct NcGraph {   // nemochonk's runs of GDP layers (STRATA_NC_GRAPH): the graph, the update it leaves for the next read
         CapturedGraph g;
         unsigned long long plan = 0;

@@ -104,10 +104,24 @@ struct PdlCapture {
     PdlCapture& operator=(const PdlCapture&) = delete;
 };
 
+// No PDL attribute on this thread's launches while one lives: the first launch after a cudaStreamWaitEvent - its
+// griddepcontrol.wait covers the kernel before it in its own stream, not the event's
+inline int& pdl_off_depth() {
+    static thread_local int d = 0;
+    return d;
+}
+struct PdlOff {
+    bool on;
+    explicit PdlOff(bool want = true) : on(want) { if (on) ++pdl_off_depth(); }
+    ~PdlOff() { if (on) --pdl_off_depth(); }
+    PdlOff(const PdlOff&) = delete;
+    PdlOff& operator=(const PdlOff&) = delete;
+};
+
 #if !defined(STRATA_USE_HIP)
 // a launch on s may carry the PDL attribute: PDL on and the stream not captured, or captured inside a PdlCapture
 inline bool pdl_attr_ok(cudaStream_t s) {
-    if (!pdl_enabled()) return false;
+    if (pdl_off_depth() > 0 || !pdl_enabled()) return false;
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(s, &cs) != cudaSuccess) return false;
     return cs == cudaStreamCaptureStatusNone || (cs == cudaStreamCaptureStatusActive && pdl_capture_depth() > 0);

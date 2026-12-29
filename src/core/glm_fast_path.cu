@@ -5861,6 +5861,10 @@ void Glm5Model::fast_destroy() {
     if (F->copy) cudaStreamDestroy(F->copy);
     if (F->copy2) cudaStreamDestroy(F->copy2);
     if (F->ps) cudaStreamDestroy(F->ps);
+    F->nc_graphs.clear();
+    if (F->nc_side) cudaStreamDestroy(F->nc_side);
+    if (F->nc_ev_fork) cudaEventDestroy(F->nc_ev_fork);
+    if (F->nc_ev_join) cudaEventDestroy(F->nc_ev_join);
     {   // (a trial in flight on this card ends with it)
         const void* me = F;
         g_adapt_trial_owner.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel);

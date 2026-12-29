@@ -448,7 +448,66 @@ bool Glm5Model::fast_nc_dense(int il, std::string& err) {
 }
 
 // the latent MoE of layer il: f = the FFN read in F->x / F->xq, sc = the shortcut read in the scratch (fast_nc_layers)
-bool Glm5Model::fast_nc_moe(int il, std::string& err) {
+// STRATA_NC_FORK (default 1): the MoE's router, latent and experts read the shortcut `sc`, taken BEFORE the mixer's write
+// - so they need nothing of the mixer.  The route goes first (its misses leave for the host at once), the wait, the
+// fetches and the device's experts run on a second stream while cs runs the mixer and the shared expert; cs joins before
+// the CPU lane's answer.  The same launches on the same inputs, but for one GEMV launch split in two: the shared expert's
+// up alone (< 256 blocks) takes mv's four-warps-a-row kernel, whose sums round apart from the joint launch's (order of work after Basalt's mistral5
+// session, MIT, third_party/basalt).  0: one stream
+bool Glm5Model::nc_fork_on() {
+    static const bool env = [] { const char* v = getenv("STRATA_NC_FORK"); return v == nullptr || std::atoi(v) != 0; }();
+    FastState* F = fast_;
+    if (!env || F->prof_on || F->disk_lane) return false;
+    if (F->nc_side == nullptr) {
+        if (cudaStreamCreateWithPriority(&F->nc_side, cudaStreamNonBlocking, -1) != cudaSuccess ||
+            cudaEventCreateWithFlags(&F->nc_ev_fork, cudaEventDisableTiming) != cudaSuccess ||
+            cudaEventCreateWithFlags(&F->nc_ev_join, cudaEventDisableTiming) != cudaSuccess) {
+            cudaGetLastError();
+            F->nc_side = nullptr;
+            return false;
+        }
+    }
+    return true;
+}
+void Glm5Model::nc_fork_begin() {
+    FastState* F = fast_;
+    cudaEventRecord(F->nc_ev_fork, F->cs);
+    cudaStreamWaitEvent(F->nc_side, F->nc_ev_fork, 0);
+    std::swap(F->cs, F->nc_side);
+}
+void Glm5Model::nc_fork_end() {
+    FastState* F = fast_;
+    cudaEventRecord(F->nc_ev_join, F->cs);
+    std::swap(F->cs, F->nc_side);
+}
+void Glm5Model::nc_fork_join() { cudaStreamWaitEvent(fast_->cs, fast_->nc_ev_join, 0); }
+
+bool Glm5Model::nc_moe_fork(int il, std::string& err) {
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const auto& Ly = F->L[(size_t) il];
+    const int E = g.n_embd, X = g.exp_dim();
+    const NcCarve c = nc_carve(g);
+    float *sc = nc_buf_ + c.sc, *lat = nc_buf_ + c.lat;
+    const void* scq_in = nullptr;
+    if (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type)) {
+        if (!nc_scq_done_) gf::quantize_q8_1(sc, (void*) (nc_buf_ + c.scq), E, s);
+        scq_in = (void*) (nc_buf_ + c.scq);
+    }
+    gf::MvJob j[2];
+    j[0] = {Ly.router, scq_in, sc, F->rlog, nullptr, 1.0f, Ly.router_type, E, g.n_expert};
+    j[1] = {Ly.nc_lat_down.q, scq_in, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
+    if (!gf::mv(j, 2, s)) { err = "nemochonk: the router / latent projections"; return false; }
+    nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
+    nc_fork_begin();
+    const bool ok = nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err, 1);
+    nc_fork_end();
+    return ok;
+}
+
+// forked: nc_moe_fork ran the route and the device's experts
+bool Glm5Model::fast_nc_moe(int il, std::string& err, bool forked) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -463,7 +522,7 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
     // the router, the latent projection (both on sc) and the shared expert's up (on f)
     const void* scq_in = nullptr;
-    if (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type)) {
+    if (!forked && (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type))) {
         if (!nc_scq_done_) gf::quantize_q8_1(sc, scq, E, s);   // (hc_step wrote it with the read)
         scq_in = scq;
     }
@@ -471,13 +530,13 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     j[0] = {Ly.router, scq_in, sc, F->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
     j[1] = {Ly.nc_lat_down.q, scq_in, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
     j[2] = {Ly.nc_sh_up.q, F->xq, F->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
-    if (!gf::mv(j, 3, s)) { err = "nemochonk: the router / latent / shared expert projections"; return false; }
+    if (!(forked ? gf::mv(j + 2, 1, s) : gf::mv(j, 3, s))) { err = "nemochonk: the router / latent / shared expert projections"; return false; }
     if (F->prof_on) F->mark("nc_moe_mv");
     if (dumps) {
         nc_dump(s, "ffn_moe_logits", il, F->rlog, NE);
         nc_dump(s, "ffn_latent", il, lat, X);
     }
-    nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
+    if (!forked) nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
     // the shared expert while the fetches run: ReLU^2, its down -> sh_out
     const void* shq_in = nullptr;
     if (quantized(Ly.nc_sh_down.type)) {
@@ -494,7 +553,8 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     gf::MvJob sd = {Ly.nc_sh_down.q, shq_in, sh, F->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
     if (!gf::mv(&sd, 1, s)) { err = "nemochonk: the shared expert's down"; return false; }
     if (F->prof_on) F->mark("nc_shexp");
-    if (!nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err)) return false;
+    if (forked) nc_fork_join();
+    if (!nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err, forked ? 2 : 3)) return false;
     if (dumps) {
         nc_dump(s, "ffn_moe_out", il, nc_buf_ + c.yl, X);
         nc_dump(s, "shared", il, F->sh_out, E);
@@ -551,7 +611,8 @@ void Glm5Model::nc_moe_route(int il, const float* rlog, const float* lat, float*
 // ... and its experts: the wait, the fetch, ReLU^2(up) -> down in the latent (hq: the h rows' q8_1, yl: the routed
 // sum), then nc_moe_up.  hq null: the wait and the fetch alone (the window's column-batched launches follow)
 bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void* hq, float* yl, const float* sh_out,
-                               float* ffn, std::string& err) {
+                               float* ffn, std::string& err, int part) {
+    // part: 1 to moe_down (the fork's stream), 2 from the CPU lane's answer on (after the join), 3 both
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -564,7 +625,11 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
         md.pf_dst = F->pf_buf[il & 1] + 8;
         md.pf_n = F->pf_n_buf[il & 1];
     }
-    gf::moe_wait(md, X, s);
+    if (part & 1) {
+    {
+        strata::kernels::PdlOff first(part == 1);   // (behind the fork's event)
+        gf::moe_wait(md, X, s);
+    }
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_wait" : "moe_wait");
     gf::moe_fetch(md, g.n_exp_used, Ly.blob, s);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_fetch" : "moe_fetch");
@@ -574,6 +639,9 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_gate_up" : "moe_gate_up");
     gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_down" : "moe_down");
+    }
+    if (part == 1) return true;
+    strata::kernels::PdlOff joined(part == 2);   // (behind the join's event: this launch and the few after it)
     // the CPU lane's experts last (the device's own rows ran while the CPU worked): yl += its sum, X rows.  Always in
     // this layer - no expert deferral (STRATA_GLM_DEFER) here: the routed norm below needs the whole sum.  (nc_moe_route's
     // rule)
@@ -633,6 +701,7 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
     if (dumps) nc_dump(s, "inp_streams", 0, state_, (int64_t) hc * E);
     // (fused: a sublayer's update waits in `pend` for the next read's launch)
     const bool fuse = nc_fuse() && !dumps && force == nullptr && E <= 8192 && E % 32 == 0;
+    const bool fork = fuse && nc_fork_on();
     struct { const float *M = nullptr, *w = nullptr, *u = nullptr; } pend;
     const auto step = [&](const nk::HcRead& a, const nk::HcRead& b) {
         if (!nk::hc_step(state_, hc * E, pend.M, pend.w, pend.u, E, a, b, g.norm_eps, hc, E, 1, s)) return false;
@@ -662,6 +731,8 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
         if (!fuse && Ly.nc_ffn == 2) nk::hc_read(state_, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, nc_buf_ + c.sc, s);
         if (F->prof_on) F->mark("nc_read");
         if (dumps) nc_dump(s, "attn_norm", il, F->x, E);
+        const bool forked = fork && Ly.nc_ffn == 2;
+        if (forked && !nc_moe_fork(il, err)) return false;
         if (!(Ly.recr ? fast_nc_gdp(il, err) : fast_nc_mqa(il, p, err))) return false;
         if (dumps) nc_dump(s, "mixer", il, F->mixer, E);
         if (fuse) pend = {Ly.nc_mix[0], Ly.nc_wr[0], F->mixer};
@@ -674,7 +745,7 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
             read(Ly.nc_rd[1], Ly.post_norm, F->x, F->xq, fq);
             if (F->prof_on) F->mark("nc_read");
             if (dumps) nc_dump(s, "ffn_norm", il, F->x, E);
-            if (!(Ly.nc_ffn == 1 ? fast_nc_dense(il, err) : fast_nc_moe(il, err))) return false;
+            if (!(Ly.nc_ffn == 1 ? fast_nc_dense(il, err) : fast_nc_moe(il, err, forked))) return false;
             if (dumps) nc_dump(s, "ffn_out", il, F->ffn, E);
             if (fuse) pend = {Ly.nc_mix[1], Ly.nc_wr[1], F->ffn};
             else nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);

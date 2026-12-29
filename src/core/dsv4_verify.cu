@@ -2749,6 +2749,9 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     for (int t = 0; t < T; ++t)
         for (int k = 1; k < hc; ++k)
             gf::copy_floats(V->R + (size_t) t * ldr + (size_t) k * E, V->emb + (size_t) t * E, E, s);
+    static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
+    const bool fork = merge && nc_fork_on();   // (nc_moe_fork's order: the routes, then the experts beside the mixer)
     int li = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -2786,6 +2789,38 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         // the MoE's shortcut reads, before the mixer's write
         if (!fuse && Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
         if (F->prof_on) F->mark("vn_read");
+        // the columns' experts to the down product, on cs or the fork's stream
+        const auto experts = [&](cudaStream_t q) {
+            {
+                strata::kernels::PdlOff first(q != s);
+                gf::moe_wait_fetch_cols(V->md_d, T, X, g.n_exp_used, Ly.blob, q);
+            }
+            if (F->prof_on) F->mark("vn_fetch");
+        };
+        const auto products = [&](cudaStream_t q) {
+            gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), latq,
+                                 q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
+                                 q, Ly.nv_scale, Ly.up_type);
+            if (F->prof_on) F->mark("vn_gate_up");
+            gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
+                              nullptr, yl, (size_t) X, q, Ly.nv_scale);
+            if (F->prof_on) F->mark("vn_down");
+        };
+        const bool forked = fork && Ly.nc_ffn == 2;
+        if (forked) {
+            if (sq && !fuse) gf::quantize_q8_1(sc, scq, T * E, s);
+            gf::MvJob j[2];
+            j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
+            j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
+            if (!glm_mvn(j, 2, T, s)) { err = "nemochonk verify: the router / latent projections"; return false; }
+            for (int t = 0; t < T; ++t)
+                nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
+                             T - 1 - t);
+            nc_fork_begin();
+            experts(F->cs);
+            products(F->cs);
+            nc_fork_end();
+        }
         if (Ly.recr) {
             float* proj = V->q35_qkv + (size_t) li * TM * C;   // a column's q | k x steps | v x steps
             float* ba = V->q35_rows + (size_t) li * TM * C;    // ... its beta logits (heads x steps) | alpha logits (heads)
@@ -2866,12 +2901,12 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             if (!glm_mvn(&dn, 1, T, s)) { err = "nemochonk verify: the dense FFN's down"; return false; }
             if (F->prof_on) F->mark("vn_dense");
         } else {                // the latent MoE: the projections over the columns, the routes and experts a column
-            if (sq && !fuse) gf::quantize_q8_1(sc, scq, T * E, s);
+            if (sq && !fuse && !forked) gf::quantize_q8_1(sc, scq, T * E, s);
             gf::MvJob j[3];
             j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
             j[2] = {Ly.nc_sh_up.q, V->xq, V->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
-            if (!glm_mvn(j, 3, T, s)) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
+            if (!(forked ? glm_mvn(j + 2, 1, T, s) : glm_mvn(j, 3, T, s))) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
             if (F->prof_on) F->mark("vn_moe_mv");
             const bool dq = quant(Ly.nc_sh_down.type);
             if (dq && fuse) nk::relu2_q8(sh, sh, shq, T * FS, s);
@@ -2883,19 +2918,15 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             // columns (moe_gate_up_cols / moe_down_cols: a column's blocks as its own launch's), or a column at a time
             // when the columns share a scratch set (a fetch would land on another column's experts)
             // (the CPU lane's share of the columns: queued by the routes - win_more - and answered together)
-            for (int t = 0; t < T && own; ++t)
+            for (int t = 0; t < T && own && !forked; ++t)
                 nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
                              T - 1 - t);
             if (!glm_mvn(&sd, 1, T, s)) { err = "nemochonk verify: the shared expert's down"; return false; }
             if (F->prof_on) F->mark("vn_shexp");
             // (STRATA_NC_WIN_MERGE, default 1: the columns' waits and fetches in one launch and the CPU lane's answers
             // in one - moe_wait_fetch_cols / moe_cpu_wait_cols, the same copies and adds; 0: a launch a column each)
-            static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
-            const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
-            if (merge) {
-                gf::moe_wait_fetch_cols(V->md_d, T, X, g.n_exp_used, Ly.blob, s);
-                if (F->prof_on) F->mark("vn_fetch");
-            }
+            if (forked) nc_fork_join();
+            else if (merge) experts(s);
             for (int t = 0; t < T && !merge; ++t) {
                 const gf::MoeDev* md = &V->md[(size_t) t];
                 void* hq = (uint8_t*) V->hq + (size_t) t * V->hq_n;
@@ -2904,13 +2935,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                     V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err)) return false;
             }
             if (cols) {
-                gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), latq,
-                                     q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
-                                     s, Ly.nv_scale, Ly.up_type);
-                if (F->prof_on) F->mark("vn_gate_up");
-                gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
-                                  nullptr, yl, (size_t) X, s, Ly.nv_scale);
-                if (F->prof_on) F->mark("vn_down");
+                if (!forked) products(s);
+                strata::kernels::PdlOff joined(forked);   // (behind the join's event)
                 // ... and the CPU lane's answers, in request order: yl += its sum (as nc_moe_experts')
                 if (nc_lane(il, true) && merge && V->md[0].cpu_seq != nullptr) {
                     gf::CpuWaitCols cw;

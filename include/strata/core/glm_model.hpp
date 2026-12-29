@@ -1188,7 +1188,7 @@ public:
     bool fast_nc_gdp(int il, std::string& err);
     bool fast_nc_mqa(int il, int64_t p, std::string& err);
     bool fast_nc_dense(int il, std::string& err);
-    bool fast_nc_moe(int il, std::string& err);
+    bool fast_nc_moe(int il, std::string& err, bool forked = false);
     void nc_free();
     // the prompt path (nemochonk_prefill.cu; prefill_half's nc branches): nc_prompt_ok - every projection has an FP16
     // decode; nc_prompt_read - a site's stream write / read over the chunk's rows (0: the attention's read and a MoE
@@ -1214,7 +1214,7 @@ public:
     // (STRATA_NC_WIN_LANE=0: a window's experts on the GPU, as before v1.3.282); never the MTP block's
     bool nc_lane(int il, bool window) const;
     bool nc_moe_experts(int il, const void* vmd, const float* latq, void* hq, float* yl, const float* sh_out, float* ffn,
-                        std::string& err);
+                        std::string& err, int part = 3);
     bool nc_moe_up(int il, const float* yl, const float* sh_out, float* ffn, std::string& err, bool win = false);
     // the MTP block (blk.<n_layers>, load_mtp) as the drafter behind qwen35_fast_path.cu's q35_mtp_* hooks:
     // ---- nh (nemotron_fast_path.cu): a layer's Mamba-2 / attention / shared-expert weights (from qwen35_bind), the
@@ -1245,6 +1245,11 @@ public:
     void verify_rewind_nh(int kept);
     float* nc_mt_ = nullptr;       // the drafter's rows / the window's scratch (nc_alloc carves it; null: no MTP block)
     float* nc_buf_ = nullptr;      // the scratch (nc_alloc carves it)
+    bool nc_fork_on();             // the second stream made, STRATA_NC_FORK
+    bool nc_moe_fork(int il, std::string& err);   // the router, the route on cs; the experts to moe_down on nc_side
+    void nc_fork_begin();          // F->cs <-> nc_side, behind the work so far ...
+    void nc_fork_end();            // ... and back
+    void nc_fork_join();           // cs waits for nc_side's work
     bool nc_scq_done_ = false;     // (the layer's hc_step wrote the shortcut's q8_1 row with its read)
     void* nc_idx_ = nullptr;       // the MQA layers' indexer key caches and the token path's selection scratch
     float* nc_score_ = nullptr;    // ... a position's scores [ctx]
