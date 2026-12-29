@@ -305,7 +305,6 @@ STRATA_Q4X_TRACE_HI  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_TRACE_LO  # src/core/qwen35_fast_path.cu
 STRATA_QSA_DUMP  # src/prefill/prefill.cpp
 STRATA_QSA_DUMP_LAST  # src/prefill/prefill.cpp
-STRATA_QSA_TOPK_PAR  # src/kernels/cuda/qsa_select.cu
 STRATA_REFILL_BLOCKING  # src/program/generate.cpp
 STRATA_REMOTE_SPIN  # src/core/remote_experts.cpp
 STRATA_REMOTE_ZEROCOPY  # src/core/remote_experts.cpp

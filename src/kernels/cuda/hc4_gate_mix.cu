@@ -10,6 +10,7 @@
 #include <cuda_fp16.h>
 
 #include <cstdio>
+#include <cstring>
 
 namespace strata::kernels::q35 {
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
@@ -153,7 +154,98 @@ void hc4_gate_mix16(const uint16_t* W, const uint16_t* lo, int lr, const uint16_
     if (e != cudaSuccess) std::fprintf(stderr, "hc4_gate_mix16: %s\n", cudaGetErrorString(e));
 }
 #else
-bool hc4_gate_mix16_ok(int, int, int) { return false; }
-void hc4_gate_mix16(const uint16_t*, const uint16_t*, int, const uint16_t*, int, int, float*, uint16_t*, cudaStream_t) {}
+// ---- RDNA4: the same launch on the matrix cores (v_wmma_f32_16x16x16_f16, wave32).  An operand lane l holds k 8 (l / 16) ..
+// + 7 of row l % 16, a result lane D[8 (l / 16) + e][l % 16] (own_gemm.cu's gfx12 layout): the weights are the products'
+// first side, so a lane ends with eight adjacent dims of one row, all four gates.  A block keeps WM x 16 rows of lo in
+// shared memory; its GW waves take 16 dims each, GI times, the weights straight from memory (R9700, 1,024 rows of
+// n_embd 2048: 98 us; both sides from memory 112-120).
+namespace {
+typedef _Float16 gh8 __attribute__((ext_vector_type(8)));
+typedef float gf8 __attribute__((ext_vector_type(8)));
+constexpr int HC = 4, WM = 4, GW = 8, GI = 2, LRM = 320;   // (LRM: the widest low rank, 40 KB of shared memory)
+
+__device__ __forceinline__ gf8 gm_mm16(gh8 a, gh8 b, gf8 c) {
+#if defined(__GFX12__)
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+#else
+    (void) a; (void) b;
+    __builtin_trap();   // (the host asks for gfx12)
+    return c;
+#endif
+}
+
+__global__ void __launch_bounds__(GW * 32) hc4_gate_mix16_wmma_kernel(const uint16_t* __restrict__ W,
+                                                                      const uint16_t* __restrict__ lo, int LR,
+                                                                      const uint16_t* __restrict__ xn, int E, int T,
+                                                                      float* __restrict__ mixed, uint16_t* __restrict__ mixed16) {
+    __shared__ __align__(16) uint16_t sl[WM * 16][LRM];
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, r16 = lane & 15, h8 = (lane >> 4) * 8;
+    const int t0 = blockIdx.y * WM * 16;
+    for (int i = threadIdx.x; i < WM * 16 * LR / 8; i += GW * 32) {
+        const int r = i / (LR / 8), c = i % (LR / 8) * 8;   // (past T: the last row again, its result not written)
+        *reinterpret_cast<gh8*>(&sl[r][c]) = *reinterpret_cast<const gh8*>(lo + (size_t) min(t0 + r, T - 1) * LR + c);
+    }
+    __syncthreads();
+    for (int it = 0; it < GI; ++it) {
+        const int d0 = ((blockIdx.x * GI + it) * GW + w) * 16, d = d0 + h8;
+        if (d0 >= E) return;   // (no barrier below)
+        const uint16_t* wp[HC];
+#pragma unroll
+        for (int c = 0; c < HC; ++c) wp[c] = W + ((size_t) c * E + d0 + r16) * LR + h8;
+        gf8 acc[WM][HC];
+#pragma unroll
+        for (int m = 0; m < WM; ++m)
+#pragma unroll
+            for (int c = 0; c < HC; ++c) acc[m][c] = 0.0f;
+        for (int k = 0; k < LR; k += 16) {
+            gh8 a[HC], b[WM];
+#pragma unroll
+            for (int c = 0; c < HC; ++c) a[c] = *reinterpret_cast<const gh8*>(wp[c] + k);
+#pragma unroll
+            for (int m = 0; m < WM; ++m) b[m] = *reinterpret_cast<const gh8*>(&sl[m * 16 + r16][k + h8]);
+#pragma unroll
+            for (int m = 0; m < WM; ++m)
+#pragma unroll
+                for (int c = 0; c < HC; ++c) acc[m][c] = gm_mm16(a[c], b[m], acc[m][c]);
+        }
+#pragma unroll
+        for (int m = 0; m < WM; ++m) {
+            const int t = t0 + m * 16 + r16;
+            if (t >= T) continue;
+            gf8 v = 0.0f;
+#pragma unroll
+            for (int c = 0; c < HC; ++c) {
+                const gf8 x = __builtin_convertvector(*reinterpret_cast<const gh8*>(xn + ((size_t) t * HC + c) * E + d), gf8);
+#pragma unroll
+                for (int e = 0; e < 8; ++e) v[e] += x[e] * (1.0f / (1.0f + expf(-acc[m][c][e])));
+            }
+            v = v * (1.0f / (float) HC);
+            const size_t o = (size_t) t * E + d;
+            *reinterpret_cast<gf8*>(mixed + o) = v;
+            *reinterpret_cast<gh8*>(mixed16 + o) = __builtin_convertvector(v, gh8);
+        }
+    }
+}
+}  // namespace
+
+bool hc4_gate_mix16_ok(int n_embd, int hc, int lr) {
+    if (hc != HC || n_embd % 16 != 0 || lr % 16 != 0 || lr < 16 || lr > LRM) return false;
+    static int state[64] = {};   // 0 unknown, 1 yes, 2 no
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return false; }
+    if (state[dev] == 0) {
+        hipDeviceProp_t p;
+        state[dev] = hipGetDeviceProperties(&p, dev) == hipSuccess && std::strncmp(p.gcnArchName, "gfx12", 5) == 0 ? 1 : 2;
+    }
+    return state[dev] == 1;
+}
+void hc4_gate_mix16(const uint16_t* W, const uint16_t* lo, int lr, const uint16_t* xn, int n_embd, int T, float* mixed,
+                    uint16_t* mixed16, cudaStream_t s) {
+    if (T <= 0) return;
+    const dim3 grid((unsigned) ((n_embd / 16 + GW * GI - 1) / (GW * GI)), (unsigned) ((T + WM * 16 - 1) / (WM * 16)));
+    hc4_gate_mix16_wmma_kernel<<<grid, GW * 32, 0, s>>>(W, lo, lr, xn, n_embd, T, mixed, mixed16);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) std::fprintf(stderr, "hc4_gate_mix16: %s\n", cudaGetErrorString(e));
+}
 #endif
 }  // namespace strata::kernels::q35
