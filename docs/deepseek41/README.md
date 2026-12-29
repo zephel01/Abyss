@@ -63,8 +63,23 @@ Other people's 1214 GGUFs:
 ```bash
 ./setup-deepseek.sh --model v41-1214-gsq --download-model            # AtomicChat GSQ-RCO IQ1_M (231 GB)
 ./setup-deepseek.sh --model v41-1214-gsq --download-model --dspark   # + Lucebox's 1214 DSpark drafter (4.9 GB)
+./setup-deepseek.sh --model v41-1214-ista-gsq --download-model       # ISTA-DASLab GSQ-RCO IQ1_M (232 GB; --quant IQ2_XXS)
 ```
 
+- **ISTA-DASLab 1214 GSQ-RCO** ([ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF),
+  revision `02631ea9`, MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB Engram file), `--quant IQ2_XXS`
+  (138.8 GB + the same Engram). Its 1214 layout differs from the 1017 repo: five backbone shards named `of-00005`
+  plus a separate `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`; setup downloads the Engram once per repo (the second
+  quant hard-links the checked file) and passes `--engram` to the packer instead of making a shard-6 link. `IQ1_S` is not
+  offered: its 52 `Q1_0` (type 41) expert tensors have not been checked with DeepSeek V4.1 yet.
+  Checked on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier, the mirrored tuned config with lazy vision (256K
+  unless noted; steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s
+  (512K 28.4 / 1,140; 1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842).
+  Image smoke returned `Red` for both. On a 1,023-position local mixed-language/code log-probability probe against
+  the current official IQ2_XS, `IQ1_M` measured KL 0.214 / NLL 1.613 and `IQ2_XXS` KL 0.173 / NLL 1.574
+  (IQ2_XS reference NLL 1.525); matched AtomicChat IQ1_M/IQ2_XXS controls measured KL 0.244/1.620 and 0.178/1.579.
+  The 64 GB pool in these runs gives 28 slots/layer for IQ1_M and 24 for IQ2_XXS at 256K; the prompt path decodes
+  IQ1_M experts to FP16 once each as the engine logs.
 - **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
   (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
   `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in

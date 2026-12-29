@@ -16,6 +16,8 @@
     ./setup-deepseek.sh --model v41-1214-gsq DeepSeek V4.1 Flash 1214: AtomicChat's GSQ-RCO IQ1_M (231 GB, 121 GB without the
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
+    ./setup-deepseek.sh --model v41-1214-ista-gsq  DeepSeek V4.1 Flash 1214: ISTA-DASLab's GSQ-RCO IQ1_M (232 GB, 121 GB
+                                             without the separate Engram file; --quant IQ2_XXS; IQ1_S omitted: Q1_0 experts)
     ./setup-deepseek.sh --model v41-1214-ud  DeepSeek V4.1 Flash 1214: unsloth's UD-IQ1_M (250 GB, 140 GB without the Engram
                                              table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA;
                                              --quant list: every set of the repo, --quant <one of them> sets it
@@ -1044,6 +1046,49 @@ MODELS = {
                      "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4", "STRATA_GLM_TAIL_SKIP_DISK": "1",
                              "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
                      "gb": 121, "gb_by_quant": {"IQ2_XXS": 138, "IQ2_XS": 182, "Q2_K-Fast": 193}},
+    # ISTA-DASLab's DeepSeek V4.1 Flash 1214 GSQ-RCO GGUFs (MIT; 2026-12-22): root-level 5-shard backbones
+    # (shard 1 metadata, shards 2-5 weights) plus one separate IQ4_NL Engram file (110.6 GB, identical for every quant).
+    # Unlike the 1017 layout the Engram file is not numbered as shard 6; iq_pack.py takes it with --engram (engram_file).
+    # IQ1_M is 121.04 GB + Engram, IQ2_XXS 138.81 GB + Engram; IQ1_S is left out (52 Q1_0 expert tensors, type 41:
+    # the engine reads the type since v1.3.322, not checked with this model).  Pinned 2026-12-29.
+    "v41-1214-ista-gsq": {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "quant": "IQ1_M",
+                          "quants": ("IQ1_M", "IQ2_XXS"),
+                          "revision": "02631ea947c2548e52b520d72a8fe63d43804bf5",
+                          "engram_file": "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+                          "files_by_quant": {
+        "IQ1_M": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005.gguf", 5779749,
+             "d382675d3c36746e39bc332d8917df124b4f27c8383c4ae3700cf436d4dcbf60"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00005.gguf", 39906244064,
+             "733b153bb47ba1e4e988f0ce4e293a2181c76379cdd8987342ef5aa204dc43e8"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00005.gguf", 39052700384,
+             "d1847b0e7cffc0fca110de5107ecb17055c06dcce3140e84b30e28ad301291ca"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00005.gguf", 39715165312,
+             "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00005-of-00005.gguf", 2359809152,
+             "9d989b9513fee606692b72cbcd64ea443d99fec89cd634074c1beaa5f35fa105"),
+            ("DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf", 110595290720,
+             "ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a")),
+        "IQ2_XXS": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf", 5779751,
+             "821a0a6fed78fd0e20cddb78a2fca1b48279dc68041f0d7d15b6b25dad69cbbf"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00002-of-00005.gguf", 39822993184,
+             "735a420392c1d334efeeb51d6e419aae7ddd8ed72489c8d2f9f35293933db723"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00003-of-00005.gguf", 39185697280,
+             "d1e2283185acfb61d0829f524f5397dbbdbdffaadd0491705c7b8415847099d7"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00004-of-00005.gguf", 38856356416,
+             "440ee858b909d66a2e1cb09a39dbda60901ad2a25ce2d919e777ff4249988735"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00005-of-00005.gguf", 20934862400,
+             "d94ab5ae0c9d0ec6807d1c47b485c1afd6af512b7202835c7ac459b63b4f4f5d"),
+            ("DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf", 110595290720,
+             "ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a")),
+                          },
+                          "prefix_tmpl": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-{q}-",
+                          "model_name": "deepseek-v4.1-flash-1214-ista-gsq-rco",
+                          "prefix": "dsv41-1214-ista-gsq", "title": "DeepSeek V4.1 Flash 1214 GSQ-RCO (ISTA-DASLab)",
+                          "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4",
+                                  "STRATA_GLM_TAIL_SKIP_DISK": "1", "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
+                          "gb": 121, "gb_by_quant": {"IQ2_XXS": 139}},
     # unsloth's DeepSeek V4.1 Flash 1214 Dynamic GGUFs (2026-12-14): the llama.cpp layout of 1017's UD quants, which run on
     # the v41 path.  The last shard is the Engram table alone - IQ4_NL (110.6 GB) for UD-IQ1_S / UD-IQ1_M (the same file:
     # setup links it from a quant set up before), Q5_K (135.2 GB) for UD-IQ2_XXS; the rest 122.4 / 139.8 / 165.3 GB.
@@ -2386,6 +2431,15 @@ MODELS = {
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 
 
+def iq_pack_args(model: dict, mdir: Path) -> list[str]:
+    """tools/iq_pack.py options after --out: the model's pack_args and, where the Engram table is a separate GGUF,
+    --engram <its path> (ISTA-DASLab's 1214 layout; its file is not numbered as a backbone shard)."""
+    args = list(model.get("pack_args", ["--compat-bf16"]))
+    if model.get("engram_file"):
+        args += ["--engram", str(mdir / Path(model["engram_file"]).name)]
+    return args
+
+
 def pack_source_differs(pack: Path, first: str) -> bool:
     """True when the pack's index names a different GGUF than `first` (iq_pack.py writes "... from <file>" on its first
     line): a file remade in the same folder under a new name.  No index, or no name in it: False (nothing to compare)"""
@@ -2402,14 +2456,14 @@ HF_TREE = "https://huggingface.co/api/models/{repo}/tree/main/{folder}"
 INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 GB RAM (RAM tier 89 GB): decode 31.2 "
               "tok/s after a 4K prompt, 28.8 after 32K; prompts 409 tok/s at 4K, 1,539 at 32K")
 # DeepSeek V4.1 Flash entries (one engine path: the RAM / prefill tiers and the drafter note of "v41")
-V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")
+V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ista-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")
 V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
 HY4_KEYS = ("hy4", "hy41", "hy41-gsq", "hy41-abl")   # Hy4-flash and Hy4.1-flash (one engine path)
 HY41_DFLY_KEYS = ("hy41", "hy41-gsq")   # ... with the DFly2.1 drafter (HY41_DFLY; hy41-abl: not measured)
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # NemoChonk-Nano's files (one engine path)
 NEMOCHONK_FLASH_KEYS = tuple(NEMOCHONK_FLASH_FILES)   # NemoChonk-Flash's: the same path, larger than GPU + RAM on most PCs
 GLM54_KEYS = tuple(GLM54_FILES)
-DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
+DSPARK_1214_KEYS = ("v41-1214", "v41-1214-gsq", "v41-1214-ista-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")   # (--dspark: Lucebox's 1214 drafter)
 # DeepSeek V4.1's image encoders (projector deepseek41v, strata-vision with tools/vision/dsv41v_patch.py): unsloth's BF16
 # mmproj of each checkpoint, pinned (2026-12-19).  The 1214 tower is retrained (all 298 tensors differ from 1017's,
 # weight cosine ~0.996): the 1214 keys take 1214's.  Checked against llama.cpp's own mtmd (full-precision attention:
@@ -4977,7 +5031,7 @@ def main() -> int:
 
     S.step(5, "the pack")
     pack = mdir / ("pack-dsv4" if a.model == "v4" else "pack")
-    pack_args = model.get("pack_args", ["--compat-bf16"])
+    pack_args = iq_pack_args(model, mdir)
     if model.get("tq1_repack"):   # (the TQ1_0 tensors as PTQ1_0, the engine's kernels' form: the file the pack names)
         first_rp = tq1_repack_step(mdir / Path(files[0][0]).name)
     stale = a.model in NEMOCHONK_KEYS and pack_source_differs(pack, Path(files[0][0]).name)
