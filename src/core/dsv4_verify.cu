@@ -2758,6 +2758,15 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         ++li;
     }
     if (F->prof_on) F->mark("vn_start");
+    // (STRATA_NC_FUSE, as fast_nc_layers: an update waits in `pend` for the next read's launch)
+    static const bool fuse_env = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool fuse = fuse_env && E <= 8192 && E % 32 == 0;
+    struct { const float *M = nullptr, *w = nullptr, *u = nullptr; } pend;
+    const auto step = [&](const nk::HcRead& a, const nk::HcRead& b) {
+        if (!nk::hc_step(V->R, ldr, pend.M, pend.w, pend.u, E, a, b, g.norm_eps, hc, E, T, s)) return false;
+        pend = {};
+        return true;
+    };
     li = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -2765,10 +2774,17 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                       quant(Ly.nc_beta.type) || quant(Ly.nc_alpha.type)
                                 : quant(Ly.aq.type) || quant(Ly.ak.type) || quant(Ly.av.type) || quant(Ly.nc_ik.type) ||
                                       quant(Ly.nc_iproj.type);
-        nk::hc_read_rows(V->R, ldr, Ly.nc_rd[0], Ly.attn_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
-        if (mq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        const bool sq = Ly.nc_ffn == 2 && (quant(Ly.nc_lat_down.type) || quant(Ly.router_type));
+        if (fuse) {
+            nk::HcRead b;
+            if (Ly.nc_ffn == 2) b = {Ly.nc_rd[2], Ly.nc_pre_norm, sc, sq ? scq : nullptr};
+            if (!step({Ly.nc_rd[0], Ly.attn_norm, V->x, mq ? V->xq : nullptr}, b)) { err = "nemochonk verify: the residual"; return false; }
+        } else {
+            nk::hc_read_rows(V->R, ldr, Ly.nc_rd[0], Ly.attn_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
+            if (mq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        }
         // the MoE's shortcut reads, before the mixer's write
-        if (Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
+        if (!fuse && Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
         if (F->prof_on) F->mark("vn_read");
         if (Ly.recr) {
             float* proj = V->q35_qkv + (size_t) li * TM * C;   // a column's q | k x steps | v x steps
@@ -2827,34 +2843,40 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: the MQA output"; return false; }
             if (F->prof_on) F->mark("vn_mqa_out");
         }
-        nk::hc_write_rows(V->R, ldr, Ly.nc_mix[0], Ly.nc_wr[0], V->mixer, E, hc, E, T, s);
+        if (fuse) pend = {Ly.nc_mix[0], Ly.nc_wr[0], V->mixer};
+        else nk::hc_write_rows(V->R, ldr, Ly.nc_mix[0], Ly.nc_wr[0], V->mixer, E, hc, E, T, s);
         if (F->prof_on) F->mark("vn_write");
         if (Ly.nc_ffn == 0) continue;
         const bool fq = Ly.nc_ffn == 1 ? quant(Ly.ffn_up.type) : quant(Ly.nc_sh_up.type);
-        nk::hc_read_rows(V->R, ldr, Ly.nc_rd[1], Ly.post_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
-        if (fq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        if (fuse) {
+            if (!step({Ly.nc_rd[1], Ly.post_norm, V->x, fq ? V->xq : nullptr}, {})) { err = "nemochonk verify: the residual"; return false; }
+        } else {
+            nk::hc_read_rows(V->R, ldr, Ly.nc_rd[1], Ly.post_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
+            if (fq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        }
         if (F->prof_on) F->mark("vn_read");
         if (Ly.nc_ffn == 1) {   // the dense ReLU^2 FFN
             gf::MvJob up = {Ly.ffn_up.q, V->xq, V->x, dg, nullptr, 1.0f, Ly.ffn_up.type, E, FD};
             if (!glm_mvn(&up, 1, T, s)) { err = "nemochonk verify: the dense FFN's up"; return false; }
-            nk::relu2(dg, dg, T * FD, s);
             const bool hq = quant(Ly.ffn_down.type);
-            if (hq) gf::quantize_q8_1(dg, dgq, T * FD, s);
+            if (hq && fuse) nk::relu2_q8(dg, dg, dgq, T * FD, s);
+            else nk::relu2(dg, dg, T * FD, s);
+            if (hq && !fuse) gf::quantize_q8_1(dg, dgq, T * FD, s);
             gf::MvJob dn = {Ly.ffn_down.q, hq ? dgq : nullptr, dg, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
             if (!glm_mvn(&dn, 1, T, s)) { err = "nemochonk verify: the dense FFN's down"; return false; }
             if (F->prof_on) F->mark("vn_dense");
         } else {                // the latent MoE: the projections over the columns, the routes and experts a column
-            const bool sq = quant(Ly.nc_lat_down.type) || quant(Ly.router_type);
-            if (sq) gf::quantize_q8_1(sc, scq, T * E, s);
+            if (sq && !fuse) gf::quantize_q8_1(sc, scq, T * E, s);
             gf::MvJob j[3];
             j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
             j[2] = {Ly.nc_sh_up.q, V->xq, V->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
             if (!glm_mvn(j, 3, T, s)) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
             if (F->prof_on) F->mark("vn_moe_mv");
-            nk::relu2(sh, sh, T * FS, s);
             const bool dq = quant(Ly.nc_sh_down.type);
-            if (dq) gf::quantize_q8_1(sh, shq, T * FS, s);
+            if (dq && fuse) nk::relu2_q8(sh, sh, shq, T * FS, s);
+            else nk::relu2(sh, sh, T * FS, s);
+            if (dq && !fuse) gf::quantize_q8_1(sh, shq, T * FS, s);
             gf::MvJob sd = {Ly.nc_sh_down.q, dq ? shq : nullptr, sh, V->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
             // every column's route first (its own plan and request: the RAM tier's fetches of the whole window are
             // queued before any wait), the shared expert's down meanwhile, then the experts - a launch for all the
@@ -2908,14 +2930,19 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                     if (!nc_moe_up(il, yl + (size_t) t * X, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err, true)) return false;
             }
         }
-        nk::hc_write_rows(V->R, ldr, Ly.nc_mix[1], Ly.nc_wr[1], V->ffn, E, hc, E, T, s);
+        if (fuse) pend = {Ly.nc_mix[1], Ly.nc_wr[1], V->ffn};
+        else nk::hc_write_rows(V->R, ldr, Ly.nc_mix[1], Ly.nc_wr[1], V->ffn, E, hc, E, T, s);
         if (F->prof_on) F->mark("vn_write");
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk verify: output_norm.weight / hc_head_read.weight"; return false; }
     const WSlot& ow = ws_map_.at("output.weight");
-    nk::hc_read_rows(V->R, ldr, nc_head_read_, nw->second, g.norm_eps, hc, E, T, V->head_x, E, nullptr, s);
-    if (quant(ow.type)) gf::quantize_q8_1(V->head_x, V->head_xq, T * E, s);
+    if (fuse) {
+        if (!step({nc_head_read_, nw->second, V->head_x, quant(ow.type) ? V->head_xq : nullptr}, {})) { err = "nemochonk verify: the residual"; return false; }
+    } else {
+        nk::hc_read_rows(V->R, ldr, nc_head_read_, nw->second, g.norm_eps, hc, E, T, V->head_x, E, nullptr, s);
+        if (quant(ow.type)) gf::quantize_q8_1(V->head_x, V->head_xq, T * E, s);
+    }
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
     if (ow.type == 0) o.w = ow.f32;
     if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: output head"; return false; }

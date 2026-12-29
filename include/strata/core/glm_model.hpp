@@ -1245,6 +1245,7 @@ public:
     void verify_rewind_nh(int kept);
     float* nc_mt_ = nullptr;       // the drafter's rows / the window's scratch (nc_alloc carves it; null: no MTP block)
     float* nc_buf_ = nullptr;      // the scratch (nc_alloc carves it)
+    bool nc_scq_done_ = false;     // (the layer's hc_step wrote the shortcut's q8_1 row with its read)
     void* nc_idx_ = nullptr;       // the MQA layers' indexer key caches and the token path's selection scratch
     float* nc_score_ = nullptr;    // ... a position's scores [ctx]
     int* nc_sel_ = nullptr;        // ... the chosen positions [idx_top_k]

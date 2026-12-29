@@ -56,6 +56,12 @@ namespace gk = strata::kernels::giga;
 
 namespace {
 using namespace nccarve;
+// STRATA_NC_FUSE (default 1): the residual's write, the next reads and their q8_1 rows in one launch (nk::hc_step), ReLU^2
+// and the norms with their q8_1 - the same bits as the launches apart (0)
+bool nc_fuse() {
+    static const bool on = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    return on;
+}
 bool quantized(int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32; }
 
 void nc_dump(cudaStream_t s, const char* name, int il, const float* dev, int64_t n) {
@@ -422,11 +428,17 @@ bool Glm5Model::fast_nc_dense(int il, std::string& err) {
     const int E = g.n_embd, FF = g.n_ff_dense;
     gf::MvJob up = {Ly.ffn_up.q, F->xq, F->x, F->dg, nullptr, 1.0f, Ly.ffn_up.type, E, FF};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the dense FFN's up"; return false; }
-    nk::relu2(F->dg, F->dg, FF, s);
     const void* hq = nullptr;
     if (quantized(Ly.ffn_down.type)) {
-        gf::quantize_q8_1(F->dg, F->dhq, FF, s);
+        if (nc_fuse()) {
+            nk::relu2_q8(F->dg, F->dg, F->dhq, FF, s);
+        } else {
+            nk::relu2(F->dg, F->dg, FF, s);
+            gf::quantize_q8_1(F->dg, F->dhq, FF, s);
+        }
         hq = F->dhq;
+    } else {
+        nk::relu2(F->dg, F->dg, FF, s);
     }
     gf::MvJob dn = {Ly.ffn_down.q, hq, F->dg, F->ffn, nullptr, 1.0f, Ly.ffn_down.type, FF, E};
     if (!gf::mv(&dn, 1, s)) { err = "nemochonk: the dense FFN's down"; return false; }
@@ -451,7 +463,7 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     // the router, the latent projection (both on sc) and the shared expert's up (on f)
     const void* scq_in = nullptr;
     if (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type)) {
-        gf::quantize_q8_1(sc, scq, E, s);
+        if (!nc_scq_done_) gf::quantize_q8_1(sc, scq, E, s);   // (hc_step wrote it with the read)
         scq_in = scq;
     }
     gf::MvJob j[3];
@@ -466,11 +478,17 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     }
     nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
     // the shared expert while the fetches run: ReLU^2, its down -> sh_out
-    nk::relu2(sh, sh, FS, s);
     const void* shq_in = nullptr;
     if (quantized(Ly.nc_sh_down.type)) {
-        gf::quantize_q8_1(sh, shq, FS, s);
+        if (nc_fuse()) {
+            nk::relu2_q8(sh, sh, shq, FS, s);
+        } else {
+            nk::relu2(sh, sh, FS, s);
+            gf::quantize_q8_1(sh, shq, FS, s);
+        }
         shq_in = shq;
+    } else {
+        nk::relu2(sh, sh, FS, s);
     }
     gf::MvJob sd = {Ly.nc_sh_down.q, shq_in, sh, F->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
     if (!gf::mv(&sd, 1, s)) { err = "nemochonk: the shared expert's down"; return false; }
@@ -577,11 +595,17 @@ bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* f
     const NcCarve c = nc_carve(g);
     float* ylr = nc_buf_ + c.ylr;
     void* ylq = (void*) (nc_buf_ + c.ylq);
-    nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
     const void* ylq_in = nullptr;
     if (quantized(Ly.nc_lat_up.type)) {
-        gf::quantize_q8_1(ylr, ylq, X, s);
+        if (nc_fuse()) {
+            nk::rms_q8(yl, Ly.nc_routed_norm, g.norm_eps, X, 1, ylr, ylq, s);
+        } else {
+            nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
+            gf::quantize_q8_1(ylr, ylq, X, s);
+        }
         ylq_in = ylq;
+    } else {
+        nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
     }
     gf::MvJob up = {Ly.nc_lat_up.q, ylq_in, ylr, ffn, sh_out, 1.0f, Ly.nc_lat_up.type, X, E};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
@@ -606,6 +630,15 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
     static const char* force = getenv("STRATA_NC_FORCE");
     if (F->prof_on) F->mark("start");
     if (dumps) nc_dump(s, "inp_streams", 0, state_, (int64_t) hc * E);
+    // (fused: a sublayer's update waits in `pend` for the next read's launch)
+    const bool fuse = nc_fuse() && !dumps && force == nullptr && E <= 8192 && E % 32 == 0;
+    struct { const float *M = nullptr, *w = nullptr, *u = nullptr; } pend;
+    const auto step = [&](const nk::HcRead& a, const nk::HcRead& b) {
+        if (!nk::hc_step(state_, hc * E, pend.M, pend.w, pend.u, E, a, b, g.norm_eps, hc, E, 1, s)) return false;
+        pend = {};
+        return true;
+    };
+    struct ScqReset { bool& f; ~ScqReset() { f = false; } } scq_reset{nc_scq_done_};   // (the MTP block's own MoE quantizes)
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (force != nullptr && il > 0) nc_force(s, force, il - 1, p, state_, hc, E);
@@ -613,29 +646,47 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
                                       quantized(Ly.nc_gate.type) || quantized(Ly.nc_beta.type) || quantized(Ly.nc_alpha.type)
                                 : quantized(Ly.aq.type) || quantized(Ly.ak.type) || quantized(Ly.av.type) ||
                                       quantized(Ly.nc_ik.type) || quantized(Ly.nc_iproj.type);
+        if (fuse) {
+            nk::HcRead b;
+            nc_scq_done_ = false;
+            if (Ly.nc_ffn == 2) {
+                nc_scq_done_ = quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type);
+                b = {Ly.nc_rd[2], Ly.nc_pre_norm, nc_buf_ + c.sc, nc_scq_done_ ? (void*) (nc_buf_ + c.scq) : nullptr};
+            }
+            if (!step({Ly.nc_rd[0], Ly.attn_norm, F->x, mq ? F->xq : nullptr}, b)) { err = "nemochonk: the residual"; return false; }
+        } else
         read(Ly.nc_rd[0], Ly.attn_norm, F->x, F->xq, mq);
         // the MoE's shortcut read, before the mixer's write (its q8_1 in fast_nc_moe, where a weight takes it)
-        if (Ly.nc_ffn == 2) nk::hc_read(state_, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, nc_buf_ + c.sc, s);
+        if (!fuse && Ly.nc_ffn == 2) nk::hc_read(state_, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, nc_buf_ + c.sc, s);
         if (F->prof_on) F->mark("nc_read");
         if (dumps) nc_dump(s, "attn_norm", il, F->x, E);
         if (!(Ly.recr ? fast_nc_gdp(il, err) : fast_nc_mqa(il, p, err))) return false;
         if (dumps) nc_dump(s, "mixer", il, F->mixer, E);
-        nk::hc_write(state_, Ly.nc_mix[0], Ly.nc_wr[0], F->mixer, hc, E, s);
+        if (fuse) pend = {Ly.nc_mix[0], Ly.nc_wr[0], F->mixer};
+        else nk::hc_write(state_, Ly.nc_mix[0], Ly.nc_wr[0], F->mixer, hc, E, s);
         if (Ly.nc_ffn != 0) {
             const bool fq = Ly.nc_ffn == 1 ? quantized(Ly.ffn_up.type) : quantized(Ly.nc_sh_up.type);
+            if (fuse) {
+                if (!step({Ly.nc_rd[1], Ly.post_norm, F->x, fq ? F->xq : nullptr}, {})) { err = "nemochonk: the residual"; return false; }
+            } else
             read(Ly.nc_rd[1], Ly.post_norm, F->x, F->xq, fq);
             if (F->prof_on) F->mark("nc_read");
             if (dumps) nc_dump(s, "ffn_norm", il, F->x, E);
             if (!(Ly.nc_ffn == 1 ? fast_nc_dense(il, err) : fast_nc_moe(il, err))) return false;
             if (dumps) nc_dump(s, "ffn_out", il, F->ffn, E);
-            nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);
+            if (fuse) pend = {Ly.nc_mix[1], Ly.nc_wr[1], F->ffn};
+            else nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);
         }
         if (dumps) nc_dump(s, "l_out", il, state_, (int64_t) hc * E);
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk: output_norm.weight / hc_head_read.weight"; return false; }
     const auto ow = ws_map_.find("output.weight");
-    read(nc_head_read_, nw->second, F->head_x, F->head_xq, ow == ws_map_.end() || quantized(ow->second.type));
+    const bool hq8 = ow == ws_map_.end() || quantized(ow->second.type);
+    if (fuse) {   // (the last update and the head's read)
+        if (!step({nc_head_read_, nw->second, F->head_x, hq8 ? F->head_xq : nullptr}, {})) { err = "nemochonk: the residual"; return false; }
+    } else
+    read(nc_head_read_, nw->second, F->head_x, F->head_xq, hq8);
     if (F->prof_on) F->mark("nc_head");
     if (dumps) nc_dump(s, "result_norm", 0, F->head_x, E);
     if (nk::launch_errors() != 0) { err = "nemochonk: a kernel launch failed"; return false; }

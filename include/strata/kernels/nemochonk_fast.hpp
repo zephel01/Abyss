@@ -44,6 +44,21 @@ void relu2(const float* in, float* out, int n, cudaStream_t s);
 /// out = x * rsqrt(mean(x^2) + eps) * w (w null: no weight; in place allowed).
 void rms(const float* x, const float* w, float eps, int n, float* out, cudaStream_t s);
 
+// ---- fused launches of the token path and the verify window (STRATA_NC_FUSE): the kernels above in one, the same bits
+/// A read of hc_step: x[t] (stride n_embd) = hc_read_rows' row, xq (null: none) its quantize_q8_1.  x null: no read.
+struct HcRead {
+    const float *w = nullptr, *norm_w = nullptr;
+    float* x = nullptr;
+    void* xq = nullptr;
+};
+/// hc_write_rows (M null: none), then the reads a and b of the written streams, a block a row.  False: a shape it does
+/// not take (nothing ran).
+bool hc_step(float* R, int ldr, const float* M, const float* w, const float* u, int ldu, const HcRead& a, const HcRead& b,
+             float eps, int hc, int n_embd, int T, cudaStream_t s);
+/// relu2 + quantize_q8_1 (n a multiple of 32), rms over T rows of n + quantize_q8_1.
+void relu2_q8(const float* in, float* out, void* q, int n, cudaStream_t s);
+void rms_q8(const float* x, const float* w, float eps, int n, int T, float* out, void* q, cudaStream_t s);
+
 // ---- the prompt path: the same math over T rows (row t = position p0 + t; nemochonk_prefill.cu)
 /// hc_read a row a block (the token kernel's sums, the same bits): x[t] = rms(sum_s w[s] R[t][s]) * norm_w, R's row
 /// stride ldr floats (its streams [hc][n_embd] first), x's stride ldx; x16 (null: none) its FP16, stride n_embd.
