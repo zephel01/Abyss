@@ -3045,6 +3045,24 @@ class Gemma4(unittest.TestCase):
         self.assertEqual([A.gemma4_context(v) for v in (8, 12, 16, 19.4, 20, 24, 32)],
                          [65536, 65536, 65536, 65536, 131072, 131072, 131072])
 
+    def test_mtp_step(self):
+        """the drafter: downloaded from the pinned commit, checked, linked beside the quant's GGUF"""
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            flat = data / "models" / "unsloth" / "gemma-4-26B-A4B-it-GGUF"
+            gguf = flat / "Q8_0" / "gemma-4-26B-A4B-it-Q8_0.gguf"
+            gguf.parent.mkdir(parents=True)
+            name = A.GEMMA4_MTP["file"][0]
+            pin = {**A.GEMMA4_MTP, "file": (name, 3, "0" * 64)}
+            with mock.patch.object(A, "GEMMA4_MTP", pin), mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "ok"), mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "download", side_effect=lambda u, p, n: p.write_bytes(b"mtp")) as dl:
+                A.gemma4_mtp_step(data, gguf)
+                A.gemma4_mtp_step(data, gguf)   # (there already: not fetched again)
+            self.assertEqual(dl.call_count, 1)
+            self.assertIn(self.REV, dl.call_args.args[0])
+            self.assertEqual((gguf.parent / name).read_bytes(), b"mtp")
+
     def setup_run(self, argv, vram, ram, quant):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -3074,10 +3092,12 @@ class Gemma4(unittest.TestCase):
             with contextlib.ExitStack() as st:
                 for pt in pats:
                     st.enter_context(pt)
+                mtp = st.enter_context(mock.patch.object(A, "gemma4_mtp_step"))
                 vis = st.enter_context(mock.patch.object(A, "vision_sv_step"))
                 self.assertEqual(A.main(), 0)
             self.assertTrue((flat / quant / name).samefile(flat / name))
             # the images step: the model's own GGUF, the pack, the pinned mmproj, 280 rows a picture
+            self.assertEqual(mtp.call_args.args, (data, flat / quant / name))
             self.assertEqual(vis.call_count, 1)
             self.assertEqual(vis.call_args.args[2:4], (flat / quant / name, pack))
             self.assertEqual(vis.call_args.args[7:], (A.GEMMA4_MMPROJ, "gemma4", "Gemma 4 26B-A4B", {"max_tokens": 280}))

@@ -28,6 +28,7 @@
 // n-gram history advancing over the window's tokens.  A rejected column leaves nothing a later position reads: the
 // window ring has kSpecSlack spare rows, a KV slot's rows are written at their position's row and become visible only
 // past it, and a ratio-2 slot parks a pair's first token in the pair's own entry (kV41PendRing).
+#include "gemma4_state.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "nemochonk_carve.hpp"
@@ -230,7 +231,7 @@ bool Glm5Model::verify_ready() const {
         // every request, so OFF -> LOAD -> OFF switches them off and on)
         if (m->g_.memt && m->memt_using()) return false;
         if (m->g_.ernie) return false;   // (ERNIE-5.5: no verify window yet - every token on the token path)
-        if (m->g_.gem4) return false;    // (Gemma 4: no verify window yet - every token on the token path)
+        if (m->g_.gem4 && (m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;   // (one part, no refusal edit)
         // (Muse-Glimmer: verify_part_q35's laguna columns with the token path's fused post norms - not with the refusal
         // edit, which works between them)
         if (m->g_.muse && m->abl_loaded()) return false;
@@ -359,6 +360,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
             b(V->glm_dhq, (size_t) g.n_ff_dense / 32 * kQ8);
         }
     }
+    if (ok && g.gem4 && !gem4_win_alloc(err)) return false;
     if (ok && g.q4x) {
         const size_t HE = (size_t) g.hc * E, LR = (size_t) g.hc_lr, ID = (size_t) g.idx_key, IH = (size_t) g.idx_heads;
         f(V->q4_xn, HE); b(V->q4_xnq, HE / 32 * kQ8); f(V->q4_lo, LR); b(V->q4_loq, (LR + 31) / 32 * kQ8);
@@ -941,7 +943,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     static const int route_quiet_min = [] { const char* v = getenv("STRATA_GLM_ROUTE_QUIET_MIN"); return v ? std::atoi(v) : -1; }();
     const int quiet_min = route_quiet_min >= 0 ? route_quiet_min : g.q4x ? 2 : 4;
     bool routed = false;
-    if ((route_cols < 0 ? g.q4x || g.ink : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
+    if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
         !F->prof_on) {
         const int* hid[8] = {};
         for (int t = 0; t < T && t < 8; ++t)
@@ -950,7 +952,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                                     k, g.w_scale, g.norm_w != 0, il, V->x + (size_t) tb * E, (size_t) E,
                                     V->md.data() + tb, T, V->route_sync, s, fast_skip_from(il),
                                     lane ? F->cpu_plan : 0ull, promote_min, pf_rank, g.gating, hid, fast_skip_w(il),
-                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x : route_quiet != 0) && T >= quiet_min);
+                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 : route_quiet != 0) && T >= quiet_min);
         if (routed) F->expected += T;
     }
     for (int t = tb; t < tb + T && !routed; ++t) {
@@ -1029,7 +1031,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         const char* v = getenv("STRATA_GLM_FETCH_COLS");
         return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
     }();
-    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
+    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink || g.gem4 : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
     if (fcols) {
         if (F->stream_fetch)
             gf::moe_wait_fetch_cols(V->md_d + tb, T, E, k, Ly.blob, s, Ly.gu_bytes, Ly.dn_bytes, F->read_chunks,
@@ -1135,7 +1137,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             const char* v = getenv("STRATA_GLM_CPU_WAIT_COLS");
             return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
         }();
-        if ((wait_cols < 0 ? g.q4x || g.ink : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
+        if ((wait_cols < 0 ? g.q4x || g.ink || g.gem4 : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
             gf::CpuWaitCols c;
             c.n = T;
             c.k = k;
@@ -1299,6 +1301,7 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
               : g.v41 ? m->verify_part_v41(toks, p0, err) : g.q4x ? m->verify_part_q4x(toks, p0, err)
               : g.ling ? m->verify_part_ling(toks, p0, err)
               : g.nc ? m->verify_part_nc(toks, p0, err)
+              : g.gem4 ? m->verify_part_gem4(toks, p0, err)
               : g.qwen35() ? m->verify_part_q35(toks, p0, err)
                                                                        : m->verify_part(toks, p0, err))) return false;
     }
@@ -2090,6 +2093,90 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
         cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
     }
     mark(4);
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
+// gemma4's (one part): every column the token path's sums (fast_gem4_layers), through the _cols / _rows kernels - a
+// window layer's column reads the ring as it was at its own position (gk::attend_cols: a later column's row from the
+// rows ring_rows kept).  The rewind puts the dropped columns' rows back; nothing else has a state.
+bool Glm5Model::verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    namespace gk = strata::kernels::gem4;
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    Gem4& G = *F->gem4;
+    Gem4::Win& W = G.win;
+    const int T = V->T, E = g.n_embd, H = g.n_head, FD = g.n_ff_dense, NE = g.n_expert;
+    if (W.base == nullptr) { err = "gemma4 verify: no window scratch"; return false; }
+    const auto quant = [](int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32; };
+    const float inv_sqrt_e = 1.0f / std::sqrt((float) E);
+    for (int t = 0; t < T; ++t) V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    V->q35_p0 = p0;
+    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;
+    G.span.next = -1;
+    for (int t = 0; t < T; ++t) gk::scale(V->R + (size_t) t * 2 * E, g.gem_emb_scale, E, s);
+    gk::ring_rows(W.rings, W.n_rings, p0, 0, T, W.save, W.row_w, kVerifyMax, false, s);
+    gk::rope_cols(p0, T, G.freq, g.head_dim / 2, W.cs, s);
+    gk::rope_cols(p0, T, G.freq_swa, g.gem_hd_swa / 2, W.cs_swa, s);
+    if (F->prof_on) F->mark("gw_start");
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        const auto& L = G.l[(size_t) il];
+        const int HD = L.hd, KV = L.kv, ri = W.ri[(size_t) il];
+        gf::rms_q8_rows(V->R, 2 * E, nullptr, E, Ly.attn_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        gf::MvJob j[3];
+        int nj = 0;
+        j[nj++] = {Ly.aq.q, V->xq, V->x, W.qraw, nullptr, 1.0f, Ly.aq.type, E, H * HD};
+        j[nj++] = {Ly.ak.q, V->xq, V->x, W.kraw, nullptr, 1.0f, Ly.ak.type, E, KV * HD};
+        if (!L.v_is_k) j[nj++] = {Ly.av.q, V->xq, V->x, W.vraw, nullptr, 1.0f, Ly.av.type, E, KV * HD};
+        if (!glm_mvn(j, nj, T, s)) { err = "gemma4 verify: the attention projections"; return false; }
+        const uint16_t* sk = ri < 0 ? nullptr : W.save + (size_t) ri * 2 * kVerifyMax * W.row_w;
+        gk::head_prep_cols(W.qraw, W.kraw, L.v_is_k ? W.kraw : W.vraw, Ly.q_norm, Ly.k_norm, g.norm_eps, H, KV, HD,
+                           ri < 0 ? W.cs : W.cs_swa, W.qr, Ly.kc, Ly.vc, p0, Ly.lag_ring, T, s);
+        gk::attend_cols(W.qr, Ly.kc, Ly.vc, sk, ri < 0 ? nullptr : sk + (size_t) kVerifyMax * W.row_w, p0, Ly.lag_ring, T, H,
+                        KV, HD, 1.0f, W.att, W.ao, s);
+        gf::quantize_q8_1(W.ao, W.aoq, T * H * HD, s);
+        gf::MvJob o = {Ly.out.q, W.aoq, W.ao, V->mixer, nullptr, 1.0f, Ly.out.type, H * HD, E};
+        if (!glm_mvn(&o, 1, T, s)) { err = "gemma4 verify: the attention output"; return false; }
+        gk::add_norm_rows(V->R, 2 * E, V->mixer, nullptr, Ly.post_norm, g.norm_eps, E, T, nullptr, s);
+        if (F->prof_on) F->mark("gw_attn");
+        // the dense FFN
+        gf::rms_q8_rows(V->R, 2 * E, nullptr, E, Ly.ffn_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        gf::MvJob d[2] = {{Ly.ffn_gate.q, V->xq, V->x, W.dg, nullptr, 1.0f, Ly.ffn_gate.type, E, FD},
+                          {Ly.ffn_up.q, V->xq, V->x, W.du, nullptr, 1.0f, Ly.ffn_up.type, E, FD}};
+        if (!glm_mvn(d, 2, T, s)) { err = "gemma4 verify: the dense FFN's gate / up"; return false; }
+        const bool hq = quant(Ly.ffn_down.type);
+        if (hq) gf::swiglu_q8(W.dg, W.du, g.swiglu_shexp, T * FD, W.dhq, s);
+        else gf::swiglu_f32(W.dg, W.du, g.swiglu_shexp, T * FD, W.dg, s);
+        gf::MvJob dn = {Ly.ffn_down.q, W.dhq, hq ? nullptr : W.dg, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
+        if (!glm_mvn(&dn, 1, T, s)) { err = "gemma4 verify: the dense FFN's down"; return false; }
+        gk::norm_rows(V->ffn, E, L.post1, 1.0f, g.norm_eps, E, T, W.d1, s);
+        // the MoE: the router on its own input, the experts on theirs
+        gk::norm_rows(V->R, 2 * E, L.rsc, inv_sqrt_e, g.norm_eps, E, T, W.rx, s);
+        gf::rms_q8_rows(V->R, 2 * E, nullptr, E, L.pre2, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        gf::MvJob r = {Ly.router, nullptr, W.rx, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
+        if (!glm_mvn(&r, 1, T, s)) { err = "gemma4 verify: the router"; return false; }
+        if (F->prof_on) F->mark("gw_dense");
+        if (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err, true)) return false;
+        gk::norm_rows(V->ffn, E, L.post2, 1.0f, g.norm_eps, E, T, W.d2, s);
+        gk::add_norm_rows(V->R, 2 * E, W.d1, W.d2, L.postf, g.norm_eps, E, T, L.lsc, s);
+        if (F->prof_on) F->mark("gw_moe");
+    }
+    const auto nw = w_.find("output_norm.weight");
+    if (nw == w_.end()) { err = "gemma4 verify: output_norm.weight"; return false; }
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::rms_q8_rows(V->R, 2 * E, nullptr, E, nw->second, g.norm_eps, E, V->head_x, E, V->head_xq, E / 32, T, s);
+    gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
+    if (ow.type == 0) o.w = ow.f32;
+    if (!glm_mvn(&o, 1, T, s)) { err = "gemma4 verify: output head"; return false; }
+    strata::kernels::ink::softcap(V->logits, (int64_t) T * g.n_vocab, g.ink_softcap, s, g.logit_scale());
+    gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, F->zero_copy ? V->tok_hd : V->tok, nullptr, s);
+    if (!F->zero_copy) cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    if (F->prof_on) F->mark("gw_head");
+    if (gk::launch_errors() != 0) { err = "gemma4 verify: a kernel launch failed"; return false; }
     cudaEventRecord(V->done, s);
     return true;
 }
@@ -3070,6 +3157,11 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
     }
     if (g.nc) {
         verify_rewind_nc(kept);
+        return;
+    }
+    if (g.gem4) {   // (the rows the dropped columns took the place of in the window layers' rings)
+        const Gem4::Win& W = F->gem4->win;
+        strata::kernels::gem4::ring_rows(W.rings, W.n_rings, p0, kept, T, W.save, W.row_w, kVerifyMax, true, s);
         return;
     }
     if (!g.q4x && F->q27 && V->q4_nattn > 0 && V->q4_tsnap != nullptr) {

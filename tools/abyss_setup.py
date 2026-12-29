@@ -2055,7 +2055,7 @@ MODELS = {
     # unsloth's GGUFs pinned to commit c099eb4 (GEMMA4_FILES); the default UD-Q4_K_XL (17.0 GB: 14.4 GB of experts,
     # 2.6 GB the rest), Q8_0 and the other UD quants by --quant.  The experts that do not fit the GPU go to RAM.  NVIDIA
     # only (the gemma4 path is CUDA's; never run on an AMD GPU); one GPU; images with the repo's mmproj (GEMMA4_MMPROJ);
-    # the repo's MTP drafter not used yet.  The card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off
+    # the repo's MTP drafter beside the model (GEMMA4_MTP; the engine finds it there).  The card's sampling (temperature 1.0, top_p 0.95, top_k 64); thinking off
     # unless the request asks for it (its template's default).  Speed (RTX 5090, UD-Q4_K_XL, 4K prompt): 202 tok/s decode all in
     # VRAM, 194 held to 16 GB, 173 to 12 GB; prompts token by token (~200 tok/s)
     "gemma4": {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "quant": "UD-Q4_K_XL", "quants": tuple(GEMMA4_FILES),
@@ -2396,6 +2396,10 @@ HY4_MMPROJ = {"repo": "AngelSlim/Hy4-flash-GGUF", "revision": "c50d4dd30be42f2b9
 HY41_MMPROJ = {"repo": "Xylolabs/Hy4.1-flash-GGUF", "revision": "0cfc17175cba0420b0ac29a4e621f0ec1ad2fb29",
                "file": ("mmproj-Hy4.1-flash-BF16.gguf", 1044397760,
                         "58d69c5afe5d3afd571483213e80f41670f60d17865025b71e2d3c44de11122d")}
+# Gemma 4 26B-A4B's MTP drafter (GGUF arch gemma4-assistant, 4 layers, Q8_0), at the commit the GGUFs are pinned to
+GEMMA4_MTP = {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "rev": "c099eb48e663fd284577b04978a94ffccb261841",
+              "file": ("mtp-gemma-4-26B-A4B-it.gguf", 461766816,
+                       "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b")}
 # Gemma 4 26B-A4B's image encoder (projector gemma4v, upstream in the pinned llama.cpp; strata-vision with
 # tools/vision/gemma4v_patch.py: the preprocessing and the activation as llama.cpp later set them): unsloth's BF16
 # mmproj at the commit the GGUFs are pinned to (2026-12-19).  Checked against a current llama.cpp's mtmd on the same
@@ -3679,6 +3683,25 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_MUSE_DFLASH)")
 
 
+def gemma4_mtp_step(data: Path, gguf: Path) -> None:
+    """Gemma 4 26B-A4B's MTP drafter (GEMMA4_MTP: 0.46 GB, size and SHA-256 checked) beside the model's GGUF, where the
+    engine looks for mtp-*.gguf; STRATA_GEM4_MTP=0 in the config's env runs without it."""
+    name, size, sha = GEMMA4_MTP["file"]
+    flat = data / "models" / GEMMA4_MTP["repo"] / name
+    if not (flat.exists() and flat.stat().st_size == size):
+        S.say(f"  {name}, {size / 1e9:.2f} GB -> {flat.parent}")
+        S.download(DSPARK_URL.format(repo=GEMMA4_MTP["repo"], rev=GEMMA4_MTP["rev"], file=name), flat, name)
+    if flat.stat().st_size != size or not verified(flat, sha):
+        S.fail(f"{flat.name} does not match Hugging Face's size and SHA-256", "delete it and run again")
+    dst = gguf.parent / name
+    if not dst.exists():
+        try:
+            os.link(flat, dst)
+        except OSError:
+            shutil.copyfile(flat, dst)
+    S.ok(f"MTP drafter: {dst}")
+
+
 def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> None:
     """Qwen4-35B-A3B's DFlash 2 drafter, on by default where the whole file and the drafter fit in one GPU's VRAM - an
     NVIDIA GPU, or an AMD card with VRAM of its own (an APU's shared memory: not measured, off): the checkpoint downloaded (SHA-256 checked), converted to the GGUF the engine reads and named in the config's
@@ -4695,7 +4718,8 @@ def main() -> int:
     elif a.model == "gemma4":
         gb = model["gb_by_quant"].get(quant, model["gb"])
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{gb} GB: the experts that do not fit the GPU go to RAM)")
-        S.say("  Gemma 4 26B-A4B on an RTX 5090 (UD-Q4_K_XL, 4K prompt): ~202 tok/s all in VRAM, ~173 with 12 GB;"
+        S.say("  Gemma 4 26B-A4B on an RTX 5090 (UD-Q4_K_XL, short prompts): ~270-460 tok/s all in VRAM with the drafter"
+              " (~208 without), ~220-310 with 12 GB;"
               " prompts run token by token (~200 tok/s: a 32K prompt takes ~3 minutes)")
         if S.ram_gb() < 30:
             S.warn("Gemma 4 keeps the experts that do not fit the GPU in RAM: with under 32 GB of RAM it is not measured")
@@ -5011,7 +5035,7 @@ def main() -> int:
              else " (Hy-MT3: no drafter in the files)" if a.model == "hymt3"
              else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
-             else " (Gemma 4: the repo's MTP drafter is not used yet)" if a.model == "gemma4"
+             else " (Gemma 4: the repo's MTP drafter, up to 4 tokens a step; STRATA_GEM4_MTP=0 turns it off)" if a.model == "gemma4"
              else " (Cascade-3: no draft block in the files)" if a.model == "cascade3"
              else " (llm-jp-4.2: no drafter - text that repeats is copied, up to 7 tokens a window)" if a.model == "llmjp42-8b"
              else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - setup with --dflash downloads it and turns "
@@ -5038,6 +5062,8 @@ def main() -> int:
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend,
                        HY4_MMPROJ if a.model == "hy4" else HY41_MMPROJ, "hy4",
                        model["title"])
+    if a.model == "gemma4":
+        gemma4_mtp_step(data, mdir / Path(files[0][0]).name)
     if a.model == "gemma4":   # (strata-vision's gemma4v tower, upstream's; the rows between <|image> and <image|>, an
         # image's run read both ways by the window layers - gemma4_fast_path.cu; 280 rows a picture, the HF default)
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend, GEMMA4_MMPROJ, "gemma4",

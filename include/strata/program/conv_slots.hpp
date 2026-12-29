@@ -33,6 +33,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -153,6 +154,11 @@ public:
         std::string identity;                  // what a kept slot's .meta must hold
         int64_t max_context = 0;
         const char* tag = "glm slots";         // stderr lines
+        // the RAM tier's whole cap in one pinned block, allocated by a thread at start: a slot is then a range of it.
+        // Pinning a slot's memory when it is set aside took 0.18 s a GB, the next prompt waiting (RTX 5090, a 36K
+        // conversation's 1.07 GB).  Only where the machine keeps `arena_reserve` free after it
+        bool arena = false;
+        uint64_t arena_reserve = (uint64_t) 32 << 30;
     };
     struct Hooks {
         std::function<BufP(std::string& err)> save;                                     // the model's state, out
@@ -178,6 +184,8 @@ public:
         w_.finish();
         slots_.clear();   // (their pinned buffers back to the pool, then freed)
         trim_pool(0);
+        if (arena_t_.joinable()) arena_t_.join();
+        if (arena_ != nullptr && hooks_.pinned_free) hooks_.pinned_free(arena_);
     }
 
     bool on() const { return cfg_.max_slots > 0; }
@@ -191,6 +199,16 @@ public:
         hooks_ = std::move(hooks);
         w_.write = [this](const Job& j) { return write_job(j); };
         if (cfg_.max_slots <= 0) return false;
+        if (cfg_.arena && ram_tier() && hooks_.pinned_alloc) {
+            const uint64_t n = ram_cap() & ~(((uint64_t) 64 << 20) - 1);
+            if (n >= (uint64_t) 256 << 20 && mem_available() >= (int64_t) (n + cfg_.arena_reserve))
+                arena_t_ = std::thread([this, n] {
+                    void* p = hooks_.pinned_alloc(n);
+                    std::lock_guard<std::mutex> lk(pool_mu_);
+                    arena_ = (uint8_t*) p;
+                    arena_n_ = p != nullptr ? n : 0;
+                });
+        }
         namespace fs = std::filesystem;
         std::error_code ec;
         fs::create_directories(cfg_.dir, ec);
@@ -642,6 +660,17 @@ public:
         if (hooks_.pinned_alloc && ram_tier()) {
             void* p = nullptr;
             uint64_t cap = 0;
+            if (uint8_t* q = arena_take(round_buf(n))) {
+                b->p = q;
+                b->n = n;
+                b->cap = round_buf(n);
+                b->release = [this](Buf& x) {
+                    std::lock_guard<std::mutex> lk(pool_mu_);
+                    arena_used_.erase((uint64_t) (x.p - arena_));
+                    x.p = nullptr;
+                };
+                return b;
+            }
             {
                 std::lock_guard<std::mutex> lk(pool_mu_);
                 size_t pick = SIZE_MAX;
@@ -694,6 +723,23 @@ public:
     }
 
 private:
+    // `n` bytes of the arena, the first gap that holds them (nullptr: no arena yet, or no gap)
+    uint8_t* arena_take(uint64_t n) {
+        std::lock_guard<std::mutex> lk(pool_mu_);
+        if (arena_ == nullptr) return nullptr;
+        uint64_t at = 0;
+        for (const auto& u : arena_used_) {   // (by offset)
+            if (u.first - at >= n) break;
+            at = u.first + u.second;
+        }
+        if (at + n > arena_n_) return nullptr;
+        arena_used_[at] = n;
+        return arena_ + at;
+    }
+    std::thread arena_t_;
+    uint8_t* arena_ = nullptr;
+    uint64_t arena_n_ = 0;
+    std::map<uint64_t, uint64_t> arena_used_;   // offset -> bytes
     // idle pinned buffers given back (main thread only: freeing pinned memory synchronizes the device) until they
     // hold at most `keep` bytes
     void trim_pool(uint64_t keep) {

@@ -44,6 +44,11 @@
 
 namespace strata::core {
 
+/// the longest prompt chunk (tokens).  The prompt kernels carry a chunk's token count in gridDim.y / z, whose limit is
+/// 65,535.  40,960 (32,768 until v1.3.315): RTX 5090, Qwen3.8-Flash-Next IQ3_S, a 36K prompt in one chunk 9,840 ->
+/// 10,580 tok/s
+inline constexpr int64_t kPromptChunkMax = 40960;
+
 /// One served weight: F32 (dequantized at load) or a ggml-quantized row tensor uploaded RAW to
 /// VRAM and dotted by the device MMVQ.  type 0 = F32.
 struct WSlot {
@@ -624,6 +629,8 @@ public:
     static int64_t host_mem_available();
     static void* host_pinned_alloc(size_t bytes);
     static void host_pinned_free(void* p);
+    static int host_device();              // the calling thread's GPU, for a thread that allocates on its behalf
+    static void host_device_set(int dev);
     /// Runs the engine's sampler on the last forward's logits and returns the picked token id
     /// (-1 + err on failure).  Handles the device bookkeeping: with a split the logits (and the
     /// sampler buffer) live on the tail half's device, where peer reads are not available.
@@ -1226,6 +1233,16 @@ public:
     bool gem4_alloc(std::string& err);
     bool fast_gem4_layers(int64_t p, std::string& err);
     void gem4_free();
+    // the verify window (dsv4_verify.cu: the columns through the _cols kernels, the token path's bits) and the MTP
+    // drafter (gemma4_mtp.cu: Google's gemma4-assistant - 4 layers whose queries read the trunk's last window and last
+    // full layer's K / V; STRATA_GEM4_MTP) behind qwen35_fast_path.cu's q35_mtp_* hooks
+    bool gem4_win_alloc(std::string& err);
+    bool verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    bool gem4_mtp_load(std::string& err);
+    void gem4_mtp_free();
+    bool gem4_mtp_on() const;
+    /// one draft step: F->mtp_logits from (the token's embedding, h); F->head_x = the hidden for a chained step
+    bool gem4_mtp_logits(const int* tok_dev, const float* h, std::string& err);
     size_t gem4_ring_bytes(int il) const;   // (a window layer's K ring, as many bytes again for V; 0 for a full layer)
     void giga_bind(int il, std::string& missing);
     bool giga_bind_head(std::string& missing);

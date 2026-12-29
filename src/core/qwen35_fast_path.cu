@@ -1392,6 +1392,7 @@ bool Glm5Model::q35_slot_load(const uint8_t* src, uint64_t bytes, int64_t n, std
 // (fast_token, a window's first token, or a draft), then its row is written; a draft step at the pending position
 // writes the row itself.  Chained drafts feed the block its own normed output as h and its argmax as the token.
 bool Glm5Model::q35_mtp_on() const {
+    if (g_.gem4) return gem4_mtp_on();
     if (g_.q4x)
         return q4d_ != nullptr && fast_ != nullptr && fast_->q35_pend_h != nullptr &&
                (fast_->emb_tab_d != nullptr || fast_->emb_q8_d != nullptr);
@@ -1424,6 +1425,10 @@ bool Glm5Model::q35_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
     if (n <= 0) return true;
+    if (g.gem4) {   // (its drafter has no cache: the queries read the trunk's rows)
+        q35_row_done_ = std::max(q35_row_done_, p0 + n - 1);
+        return true;
+    }
     if (g.q4x) return q4x_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.arch == 0) return glm_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.ling) return ling_mtp_rows(p0, n, h_rows, h_stride, next, err);
@@ -1464,26 +1469,30 @@ bool Glm5Model::q35_mtp_step(int64_t p, const int* tok_dev, const float* h, floa
     if (g.arch == 0) return glm_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
     if (g.ling) return ling_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
     if (g.nc) return nc_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
-    const int il = mtp_il_, E = g.n_embd;
-    const auto& Ly = F->L[(size_t) il];
-    if (!gf::embed_rows_q(F->emb_tab_d ? pack_emb_type_ : 8 /* Q8_0 */, F->emb_tab_d ? F->emb_tab_d : F->emb_q8_d, tok_dev, 1, E, F->emb, s)) { err = "qwen35 mtp: the embedding"; return false; }
-    if (!prism_emb(F->emb, 1, E, s)) { err = "prism: the drafter's embedding"; return false; }
-    gf::mtp_in(F->emb, h, Ly.enorm, Ly.hnorm, g.norm_eps, E, F->mtp_catq, s);
-    gf::MvJob eh = {Ly.eh.q, F->mtp_catq, nullptr, F->mtp_h, nullptr, 1.0f, Ly.eh.type, 2 * E, E};
-    if (!gf::mv(&eh, 1, s)) { err = "qwen35 mtp: eh_proj"; return false; }
-    gf::rms_q8(F->mtp_h, nullptr, Ly.attn_norm, g.norm_eps, E, F->x, F->xq, s);
-    if (!fast_qwen35_attn(il, p, err)) return false;
-    gf::rms_q8(F->mtp_h, F->mixer, Ly.post_norm, g.norm_eps, E, F->x, F->xq, s);
-    bool pf_pending = false;
-    if (!(Ly.moe ? fast_moe(il, pf_pending, err) : fast_dense_ffn(il, err))) return false;
-    gf::rms_q8(F->mtp_h, F->ffn, w_.at("output_norm.weight"), g.norm_eps, E, F->head_x, F->head_xq, s);
-    if (prism_on() && !prism_q8(F->head_x, E, 1, F->head_xq, s)) { err = "prism: the drafter's head input"; return false; }
-    const WSlot& ow = ws_map_.at("output.weight");
-    gf::MvJob o = {ow.q, F->head_xq, F->head_x, F->mtp_logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
-    if (ow.type == 0) o.w = ow.f32;
-    if (q35d_head_split()) {
-        if (!q35d_head(F->head_xq, 1, F->mtp_logits, s, err, F->head_x)) return false;
-    } else if (!gf::mv(&o, 1, s)) { err = "qwen35 mtp: the head"; return false; }
+    if (g.gem4) {
+        if (!gem4_mtp_logits(tok_dev, h, err)) return false;
+    } else {
+        const int il = mtp_il_, E = g.n_embd;
+        const auto& Ly = F->L[(size_t) il];
+        if (!gf::embed_rows_q(F->emb_tab_d ? pack_emb_type_ : 8 /* Q8_0 */, F->emb_tab_d ? F->emb_tab_d : F->emb_q8_d, tok_dev, 1, E, F->emb, s)) { err = "qwen35 mtp: the embedding"; return false; }
+        if (!prism_emb(F->emb, 1, E, s)) { err = "prism: the drafter's embedding"; return false; }
+        gf::mtp_in(F->emb, h, Ly.enorm, Ly.hnorm, g.norm_eps, E, F->mtp_catq, s);
+        gf::MvJob eh = {Ly.eh.q, F->mtp_catq, nullptr, F->mtp_h, nullptr, 1.0f, Ly.eh.type, 2 * E, E};
+        if (!gf::mv(&eh, 1, s)) { err = "qwen35 mtp: eh_proj"; return false; }
+        gf::rms_q8(F->mtp_h, nullptr, Ly.attn_norm, g.norm_eps, E, F->x, F->xq, s);
+        if (!fast_qwen35_attn(il, p, err)) return false;
+        gf::rms_q8(F->mtp_h, F->mixer, Ly.post_norm, g.norm_eps, E, F->x, F->xq, s);
+        bool pf_pending = false;
+        if (!(Ly.moe ? fast_moe(il, pf_pending, err) : fast_dense_ffn(il, err))) return false;
+        gf::rms_q8(F->mtp_h, F->ffn, w_.at("output_norm.weight"), g.norm_eps, E, F->head_x, F->head_xq, s);
+        if (prism_on() && !prism_q8(F->head_x, E, 1, F->head_xq, s)) { err = "prism: the drafter's head input"; return false; }
+        const WSlot& ow = ws_map_.at("output.weight");
+        gf::MvJob o = {ow.q, F->head_xq, F->head_x, F->mtp_logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
+        if (ow.type == 0) o.w = ow.f32;
+        if (q35d_head_split()) {
+            if (!q35d_head(F->head_xq, 1, F->mtp_logits, s, err, F->head_x)) return false;
+        } else if (!gf::mv(&o, 1, s)) { err = "qwen35 mtp: the head"; return false; }
+    }
     gf::argmax(F->mtp_logits, g.n_vocab, F->mtp_tok, s);
     q35::top_prob(F->mtp_logits, g.n_vocab, F->mtp_tok, conf_out, s);
     if (ss_on_ && ss_k_ < 5) {
@@ -1591,7 +1600,7 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
 #endif
         // (nemochonk: 1 - unsloth's UD-Q4_K_XL, RTX 5090, code, 128 greedy tokens, every run from the same usage
         // profile: off 86.7 tok/s, 1: 83.6, 2: 80.1, 3: 76.8 - a 2-column window costs 21.8 ms beside a 12.2 ms token)
-        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x ? 4 : g_.ling || g_.nc ? 1 : 3;
+        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x || g_.gem4 ? 4 : g_.ling || g_.nc ? 1 : 3;
     }();
     // every step writes the KV row at its position: the chain stops where the context ends (the caller's `room` bounds
     // the accepted drafts, not the rows tried; the server's CTX_SLACK of 8 hid the overrun, the CLI had none)

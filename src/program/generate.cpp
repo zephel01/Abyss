@@ -2837,7 +2837,8 @@ static int glm_pack_generate(const Options& o) {
 #if defined(STRATA_USE_HIP)
     const bool copy_new = false;   // (not measured on AMD)
 #else
-    const bool copy_new = model.geometry().muse || model.geometry().llama || (model.geometry().q4x && model.geometry().n_expert > 0) ||
+    const bool copy_new = model.geometry().muse || model.geometry().llama || model.geometry().gem4 ||
+                          (model.geometry().q4x && model.geometry().n_expert > 0) ||
                           (model.geometry().nc && model.q35_mtp_on());
 #endif
     const bool spec_adapt = spec_adapt_env >= 0 ? spec_adapt_env != 0
@@ -3112,7 +3113,15 @@ static int glm_pack_generate(const Options& o) {
                                  : model.q35_slot_load(b.data(), b.size(), n, e);
             };
             h.mem_available = [] { return strata::core::Glm5Model::host_mem_available(); };
-            h.pinned_alloc = [](uint64_t n) { return strata::core::Glm5Model::host_pinned_alloc((size_t) n); };
+            const int dev = strata::core::Glm5Model::host_device();
+            const std::thread::id self = std::this_thread::get_id();
+            h.pinned_alloc = [dev, self](uint64_t n) {
+                if (std::this_thread::get_id() != self) strata::core::Glm5Model::host_device_set(dev);   // (the arena's thread)
+                return strata::core::Glm5Model::host_pinned_alloc((size_t) n);
+            };
+            // STRATA_GLM_SLOT_ARENA=0: a slot's memory is pinned when it is set aside
+            sc.arena = o.serve && env_num("STRATA_GLM_SLOT_ARENA", 1) != 0;   // (one answer from the command line: its first
+            // token would wait ~1.1 s for the pinning)
             h.pinned_free = [](void* p) { strata::core::Glm5Model::host_pinned_free(p); };
         } else {
             h.save = [&](std::string& e) -> sl::BufP {
@@ -5519,12 +5528,13 @@ int main(int argc, char** argv) {
             o.prefill_arg = v;
             o.prefill_auto = v == "auto";
             o.prefill_chunk = o.prefill_auto ? 8192 : std::atoll(v.c_str());
-            // (held to 32768, the engine's auto limit: prompt kernels carry the chunk's token count in gridDim.y/z,
+            // (held to the engine's auto limit: prompt kernels carry the chunk's token count in gridDim.y/z,
             // and a chunk of 65536 or more fails the launch; the engine reads the clamped number from prefill_arg)
-            if (o.prefill_chunk > 32768) {
-                std::fprintf(stderr, "NOTE: --prefill %s is over 32768, the largest prompt chunk - using 32768\n", v.c_str());
-                o.prefill_chunk = 32768;
-                o.prefill_arg = "32768";
+            if (constexpr int64_t top = strata::core::kPromptChunkMax; o.prefill_chunk > top) {
+                std::fprintf(stderr, "NOTE: --prefill %s is over %lld, the largest prompt chunk - using %lld\n", v.c_str(),
+                             (long long) top, (long long) top);
+                o.prefill_chunk = top;
+                o.prefill_arg = std::to_string(top);
             }
         }
         else if (a == "--parallel") o.parallel_arg = next("--parallel");

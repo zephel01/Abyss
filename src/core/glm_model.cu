@@ -70,7 +70,7 @@
 
 // the GGUF shards a pack serves from, in order: native_experts.txt's header names shard 1 (they sit NEXT TO the pack;
 // the siblings follow its -NNNNN-of-MMMMM pattern)
-static bool pack_shard_names(const std::string& pack_dir, std::vector<std::string>& shard_names, std::string& err) {
+bool pack_shard_names(const std::string& pack_dir, std::vector<std::string>& shard_names, std::string& err) {
     shard_names.clear();
     std::ifstream ne(pack_dir + "/native_experts.txt");
     if (!ne) {

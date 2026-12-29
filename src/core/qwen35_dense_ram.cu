@@ -24,11 +24,6 @@
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/qtypes.hpp"
 
-#if defined(__linux__)
-#include <sys/mman.h>
-#endif
-#include <map>
-#include <mutex>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -100,40 +95,8 @@ int physical_core_count() {
 // (the conversation slots' memory, conv_slots.hpp: the machine's available memory and pinned host buffers)
 int64_t Glm5Model::host_mem_available() { return ram_available(); }
 
-#if defined(__linux__) && !defined(STRATA_USE_HIP)
-namespace {
-// host_pinned_alloc's mappings of huge pages: the registered address -> the mapping and its bytes
-std::mutex g_huge_mu;
-std::map<void*, std::pair<void*, size_t>> g_huge;
-constexpr size_t kHuge = (size_t) 2 << 20;
-}  // namespace
-#endif
-
-// Page-locked memory for a conversation set aside.  A new prompt waits for it: cudaHostAlloc locks 4 KB pages, 180 ms
-// for 1.07 GB (a 36K conversation) on a Ryzen 9950X with an RTX 5090, 52 ms to give back; the same bytes in 2 MB pages
-// that are then registered take 50 and 3, at the same copy speed.  Where the kernel has no huge pages to give, the
-// mapping holds 4 KB pages (as slow as before).  STRATA_HOST_HUGE=0: cudaHostAlloc
 void* Glm5Model::host_pinned_alloc(size_t bytes) {
     void* p = nullptr;
-#if defined(__linux__) && !defined(STRATA_USE_HIP)
-    static const bool huge = [] { const char* v = getenv("STRATA_HOST_HUGE"); return v == nullptr || std::atoi(v) != 0; }();
-    if (huge && bytes >= 16 * kHuge) {
-        const size_t n = (bytes + kHuge - 1) & ~(kHuge - 1), len = n + kHuge;
-        void* m = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m != MAP_FAILED) {
-            void* q = (void*) (((uintptr_t) m + kHuge - 1) & ~(uintptr_t) (kHuge - 1));
-            (void) madvise(q, n, MADV_HUGEPAGE);
-            (void) madvise(q, n, 23);   // (MADV_POPULATE_WRITE, Linux 5.14; without it the registration faults them in)
-            if (cudaHostRegister(q, n, cudaHostRegisterDefault) == cudaSuccess) {
-                std::lock_guard<std::mutex> lk(g_huge_mu);
-                g_huge[q] = {m, len};
-                return q;
-            }
-            cudaGetLastError();
-            munmap(m, len);
-        }
-    }
-#endif
     if (cudaHostAlloc(&p, bytes, cudaHostAllocDefault) != cudaSuccess) {
         cudaGetLastError();
         return nullptr;
@@ -142,20 +105,17 @@ void* Glm5Model::host_pinned_alloc(size_t bytes) {
 }
 
 void Glm5Model::host_pinned_free(void* p) {
-    if (p == nullptr) return;
-#if defined(__linux__) && !defined(STRATA_USE_HIP)
-    {
-        std::lock_guard<std::mutex> lk(g_huge_mu);
-        const auto it = g_huge.find(p);
-        if (it != g_huge.end()) {
-            cudaHostUnregister(p);
-            munmap(it->second.first, it->second.second);
-            g_huge.erase(it);
-            return;
-        }
-    }
-#endif
-    cudaFreeHost(p);
+    if (p != nullptr) cudaFreeHost(p);
+}
+
+int Glm5Model::host_device() {
+    int d = 0;
+    if (cudaGetDevice(&d) != cudaSuccess) { cudaGetLastError(); d = 0; }
+    return d;
+}
+
+void Glm5Model::host_device_set(int dev) {
+    if (cudaSetDevice(dev) != cudaSuccess) cudaGetLastError();
 }
 
 struct Glm5Model::Q35dRam {

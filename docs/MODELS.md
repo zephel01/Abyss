@@ -640,6 +640,11 @@ now (no batched prompt path), so a 32K prompt takes ~3 minutes. Images from v1.3
 with `strata-vision`, 70-280 rows a picture; [SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)): against llama.cpp
 with the same image rows, KL 0.000006-0.0045 over its greedy answers to seven picture prompts.
 
+From v1.3.316 the repo's MTP drafter writes up to 4 tokens ahead and the model checks them (NVIDIA, the same answers;
+`STRATA_GEM4_MTP`). RTX 5090 (PCIe 5.0), 400 tokens through the server, tok/s, v1.3.315 -> v1.3.316: Japanese 209 -> 275-279,
+chat 209 -> 334, code 209 -> 405, JSON 208 -> 463, an edit of given text 204 -> 678; held to 12 GB of VRAM, without -> with
+the drafter: Japanese 194-197 -> 235-247, code 173 -> 279. The table below was measured before it.
+
 | UD-Q4_K_XL | 4K prompt | 8K prompt | 32K prompt |
 | --- | ---: | ---: | ---: |
 | all in VRAM | 201.7 / 202.3 | 199.6 / 201.4 | 179.8 / 191.6 |

@@ -42,6 +42,39 @@ void norm(const float* x, const float* w, float a, float eps, int n, float* out,
 /// x[i] *= a
 void scale(float* x, float a, int n, cudaStream_t s);
 
+// ---- the verify window (T columns, positions p0 + t; every column the one-token calls' bits).  A layer's cache holds
+// `ring` rows (position j in row j % ring; a full layer: the context); save_k / save_v [t][n_kv][hd]: the rows the window's
+// columns take the place of, as ring_rows kept them before the window (unused while p0 + T <= ring)
+struct RingRef {
+    uint16_t *kc, *vc;
+    int64_t ring;
+};
+/// cs [T][n_pairs] of positions p0 + t (n_pairs <= 256)
+void rope_cols(int64_t p0, int T, const double* freq, int n_pairs, float2* cs, cudaStream_t s);
+/// q [T][n_head][hd], k / v [T][n_kv][hd] -> q_out [T][n_head][hd] and the cache rows of p0 + t
+void head_prep_cols(const float* q, const float* k, const float* v, const float* q_norm, const float* k_norm, float eps,
+                    int n_head, int n_kv, int hd, const float2* cs, float* q_out, uint16_t* kc, uint16_t* vc, int64_t p0,
+                    int64_t ring, int T, cudaStream_t s);
+size_t attend_cols_floats(int n_head, int hd, int64_t n, int T);
+/// after head_prep_cols: out [T][n_head][hd]
+void attend_cols(const float* q, const uint16_t* kc, const uint16_t* vc, const uint16_t* save_k, const uint16_t* save_v,
+                 int64_t p0, int64_t ring, int T, int n_head, int n_kv, int hd, float scale, float* scratch, float* out,
+                 cudaStream_t s);
+/// the ring rows (w halves, w % 8 == 0) of positions p0 + t0 .. p0 + T - 1 of every layer: kept in save
+/// [layer][K, V][tm][w], or put back from it
+void ring_rows(const RingRef* layers, int n_layers, int64_t p0, int t0, int T, uint16_t* save, int w, int tm, bool restore,
+               cudaStream_t s);
+/// add_norm / norm a row (y, y2, out: n apart)
+void add_norm_rows(float* R, int r_stride, const float* y, const float* y2, const float* w, float eps, int n, int T,
+                   const float* scale, cudaStream_t s);
+void norm_rows(const float* x, int x_stride, const float* w, float a, float eps, int n, int T, float* out, cudaStream_t s);
+
+// ---- the MTP drafter (its queries on the trunk's K / V)
+/// out = [a * sa | b], n floats each
+void concat(const float* a, float sa, const float* b, int n, float* out, cudaStream_t s);
+/// q_out[h] = rope(rms(q[h]) * q_norm)
+void q_prep(const float* q, const float* q_norm, float eps, int n_head, int hd, const float2* cs, float* q_out, cudaStream_t s);
+
 /// Kernel launches of this family that failed since the process started
 int launch_errors();
 

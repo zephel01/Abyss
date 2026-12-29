@@ -31,6 +31,7 @@
 // attn_post / ffn_dense / ffn_moe / l_out per layer, result_norm-0 (GLM_CB_FROM=<position>: from there on).
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
+#include "gemma4_state.hpp"
 #include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 
@@ -47,33 +48,6 @@ namespace strata::core {
 
 namespace gf = strata::kernels::glmf;
 namespace gk = strata::kernels::gem4;
-
-// gemma4's per-layer weights beyond FastState::Layer's, its scratch and RoPE tables (FastState::gem4)
-struct Gem4 {
-    struct L {
-        const float *post1 = nullptr, *pre2 = nullptr, *post2 = nullptr, *postf = nullptr, *rsc = nullptr, *lsc = nullptr;
-        bool v_is_k = false;
-        int hd = 0, kv = 0;
-    };
-    std::vector<L> l;
-    std::vector<void*> owned;
-    float *qraw = nullptr, *kraw = nullptr, *vraw = nullptr, *qr = nullptr, *ao = nullptr, *d1 = nullptr, *d2 = nullptr,
-          *rx = nullptr, *att = nullptr;
-    void* aoq = nullptr;
-    double *freq = nullptr, *freq_swa = nullptr;
-    float2 *cs = nullptr, *cs_swa = nullptr;
-    int first = -1, first_swa = -1;   // the token's first layer of each kind (writes its RoPE table)
-    size_t att_floats = 0;
-    // an image's run [p0, p1] read as one span: its tokens' residuals R [n][E] (final after the span), their rotated
-    // queries Q [n][H * hd] of the layer at hand, a window layer's K / V rows in position order (the window before the
-    // run, then the run), the attention scratch for that many rows.  next: the position the token path takes next
-    struct Span {
-        void* base = nullptr;
-        float *R = nullptr, *Q = nullptr, *att = nullptr;
-        uint16_t *sk = nullptr, *sv = nullptr;
-        int64_t cap = 0, p0 = -1, p1 = -1, next = -1;
-    } span;
-};
 
 namespace {
 int64_t gem_dump_pos = 0;
@@ -249,10 +223,77 @@ bool Glm5Model::gem4_alloc(std::string& err) {
     return true;
 }
 
+// the verify window's scratch (verify_alloc, once): T = kVerifyMax columns
+bool Glm5Model::gem4_win_alloc(std::string& err) {
+    FastState* F = fast_;
+    if (F == nullptr || F->gem4 == nullptr) { err = "gemma4 verify: no state"; return false; }
+    Gem4& G = *F->gem4;
+    Gem4::Win& W = G.win;
+    if (W.base != nullptr) return true;
+    const Glm5Geometry& g = g_;
+    const size_t T = (size_t) kVerifyMax, E = (size_t) g.n_embd, H = (size_t) g.n_head,
+                 HD = H * (size_t) std::max(g.head_dim, g.gem_hd_swa), FD = (size_t) g.n_ff_dense,
+                 KV = (size_t) std::max(g.attn_head_kv * g.head_dim, g.gem_kv_swa * g.gem_hd_swa);
+    const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
+    W.row_w = g.gem_kv_swa * g.gem_hd_swa;
+    std::vector<gk::RingRef> rings;
+    W.ri.assign((size_t) g.n_layers, -1);
+    for (int il = 0; il < g.n_layers; ++il) {
+        if (!g.gem_is_swa(il)) continue;
+        W.ri[(size_t) il] = (int) rings.size();
+        rings.push_back({F->L[(size_t) il].kc, F->L[(size_t) il].vc, F->L[(size_t) il].lag_ring});
+    }
+    W.n_rings = (int) rings.size();
+    const size_t att = std::max(gk::attend_cols_floats((int) H, g.head_dim, ctx, (int) T),
+                                gk::attend_cols_floats((int) H, g.gem_hd_swa, std::min<int64_t>(ctx, g.n_swa), (int) T));
+    const size_t save = rings.size() * 2 * T * (size_t) W.row_w * 2;
+    const size_t bytes = al(T * HD * 4) * 3 + al(T * KV * 4) * 2 + al(T * HD / 32 * 36) + al(T * E * 4) * 3 + al(att * 4) +
+                         al(T * FD * 4) * 2 + al(T * FD / 32 * 36) + al(T * (size_t) g.head_dim / 2 * 8) +
+                         al(T * (size_t) g.gem_hd_swa / 2 * 8) + al(save) + al(rings.size() * sizeof(gk::RingRef)) + 256;
+    if (cudaMalloc(&W.base, bytes) != cudaSuccess) {
+        cudaGetLastError();
+        W.base = nullptr;
+        err = "gemma4 verify: the window's scratch (" + std::to_string(bytes >> 20) + " MB) did not allocate";
+        return false;
+    }
+    uint8_t* at = (uint8_t*) W.base;
+    const auto take = [&](size_t b) {
+        uint8_t* p = at;
+        at += al(b);
+        return p;
+    };
+    W.qraw = (float*) take(T * HD * 4);
+    W.qr = (float*) take(T * HD * 4);
+    W.ao = (float*) take(T * HD * 4);
+    W.kraw = (float*) take(T * KV * 4);
+    W.vraw = (float*) take(T * KV * 4);
+    W.aoq = take(T * HD / 32 * 36);
+    W.d1 = (float*) take(T * E * 4);
+    W.d2 = (float*) take(T * E * 4);
+    W.rx = (float*) take(T * E * 4);
+    W.att = (float*) take(att * 4);
+    W.dg = (float*) take(T * FD * 4);
+    W.du = (float*) take(T * FD * 4);
+    W.dhq = take(T * FD / 32 * 36);
+    W.cs = (float2*) take(T * (size_t) g.head_dim / 2 * 8);
+    W.cs_swa = (float2*) take(T * (size_t) g.gem_hd_swa / 2 * 8);
+    W.save = (uint16_t*) take(save);
+    W.rings = (gk::RingRef*) take(rings.size() * sizeof(gk::RingRef));
+    if (!rings.empty() &&
+        cudaMemcpy(W.rings, rings.data(), rings.size() * sizeof(gk::RingRef), cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        err = "gemma4 verify: the rings' table did not upload";
+        return false;
+    }
+    return true;
+}
+
 void Glm5Model::gem4_free() {
     if (fast_ == nullptr || fast_->gem4 == nullptr) return;
     for (void* p : fast_->gem4->owned) cudaFree(p);
     if (fast_->gem4->span.base != nullptr) cudaFree(fast_->gem4->span.base);
+    if (fast_->gem4->win.base != nullptr) cudaFree(fast_->gem4->win.base);
+    gem4_mtp_free();
     if (qwen35_state_ != nullptr && !fast_->gem4->owned.empty() && qwen35_state_ == fast_->gem4->owned[0]) qwen35_state_ = nullptr;
     delete fast_->gem4;
     fast_->gem4 = nullptr;

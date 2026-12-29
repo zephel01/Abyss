@@ -7,6 +7,27 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.316 - 2026-12-29
+
+**Fixes a slowdown of v1.3.315, Gemma 4 26B-A4B writes with its MTP drafter (NVIDIA), and Qwen4 / Qwen3.8-Flash-Next are faster on an R9700 (AMD).**
+- Fixed: in v1.3.315 a prompt that starts a new conversation could wait 0.2 - 0.7 s more, as the memory for the conversation set aside was not always
+  quick to reserve (Linux; every model that keeps conversations in RAM). RTX 5090, Qwen3.8-Flash-Next IQ3_S, 5K tokens right after a 36K conversation:
+  1.05 - 1.75 s to the first token in v1.3.315, 0.77 s in this version (3 starts). The server now reserves that memory once, as it starts
+  (`STRATA_GLM_SLOT_ARENA`; up to 8 GB, only where 32 GB stay free). `STRATA_HOST_HUGE` is gone.
+- A prompt chunk may hold 40,960 tokens (32,768 before): Flash-Next reads 36K tokens at 10,480 - 10,490 tok/s instead of 9,840 (3 starts).
+- Gemma 4 26B-A4B: the repo's MTP drafter writes up to 4 tokens ahead and the model checks them, so the answers stay the same (`STRATA_GEM4_MTP`; `0`: off).
+  Text that repeats is copied, with or without the drafter. RTX 5090, UD-Q4_K_XL, 400 tokens through the server, v1.3.315 -> this version, tok/s: Japanese 209 -> 275 - 279,
+  chat 209 -> 334, code 209 -> 405, JSON 208 -> 463, an edit of given text 204 -> 678. Held to 12 GB of VRAM, without -> with the drafter: Japanese
+  194 - 197 -> 235 - 247, code 173 -> 279. Installed already? Run `./setup-deepseek.sh --model gemma4` again: it downloads the drafter (0.46 GB).
+- Gemma 4's prompts are still read a token at a time (~200 tok/s).
+- AMD RDNA 4: Qwen4-35B-A3B and Flash-Next read long prompts faster (the attention on the matrix cores, `STRATA_Q4X_QSA_ROW`), and Qwen4 with MTP writes
+  11 - 15% faster (a verify window's mixed-type products in one launch). AI PRO R9700, ROCm 10, one run a length, before -> after, tok/s: Qwen4 IQ3_XXS 5K tokens
+  2,750 -> 3,215, 19K 2,820 -> 3,564, 60K 2,629 -> 3,318; Flash-Next 16G64G 5K 944 -> 1,030, 19K 1,361 -> 1,773, 60K 1,419 -> 1,924; Qwen4 writing code
+  106.1 -> 121.6, Japanese 104.2 -> 115.5, the same tokens. These were measured on v1.3.313 - v1.3.315 code with the AMD changes; the quality against the
+  one-token path (KL) and other RDNA 4 cards were not checked. This version compiles with ROCm 10 (gfx1201, with the iGPU lane).
+- NVIDIA: the same answers as v1.3.315 on Qwen4-35B-A3B, Ornith-1.5, Qwen3.8-27B, Muse-Glimmer, Flash-Next, NemoChonk-Nano, llm-jp-4.2, and on DeepSeek V4.1
+  with the same RAM size.
+
 ## v1.3.315 - 2026-12-29
 
 **A prompt that starts a new conversation begins sooner, and long prompts read a little faster (NVIDIA; Linux for the first point).**

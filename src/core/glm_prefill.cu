@@ -1665,7 +1665,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     S->wc_elems = wc_elems;
     const size_t ws_bytes = kPfWorkspace;
     // ---- the chunk T, as Strata's --prefill (the config's args; STRATA_GLM_PREFILL, unset = auto).  `auto`: the
-    // largest chunk on the 256-token grid, up to 32768 on one GPU and 8192 on a split (each the faster there: one V100,
+    // largest chunk on the 256-token grid, up to kPromptChunkMax on one GPU and 8192 on a split (each the faster there: one V100,
     // 26K-token prompts 559 tok/s at 32768 against 367 at 8192; two V100s 709 at 8192 against 551 at 32768), whose
     // buffers the expert pool fast_setup carves next can lend.
     // The pool lends at most STRATA_PREFILL_LEND_PCT of its slots - Strata's 90 when at least 90% of the expert bytes
@@ -1678,16 +1678,17 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     // STRATA_GLM_PREFILL_MB=<MB> fixes what may be lent.
     const std::string mode = prefill_mode();
     const bool is_auto = mode == "auto";
-    const int64_t auto_max = n_parts_ == 1 ? 32768 : 8192;
+    const int64_t kMaxT = kPromptChunkMax;
+    const int64_t auto_max = n_parts_ == 1 ? kMaxT : 8192;
     int64_t ceiling = is_auto ? auto_max : (int64_t) std::atoll(mode.c_str());
-    // (a hand-given N is held to 32768, the auto limit: many prompt kernels carry the chunk's token count in
+    // (a hand-given N is held to kPromptChunkMax, the auto limit: many prompt kernels carry the chunk's token count in
     // gridDim.y/z, whose 65535 a chunk of 65536 or more passes - the launch fails)
-    if (ceiling > 32768) {
+    if (ceiling > kMaxT) {
         static bool noted = false;
-        if (!noted) std::fprintf(stderr, "NOTE: --prefill %lld is over 32768, the largest prompt chunk - using 32768\n",
-                                 (long long) ceiling);
+        if (!noted) std::fprintf(stderr, "NOTE: --prefill %lld is over %lld, the largest prompt chunk - using %lld\n",
+                                 (long long) ceiling, (long long) kMaxT, (long long) kMaxT);
         noted = true;
-        ceiling = 32768;
+        ceiling = kMaxT;
     }
     // the pool to come: `per` slots a layer over the tier layers, as fast_setup sizes it from the same free VRAM
     size_t dev_free = 0, dev_total = 0;
@@ -3102,14 +3103,14 @@ bool Glm5Model::dt_fits(int T, int& place) const {
     return true;
 }
 
-// the longest chunk (256-token grid, up to --prefill auto's 32768) the tier lays out; 0: none longer than the plain one
+// the longest chunk (256-token grid, up to --prefill auto's limit) the tier lays out; 0: none longer than the plain one
 int Glm5Model::dt_chunk() {
     PrefillState* S = pf_;
     if (S == nullptr || dt_ == nullptr) return 0;
     if (S->dt_T >= 0) return S->dt_T;
     S->dt_T = 0;
     if (S->mode.rfind("auto", 0) != 0) return 0;   // (--prefill N: the operator's chunk)
-    int lo = S->T / 256 + 1, hi = 32768 / 256, best = 0, pl = 0;
+    int lo = S->T / 256 + 1, hi = (int) (kPromptChunkMax / 256), best = 0, pl = 0;
     while (lo <= hi) {
         const int mid = lo + (hi - lo) / 2;
         if (dt_fits(mid * 256, pl)) {

@@ -1438,6 +1438,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (!(own_pf ? prefill_setup_own(err) : prefill_setup(err))) return false;
         // DSpark (STRATA_DS4_DSPARK): the drafter's weights and expert cache before the pool takes what is left
         if (!dspark_load(err)) return false;
+        if (!gem4_mtp_load(err)) return false;   // (Gemma 4's drafter, STRATA_GEM4_MTP)
         if (!dflash_load(err)) return false;   // (Qwen3.8's DFlash 2, STRATA_Q4X_DFLASH)
         if (!dflash_mtp_fallback(err)) return false;   // (refused: the MTP block drafts instead)
         if (!inkd_load(err)) return false;     // (Inkling 2 Mini's DSpark, STRATA_INK_DSPARK)
