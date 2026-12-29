@@ -37,7 +37,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <system_error>
 #include <functional>
 #include <cmath>
@@ -822,14 +821,18 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
         want_ram = std::atoi(pr) != 0;
         std::snprintf(ram_why, sizeof ram_why, "STRATA_Q4X_PLE_RAM=%s", pr);
     } else {
-        std::error_code ec;
-        const int64_t tb = (int64_t) std::filesystem::file_size(ple_gguf_, ec);
+        // (the table's own bytes: its shard may hold experts too - Flash-Next's 16G64G: 26.8 GB of a 47.8 GB file, and
+        // the file's size kept the table out of a 128 GB box's RAM)
+        k::PleTable probe;
+        std::string pe;
+        const int64_t tb = probe.open(ple_gguf_, pe, io) ? (int64_t) probe.table_bytes() : 0;
+        probe.close();
         int64_t experts = 0;
         for (int il = l0_; il < lt_; ++il)
             if (F->L[(size_t) il].moe) experts += (int64_t) F->L[(size_t) il].blob * g.n_expert;
         const int64_t avail = glmfast::ram_avail_bytes(), mt = glmfast::ram_total_bytes();
         const int64_t head = (int64_t) (glmfast::ram_tier_headroom_gb(false) * G);
-        want_ram = !F->unified_memory && !ec && tb > 0 && avail > 0 && avail - tb - head >= experts &&
+        want_ram = !F->unified_memory && tb > 0 && avail > 0 && avail - tb - head >= experts &&
                    (mt <= 0 || (double) (tb + experts) <= 0.73 * (double) mt);
         std::snprintf(ram_why, sizeof ram_why, "%s: MemAvailable %.1f GB, table %.1f GB + headroom %.1f GB + experts "
                       "%.1f GB, RAM %.1f GB", F->unified_memory ? "unified memory" : want_ram ? "fits" : "short",
