@@ -1652,6 +1652,7 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
         F->ple->prefetch(rows, kn::PLE_N_HEADS);
     };
     if (ple_pf) ple_prefetch(0);
+    if (g_.q4x && (size_t) pos_ <= F->ple_toks.size()) q4x_mtp_recent(F->ple_toks.data(), pos_, y);
     ss_k_ = 0;
     ss_drafted_ = false;
     int n = 0;

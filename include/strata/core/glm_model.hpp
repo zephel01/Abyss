@@ -1655,6 +1655,8 @@ public:
     };
     bool q4x_mtp_row_set(Q4xMtpRowSet& r) const;
     const float* q4x_mtp_residual() const;
+    /// before a chain: the text's last tokens (n of them, then y) decide how much of the head its steps compute
+    void q4x_mtp_recent(const int32_t* toks, int64_t n, int32_t y);
     bool q4x_mtp_on() const { return g_.q4x && chain_mtp_on(); }
     // the confidence a qwen4exp MTP draft needs by default: 0.75; Qwen4 (not Flash-Next's geometry) on HIP 0.5 - an
     // R9700, UD-IQ3_XXS, six greedy answers through the server: 126.6 -> 131.2 tok/s, 0.6 128.7, 0.4 130.5

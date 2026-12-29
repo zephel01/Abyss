@@ -114,6 +114,7 @@ STRATA_GLM_MVN_PACK  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MVN_PACK_HDR  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MVN_PACK_ROWS  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MVN_ROWS  # src/kernels/cuda/glm_fast.cu
+STRATA_GLM_MVN_ROWS_WAVE  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_MV_GENERIC  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_NO_PREFILL  # src/core/glm_prefill.cu
 STRATA_GLM_NO_SPEC  # src/core/glm_fast_path.cu
