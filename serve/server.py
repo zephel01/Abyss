@@ -1460,6 +1460,7 @@ class Vision:
         # "inkling2v" (abyss-vision, Inkling 2 Mini): as it is, scaled down only past the cap (prepare_inkling);
         # "dsv41" (abyss-vision, DeepSeek-V4.1 native tower): EXIF + white alpha + gray 127 pad, DS4's plan (prepare_dsv41)
         self.prep = cfg.get("prep")
+        self.lazy = bool(cfg.get("lazy"))   # start on the first new picture; stop after the request's pictures
         default_cap = 1024 if self.prep == "dsv41" else 4096
         self.cap = int(cfg.get("max_tokens") or default_cap)
         if self.prep == "dsv41":
@@ -1488,7 +1489,7 @@ class Vision:
             self.settle()
             self.lend()
         try:
-            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None else []),
+            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None or self.lazy else []),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self.log or subprocess.DEVNULL, text=True, encoding="utf-8",
                                          bufsize=1, env=self.env)
@@ -1501,13 +1502,20 @@ class Vision:
 
     def _stop(self):
         if self.proc is not None:
+            p = self.proc
             try:
-                self.proc.stdin.write("QUIT\n")
-                self.proc.stdin.flush()
-                self.proc.wait(timeout=10)
+                p.stdin.write("QUIT\n")
+                p.stdin.flush()
+                p.wait(timeout=10)
             except Exception:
-                self.proc.kill()
-                self.proc.wait()
+                p.kill()
+                p.wait()
+            for stream in (p.stdin, p.stdout):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
             self.proc = None
         if self.reclaim is not None:
             self.owed = True
@@ -1537,7 +1545,7 @@ class Vision:
             try:
                 yield self
             finally:
-                if self.lend is not None and self.proc is not None:
+                if (self.lend is not None or self.lazy) and self.proc is not None:
                     self._stop()
 
     @staticmethod
@@ -5649,7 +5657,10 @@ def main() -> int:
             venv["CUDA_VISIBLE_DEVICES"] = str(gpu_list(cfg)[0])   # the encoder on the first GPU only
         # the GLM engine lends the encoder the tail of its expert cache while it encodes, sized by what the encoder
         # measured on this GPU ("resident": true keeps the encoder running beside the model, holding its VRAM)
-        on_demand = bool(vcfg) and vcfg.get("gpu") and not vcfg.get("resident")
+        # "lazy": true starts the encoder with the first new picture of a request and stops it after the request's
+        # pictures, without VLEND lending (the native encoder allocates its own room from the reserve).
+        lazy_vision = bool(vcfg) and bool(vcfg.get("lazy"))
+        on_demand = bool(vcfg) and vcfg.get("gpu") and not vcfg.get("resident") and not lazy_vision
         engine_env = env
         if on_demand:
             fp = vision_footprint(vcfg, venv, Path(a.config).resolve().with_name("vision-memory.json"),
@@ -5663,7 +5674,7 @@ def main() -> int:
                 engine_env = dict(env, STRATA_GLM_VISION_LEND_MB=str((fp[1] >> 20) + 1))
                 print(f"[abyss] images: the vision encoder needs {fp[1] / 2**30:.2f} GB on this GPU at up to {fp[0]} "
                       "image tokens", flush=True)
-        if vcfg and not on_demand:
+        if vcfg and not on_demand and not lazy_vision:
             print("loading the vision encoder ...", flush=True)
             vision = Vision(vcfg, log=vlog, env=venv)
         print("loading the model (the first start takes a minute or two) ...", flush=True)
@@ -5683,6 +5694,10 @@ def main() -> int:
                 print("[abyss] images: the model cannot lend the vision encoder its GPU memory here - the encoder "
                       "runs on the CPU", flush=True)
                 vision = Vision(dict(vcfg, gpu=False), log=vlog, env=venv)
+        elif lazy_vision:
+            vision = Vision(vcfg, log=vlog, env=venv, start=False)
+            print("[abyss] images: the vision encoder is lazy (starts with the first new picture, stops after the "
+                  "request)", flush=True)
     else:
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."]), None, {}

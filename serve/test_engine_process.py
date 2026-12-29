@@ -87,6 +87,24 @@ for line in sys.stdin:
     time.sleep(30)
 """
 
+FAKE_VISION_ENC = r"""#!/usr/bin/env python3
+import struct, sys
+if "--no-warmup" not in sys.argv:
+    print("ERR missing --no-warmup", flush=True)
+    sys.exit(1)
+print("READY 8", flush=True)
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if line == "QUIT":
+        break
+    if line.startswith("ENC "):
+        out = line.rsplit(" ", 1)[1]
+        with open(out, "wb") as f:
+            f.write(struct.pack("<5i", 0x31455653, 1, 1, 1, 8))
+            f.write(struct.pack("<8f", *([0.0] * 8)))
+        print("OK 1 1 1 0", flush=True)
+"""
+
 
 def script(dir: Path, name: str, text: str) -> str:
     p = dir / name
@@ -276,6 +294,32 @@ class VisionTimeout(unittest.TestCase):
         self.assertIn("did not answer", str(cm.exception))
         self.assertLess(time.monotonic() - t0, 15)
         self.assertIsNone(v.proc)                          # ended: the next picture starts it again
+        v.close()
+
+
+@unittest.skipIf(os.name == "nt", "the fake encoder is a #! script")
+class VisionLazy(unittest.TestCase):
+    def test_lazy_encoder_starts_and_stops_with_the_request(self):
+        import base64
+        tmp = Path(tempfile.mkdtemp(prefix="fake-vision-lazy-"))
+        exe = script(tmp, "fake-vision-lazy", FAKE_VISION_ENC)
+        v = Vision({"exe": exe, "mmproj": "x", "model": "y", "lazy": True}, start=False)
+        pic = "data:image/bmp;base64," + base64.b64encode(b"BM" + bytes(60)).decode()
+        self.assertIsNone(v.proc)
+        with v.active():
+            path, n = v.encode(pic)
+            self.assertIsNotNone(v.proc)
+            self.assertEqual(n, 1)
+        self.assertIsNone(v.proc)                          # stopped after the request's pictures
+        with v.active():                                   # the same picture is cached: no encoder starts
+            path2, n2 = v.encode(pic)
+            self.assertIsNone(v.proc)
+        self.assertEqual((path2, n2), (path, 1))
+        other = "data:image/bmp;base64," + base64.b64encode(b"BM" + bytes(61)).decode()
+        with v.active():
+            v.encode(other)
+            self.assertIsNotNone(v.proc)
+        self.assertIsNone(v.proc)
         v.close()
 
 
