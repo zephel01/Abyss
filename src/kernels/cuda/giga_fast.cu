@@ -325,7 +325,7 @@ __global__ void __launch_bounds__(256) idx_score32_kernel(const float* __restric
                                                           float* __restrict__ score) {
     __shared__ __align__(16) float qt[kIdxKey][64];
     __shared__ __align__(16) float key[kScPos][kIdxKey];
-    __shared__ float sred[kScPos][2];
+    // (48 KB, all that a card before Blackwell gives a block: the warps' sums go into `key` once it is read)
     const int tid = threadIdx.x, grp = tid >> 6, h = tid & 63, half = (tid >> 5) & 1;
     for (int i = tid; i < 64 * kIdxKey; i += 256) qt[i % kIdxKey][i / kIdxKey] = iq[i];
     const float wh = w[h];
@@ -361,11 +361,13 @@ __global__ void __launch_bounds__(256) idx_score32_kernel(const float* __restric
         }
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
-            const float v = warp_sum(wh * fmaxf(a[j], 0.0f));
-            if ((tid & 31) == 0) sred[grp * 8 + j][half] = v;
+            a[j] = warp_sum(wh * fmaxf(a[j], 0.0f));
         }
         __syncthreads();
-        if (tid < kScPos && p0 + tid < n) score[p0 + tid] = scale * (sred[tid][0] + sred[tid][1]);
+        if ((tid & 31) == 0)
+            for (int j = 0; j < 8; ++j) key[grp * 8 + j][half] = a[j];
+        __syncthreads();
+        if (tid < kScPos && p0 + tid < n) score[p0 + tid] = scale * (key[tid][0] + key[tid][1]);
     }
 }
 
