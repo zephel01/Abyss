@@ -3974,7 +3974,7 @@ bool Glm5Model::fast_cpu_experts_multi(int il, int n, const int* ne, const uint8
     }
     uint8_t* act = F->cpu_act_m.data();
     const bool exact = F->cpu_exact[(size_t) il] != 0;
-    const bool par = cpu_par_wanted(g.q4x);
+    const bool par = cpu_par_wanted(g.q4x || g.is_hy4());
     const auto quant_x = [&](int t) {
         lane_quant_x(exact, nf, x[t], xq ? xq[t] : nullptr, act + (size_t) t * kc::kNativeActBytes);
     };
