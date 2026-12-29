@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.317 - unreleased
+## v1.3.317 - 2026-12-29
 
 **GigaChat4-37B-A4B writes 1.8 - 2.7 times as fast (NVIDIA).**
 - The model's own MTP block drafts up to 2 tokens and the model checks them, so the answers stay the same (`STRATA_GIGA_MTP`; `0`: off). Text that repeats is
@@ -26,6 +26,11 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 **Xing4.1-Preview: a little faster (NVIDIA).** The least recently used expert leaves VRAM and a lone missing one goes to the CPU, as for DeepSeek and GLM-5.3,
   and text that repeats is copied: 34.6 -> 36.3 tok/s over six texts, an edit of given text 29.3 -> 33.6 (RTX 5090, 192 GB RAM). Its MTP block can draft
   (`STRATA_DS32_MTP=1`), off by default: +2 - 3%.
+
+**AMD RDNA 4: Qwen4 and Flash-Next read prompts faster.** The delta net's recurrence runs on the matrix cores (`STRATA_Q35_GDN_TC=0`: off), a prompt's experts are
+  decoded once each (`STRATA_PROMPT_OWN_ONCE=0`: off), widened weights are kept over a prompt. AI PRO R9700, tok/s: the first, Qwen4-35B-A3B 5K / 19K / 60K tokens
+  +11 / +13 / +12%, Flash-Next +15 / +6 / +7%; the experts after that, Qwen4 3,985 -> 4,101, 4,588 -> 4,953, 4,212 -> 4,574, Flash-Next 19K 2,057 -> 2,098,
+  60K 2,262 -> 2,325. Measured on the AMD branch before it was merged here; this version was compiled with ROCm, not run on a card. Other RDNA 4 cards: not checked.
 
 ## v1.3.316 - 2026-12-29
 
