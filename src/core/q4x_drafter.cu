@@ -15,6 +15,7 @@
 #include "glm_fast_state.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/core/glm_model.hpp"
+#include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -531,6 +532,51 @@ bool Glm5Model::q4x_mtp_rows(int64_t p0, int n, const float* Rin, size_t r_strid
     }
     q35_row_done_ = std::max(q35_row_done_, p0 + n - 1);
     return true;
+}
+
+bool Glm5Model::q4x_mtp_row_set(Q4xMtpRowSet& r) const {
+    const auto* M = (const Q4xDrafter*) q4d_;
+    if (M == nullptr || M->dump_rows != nullptr) return false;
+    bool ok = true;
+    const auto slot = [&](const char* name) {
+        WSlot w;
+        const auto it = M->w.find(name);
+        if (it == M->w.end() || it->second.p == nullptr) { ok = false; return w; }
+        const auto& t = it->second;
+        if (t.type != 0 && t.type != gf::kTypeBF16 && !strata::kernels::dequant_bf16_supported(t.type)) ok = false;
+        w.type = t.type == 0 ? gf::kTypeF32 : t.type;
+        w.q = t.p;
+        w.n_in = t.n_in;
+        w.n_out = t.n_out;
+        return w;
+    };
+    const auto f32 = [&](const char* name) { return (const float*) slot(name).q; };
+    if (M->gguf) {
+        r.eh = slot("nextn.eh_proj.weight");
+        r.enorm = f32("nextn.enorm.weight");
+        r.hnorm = f32("nextn.hnorm.weight");
+        r.hc_norm = f32("hc_attn_norm.weight");
+        r.down = slot("hc_attn_down.weight");
+        r.up = slot("hc_attn_up.weight");
+        r.k = slot("attn_k.weight");
+        r.v = slot("attn_v.weight");
+        r.k_norm = f32("attn_k_norm.weight");
+    } else {
+        r.fe = slot("fc_embedding.weight");
+        r.fh = slot("fc_hidden.weight");
+        r.enorm = f32("pre_fc_norm_embedding.weight");
+        r.hnorm = f32("pre_fc_norm_hidden.weight");
+        r.hc_norm = f32("attn_hyper_connection.hc_norm.weight");
+        r.down = slot("attn_hyper_connection.input_mix_weight_down.weight");
+        r.up = slot("attn_hyper_connection.input_mix_weight_up.weight");
+        r.k = slot("self_attn.k_proj.weight");
+        r.v = slot("self_attn.v_proj.weight");
+        r.k_norm = f32("self_attn.k_norm.weight");
+    }
+    r.kc = M->kc;
+    r.vc = M->vc;
+    r.eh_swap = M->eh_swap;
+    return ok;
 }
 
 const float* Glm5Model::q4x_mtp_residual() const { return q4d_ != nullptr ? ((const Q4xDrafter*) q4d_)->R : nullptr; }
