@@ -2405,6 +2405,7 @@ INK2S_NOTE = ("Inkling 2 Small IQ2_XXS-mix on an RTX 5090 (PCIe Gen4 x4) + 123 G
 V41_KEYS = ("v41", "v41-gsq", "v41-coder", "v41-1214", "v41-1214-gsq", "v41-1214-ud", "v41-1214-abl", "v41-1214-huihui", "v41-1214-gsq-unc", "v41-1214-gsq-hh", "v41-1214-atomic", "v41-1214-maya")
 V41_1017_KEYS = ("v41", "v41-gsq", "v41-coder")   # (the 1017 checkpoint: its image tower)
 HY4_KEYS = ("hy4", "hy41", "hy41-gsq", "hy41-abl")   # Hy4-flash and Hy4.1-flash (one engine path)
+HY41_DFLY_KEYS = ("hy41", "hy41-gsq")   # ... with the DFly2.1 drafter (HY41_DFLY; hy41-abl: not measured)
 NEMOCHONK_KEYS = tuple(NEMOCHONK_FILES)   # NemoChonk-Nano's files (one engine path)
 NEMOCHONK_FLASH_KEYS = tuple(NEMOCHONK_FLASH_FILES)   # NemoChonk-Flash's: the same path, larger than GPU + RAM on most PCs
 GLM54_KEYS = tuple(GLM54_FILES)
@@ -2438,6 +2439,11 @@ HY41_MMPROJ = {"repo": "Xylolabs/Hy4.1-flash-GGUF", "revision": "0cfc17175cba042
 GEMMA4_MTP = {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "rev": "c099eb48e663fd284577b04978a94ffccb261841",
               "file": ("mtp-gemma-4-26B-A4B-it.gguf", 461766816,
                        "6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b")}
+# Hy4.1-flash's DFly2.1 drafter (GGUF arch hy_v4_next_dfly, 5 layers, Q8_0; up to 7 tokens a step), at the commit
+# MODELS["hy41-gsq"] pins; Xylolabs' Hy4.1 uses it too (the same model)
+HY41_DFLY = {"repo": "ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF", "rev": "3391f58804da748d8eb037a9c9be68d99726088e",
+             "file": ("dfly-Hy4.1-flash-Q8_0.gguf", 910535456,
+                      "fc0a3f8a28edb5e52aee5bcb2f678ab033017c125cd5432222e6e6f3baaa210d")}
 # Gemma 4 26B-A4B's image encoder (projector gemma4v, upstream in the pinned llama.cpp; strata-vision with
 # tools/vision/gemma4v_patch.py: the preprocessing and the activation as llama.cpp later set them): unsloth's BF16
 # mmproj at the commit the GGUFs are pinned to (2026-12-19).  Checked against a current llama.cpp's mtmd on the same
@@ -3724,13 +3730,24 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
 
 
 def gemma4_mtp_step(data: Path, gguf: Path) -> None:
-    """Gemma 4 26B-A4B's MTP drafter (GEMMA4_MTP: 0.46 GB, size and SHA-256 checked) beside the model's GGUF, where the
-    engine looks for mtp-*.gguf; STRATA_GEM4_MTP=0 in the config's env runs without it."""
-    name, size, sha = GEMMA4_MTP["file"]
-    flat = data / "models" / GEMMA4_MTP["repo"] / name
+    """Gemma 4 26B-A4B's MTP drafter (GEMMA4_MTP: 0.46 GB) beside the model's GGUF, where the engine looks for
+    mtp-*.gguf; STRATA_GEM4_MTP=0 in the config's env runs without it."""
+    drafter_file_step(data, gguf, GEMMA4_MTP, "MTP drafter")
+
+
+def hy41_dfly_step(data: Path, gguf: Path) -> None:
+    """Hy4.1-flash's DFly2.1 drafter (HY41_DFLY: 0.91 GB) beside the model's GGUF, where the engine looks for
+    dfly-*.gguf; STRATA_HY4_DFLY=0 in the config's env runs without it."""
+    drafter_file_step(data, gguf, HY41_DFLY, "DFly2.1 drafter")
+
+
+def drafter_file_step(data: Path, gguf: Path, spec: dict, what: str) -> None:
+    """A drafter that is a file of its own (size and SHA-256 checked), beside the model's GGUF."""
+    name, size, sha = spec["file"]
+    flat = data / "models" / spec["repo"] / name
     if not (flat.exists() and flat.stat().st_size == size):
         S.say(f"  {name}, {size / 1e9:.2f} GB -> {flat.parent}")
-        S.download(DSPARK_URL.format(repo=GEMMA4_MTP["repo"], rev=GEMMA4_MTP["rev"], file=name), flat, name)
+        S.download(DSPARK_URL.format(repo=spec["repo"], rev=spec["rev"], file=name), flat, name)
     if flat.stat().st_size != size or not verified(flat, sha):
         S.fail(f"{flat.name} does not match Hugging Face's size and SHA-256", "delete it and run again")
     dst = gguf.parent / name
@@ -3739,7 +3756,7 @@ def gemma4_mtp_step(data: Path, gguf: Path) -> None:
             os.link(flat, dst)
         except OSError:
             shutil.copyfile(flat, dst)
-    S.ok(f"MTP drafter: {dst}")
+    S.ok(f"{what}: {dst}")
 
 
 def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> None:
@@ -5074,7 +5091,8 @@ def main() -> int:
                    " (MiMo-V2.6-Distill-Qwen-9B: no draft block - n-gram drafts)") if a.model in ("mimo-9b", "mimo-9b-qsa")
              else " (SenseNova-Loop-9B: no draft block - n-gram drafts)" if a.model == "sensenova-loop-9b"
              else " (Ling-3.2-air: its MTP block drafts opt-in, STRATA_LING_MTP=1 with the pack's nextn.gguf - docs/MANUAL.md)" if a.model == "ling32air"
-             else f" ({model['title']}: no drafter yet - the DFly2 drafter is not in the file)" if a.model in HY4_KEYS
+             else f" ({model['title']}: the DFly2.1 drafter, up to 7 tokens a step; STRATA_HY4_DFLY=0 turns it off)" if a.model in HY41_DFLY_KEYS
+             else f" ({model['title']}: no drafter)" if a.model in HY4_KEYS
              else " (Xing4.1-Preview: text that repeats is copied; the MTP layer in the file drafts opt-in, STRATA_DS32_MTP=1)" if a.model == "xing41"
              else " (Raon-1 mini: the repo's DFlash drafter is not used yet)" if a.model == "raon"
              else " (Hy-MT3: no drafter in the files)" if a.model == "hymt3"
@@ -5107,6 +5125,8 @@ def main() -> int:
         vision_sv_step(a, data, mdir / Path(files[0][0]).name, pack, cfg, gpus, backend,
                        HY4_MMPROJ if a.model == "hy4" else HY41_MMPROJ, "hy4",
                        model["title"])
+    if a.model in HY41_DFLY_KEYS:
+        hy41_dfly_step(data, mdir / Path(files[0][0]).name)
     if a.model == "gemma4":
         gemma4_mtp_step(data, mdir / Path(files[0][0]).name)
     if a.model == "gemma4":   # (strata-vision's gemma4v tower, upstream's; the rows between <|image> and <image|>, an

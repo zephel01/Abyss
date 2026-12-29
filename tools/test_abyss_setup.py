@@ -2117,6 +2117,29 @@ class Hy4(unittest.TestCase):
         for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why"):
             self.assertEqual(m[k], base[k])
 
+    def test_hy41_dfly(self):
+        """the DFly2.1 drafter: beside the model's GGUF, fetched once, at the GSQ entry's commit"""
+        name, size, sha = A.HY41_DFLY["file"]
+        self.assertEqual(A.HY41_DFLY["rev"], A.MODELS["hy41-gsq"]["revision"])
+        self.assertEqual((A.HY41_DFLY["repo"], len(sha)), (A.MODELS["hy41-gsq"]["repo"], 64))
+        self.assertEqual(A.HY41_DFLY_KEYS, ("hy41", "hy41-gsq"))
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            gguf = data / "models" / "x" / "IQ2_S" / "m.gguf"
+            gguf.parent.mkdir(parents=True)
+
+            def fetch(url, dst, what):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(b"dfly")
+            with mock.patch.dict(A.HY41_DFLY, {"file": (name, 4, sha)}), mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "download", side_effect=fetch) as dl, mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "ok"):
+                A.hy41_dfly_step(data, gguf)
+                A.hy41_dfly_step(data, gguf)   # (there already: not fetched again)
+            self.assertEqual(dl.call_count, 1)
+            self.assertIn(A.HY41_DFLY["rev"], dl.call_args.args[0])
+            self.assertEqual((gguf.parent / name).read_bytes(), b"dfly")
+
     def test_a_pinned_commit_that_is_gone(self):
         """live_url: the pinned commit while it answers; after a squash main's file if its SHA-256 is the pinned one,
         else setup stops"""

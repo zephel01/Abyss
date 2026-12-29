@@ -4,3 +4,4 @@ Basalt (MIT, Copyright (c) 2026 Jesús Gulfo). Adapted in Abyss, changed as each
 - `src/kernels/cuda/hc4_gate_mix.cu`: the tile layout of `src/models/qwen4exp/prefill/kernels_body_hc.inc`
 - `src/kernels/cuda/gdn_prompt.cu` from `src/kernels/cuda/gdn_prompt.cu` (itself adapted from Infernix and ninfer: `../infernix`, `../ninfer`)
 - `src/prefill/i8_tile.cu` from `src/prefill/i8_gemm.cu` (itself adapted from ninfer: `../ninfer`)
+- `src/core/hy4_dfly.cu`: the DFly2.1 forward follows `src/models/hy4flash/dfly.cpp`
