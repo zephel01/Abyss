@@ -35,6 +35,7 @@
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
 #include "strata/kernels/pdl.hpp"
+#include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/qtypes.hpp"
 
@@ -194,6 +195,21 @@ void Glm5Model::nc_bind(int il, std::string& missing) {
     Ly.nc_sh_down = q("ffn_down_shexp.weight", FS, E);
 }
 
+bool Glm5Model::nc_head2(const void* xq, int T, float* y, cudaStream_t s) {
+    const auto* bs = strata::kernels::bias_active();
+    static int said = 0;
+    if (said++ == 0)
+        std::fprintf(stderr, "nemochonk: output head: %s; a token set of %zu ids active\n",
+                     nc_head2_ != nullptr ? "a 2-bit copy, the best rows exact" : "whole", bs ? bs->ids.size() : (size_t) 0);
+    if (nc_head2_ == nullptr || bs != nullptr) return false;   // (a ban reaches past the 64 best)
+    const WSlot& ow = ws_map_.at("output.weight");
+    if (!nc_head2_made_) {
+        nc_head2_made_ = true;
+        gf::head2_pack(ow.q, g_.n_embd, g_.n_vocab, nc_head2_, s);
+    }
+    return gf::head2(nc_head2_, ow.q, xq, g_.n_embd, g_.n_vocab, T, y, g_.n_vocab, s);
+}
+
 bool Glm5Model::nc_alloc(std::string& err) {
     const Glm5Geometry& g = g_;
     if (l0_ != 0 || l1_ != g.n_layers) {
@@ -219,6 +235,14 @@ bool Glm5Model::nc_alloc(std::string& err) {
         return false;
     }
     cudaMemset(nc_buf_, 0, c.total * 4);
+    // STRATA_NC_HEAD2 (default 1): 2 bits a weight beside a Q8_0 head (251 MB for 819), read instead of it each token
+    static const bool head2 = [] { const char* v = getenv("STRATA_NC_HEAD2"); return v == nullptr || std::atoi(v) != 0; }();
+    const auto ow = ws_map_.find("output.weight");
+    if (head2 && nc_head2_ == nullptr && ow != ws_map_.end() && gf::head2_supported(ow->second.type, g.n_embd, g.n_vocab) &&
+        cudaMalloc(&nc_head2_, gf::head2_bytes(g.n_embd, g.n_vocab)) != cudaSuccess) {
+        cudaGetLastError();
+        nc_head2_ = nullptr;
+    }
     int n_mqa = 0, n_moe = 0, n_dense = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = fast_->L[(size_t) il];
@@ -280,6 +304,9 @@ bool Glm5Model::nc_alloc(std::string& err) {
 }
 
 void Glm5Model::nc_free() {
+    if (nc_head2_ != nullptr) cudaFree(nc_head2_);
+    nc_head2_ = nullptr;
+    nc_head2_made_ = false;
     if (nc_buf_ != nullptr) cudaFree(nc_buf_);
     nc_buf_ = nullptr;
     if (nc_idx_ != nullptr) cudaFree(nc_idx_);

@@ -2971,7 +2971,7 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     }
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
     if (ow.type == 0) o.w = ow.f32;
-    if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: output head"; return false; }
+    if (!nc_head2(V->head_xq, T, V->logits, s) && !glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: output head"; return false; }
     if (F->zero_copy) {
         for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok_hd + t, s);
     } else {

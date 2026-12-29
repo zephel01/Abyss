@@ -9128,6 +9128,7 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
     }
     if (tail->q35d_head_split()) {   // (the dense qwen35 on an 8 GB card: the head's last rows on the CPU)
         if (!tail->q35d_head(FT->head_xq, 1, tail->sc_ + tail->sc_logits, FT->cs, err, FT->head_x)) return false;
+    } else if (g.nc && !g.nh && tail->nc_head2(FT->head_xq, 1, tail->sc_ + tail->sc_logits, FT->cs)) {
     } else if (!gf::mv(&o, 1, FT->cs)) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;

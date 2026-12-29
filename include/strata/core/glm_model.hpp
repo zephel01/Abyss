@@ -1245,6 +1245,9 @@ public:
     void verify_rewind_nh(int kept);
     float* nc_mt_ = nullptr;       // the drafter's rows / the window's scratch (nc_alloc carves it; null: no MTP block)
     float* nc_buf_ = nullptr;      // the scratch (nc_alloc carves it)
+    void* nc_head2_ = nullptr;     // STRATA_NC_HEAD2: the output head's 2-bit copy (glmf::head2), made at its first use
+    bool nc_head2_made_ = false;
+    bool nc_head2(const void* xq, int T, float* y, cudaStream_t s);   // false: the whole head instead
     bool nc_fork_on();             // the second stream made, STRATA_NC_FORK
     bool nc_moe_fork(int il, std::string& err);   // the router, the route on cs; the experts to moe_down on nc_side
     void nc_fork_begin();          // F->cs <-> nc_side, behind the work so far ...

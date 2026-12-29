@@ -514,5 +514,12 @@ size_t argmax_mb_scratch_bytes();
 /// argmax over T rows at x, x + ld, .. (out[t]: argmax()'s index for row t) in one launch of argmax_mb's blocks a row;
 /// mx (may be null): each row's picked value.  false only when mx was asked for and the shapes need the fallback
 bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, cudaStream_t s);
+/// The head through a 2-bit copy of its Q8_0 rows (glm_fast.cu): the rows near each column's 64th best get mv's exact logits,
+/// the others approximate ones - for the argmax and the sampler's list of at most 64, no bias set active.  false: not run
+bool head2_supported(int type, int n_in, long long n);
+size_t head2_bytes(int n_in, long long n);
+bool head2_pack(const void* q8, int n_in, long long n, void* copy, cudaStream_t s);
+bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s);
+
 
 }  // namespace strata::kernels::glmf

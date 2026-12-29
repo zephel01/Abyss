@@ -8033,6 +8033,250 @@ bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, c
     return true;
 }
 
+// ---- the output head through a 2-bit copy of its rows (Q8_0 heads whose width is a multiple of 512): every row's score
+// approximated from the copy, then the rows near a column's 64th best scored again by row_dot<8> - mv's own arithmetic, so
+// those logits are the whole head's bits.  The sampler's list (<= 64) and the argmax come from them; the other rows keep
+// their approximate score.  Adapted from Basalt (MIT, third_party/basalt): the copy's fit and tile layout from
+// include/basalt/kernels/head_proxy.cuh, the histogram's cutoff from src/kernels/cuda/mx_vhead.cu; changed: every row's
+// score written, the columns of a window over one read of a tile, dp4a rather than tensor cores, rescoring by row_dot<8>
+#if !defined(STRATA_USE_HIP)
+namespace {
+constexpr int HP_BINS = 1024, HP_COLS = 8, HP_KEEP = 64;
+constexpr float HP_BIN = 8.0f;     // bins a logit
+constexpr float HP_DELTA = 4.0f;   // scored again: within this of the 64th best tile maximum
+struct HpScratch {   // left zeroed (hist, done) by the scoring's last block
+    unsigned hist[HP_COLS][HP_BINS];
+    float thr[HP_COLS];
+    unsigned done;
+    unsigned n_rows[HP_COLS], n_calls;   // STRATA_NC_HEAD2_STAT: the rows scored again
+};
+__device__ __forceinline__ int hp_level(float w, float sh) {
+    return sh == 0.0f ? 2 : min(3, max(0, (int) floorf(w / sh + 2.0f)));
+}
+// a thread a 32-weight group: four levels at the best of six steps, the scale then half unshrunk (sqrt(|w|^2 / <w, w^>))
+__global__ void hp_pack_kernel(const block_q8_0* __restrict__ q, long long n, int nb, uint32_t* __restrict__ wq,
+                               uint16_t* __restrict__ sc) {
+    const long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n * nb) return;
+    const long long row = i / nb;
+    const int g = (int) (i % nb);
+    const block_q8_0* b = q + i;
+    const float d = __half2float(b->d);
+    float w[32], amax = 1e-9f;
+    for (int l = 0; l < 32; ++l) { w[l] = d * (float) b->qs[l]; amax = fmaxf(amax, fabsf(w[l])); }
+    float best_s = amax / 1.5f, best_e = INFINITY;
+    for (int t = 0; t < 6; ++t) {
+        const float st = amax / 1.5f * (1.0f - 0.1f * (float) t), sh = __half2float(__float2half(st));
+        float e = 0.0f;
+        for (int l = 0; l < 32; ++l) { const float r = ((float) hp_level(w[l], sh) - 1.5f) * sh - w[l]; e += r * r; }
+        if (e < best_e) { best_e = e; best_s = st; }
+    }
+    __half hs = __float2half(best_s);
+    const float sh = __half2float(hs);
+    float ww = 0.0f, wr = 0.0f;
+    uint32_t words[2] = {0u, 0u};
+    for (int l = 0; l < 32; ++l) {
+        const int lv = hp_level(w[l], sh);
+        ww += w[l] * w[l];
+        wr += w[l] * ((float) lv - 1.5f) * sh;
+        words[l >> 4] |= (uint32_t) lv << (8 * (l & 3) + 2 * ((l & 15) >> 2));
+    }
+    if (wr > 0.0f) hs = __float2half(sh * sqrtf(ww / wr));
+    const size_t at = ((size_t) (row >> 5) * (nb / 2) + g / 2) * 32 + (row & 31);
+    wq[at * 4 + 2 * (g & 1)] = words[0];
+    wq[at * 4 + 2 * (g & 1) + 1] = words[1];
+    sc[at * 2 + (g & 1)] = __half_as_ushort(hs);
+}
+// a tile of 32 rows a block (lane = row), four warps over the width; the columns after one read of the tile
+template<int NB, int NC>
+__global__ void __launch_bounds__(128) hp_score_kernel(const uint4* __restrict__ wq, const uint32_t* __restrict__ sc,
+                                                       const block_q8_1* __restrict__ x, float* __restrict__ y, long long ld,
+                                                       int n_rows, HpScratch* __restrict__ hs) {
+    constexpr int NW = NB / 8;   // uint4 a warp
+    __shared__ int xi[NC][NB * 8];
+    __shared__ float xs[NC][NB], xd[NC][NB], red[NC][4][32];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, tile = blockIdx.x;
+    const size_t base = ((size_t) tile * (NB / 2) + warp * NW) * 32 + lane;
+    uint4 w[NW];
+    uint32_t c[NW];
+#pragma unroll
+    for (int j = 0; j < NW; ++j) {   // (the copy never changes: read before the wait)
+        w[j] = __ldcs(wq + base + (size_t) j * 32);
+        c[j] = __ldcs(sc + base + (size_t) j * 32);
+    }
+    STRATA_PDL_ENTRY();
+#pragma unroll
+    for (int t = 0; t < NC; ++t) {
+        const block_q8_1* xt = x + (size_t) t * NB;
+        for (int i = tid; i < NB * 8; i += 128) xi[t][i] = ((const int*) xt[i / 8].qs)[i % 8];
+        for (int i = tid; i < NB; i += 128) {
+            const int* q = (const int*) xt[i].qs;
+            int sum = 0;
+#pragma unroll
+            for (int k = 0; k < 8; ++k) sum = __dp4a(0x01010101, q[k], sum);
+            xd[t][i] = __low2float(xt[i].ds);
+            xs[t][i] = 1.5f * xd[t][i] * (float) sum;
+        }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int t = 0; t < NC; ++t) {
+        float acc = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const uint32_t v[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int g = 2 * (warp * NW + j) + h;
+                int P = 0;
+#pragma unroll
+                for (int k = 0; k < 2; ++k) {
+                    const int4 q = *(const int4*) &xi[t][g * 8 + k * 4];
+                    const uint32_t u = v[2 * h + k];
+                    P = __dp4a((int) (u & 0x03030303u), q.x, P);
+                    P = __dp4a((int) ((u >> 2) & 0x03030303u), q.y, P);
+                    P = __dp4a((int) ((u >> 4) & 0x03030303u), q.z, P);
+                    P = __dp4a((int) ((u >> 6) & 0x03030303u), q.w, P);
+                }
+                acc += __half2float(__ushort_as_half((unsigned short) (h ? c[j] >> 16 : c[j] & 0xffffu))) *
+                       (xd[t][g] * (float) P - xs[t][g]);
+            }
+        }
+        red[t][warp][lane] = acc;
+    }
+    __syncthreads();
+    for (int t = warp; t < NC; t += 4) {
+        const int row = tile * 32 + lane;
+        float v = red[t][0][lane] + red[t][1][lane] + red[t][2][lane] + red[t][3][lane];
+        if (row < n_rows) y[(size_t) t * ld + row] = v;
+        else v = -INFINITY;
+#pragma unroll
+        for (int o = 16; o; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
+        if (lane == 0 && v > -INFINITY)
+            atomicAdd(&hs->hist[t][min(HP_BINS - 1, max(0, (int) floorf(v * HP_BIN) + HP_BINS / 2))], 1u);
+    }
+    // the last block: each column's cutoff - 64 tiles hold a row at or above the bin, so the 64th best row is no lower
+    __shared__ bool last;
+    __syncthreads();
+    if (tid == 0) {
+        __threadfence();
+        last = atomicInc(&hs->done, gridDim.x - 1) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    for (int t = warp; t < NC; t += 4) {
+        unsigned run = 0;
+        int bin = -1;
+        for (int r = HP_BINS / 32 - 1; r >= 0; --r) {
+            const unsigned n = __ldcg(&hs->hist[t][r * 32 + lane]);
+            hs->hist[t][r * 32 + lane] = 0u;
+            if (bin >= 0) continue;
+            unsigned suf = n;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
+                if (lane + o < 32) suf += u;
+            }
+            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= (unsigned) HP_KEEP);
+            if (m) bin = r * 32 + 31 - __clz((int) m);
+            else run += __shfl_sync(0xffffffffu, suf, 0);
+        }
+        if (lane == 0) hs->thr[t] = bin > 0 ? (float) (bin - HP_BINS / 2) / HP_BIN - HP_DELTA : -INFINITY;
+    }
+}
+// the rows at or above their column's cutoff by row_dot<8>, a warp a row; a block takes every gridDim-th group of 4 rows
+// (the frequent tokens sit together at the front of the vocabulary)
+__global__ void __launch_bounds__(512) hp_rescore_kernel(const uint8_t* __restrict__ w, const block_q8_1* __restrict__ x,
+                                                         float* __restrict__ y, long long ld, int n_in, int n_rows, int T,
+                                                         HpScratch* __restrict__ hs, int stat) {
+    __shared__ int list[2048];
+    __shared__ int cnt;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, n4 = n_rows / 4;
+    STRATA_PDL_ENTRY();
+    const size_t rb = rbytes<8>(n_in);
+    for (int t = 0; t < T; ++t) {
+        const float th = __ldcg(&hs->thr[t]);
+        float* yt = y + (size_t) t * ld;
+        for (int k0 = 0; k0 * (int) gridDim.x + (int) blockIdx.x < n4; k0 += 512) {
+            if (tid == 0) cnt = 0;
+            __syncthreads();
+            const int r4 = (k0 + tid) * gridDim.x + blockIdx.x;
+            if (r4 < n4) {
+                const float* yr = yt + 4 * r4;   // (the scratch is not 16-byte aligned)
+                const float4 v = {__ldcg(yr), __ldcg(yr + 1), __ldcg(yr + 2), __ldcg(yr + 3)};
+                const int n = (v.x >= th) + (v.y >= th) + (v.z >= th) + (v.w >= th);
+                if (n) {
+                    int at = atomicAdd(&cnt, n);
+                    if (v.x >= th) list[at++] = 4 * r4;
+                    if (v.y >= th) list[at++] = 4 * r4 + 1;
+                    if (v.z >= th) list[at++] = 4 * r4 + 2;
+                    if (v.w >= th) list[at++] = 4 * r4 + 3;
+                }
+            }
+            __syncthreads();
+            const int n = cnt;
+            for (int i = warp; i < n; i += 16) {
+                const int row = list[i];
+                const float s = row_dot<8>(w + (size_t) row * rb, x + (size_t) t * (n_in / 32), n_in, lane);
+                if (lane == 0) yt[row] = s;
+            }
+            if (stat && tid == 0 && n) atomicAdd(&hs->n_rows[t], (unsigned) n);
+            __syncthreads();
+        }
+    }
+    if (stat && tid == 0 && blockIdx.x == 0) atomicAdd(&hs->n_calls, 1u);
+}
+size_t hp_tiles(long long n) { return (size_t) (n + 31) / 32; }
+}  // namespace
+
+bool head2_supported(int type, int n_in, long long n) {
+    return type == 8 && (n_in == 2048 || n_in == 2560 || n_in == 3072 || n_in == 4096) && n % 4 == 0;
+}
+size_t head2_bytes(int n_in, long long n) { return hp_tiles(n) * (size_t) (n_in / 64) * 32 * 20 + sizeof(HpScratch); }
+bool head2_pack(const void* q8, int n_in, long long n, void* copy, cudaStream_t s) {
+    const size_t lv = hp_tiles(n) * (size_t) (n_in / 64) * 32 * 16;
+    cudaMemsetAsync(copy, 0, head2_bytes(n_in, n), s);
+    hp_pack_kernel<<<(unsigned) ((n * (n_in / 32) + 255) / 256), 256, 0, s>>>((const block_q8_0*) q8, n, n_in / 32,
+                                                                            (uint32_t*) copy, (uint16_t*) ((char*) copy + lv));
+    launch_check("head2_pack");
+    return true;
+}
+bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s) {
+    if (T < 1 || T > HP_COLS) return false;
+    static const int stat = getenv("STRATA_NC_HEAD2_STAT") != nullptr;
+    const size_t tiles = hp_tiles(n), lv = tiles * (size_t) (n_in / 64) * 32 * 16;
+    const uint4* wq = (const uint4*) copy;
+    const uint32_t* sc = (const uint32_t*) ((const char*) copy + lv);
+    HpScratch* hs = (HpScratch*) ((char*) copy + lv + lv / 4);
+    const block_q8_1* x = (const block_q8_1*) xq;
+#define HP_T(NB, NC) case NC: pdl_launch(hp_score_kernel<NB, NC>, dim3((unsigned) tiles), dim3(128), 0, s, wq, sc, x, y, ld, n, hs); break;
+#define HP_W(NB) switch (T) { HP_T(NB, 1) HP_T(NB, 2) HP_T(NB, 3) HP_T(NB, 4) HP_T(NB, 5) HP_T(NB, 6) HP_T(NB, 7) HP_T(NB, 8) }
+    if (n_in == 3072) { HP_W(96) } else if (n_in == 4096) { HP_W(128) } else if (n_in == 2560) { HP_W(80) } else { HP_W(64) }
+#undef HP_W
+#undef HP_T
+    pdl_launch(hp_rescore_kernel, dim3((unsigned) ((n / 4 + 511) / 512)), dim3(512), 0, s, (const uint8_t*) q8, x, y, ld, n_in, n, T,
+               hs, stat);
+    launch_check("head2");
+    if (stat) {
+        static int k = 0;
+        if (++k % 256 == 0) {
+            HpScratch h;
+            cudaStreamSynchronize(s);
+            cudaMemcpy(&h, hs, sizeof(h), cudaMemcpyDeviceToHost);
+            std::fprintf(stderr, "head2: %u calls, rows scored again a call: %.0f (column 0)\n", h.n_calls,
+                         (double) h.n_rows[0] / (h.n_calls ? h.n_calls : 1));
+        }
+    }
+    return true;
+}
+#else
+bool head2_supported(int, int, long long) { return false; }
+size_t head2_bytes(int, long long) { return 0; }
+bool head2_pack(const void*, int, long long, void*, cudaStream_t) { return false; }
+bool head2(const void*, const void*, const void*, int, int, int, float*, long long, cudaStream_t) { return false; }
+#endif
+
 // strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)
 void warm_module() {
 #if !defined(__HIPCC__)
