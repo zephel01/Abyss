@@ -215,7 +215,9 @@ RAM 段 60 GB、思考なし:
 | --- | --- | --- | --- | --- | --- |
 | `IQ2_XXS` | 44.4 GB | 66 → 121 tok/s | 2,720 / 3,140 tok/s | 198 中 183 / 99 中 90 | 7 中 7 |
 | `IQ2_S`（標準） | 54.1 GB | 62 → 99 tok/s | 2,500 / 3,060 tok/s | 198 中 183 / 99 中 95 | 7 中 7 |
-@@ROWS@@
+| `Q2_K_XL` | 58.9 GB | 73 → 89 tok/s | 2,640 / 3,530 tok/s | 198 中 187 / 99 中 97 | 7 中 7 |
+| `Q3_K_S` | 68.7 GB | 66 → 77 tok/s（5 問） | 2,610 / 3,710 tok/s | 198 中 188 / 99 中 92 | 7 中 7 |
+
 日本語の文章はコードより伸びが小さめです: 日本語 6 問（200 トークン、2 回）で 79 → 88 tok/s（`IQ2_XXS`）、68 → 72（`hy41`）。`hy41` のコードは 64 → 95。
 
 **orcarouter の abliterated（v1.3.298）。** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)

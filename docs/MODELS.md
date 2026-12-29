@@ -219,7 +219,9 @@ model's. RTX 5090 + Ryzen 9 9950X (dual-channel DDR5), 256 tokens through the se
 | --- | --- | --- | --- | --- | --- |
 | `IQ2_XXS` | 44.4 GB | 66 -> 121 tok/s | 2,720 / 3,140 tok/s | 183 of 198 / 90 of 99 | 7 of 7 |
 | `IQ2_S` (default) | 54.1 GB | 62 -> 99 tok/s | 2,500 / 3,060 tok/s | 183 of 198 / 95 of 99 | 7 of 7 |
-@@ROWS@@
+| `Q2_K_XL` | 58.9 GB | 73 -> 89 tok/s | 2,640 / 3,530 tok/s | 187 of 198 / 97 of 99 | 7 of 7 |
+| `Q3_K_S` | 68.7 GB | 66 -> 77 tok/s (five prompts) | 2,610 / 3,710 tok/s | 188 of 198 / 92 of 99 | 7 of 7 |
+
 Japanese prose gains less than code: six Japanese prompts of 200 tokens, two runs, 79 -> 88 tok/s (`IQ2_XXS`) and 68 -> 72 (`hy41`); `hy41` on code 64 -> 95.
 
 **orcarouter's abliterated (v1.3.298).** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
