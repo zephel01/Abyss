@@ -37,7 +37,7 @@ CACHE = ".abyss-quant.json"                 # beside the files: the checked file
 
 # ---- the engine's type lists (ggml type ids).  tools/test_hf_quants.py reads each from its source ----
 # src/kernels/cuda/glm_fast.cu moe_supported: the routed experts' GPU kernels (gate / up / down)
-MOE_TYPES = frozenset({10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 7, 6, 8, 42, 40, 2})
+MOE_TYPES = frozenset({10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 7, 6, 8, 42, 40, 2, 41})
 # glm_fast.cu GLMF_GU_PAIRS: a layer whose gate and up differ in type
 GU_PAIRS = frozenset({(16, 17), (17, 16), (16, 22), (22, 16), (17, 22), (22, 17), (18, 21), (21, 18), (19, 29),
                       (29, 19), (12, 14), (14, 12), (21, 12), (12, 21),
@@ -46,7 +46,7 @@ GU_PAIRS = frozenset({(16, 17), (17, 16), (16, 22), (22, 16), (17, 22), (22, 17)
 MV_TYPES = frozenset({0, 30, 12, 13, 14, 8, 16, 18, 19, 23, 10, 11, 17, 22, 21, 29, 20, 7, 42, 2, 3, 143})
 # src/kernels/cpu/own_dot.cpp own_vec_dot_type: the CPU lane (the experts in RAM) - type -> its activation format;
 # a layer's gate and up must share one
-CPU_ACT = {2: 8, 6: 8, 8: 8, 20: 8, 39: 8, 40: 8, 42: 8, 3: 9, 7: 9, 10: 15, 11: 15, 12: 15, 13: 15, 14: 15, 16: 15,
+CPU_ACT = {2: 8, 6: 8, 8: 8, 20: 8, 39: 8, 40: 8, 41: 8, 42: 8, 3: 9, 7: 9, 10: 15, 11: 15, 12: 15, 13: 15, 14: 15, 16: 15,
            17: 15, 18: 15, 19: 15, 21: 15, 22: 15, 23: 15, 29: 15}
 # src/prefill/moe_mmq.cu supported: the prompt's batched expert kernels (a type outside runs, expert by expert: slower)
 MMQ_TYPES = frozenset({42, 16, 17, 22, 18, 21, 20, 23, 8, 2, 3, 6, 19, 10, 11, 12, 13, 14, 39, 40})
