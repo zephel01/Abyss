@@ -3156,7 +3156,6 @@ void gdn_prep_gates(float* h, int T, int C, int h_k, int S, float eps, float* al
         return;
     }
     const unsigned gb = (unsigned) ((h_v + 127) / 128);
-#if !defined(STRATA_USE_HIP)
     // STRATA_Q35_PREP_F64=1: the token path's FP64 sums
     static const bool f64 = [] { const char* v = getenv("STRATA_Q35_PREP_F64"); return v != nullptr && std::atoi(v) != 0; }();
     if (!f64 && T >= 32) {
@@ -3165,7 +3164,6 @@ void gdn_prep_gates(float* h, int T, int C, int h_k, int S, float eps, float* al
         check("gdn_prep_gates");
         return;
     }
-#endif
     pdl_launch(gdn_prep_gates_kernel, dim3((unsigned) T, (unsigned) (2 * h_k) + gb), 128, 0, s,
         h, C, h_k, S, eps, 1.0f / std::sqrt((float) S), alpha, beta, dt_bias, ssm_a, h_v);
     check("gdn_prep_gates");

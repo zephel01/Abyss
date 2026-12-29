@@ -178,6 +178,7 @@ void bench(hipblasHandle_t hb, bool lib, bool small) {
         {2048, 2048, 2048, HIP_R_32F},
         {8192, 1024, 2048, HIP_R_16F}, {2048, 1024, 4096, HIP_R_16F}, {256, 1024, 8192, HIP_R_16F},   // qwen4exp's sub-batches
         {4, 1024, 8192, HIP_R_16F},    {32, 1024, 2048, HIP_R_16F},
+        {256, 29949, 2048, HIP_R_16F}, {256, 8192, 2048, HIP_R_16F}, {512, 29949, 2560, HIP_R_16F}, {256, 29949, 2048, HIP_R_32F},   // the router over a chunk
     };
     std::vector<S> shapes;
     if (small) shapes.assign(std::begin(small_shapes), std::end(small_shapes));

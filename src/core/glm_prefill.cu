@@ -502,6 +502,11 @@ bool own_type(int type) {
 // faster in the check, or within 1.25x where the wide output window comes with it (Qwen4-35B-A3B on an AI PRO R9700: a 30K prompt 8-10% shorter).
 // Without those kernels auto neither times nor takes it there (own_kernel: 2-3x MMQ's time).
 enum HipExperts { kXpAuto = -1, kXpMmq = 0, kXpOwn = 1, kXpFp16 = 2 };
+// STRATA_PREFILL_ROUTER_F32=1: qwen4exp's prompt router in FP32
+static bool q4x_router_f32() {
+    static const bool on = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
 static bool hip_gfx12() {   // the current device is an RDNA4 one
 #if defined(STRATA_USE_HIP)
     int dev = 0;
@@ -6331,8 +6336,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #if !defined(STRATA_USE_HIP)
             // x's FP16 rows times the weights as FP16, summed in FP32 (as the projections around it): 1.4 -> 0.17 ms a
             // layer of 32K rows on an RTX 5090. STRATA_PREFILL_ROUTER_F32=1: the FP32 tile kernel
-            static const bool r32 = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
-            if (!r32) {
+            if (!q4x_router_f32()) {
                 WSlot rw;
                 rw.q = decltype(rw.q)(Ly.router);
                 rw.type = gf::kTypeF32;
@@ -6349,6 +6353,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             blas_ck(cublasSgemm(S->blas, CUBLAS_OP_T, CUBLAS_OP_N, NE, T, E, &one, (const float*) Ly.router, E, S->x, E,
                                 &zero, M.logits, NE),
                     "router sgemm");
+#endif
+#if defined(STRATA_USE_HIP)
+        } else if (g.q4x && Ly.router_type == gf::kTypeBF16 && hip_gfx12() && !q4x_router_f32()) {
+            // (the FP32 product took 4.9 ms a layer of 30K rows on an R9700: x's FP16 rows on the matrix cores, as below)
+            WSlot rw;
+            rw.q = decltype(rw.q)(Ly.router);
+            rw.type = gf::kTypeBF16;
+            hgemm_q(rw, NE, E, S->x16, E, M.logits, NE, T, 0.0f);
 #endif
         } else {
             sgemm_bf16(Ly.router, NE, E, S->x, E, M.logits, NE, T, 1.0f);

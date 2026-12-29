@@ -2920,7 +2920,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_QSA_TOPK_PAR=0` | オン | `qwen4exp` のプロンプト: QSA のブロックの上位選択で、各桁を 256 スレッドで探す。`0`: 1 スレッドで探す。選ぶセルはどちらも同じ |
 | `STRATA_Q4X_QSA_ANY=0` | オン | まとめて計算するプロンプトの attention を、KV ヘッド 1 本に query ヘッド 8 本または 16 本のモデルでも使う。`0`: 1 回の起動に 1 行 |
 | `STRATA_Q35_GDN_TC=0` | オン（CUDA、Ampere 以降） | delta-net のプロンプトで 32 行以上のとき（Qwen4-35B、Qwen3.8、Ornith-1.5）: 再帰計算をテンソルコアで、32 行ずつまとめて行う。FP16 の積を 3 回に分け、誤差は FP32 と同じ水準（足す順番は変わる。Strata から移植、MIT）。VRAM を約 15 MB 使う。`0`: `STRATA_Q35_GDN_ROWS` の FP32 カーネル。`2` / `4`: value ヘッドあたりのブロック数（既定は、全部が GPU に同時に載るなら 4、載らなければ 2） |
-| `STRATA_Q35_GDN_ROWS=0` | オン（CUDA） | delta-net のプロンプトで 32 行以上のとき: 再帰計算を、状態の行を分けて 1 段に 4 行ずつ進める（FP32、足す順番が変わる）。`0`: 1 トークンずつの経路のカーネル。`STRATA_Q35_PREP_F64=1`: q / k のノルムを以前のように FP64 で足す |
+| `STRATA_Q35_GDN_ROWS=0` | オン（CUDA） | delta-net のプロンプトで 32 行以上のとき: 再帰計算を、状態の行を分けて 1 段に 4 行ずつ進める（FP32、足す順番が変わる）。`0`: 1 トークンずつの経路のカーネル。`STRATA_Q35_PREP_F64=1`: q / k のノルムを以前のように FP64 で足す（こちらは AMD でも有効） |
 | `STRATA_GLM_KDA_ROWS=0` | オン（CUDA） | GLM-5.3-Flash のプロンプトで、サブバッチが 32 行以上のとき: KDA 層の再帰計算を、列とキーの次元を分けて 1 段に 4 行ずつ進める（FP32、足す順番が変わる。`kda_rows_parity`）。RTX 5090: 1 層の 2,048 行が 3.15 -> 1.57 ms。`0`: 1 段に 1 行 |
 | `STRATA_Q4X_WCACHE=0` | オン（CUDA） | qwen4exp のプロンプトで、層のミキサーと hyper-connection の重みを FP16 に広げるのを、サブバッチごとではなく層ごとに 1 回にする（約 85 MB 多く借りる） |
 | `STRATA_Q4X_HC_FP16=0` | オン（CUDA） | qwen4exp のプロンプトで、正規化した hyper-connection のストリームを FP16 だけで書く。`STRATA_Q4X_HC_SUB=<行数>` は 1 回に処理する行数 |
@@ -2964,6 +2964,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_PREFILL_Q8D` | 1 | NVIDIA、Qwen4-35B-A3B と qwen35 系：プロンプトの Q8_0 の行列の積（mixer の射影、hyper-connection の down / up）を、テンソルコアの int8 で計算する（ブロックの係数は FP32）。`0`：FP16 に戻して cuBLAS で掛ける |
 | `STRATA_PREFILL_Q8D_REQ` | 1 | `STRATA_PREFILL_Q8D` がオンのとき、1 サブバッチより長い `qwen4exp` のプロンプト：mixer の Q4〜Q6 / IQ4 の行列も、展開して 32 値ごとの係数つき int8 に丸め、1 層に 1 回だけ用意して使う。`0`：FP16 と cuBLAS |
 | `STRATA_PREFILL_ROUTER_F32` | 0 | `1`：Qwen4 のプロンプトの router を従来の FP32 カーネルに戻す。0：FP16 の積、FP32 の合計 |
+| `STRATA_HIP_ROUTE_WAVE=0` | オン（AMD） | AMD でのプロンプト: 各行のエキスパートの選択を、1 行につき 1 ウェーブで行う（R9700、30K 行、256 エキスパートで 1 層 5.2 → 0.19 ms）。`0`: 1 行に 8 ウェーブを使うカーネル。選ぶエキスパートと重みはどちらも同じ |
 | `STRATA_PREFILL_XQ_ONCE` | 1 | NVIDIA、qwen35 系：エキスパートの入力の量子化を 1 層に 1 回にし、行番号で読む。`0`：エキスパートの組ごとに行を写す（値は同じで遅い。`STRATA_PREFILL_WIDE` もオフになる） |
 | `STRATA_PREFILL_WIDE` | 1 | NVIDIA、qwen35 系、CPU で動くエキスパートがないとき：エキスパートの出力を FP16 の行で 4 倍長い窓に置き、足し込みの回数を減らす。`0`：FP32 の行 |
 | `STRATA_Q35_PATTN` | 0 | `1`：Ornith（qwen35moe）のプロンプトの attention を従来の FP32 カーネル（v1.3.66）に戻す。0：テンソルコア（rocWMMA / CUDA の WMMA。FP16 の入力、FP32 の合計。v1.3.67）。114K の位置での 1,024 トークンのサブバッチが 1 層 918 → 156 ms、115K のプロンプトが 685 → 154 秒。24K の文脈の後の KL は FP32 カーネルに対して 0.0054（FP32 同士の 2 回で 0.0064） |
