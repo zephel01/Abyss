@@ -1,7 +1,10 @@
 // src/vision/abyss_vision.cu - abyss-vision: Abyss's own image encoders, on the GPU with cuBLAS - no llama.cpp, no
 // ggml.  The mmproj's projector type picks one: "ling3vl" (Ling-3.2-air, inclusionAI's BailingMoeV3VL; also
-// "qwen3vl_merger", Qwen4-35B-A3B's tower - the same blocks, its merger norm v.post_ln, mean / std 0.5) or "inkling2v"
-// (Inkling 2 Mini, Thinking Machines' Inkling2VisionModel; ggml-org's mmproj-Inkling-2-Mini-BF16.gguf).
+// "qwen3vl_merger", Qwen4-35B-A3B's tower - the same blocks, its merger norm v.post_ln, mean / std 0.5), "inkling2v"
+// (Inkling 2 Mini, Thinking Machines' Inkling2VisionModel; ggml-org's mmproj-Inkling-2-Mini-BF16.gguf), or
+// "deepseek41v" (DeepSeek-V4.1-Flash 1214; the native tower ported from Project Maya's src/ds4/ds4_vision.cu,
+// MIT, Copyright (c) 2026 Peasant Smith and the Project Maya contributors - src/vision/dsv41_vision.cu).
+// On HIP the MMProj weights are converted to BF16 at load and streamed through the same pinned staging slots.
 //
 // It speaks strata-vision's protocol (serve/server.py's Vision class starts either), so the server, the engine's
 // GENI requests and the embeddings file stay the same:
@@ -42,10 +45,16 @@
 // (their magnitudes are checked: FP16 holds every BF16 value of that range to within its own rounding), the GEMMs as
 // ling3vl's.
 //
+// deepseek41v (DeepSeek-V4.1-Flash 1214; native tower ported from Project Maya's src/ds4/ds4_vision.cu): input is the
+// server's prepared LVI1 picture; output is the full prompt span (start marker + each grid row and newline + end
+// marker, n = 2 + n_h * (n_w + 1), nx = n, ny = 1). Its GPU work room (~476 MiB at 1024 tokens) is borrowed for each
+// encode and released immediately (--measure keeps it until exit); the BF16 weights stay in host RAM.
+//
 // --measure: allocate everything for the largest picture (the token cap), encode one, print
 // "MEM <bytes> <base> <total>" (this process's GPU memory, what the device had in use before, the device total), end.
 // All buffers are sized for the cap at start, so what --measure reports is what an encode uses.
 #include "strata/artifact/gguf_reader.hpp"
+#include "dsv41_vision.hpp"
 
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
@@ -59,6 +68,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -350,7 +360,9 @@ std::string projector_type(const strata::GgufFile& f) {
 // what main() needs of an encoder; the shared parts (the file, cuBLAS, the GEMM, the attention) below
 class Encoder {
 public:
-    Encoder(const std::string& mmproj, int cap) : f_(mmproj), cap_(cap) { ckb(cublasCreate(&blas_), "cublasCreate"); }
+    Encoder(const std::string& mmproj, int cap, bool make_blas = true) : f_(mmproj), cap_(cap) {
+        if (make_blas) ckb(cublasCreate(&blas_), "cublasCreate");
+    }
     virtual ~Encoder() { if (blas_) cublasDestroy(blas_); }
     Encoder(const Encoder&) = delete;
     Encoder& operator=(const Encoder&) = delete;
@@ -358,6 +370,19 @@ public:
     virtual int token_px() const = 0;   // an image token's side in pixels (the warm-up's picture)
     // rgb [h][w][3] -> the rows (host), the merged grid nx x ny
     virtual const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) = 0;
+    // A grey picture valid for this encoder's warm-up at `cap` (Dsv41's span adds markers, so the generic
+    // spatial grid needs a native override there).
+    virtual bool warmup_picture(int cap, std::vector<uint8_t>& rgb, int& w, int& h) {
+        if (token_px() <= 0) return false;
+        const int tw = std::max(1, (int) std::sqrt((double) cap)), th = std::max(1, cap / tw);
+        w = tw * token_px();
+        h = th * token_px();
+        rgb.assign((size_t) w * h * 3, 128);
+        return true;
+    }
+    // --measure: some encoders allocate their per-picture room only during encode (Maya/Strata style); keep it
+    // alive so MEM reports the encoder's footprint instead of only its process context.
+    virtual void set_measure(bool) {}
 
 protected:
     double num(const char* key) const {
@@ -761,6 +786,263 @@ private:
     std::vector<float> host_out_;
 };
 
+// ---- DeepSeek-V4.1-Flash 1214, native tower ported from Project Maya's src/ds4/ds4_vision.cu ---------------
+using abyss::vision::Dsv41Geometry;
+using abyss::vision::Dsv41Tower;
+
+uint16_t f32_to_bf16_host(float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    if ((u & 0x7fffffffu) > 0x7f800000u) return (uint16_t) ((u >> 16) | 0x40u);
+    return (uint16_t) ((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+
+float f16_to_f32_host(uint16_t h) {
+    const uint32_t sign = (uint32_t) (h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1fu;
+    uint32_t mant = h & 0x3ffu;
+    uint32_t f = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            f = sign;
+        } else {
+            int e = -14;
+            while ((mant & 0x400u) == 0) {
+                mant <<= 1;
+                --e;
+            }
+            mant &= 0x3ffu;
+            f = sign | ((uint32_t) (e + 127) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        f = sign | 0x7f800000u | (mant << 13);
+    } else {
+        f = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out = 0;
+    std::memcpy(&out, &f, sizeof(out));
+    return out;
+}
+
+class Dsv41Encoder : public Encoder {
+public:
+    Dsv41Encoder(const std::string& mmproj, int cap) : Encoder(mmproj, cap, false) {
+        if (projector_type(f_) != "deepseek41v")
+            fail("this encoder reads DeepSeek V4.1's deepseek41v mmproj, not '" + projector_type(f_) + "'");
+        Dsv41Geometry g;
+        g.layers = (int) num("clip.vision.block_count");
+        g.dim = (int) num("clip.vision.embedding_length");
+        g.heads = (int) num("clip.vision.attention.head_count");
+        g.inter = (int) num("clip.vision.feed_forward_length");
+        g.patch = (int) num("clip.vision.patch_size");
+        g.merge = (int) num("clip.vision.projector.scale_factor");
+        g.out = (int) num("clip.vision.projection_dim");
+        if (const strata::MetaValue* e = f_.get("clip.vision.attention.layer_norm_epsilon"); e && e->is_num())
+            g.eps = (float) e->num();
+        g.theta = 10000.0f;
+        g.max_tokens = std::min(cap, 1024);   // DeepSeek's own max_image_tokens; larger spans do not fit the tower
+        if (g.patch != 14 || g.merge != 3 || g.dim != 1024 || g.heads != 16 || g.inter != 2816 || g.out != 5120 ||
+            g.layers <= 0)
+            fail("unexpected DeepSeek V4.1 vision geometry");
+        g_ = g;
+        E_ = g.out;
+        build_sources();
+        load_markers();
+        std::string err;
+        if (!tower_.load(g, 0, [this](const std::string& name, std::vector<int64_t>& shape, void* dst) {
+                return read_source(name, shape, dst);
+            }, err))
+            fail(err);
+    }
+    ~Dsv41Encoder() override { if (held_room_) cudaFree(held_room_); }
+    int n_embd() const override { return E_; }
+    int token_px() const override { return 0; }
+    void set_measure(bool on) override { hold_room_ = on; }
+    bool warmup_picture(int cap, std::vector<uint8_t>& rgb, int& w, int& h) override {
+        const int lim = std::min(cap, g_.max_tokens);
+        int side = 1;
+        for (int k = 1; k * (k + 1) + 2 <= lim; ++k) side = k;
+        w = h = side * g_.merge * g_.patch;
+        rgb.assign((size_t) w * h * 3, 128);
+        return true;
+    }
+    const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) override {
+        if (w <= 0 || h <= 0 || w % g_.patch != 0 || h % g_.patch != 0)
+            fail("vision: prepared image sides must be multiples of " + std::to_string(g_.patch));
+        // Maya's tower holds no VRAM between pictures: borrow its ~320 MB room for this encode and give it back
+        // before returning (the weights stay in host RAM).  --measure keeps it until the process exits so the
+        // server's footprint probe sees it.
+        uint8_t* room = nullptr;
+        bool owned = false;
+        if (hold_room_) {
+            if (held_room_ == nullptr) {
+                void* p = nullptr;
+                ck(cudaMalloc(&p, tower_.room_bytes()), "vision: work room");
+                held_room_ = static_cast<uint8_t*>(p);
+            }
+            room = held_room_;
+        } else {
+            void* p = nullptr;
+            ck(cudaMalloc(&p, tower_.room_bytes()), "vision: work room");
+            room = static_cast<uint8_t*>(p);
+            owned = true;
+        }
+        std::vector<uint16_t> rows;
+        int nh = 0, nw = 0;
+        std::string err;
+        const bool ok = tower_.encode(rgb, w, h, room, rows, nh, nw, err);
+        if (owned) cudaFree(room);
+        if (!ok) fail(err);
+        const int span = nh * (nw + 1) + 2;
+        if (span > g_.max_tokens) fail("vision: image is more than the token cap");
+        const size_t E = (size_t) E_;
+        host_out_.assign((size_t) span * E, 0.0f);
+        auto put_marker = [&](int row, const std::vector<float>& m) {
+            std::memcpy(host_out_.data() + (size_t) row * E, m.data(), E * sizeof(float));
+        };
+        auto put_bf16 = [&](int row, const uint16_t* src) {
+            float* dst = host_out_.data() + (size_t) row * E;
+            for (size_t k = 0; k < E; ++k) {
+                const uint32_t u = (uint32_t) src[k] << 16;
+                std::memcpy(&dst[k], &u, sizeof(float));
+            }
+        };
+        put_marker(0, mark_[0]);
+        int row = 1;
+        for (int i = 0; i < nh; ++i) {
+            for (int j = 0; j < nw; ++j) put_bf16(row++, rows.data() + (size_t) (i * nw + j) * E);
+            put_marker(row++, mark_[1]);
+        }
+        put_marker(row++, mark_[2]);
+        if (row != span) fail("vision: internal row count mismatch");
+        nx = span;
+        ny = 1;
+        return host_out_.data();
+    }
+
+private:
+    struct Source {
+        std::vector<std::string> tensors;
+        std::vector<int64_t> shape;
+    };
+    bool read_source(const std::string& name, std::vector<int64_t>& shape, void* dst) {
+        auto it = sources_.find(name);
+        if (it == sources_.end()) return false;
+        const Source& s = it->second;
+        shape = s.shape;
+        size_t expect = 1;
+        for (int64_t d : s.shape) expect *= (size_t) d;
+        if (dst == nullptr) {
+            size_t total = 0;
+            for (const auto& tn : s.tensors) {
+                const strata::TensorInfo* t = f_.find(tn);
+                if (!t) return false;
+                total += (size_t) t->elements();
+            }
+            if (total != expect) fail("vision: " + name + ": source element count mismatch");
+            return true;
+        }
+        uint16_t* out = static_cast<uint16_t*>(dst);
+        for (const auto& tn : s.tensors) {
+            const strata::TensorInfo* t = f_.find(tn);
+            if (!t) return false;
+            const size_t n = (size_t) t->elements();
+            copy_bf16(*t, tn, out, n);
+            out += n;
+        }
+        return true;
+    }
+    void copy_bf16(const strata::TensorInfo& t, const std::string& tn, uint16_t* dst, size_t n) {
+        const uint8_t* src = f_.tensor_data(t);
+        if (t.type == 30) {   // BF16
+            std::memcpy(dst, src, n * sizeof(uint16_t));
+            return;
+        }
+        if (t.type == 0) {    // F32
+            const float* s = reinterpret_cast<const float*>(src);
+            for (size_t i = 0; i < n; ++i) dst[i] = f32_to_bf16_host(s[i]);
+            return;
+        }
+        if (t.type == 1) {    // F16
+            const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
+            for (size_t i = 0; i < n; ++i) dst[i] = f32_to_bf16_host(f16_to_f32_host(s[i]));
+            return;
+        }
+        if (t.type == 8) {    // Q8_0: 32 values in 34 bytes (fp16 scale, 32 int8)
+            if (n % 32 != 0) fail("vision: " + tn + ": Q8_0 size is not a multiple of 32");
+            const size_t blocks = n / 32;
+            for (size_t b = 0; b < blocks; ++b) {
+                const uint8_t* bp = src + b * 34;
+                const uint16_t d_bits = (uint16_t) bp[0] | ((uint16_t) bp[1] << 8);
+                const float d = f16_to_f32_host(d_bits);
+                for (int j = 0; j < 32; ++j) {
+                    const int8_t q = (int8_t) bp[2 + j];
+                    dst[b * 32 + (size_t) j] = f32_to_bf16_host(d * (float) q);
+                }
+            }
+            return;
+        }
+        fail("vision: " + tn + " is " + t.type_name() + "; use a Q8_0, BF16, F16 or F32 mmproj");
+    }
+    void add_source(const std::string& canonical, std::vector<std::string> tensors, std::vector<int64_t> shape) {
+        sources_[canonical] = Source{std::move(tensors), std::move(shape)};
+    }
+    void build_sources() {
+        const int D = g_.dim, I = g_.inter, P = g_.patch, M = g_.merge, O = g_.out;
+        add_source("vision.patch_embed.proj.weight", {"v.patch_embd.weight"}, {D, (int64_t) 3 * P * P});
+        add_source("vision.patch_embed.proj.bias", {"v.patch_embd.bias"}, {D});
+        add_source("vision.norm.weight", {"v.post_ln.weight"}, {D});
+        add_source("aligner.w1.weight", {"mm.1.weight"}, {O, (int64_t) D * M * M});
+        add_source("aligner.w1.bias", {"mm.1.bias"}, {O});
+        add_source("aligner.w2.weight", {"mm.2.weight"}, {O, O});
+        add_source("aligner.w2.bias", {"mm.2.bias"}, {O});
+        for (int l = 0; l < g_.layers; ++l) {
+            const std::string c = "vision.blocks." + std::to_string(l) + ".";
+            const std::string m = "v.blk." + std::to_string(l) + ".";
+            add_source(c + "norm1.weight", {m + "ln1.weight"}, {D});
+            add_source(c + "norm2.weight", {m + "ln2.weight"}, {D});
+            add_source(c + "attn.wqkv.weight", {m + "attn_qkv.weight"}, {3 * D, D});
+            add_source(c + "attn.wqkv.bias", {m + "attn_qkv.bias"}, {3 * D});
+            add_source(c + "attn.wo.weight", {m + "attn_out.weight"}, {D, D});
+            add_source(c + "attn.wo.bias", {m + "attn_out.bias"}, {D});
+            add_source(c + "mlp.w1.weight", {m + "ffn_gate.weight", m + "ffn_up.weight"}, {2 * I, D});
+            add_source(c + "mlp.w2.weight", {m + "ffn_down.weight"}, {D, I});
+        }
+    }
+    void load_markers() {
+        const char* names[3] = {"v.token_embd.img_start", "v.image_newline", "v.token_embd.img_end"};
+        for (int i = 0; i < 3; ++i) {
+            const strata::TensorInfo* t = f_.find(names[i]);
+            if (!t) fail(std::string("vision: the mmproj has no ") + names[i]);
+            if (t->elements() != (uint64_t) E_) fail(std::string("vision: ") + names[i] + ": unexpected size");
+            const uint8_t* raw = f_.tensor_data(*t);
+            mark_[i].resize((size_t) E_);
+            if (t->type == 0) {
+                std::memcpy(mark_[i].data(), raw, (size_t) E_ * 4);
+            } else if (t->type == 30) {
+                const uint16_t* s = reinterpret_cast<const uint16_t*>(raw);
+                for (int k = 0; k < E_; ++k) {
+                    const uint32_t u = (uint32_t) s[k] << 16;
+                    std::memcpy(&mark_[i][(size_t) k], &u, 4);
+                }
+            } else if (t->type == 1) {
+                const uint16_t* s = reinterpret_cast<const uint16_t*>(raw);
+                for (int k = 0; k < E_; ++k) mark_[i][(size_t) k] = f16_to_f32_host(s[k]);
+            } else {
+                fail(std::string("vision: ") + names[i] + " is " + t->type_name() + " (F32/BF16/F16 expected)");
+            }
+        }
+    }
+    Dsv41Geometry g_;
+    int E_ = 0;
+    Dsv41Tower tower_;
+    uint8_t* held_room_ = nullptr;
+    bool hold_room_ = false;
+    std::map<std::string, Source> sources_;
+    std::vector<float> mark_[3];
+    std::vector<float> host_out_;
+};
+
 // the encoder the mmproj's projector type names
 std::unique_ptr<Encoder> open_encoder(const std::string& mmproj, int cap) {
     std::string pt;
@@ -770,7 +1052,9 @@ std::unique_ptr<Encoder> open_encoder(const std::string& mmproj, int cap) {
     }
     if (pt == "inkling2v") return std::make_unique<InkEncoder>(mmproj, cap);
     if (pt == "ling3vl" || pt == "qwen3vl_merger") return std::make_unique<LingEncoder>(mmproj, cap);
-    fail("abyss-vision reads Ling-3.x's (ling3vl) and Inkling 2's (inkling2v) mmproj files, not '" + pt + "'");
+    if (pt == "deepseek41v") return std::make_unique<Dsv41Encoder>(mmproj, cap);
+    fail("abyss-vision reads Ling-3.x's (ling3vl), Qwen4's (qwen3vl_merger), Inkling 2's (inkling2v) and "
+         "DeepSeek V4.1's (deepseek41v) mmproj files, not '" + pt + "'");
 }
 
 bool parse_enc(const std::string& line, std::string& img, std::string& out) {
@@ -789,7 +1073,7 @@ bool read_picture(const std::string& path, std::vector<uint8_t>& rgb, int& w, in
     if (!f) { err = "cannot read the picture " + path; return false; }
     int32_t hdr[3] = {0, 0, 0};
     const bool ok = std::fread(hdr, sizeof hdr, 1, f) == 1 && hdr[0] == 0x3149564C && hdr[1] > 0 && hdr[2] > 0 &&
-                    hdr[1] <= 16384 && hdr[2] <= 16384;
+                    hdr[1] <= 65536 && hdr[2] <= 65536;
     if (!ok) {
         std::fclose(f);
         err = "not a prepared picture (abyss-vision reads the server's LVI1 files; the server resizes the image)";
@@ -835,10 +1119,12 @@ int main(int argc, char** argv) {
         ck(cudaFree(nullptr), "the GPU context");
         ck(cudaMemGetInfo(&free0, &total0), "the GPU's memory");
         enc = open_encoder(mmproj, cap);
+        enc->set_measure(measure);
         if (warm || measure) {   // the largest picture once: the work buffers and cuBLAS's workspace in use now
-            const int tw = std::max(1, (int) std::sqrt((double) cap)), th = std::max(1, cap / tw);
-            const int side_w = tw * enc->token_px(), side_h = th * enc->token_px();
-            std::vector<uint8_t> grey((size_t) side_w * side_h * 3, 128);
+            std::vector<uint8_t> grey;
+            int side_w = 0, side_h = 0;
+            if (!enc->warmup_picture(cap, grey, side_w, side_h))
+                fail("this encoder has no valid warm-up picture");
             int nx = 0, ny = 0;
             enc->encode(grey.data(), side_w, side_h, nx, ny);
             std::fprintf(stderr, "abyss-vision: warmed up at %d image tokens\n", nx * ny);

@@ -395,6 +395,48 @@ class InklingImages(unittest.TestCase):
         self.assertEqual(tuple(px[3 * 8:3 * 9]), (153, 153, 153))           # transparent: the dark square at x 8
 
 
+class Dsv41Images(unittest.TestCase):
+    """DeepSeek V4.1's native vision preprocessing (ported from Project Maya serve/ds4_vision.py): gray-padded to
+    whole 14-pixel patches, at least 544 x 544 pixels, span n_h * (n_w + 1) + 2 within the cap, LVI1 bytes."""
+
+    def test_prepare_dsv41_sizes_alpha_and_span(self):
+        import io
+        import struct
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image
+        except ImportError:
+            self.skipTest("no Pillow / numpy")
+        from serve.server import Vision
+        for (w, h), cap, want_px, want_tokens in (
+                ((64, 64), 1024, (546, 546), 184),
+                ((1024, 1024), 1024, (1036, 1036), 652),
+                ((300, 1200), 1024, (308, 1204), 263),
+                ((2400, 200), 1024, (2408, 210), 297)):
+            with self.subTest(size=(w, h), cap=cap):
+                b = io.BytesIO()
+                Image.new("RGB", (w, h), (200, 10, 10)).save(b, format="PNG")
+                out = Vision.prepare_dsv41(b.getvalue(), cap)
+                magic, rw, rh = struct.unpack("<3i", out[:12])
+                self.assertEqual((magic, rw, rh), (0x3149564C, *want_px))
+                self.assertEqual(len(out), 12 + 3 * rw * rh)
+                self.assertEqual(rw % 14, 0)
+                self.assertEqual(rh % 14, 0)
+                n_h = -(-(rh // 14) // 3)
+                n_w = -(-(rw // 14) // 3)
+                self.assertEqual(n_h * (n_w + 1) + 2, want_tokens)
+                self.assertLessEqual(want_tokens, cap)
+        # transparent pixels flatten onto white; the gray pad (127) fills the aspect-preserving border
+        im = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        b = io.BytesIO()
+        im.save(b, format="PNG")
+        out = Vision.prepare_dsv41(b.getvalue(), 1024)
+        magic, rw, rh = struct.unpack("<3i", out[:12])
+        self.assertEqual((magic, rw, rh), (0x3149564C, 546, 546))
+        self.assertEqual(tuple(out[12:15]), (255, 255, 255))
+        self.assertEqual(tuple(out[-3:]), (255, 255, 255))
+
+
 class ToolResultImages(unittest.TestCase):
     """#41: an image inside a tool result (Anthropic tool_result blocks, OpenAI role "tool" image parts) reaches the
     prompt as an image, through the whole path (conversion, the model's template, the image rows); a server without the
