@@ -1772,6 +1772,16 @@ class Vision:
             self.proc.kill()
 
 
+def vision_lazy(cfg: dict, vcfg: dict | None) -> bool:
+    """Whether the encoder starts per request and stops after it: explicit `lazy` wins; AMD/HIP cards default to
+    lazy unless the config explicitly asks for a resident encoder."""
+    if not vcfg:
+        return False
+    if "lazy" in vcfg:
+        return bool(vcfg.get("lazy"))
+    return cfg.get("backend") == "hip" and not vcfg.get("resident")
+
+
 def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple[int, int] | None:
     """(image token cap, bytes) for the on-demand vision encoder on THIS machine's first GPU: measured once by
     `strata-vision --measure` (before the model loads, so the GPU is otherwise idle) and cached per encoder file, cap
@@ -5659,7 +5669,9 @@ def main() -> int:
         # measured on this GPU ("resident": true keeps the encoder running beside the model, holding its VRAM)
         # "lazy": true starts the encoder with the first new picture of a request and stops it after the request's
         # pictures, without VLEND lending (the native encoder allocates its own room from the reserve).
-        lazy_vision = bool(vcfg) and bool(vcfg.get("lazy"))
+        lazy_vision = vision_lazy(cfg, vcfg)
+        if lazy_vision and vcfg is not None and not vcfg.get("lazy"):
+            vcfg = dict(vcfg, lazy=True)
         on_demand = bool(vcfg) and vcfg.get("gpu") and not vcfg.get("resident") and not lazy_vision
         engine_env = env
         if on_demand:

@@ -323,6 +323,17 @@ class VisionLazy(unittest.TestCase):
         v.close()
 
 
+class VisionLazyDefault(unittest.TestCase):
+    def test_amd_defaults_to_lazy_unless_resident_or_explicit(self):
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41"}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": False}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": False}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": True}))
+        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, None))
+
+
 class ServerEnv(unittest.TestCase):
     def test_bad_numbers_are_dropped_and_the_late_keys_arrive(self):
         keys = S.SERVER_ENV + S.SERVER_ENV_LATE
