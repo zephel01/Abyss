@@ -57,22 +57,23 @@ void rms(const float* x, const float* w, float eps, int n, float* y, cudaStream_
 /// the cache row (FP16), q's rope dims (each head's last 64 of 256) roped in place
 void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float eps, Pos3 pos, float base,
               uint16_t* cache_row, cudaStream_t s);
-/// q_abs[h][r] = k_b_h[r] . q_nope_h (k_b: Q8_0 rows of 192, row h * 512 + r; f32: float rows - a GGUF that keeps
-/// k_b in another type, decoded at load), qabs [n_head][512]
-void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, bool f32 = false, int cols = 1);
+/// q_abs[h][r] = k_b_h[r] . q_nope_h (k_b: rows of 192, row h * 512 + r, type 8 Q8_0, 30 BF16 or
+/// 0 floats - another type, decoded at load), qabs [n_head][512].  cols: a verify window's columns, q and qabs a column
+/// after the other, the weights read once; the same bits as a launch a column (mla_out's too)
+void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, int type = 8, int cols = 1);
 /// Per head: scores over the keys (scale * (q_abs . lat + q_rot . k_rot)), the softmax with the head's sink in the
 /// denominator, ctx[h] = sum p lat.  The keys: cells (n_cells positions) when non-null, else positions [lo, hi];
-/// position j lives in cache row j % ring.
+/// position j lives in cache row j % ring.  work: n_head * kMaxCells floats of scratch a column
 void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
-                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* ctx, cudaStream_t s);
-/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: Q6_K rows of 512, row h * 256 + v; type 8: Q8_0 rows;
-/// f32: float rows)
+                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* work, float* ctx, cudaStream_t s);
+/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: rows of 512, row h * 256 + v; type 14 Q6_K,
+/// 8 Q8_0, 30 BF16, 0 floats)
 void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s,
-             bool f32 = false, int type = 14, int cols = 1);
+             int type = 14, int cols = 1);
 /// ... for `cols` columns at once (qabs, q, ctx: a column after the other; cells: rows of cells_ld): each column the
 /// block's own arithmetic, so the same bits as a launch a column (mla_absorb's and mla_out's cols the same)
 void mla_attend_cols(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int cells_ld,
-                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* ctx,
+                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* work, float* ctx,
                      cudaStream_t s);
 /// The indexer's token key into its slot: tk = rms(raw) * norm (128)
 /// The group pool once 4 token keys are in (tk4: 4 x 128 rows): vals = Wv tk, gates = Wg tk + ape[slot], a softmax

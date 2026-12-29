@@ -4015,9 +4015,11 @@ static int glm_pack_generate(const Options& o) {
             // (Qwen4's DFlash 2 with every expert in VRAM: no probes either - the single tokens among the windows cost the
             // plain token's 3.8 ms there, and the probes' plain steps took 4-6% off code.  RTX 5090, 2026-12-28)
             const bool q4_vram = q4_gate && model.windows_in_vram();
+            // (Hy4.1's DFly2.1: none either - a third of its experts' reads miss the VRAM with or without windows, and the
+            // probes' 30 plain steps took ~8% off a 256-token answer)
             const int ink_probe_every = nc_only                    ? nc_probe_every
                                         : ink_probe_every_env >= 0 ? ink_probe_every_env
-                                        : q4_vram                  ? 0
+                                        : q4_vram || model.geometry().is_hy4() ? 0
                                                                    : 256;
             // STRATA_Q4X_DFLASH_CJK (default 1): Qwen4's DFlash 2 rests while the answer's last 16 tokens are mostly kana /
             // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there.  Off by default with

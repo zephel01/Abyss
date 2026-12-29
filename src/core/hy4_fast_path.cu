@@ -190,8 +190,7 @@ struct Hy4Layer {
     WSlot q_a, q_b, kv_a, gate, out;
     const float *q_a_norm = nullptr, *kv_a_norm = nullptr, *sinks = nullptr;
     const void *k_b = nullptr, *v_b = nullptr;
-    bool kb_f32 = false, vb_f32 = false;   // decoded to float rows at load (a GGUF with other k_b / v_b types)
-    int vb_type = 14;                      // v_b as stored: Q6_K (Maya) or Q8_0 (our own GGUFs, read as stored)
+    int kb_type = 8, vb_type = 14;   // ... as stored: Q8_0, Q6_K (Maya's v_b), BF16; 0: decoded to float rows at load
     // the indexer (the non-window layers)
     WSlot ik, iqb, iproj;
     const float *ik_norm = nullptr, *cv = nullptr, *cg = nullptr, *ape = nullptr, *cnorm = nullptr;
@@ -243,6 +242,7 @@ struct Hy4State {
     // the DFly drafter's source (hy4_dfly.cu): the last token's or window's final hidden rows and, per layer it reads,
     // the cells their attention selected
     std::vector<int> tap_layers;       // empty: no drafter
+    float* att = nullptr;              // the attention's scores (kMaxCols x the most heads x kMaxCells)
     int* tap_cells = nullptr;          // [layer][kMaxCols][kMaxCells]
     int tap_n[8][hk::kMaxCols] = {};   // the cells of a column (-1: every position up to its own)
     const float* tap_h = nullptr;      // rows of hy_dim
@@ -406,15 +406,24 @@ bool Glm5Model::hy4_setup(std::string& err) {
     // k_b / v_b: as stored when they are the types the attention kernels read (Q8_0 / Q6_K, Maya's GGUFs), else
     // decoded once to float rows of n_in (another converter's types: any ggml type with a host decoder, BF16 kept as
     // such by the pack, or F32)
-    const auto raw = [&](const std::string& n, int type, int64_t n_in, int64_t n_out, bool& as_f32) -> const void* {
-        as_f32 = false;
+    const auto raw = [&](const std::string& n, int& type, int64_t n_in, int64_t n_out) -> const void* {
+        // (BF16 as stored since 2026-12-30: decoded, the GSQ-RCO files' two weights held 2.1 GB of VRAM more, ~1,200
+        // experts, for the same values)
         auto it = ws_map_.find(n);
         if (it != ws_map_.end() && it->second.type == type && it->second.n_in == n_in && it->second.n_out == n_out)
             return it->second.q;
+        if (it != ws_map_.end() && it->second.type == 30 && it->second.n_in == n_in && it->second.n_out == n_out) {
+            type = 30;
+            return it->second.q;
+        }
+        if (auto b = w16_.find(n); b != w16_.end()) {   // (kept as BF16 by the pack)
+            type = 30;
+            return b->second;
+        }
         const size_t count = (size_t) n_in * (size_t) n_out;
         std::vector<float> host;
         if (auto f = w_.find(n); f != w_.end() && it == ws_map_.end()) {
-            as_f32 = true;
+            type = 0;
             return f->second;
         }
         if (it != ws_map_.end() && it->second.n_in == n_in && it->second.n_out == n_out) {
@@ -429,12 +438,6 @@ bool Glm5Model::hy4_setup(std::string& err) {
                         tt->to_float(bytes.data() + (size_t) r * rb, host.data() + (size_t) r * n_in, n_in);
                 }
             }
-        } else if (auto b = w16_.find(n); b != w16_.end()) {
-            std::vector<uint16_t> h16(count);
-            if (cudaMemcpy(h16.data(), b->second, count * 2, cudaMemcpyDeviceToHost) == cudaSuccess) {
-                host.resize(count);
-                for (size_t i = 0; i < count; ++i) host[i] = strata::qt::bf16_to_fp32(h16[i]);
-            }
         }
         void* d = nullptr;
         if (!host.empty() && cudaMalloc(&d, count * sizeof(float)) == cudaSuccess) H->owned.push_back(d);
@@ -444,9 +447,15 @@ bool Glm5Model::hy4_setup(std::string& err) {
                        (type == 8 ? "8_0" : "6_K") + " or a type with a host decoder) ";
             return nullptr;
         }
-        as_f32 = true;
+        type = 0;
         return d;
     };
+    if (cudaMalloc((void**) &H->att, (size_t) hk::kMaxCols * g.n_head * hk::kMaxCells * sizeof(float)) != cudaSuccess) {
+        cudaGetLastError();
+        H->att = nullptr;
+        err = "hy4: the attention's scratch did not allocate";
+        return false;
+    }
     H->L.assign((size_t) g.n_layers, Hy4Layer{});
     for (int il = 0; il < g.n_layers; ++il) {
         Hy4Layer& Y = H->L[(size_t) il];
@@ -473,7 +482,7 @@ bool Glm5Model::hy4_setup(std::string& err) {
         Y.gate = q(P + "attn_gate.weight", D, (int64_t) nh * g.v_head);
         Y.out = q(P + "attn_output.weight", (int64_t) nh * g.v_head, D);
         Y.sinks = f32(P + "attn_sinks.weight");
-        Y.k_b = raw(P + "attn_k_b.weight", 8, g.qk_nope, (int64_t) g.kv_lora * nh, Y.kb_f32);      // Q8_0
+        Y.k_b = raw(P + "attn_k_b.weight", Y.kb_type, g.qk_nope, (int64_t) g.kv_lora * nh);
         // v_b: Q6_K as stored; Q8_0 as stored too (STRATA_HY4_VB_Q8=0 widens it to float rows at load as before:
         // the same values, 1.1 GB more VRAM for the 42 layers)
         {
@@ -484,7 +493,7 @@ bool Glm5Model::hy4_setup(std::string& err) {
             auto vt = ws_map_.find(P + "attn_v_b.weight");
             Y.vb_type = (vb_q8 && vt != ws_map_.end() && vt->second.type == 8) ? 8 : 14;
         }
-        Y.v_b = raw(P + "attn_v_b.weight", Y.vb_type, g.kv_lora, (int64_t) g.v_head * nh, Y.vb_f32);  // Q6_K / Q8_0
+        Y.v_b = raw(P + "attn_v_b.weight", Y.vb_type, g.kv_lora, (int64_t) g.v_head * nh);
         if (!Y.swa) {
             Y.ik = q(P + "indexer.attn_k.weight", D, g.idx_key);         // F32 (Maya) or quantized (nace-ai: Q8_0)
             Y.ik_norm = f32(P + "indexer.k_norm.weight");
@@ -1036,12 +1045,12 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
         if (pm) F->mark("attn_proj_mv");
         const float base = Y.swa ? g.rope_base_swa : g.rope_base;
         hk::mla_prep(H->q, nh, H->kv, Y.kv_a_norm, g.norm_eps, rp(p), base, Y.cache + (size_t) (p % Y.ring) * hk::kRow, s);
-        hk::mla_absorb(H->q, Y.k_b, nh, H->qabs, s, Y.kb_f32);
+        hk::mla_absorb(H->q, Y.k_b, nh, H->qabs, s, Y.kb_type);
         if (pm) F->mark("mla_prep_absorb");
         const float scale = 1.0f / std::sqrt((float) g.head_dim);
         if (Y.swa) {
             const int64_t lo = std::max<int64_t>(0, p - g.n_swa + 1);
-            hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, nullptr, 0, lo, p, Y.sinks, scale, nh, H->ctx, s);
+            hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, nullptr, 0, lo, p, Y.sinks, scale, nh, H->att, H->ctx, s);
             if (pm) F->mark("attn_win");
         } else {
             // the indexer's token key into its slot; a closed group's pooled key
@@ -1052,7 +1061,7 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
             const int tap = tap_of(H, il);
             if (tap >= 0) H->tap_n[tap][0] = -1;
             if (p + 1 <= g.idx_top_k) {
-                hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, nullptr, 0, 0, p, Y.sinks, scale, nh, H->ctx, s);
+                hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, nullptr, 0, 0, p, Y.sinks, scale, nh, H->att, H->ctx, s);
                 if (pm) F->mark("attn_dense");
             } else {
                 const int own = (int) (p / 4);
@@ -1065,11 +1074,11 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
                 if (tap >= 0) H->tap_n[tap][0] = std::min(top, own) * 4 + 4;
                 if (pm) F->mark("idx_select");
                 hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, cells, std::min(top, own) * 4 + 4, 0, 0, Y.sinks,
-                               scale, nh, H->ctx, s);
+                               scale, nh, H->att, H->ctx, s);
                 if (pm) F->mark("attn_sel");
             }
         }
-        hk::mla_out(H->ctx, Y.v_b, H->gate, nh, H->o, s, Y.vb_f32, Y.vb_type);
+        hk::mla_out(H->ctx, Y.v_b, H->gate, nh, H->o, s, Y.vb_type);
         gf::quantize_q8_1(H->o, H->oq, nh * g.v_head, s);
         {
             const gf::MvJob oj = {Y.out.q, H->oq, H->o, H->a, nullptr, 1.0f, Y.out.type, nh * g.v_head, D};
@@ -1344,7 +1353,7 @@ bool Glm5Model::hy4_win_layer(int il, int64_t p0, int T, float* rlog, float* lat
     mark("vh_proj");
     hk::mla_prep_rows(W.q, nh, W.kv, Y.kv_a_norm, g.norm_eps, W.pos + 3, p0, Y.swa ? g.rope_base_swa : g.rope_base,
                       Y.cache, 0, Y.ring, T, s);
-    hk::mla_absorb(W.q, Y.k_b, nh, W.qabs, s, Y.kb_f32, T);
+    hk::mla_absorb(W.q, Y.k_b, nh, W.qabs, s, Y.kb_type, T);
     mark("vh_prep");
     const float scale = 1.0f / std::sqrt((float) g.head_dim);
     hk::AttKeys keys{};
@@ -1378,9 +1387,9 @@ bool Glm5Model::hy4_win_layer(int il, int64_t p0, int T, float* rlog, float* lat
         }
         mark("vh_index");
     }
-    hk::mla_attend_cols(W.qabs, W.q, Y.cache, Y.ring, cells, hk::kMaxCells, keys, Y.sinks, scale, nh, T, W.ctx, s);
+    hk::mla_attend_cols(W.qabs, W.q, Y.cache, Y.ring, cells, hk::kMaxCells, keys, Y.sinks, scale, nh, T, H->att, W.ctx, s);
     mark(Y.swa ? "vh_attn_win" : "vh_attn_full");
-    hk::mla_out(W.ctx, Y.v_b, W.gate, nh, W.o, s, Y.vb_f32, Y.vb_type, T);
+    hk::mla_out(W.ctx, Y.v_b, W.gate, nh, W.o, s, Y.vb_type, T);
     gf::quantize_q8_1(W.o, W.oq, T * nh * g.v_head, s);
     const gf::MvJob oj = {Y.out.q, W.oq, W.o, W.a, nullptr, 1.0f, Y.out.type, nh * g.v_head, D};
     if (!mvn(&oj, 1, "attn_output")) return false;
@@ -1493,6 +1502,7 @@ bool Glm5Model::hy4_tap_source(int64_t p, Hy4Tap& t) const {
     const Hy4State* H = S(hy4_);
     const int64_t c = p - 1 - H->tap_p0;
     if (H->tap_T <= 0 || c < 0 || c >= H->tap_T || H->tap_layers.empty()) return false;
+    t.att = H->att;
     t.h = H->tap_h + (size_t) c * g_.hy_dim;
     for (size_t i = 0; i < H->tap_layers.size(); ++i) {
         const Hy4Layer& Y = H->L[(size_t) H->tap_layers[i]];
@@ -1569,6 +1579,7 @@ void Glm5Model::hy4_destroy() {
     H->eng_fdd = -1;
 #endif
     if (H->arena != nullptr) cudaFree(H->arena);
+    if (H->att != nullptr) cudaFree(H->att);
     if (H->win.arena != nullptr) cudaFree(H->win.arena);
     if (H->tap_cells != nullptr) cudaFree(H->tap_cells);
     for (void* h : {(void*) H->win.emb_h, (void*) H->win.erow_h, (void*) H->win.erow_fh, (void*) H->win.pos_h,
@@ -1743,14 +1754,16 @@ bool gemm32(const Glm5Model::Hy4PromptIo& io, const float* W, int N, int Kd, con
 // per head h < nh: Y_h[t][M] (ldy = nh * M, head offset h * M) = X_h[t][Kd] (ldx = nh * Kd) . B_h[M][Kd]^T with B_h
 // rows [h * M, (h + 1) * M) of the weight (k_b: M 512, Kd 192; v_b: M 256, Kd 512) - FP16 in the scratch, as many heads
 // a pass as fit, one strided batched product a pass
-bool head_gemm(const Glm5Model::Hy4PromptIo& io, const void* w, bool f32, int wtype, int nh, int M, int Kd,
+bool head_gemm(const Glm5Model::Hy4PromptIo& io, const void* w, int wtype, int nh, int M, int Kd,
                const uint16_t* X16, float* Y, int Tn, cudaStream_t s, std::string& err) {
     if (Tn <= 0) return true;
     const float one = 1.0f, zero = 0.0f;
     const int per = (int) std::max<int64_t>(1, std::min<int64_t>(nh, io.w16_elems / ((int64_t) M * Kd)));
     for (int h0 = 0; h0 < nh; h0 += per) {
         const int nhp = std::min(per, nh - h0);
-        if (f32)
+        if (wtype == 30)
+            gb::bf16_to_f16((const uint16_t*) w + (size_t) h0 * M * Kd, io.w16, (int64_t) nhp * M * Kd, s);
+        else if (wtype == 0)
             gb::f32_to_f16((const float*) w + (size_t) h0 * M * Kd, io.w16, (int64_t) nhp * M * Kd, s);
         else
             strata::kernels::dequant_f16(wtype, w, (int64_t) h0 * M, (int64_t) nhp * M, Kd, io.w16, s);
@@ -1824,8 +1837,8 @@ bool Glm5Model::hy4_prompt_ok(std::string& why) const {
             ck(Y.ik, il, "indexer.attn_k");
             ck(Y.iqb, il, "indexer.attn_q_b");
         }
-        if (!Y.kb_f32 && !strata::kernels::dequant_bf16_supported(8)) bad += "attn_k_b (Q8_0) ";
-        if (!Y.vb_f32 && !strata::kernels::dequant_bf16_supported(Y.vb_type)) bad += "attn_v_b (Q6_K / Q8_0) ";
+        if (Y.kb_type == 8 && !strata::kernels::dequant_bf16_supported(8)) bad += "attn_k_b (Q8_0) ";
+        if (Y.vb_type != 0 && Y.vb_type != 30 && !strata::kernels::dequant_bf16_supported(Y.vb_type)) bad += "attn_v_b (Q6_K / Q8_0) ";
         if (Y.eng >= 0) ck(Y.ekv, il, "engram_kv");
         if (Y.moe) {
             ck(Y.rdown, il, "ffn_routed_down");
@@ -2138,7 +2151,7 @@ bool Glm5Model::hy4_prompt_layer(int il, int64_t p0, int T, bool skip_output, co
         }
         // q_abs = k_b . q_nope per head; the attention; o = v_b . ctx per head, times sigmoid(gate); the output
         hk::q_nope_f16(A.q, nh, tn, A.q16, s);
-        if (!head_gemm(io, Y.k_b, Y.kb_f32, 8, nh, hk::kLat, hk::kNope, A.q16, A.qabs, tn, s, err)) return false;
+        if (!head_gemm(io, Y.k_b, Y.kb_type, nh, hk::kLat, hk::kNope, A.q16, A.qabs, tn, s, err)) return false;
         M("hy4_qabs");
         hk::mla_attend_rows(A.qabs, A.q, cache, row_base, ring, indexed ? A.cells : nullptr, A.n_cells, hk::kMaxCells,
                             pt0, Y.swa ? g.n_swa : 0, Y.sinks, scale, nh, tn, A.ctx, s);
@@ -2147,7 +2160,7 @@ bool Glm5Model::hy4_prompt_layer(int il, int64_t p0, int T, bool skip_output, co
             hk::ring_copy(A.kbuf, kb0, kLinear, Y.cache, 0, Y.ring, std::max(kb0, pt0 + tn - Y.ring),
                           (int) (pt0 + tn - std::max(kb0, pt0 + tn - Y.ring)), s);
         gb::f32_to_f16(A.ctx, A.ctx16, (int64_t) tn * nh * hk::kLat, s);
-        if (!head_gemm(io, Y.v_b, Y.vb_f32, Y.vb_type, nh, hk::kV, hk::kLat, A.ctx16, A.o, tn, s, err)) return false;
+        if (!head_gemm(io, Y.v_b, Y.vb_type, nh, hk::kV, hk::kLat, A.ctx16, A.o, tn, s, err)) return false;
         hk::gate_rows(A.o, A.gate, (int64_t) tn * nh * hk::kV, A.o16, s);
         if (!gemm16(io, Y.out, D, nh * hk::kV, A.o16, nh * hk::kV, A.a, D, tn, 0.0f, s, err)) return false;
         hk::hc_add_rows(K.R + (size_t) t0 * HC * D, K.post + (size_t) t0 * HC, A.a, Y.post_attn, g.norm_eps, HC, D, tn, s);

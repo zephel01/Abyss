@@ -216,68 +216,70 @@ __device__ __forceinline__ float q8_0_val(const uint8_t* blk, int i) {
     return h2f(d) * (float) (int8_t) blk[2 + i];
 }
 
+__device__ __forceinline__ float bf16_val(uint16_t v) { return __uint_as_float((unsigned) v << 16); }
+// value i of a row of k_b / v_b as stored (ggml types 0 F32, 8 Q8_0, 14 Q6_K, 30 BF16)
+__device__ __forceinline__ float q6_k_val(const uint8_t* blk, int i);
+template <int TY>
+__device__ __forceinline__ float row_val(const uint8_t* __restrict__ w, int i) {
+    if (TY == 0) return reinterpret_cast<const float*>(w)[i];
+    if (TY == 30) return bf16_val(reinterpret_cast<const uint16_t*>(w)[i]);
+    if (TY == 8) return q8_0_val(w + (i >> 5) * 34, i & 31);
+    return q6_k_val(w + (i >> 8) * 210, i & 255);
+}
+template <int TY>
+__host__ __device__ constexpr size_t row_size(int n) {
+    return TY == 0 ? (size_t) n * 4 : TY == 30 ? (size_t) n * 2 : TY == 8 ? (size_t) (n / 32) * 34 : (size_t) (n / 256) * 210;
+}
+
+// (cols: a verify window's columns, q / qabs rows one after the other; the weights are read once)
+template <int TY>
 __global__ void __launch_bounds__(256) mla_absorb_kernel(const float* __restrict__ q, const uint8_t* __restrict__ kb,
-                                                         int n_head, float* __restrict__ qabs) {
+                                                         int n_head, int cols, float* __restrict__ qabs) {
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kLat) return;
-    q += (size_t) blockIdx.y * n_head * (kNope + kRot);   // (a verify window's column: blockIdx.y; the token path: 0)
-    qabs += (size_t) blockIdx.y * n_head * kLat;
-    const int h = row / kLat;
-    const uint8_t* w = kb + (size_t) row * (kNope / 32) * 34;
-    const float* qn = q + (size_t) h * (kNope + kRot);
-    float acc = 0.0f;
+    const uint8_t* w = kb + (size_t) row * row_size<TY>(kNope);
+    float v[kNope / 32];
 #pragma unroll
-    for (int b = 0; b < kNope / 32; ++b) acc += q8_0_val(w + b * 34, lane) * qn[b * 32 + lane];
-    acc = warp_sum(acc);
-    if (lane == 0) qabs[row] = acc;
-}
-
-// the same over float rows (k_b decoded at load from a type the kernel above does not read)
-__global__ void __launch_bounds__(256) mla_absorb_f32_kernel(const float* __restrict__ q, const float* __restrict__ kb,
-                                                             int n_head, float* __restrict__ qabs) {
-    const int lane = threadIdx.x & 31;
-    const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
-    if (row >= n_head * kLat) return;
-    q += (size_t) blockIdx.y * n_head * (kNope + kRot);   // (a verify window's column: blockIdx.y; the token path: 0)
-    qabs += (size_t) blockIdx.y * n_head * kLat;
-    const int h = row / kLat;
-    const float* w = kb + (size_t) row * kNope;
-    const float* qn = q + (size_t) h * (kNope + kRot);
-    float acc = 0.0f;
+    for (int b = 0; b < kNope / 32; ++b) v[b] = row_val<TY>(w, b * 32 + lane);
+    const float* qn = q + (size_t) (row / kLat) * (kNope + kRot);
+    for (int c = 0; c < cols; ++c, qn += (size_t) n_head * (kNope + kRot)) {
+        float acc = 0.0f;
 #pragma unroll
-    for (int b = 0; b < kNope / 32; ++b) acc += w[b * 32 + lane] * qn[b * 32 + lane];
-    acc = warp_sum(acc);
-    if (lane == 0) qabs[row] = acc;
-}
-
-constexpr int kAttnThreads = 256;
-__global__ void __launch_bounds__(kAttnThreads) mla_attend_kernel(const float* __restrict__ qabs, const float* __restrict__ q,
-                                                                  const uint16_t* __restrict__ cache, int ring,
-                                                                  const int* __restrict__ cells, int cells_ld, AttKeys keys,
-                                                                  const float* __restrict__ sinks, float scale,
-                                                                  float* __restrict__ ctx) {
-    const int n_cells = keys.n[blockIdx.y];   // (blockIdx.y: a verify window's column; the token path launches one)
-    const int64_t lo = keys.lo[blockIdx.y];
-    if (lo >= 0) cells = nullptr;
-    else cells += (size_t) blockIdx.y * cells_ld;
-    qabs += (size_t) blockIdx.y * gridDim.x * kLat;
-    q += (size_t) blockIdx.y * gridDim.x * (kNope + kRot);
-    ctx += (size_t) blockIdx.y * gridDim.x * kLat;
-    __shared__ float s_q[kRow];
-    __shared__ float s_p[kMaxCells];
-    __shared__ int s_row[kMaxCells];
-    __shared__ float sred[32];
-    const int h = blockIdx.x, t = threadIdx.x, lane = t & 31, warp = t >> 5, nw = blockDim.x >> 5;
-    for (int i = t; i < kLat; i += blockDim.x) s_q[i] = qabs[(size_t) h * kLat + i];
-    for (int i = t; i < kRot; i += blockDim.x) s_q[kLat + i] = q[(size_t) h * (kNope + kRot) + kNope + i];
-    for (int i = t; i < n_cells; i += blockDim.x) {
-        const int64_t p = cells != nullptr ? (int64_t) cells[i] : lo + i;
-        s_row[i] = p < 0 ? -1 : (int) (p % ring);
+        for (int b = 0; b < kNope / 32; ++b) acc += v[b] * qn[b * 32 + lane];
+        acc = warp_sum(acc);
+        if (lane == 0) qabs[(size_t) c * n_head * kLat + row] = acc;
     }
+}
+
+// ---- the attention, two launches: every head's scores (a block: kKeysBlock keys of one head), then its softmax and the
+// sum over the latents (a block: one head).  Up to 2026-12-30 one block a head did all of it: 32 - 64 blocks, a third of
+// an RTX 5090's SMs, and one FP16 value a load.  The same operations in the same order: the same bits.
+// blockIdx.z / .y: a verify window's column (the token path launches one); p: a row of kMaxCells per head and column
+constexpr int kKeysBlock = 64;
+__device__ __forceinline__ int key_row(const int* __restrict__ cells, int64_t lo, int i, int ring) {
+    const int64_t p = cells != nullptr ? (int64_t) cells[i] : lo + i;
+    return p < 0 ? -1 : (int) (p % ring);
+}
+__global__ void __launch_bounds__(256) mla_score_kernel(const float* __restrict__ qabs, const float* __restrict__ q,
+                                                        const uint16_t* __restrict__ cache, int ring,
+                                                        const int* __restrict__ cells, int cells_ld, AttKeys keys, float scale,
+                                                        int n_head, float* __restrict__ p) {
+    const int h = blockIdx.x, col = blockIdx.z, t = threadIdx.x, lane = t & 31;
+    const int n = min(keys.n[col], (int) (blockIdx.y + 1) * kKeysBlock);
+    const int i0 = blockIdx.y * kKeysBlock;
+    if (i0 >= n) return;
+    const int64_t lo = keys.lo[col];
+    cells = lo >= 0 ? nullptr : cells + (size_t) col * cells_ld;
+    qabs += ((size_t) col * n_head + h) * kLat;
+    q += ((size_t) col * n_head + h) * (kNope + kRot) + kNope;
+    p += ((size_t) col * n_head + h) * kMaxCells;
+    __shared__ float s_q[kRow];
+    for (int i = t; i < kLat; i += blockDim.x) s_q[i] = qabs[i];
+    for (int i = t; i < kRot; i += blockDim.x) s_q[kLat + i] = q[i];
     __syncthreads();
-    for (int i = warp; i < n_cells; i += nw) {
-        const int r = s_row[i];
+    for (int i = i0 + (t >> 5); i < n; i += blockDim.x >> 5) {
+        const int r = key_row(cells, lo, i, ring);
         float dot = -INFINITY;
         if (r >= 0) {
             const __half2* kr = reinterpret_cast<const __half2*>(cache + (size_t) r * kRow);
@@ -290,15 +292,32 @@ __global__ void __launch_bounds__(kAttnThreads) mla_attend_kernel(const float* _
             }
             dot = warp_sum(acc) * scale;
         }
-        if (lane == 0) s_p[i] = dot;
+        if (lane == 0) p[i] = dot;
     }
-    __syncthreads();
+}
+__global__ void __launch_bounds__(256) mla_ctx_kernel(const float* __restrict__ p, const uint16_t* __restrict__ cache, int ring,
+                                                      const int* __restrict__ cells, int cells_ld, AttKeys keys,
+                                                      const float* __restrict__ sinks, int n_head, float* __restrict__ ctx) {
+    static_assert(kLat == 512, "a thread sums two latents");
+    const int h = blockIdx.x, col = blockIdx.y, t = threadIdx.x, n = keys.n[col];
+    const int64_t lo = keys.lo[col];
+    cells = lo >= 0 ? nullptr : cells + (size_t) col * cells_ld;
+    p += ((size_t) col * n_head + h) * kMaxCells;
+    ctx += ((size_t) col * n_head + h) * kLat;
+    __shared__ float s_p[kMaxCells];
+    __shared__ int s_row[kMaxCells];
+    __shared__ float sred[32];
     const float sink = sinks[h];
     float mx = sink;
-    for (int i = t; i < n_cells; i += blockDim.x) mx = fmaxf(mx, s_p[i]);
+    for (int i = t; i < n; i += blockDim.x) {
+        const int r = key_row(cells, lo, i, ring);
+        s_row[i] = r < 0 ? 0 : r;   // (no key: its weight is 0)
+        s_p[i] = p[i];
+        mx = fmaxf(mx, s_p[i]);
+    }
     mx = block_max(mx, sred);
     float den = 0.0f;
-    for (int i = t; i < n_cells; i += blockDim.x) {
+    for (int i = t; i < n; i += blockDim.x) {
         const float e = s_p[i] == -INFINITY ? 0.0f : expf(s_p[i] - mx);
         s_p[i] = e;
         den += e;
@@ -306,14 +325,15 @@ __global__ void __launch_bounds__(kAttnThreads) mla_attend_kernel(const float* _
     den = block_sum(den, sred) + expf(sink - mx);
     const float inv = 1.0f / den;
     __syncthreads();
-    for (int c = t; c < kLat; c += blockDim.x) {
-        float acc = 0.0f;
-        for (int i = 0; i < n_cells; ++i) {
-            const int r = s_row[i];
-            if (r >= 0) acc += s_p[i] * h2f(cache[(size_t) r * kRow + c]);
-        }
-        ctx[(size_t) h * kLat + c] = acc * inv;
+    float a0 = 0.0f, a1 = 0.0f;
+#pragma unroll 8
+    for (int i = 0; i < n; ++i) {
+        const float2 f = __half22float2(reinterpret_cast<const __half2*>(cache + (size_t) s_row[i] * kRow)[t]);
+        a0 += s_p[i] * f.x;
+        a1 += s_p[i] * f.y;
     }
+    ctx[2 * t] = a0 * inv;
+    ctx[2 * t + 1] = a1 * inv;
 }
 
 // a Q6_K block (256 values, 210 bytes: ql[128], qh[64], int8 scales[16], FP16 d): value i
@@ -330,58 +350,27 @@ __device__ __forceinline__ float q6_k_val(const uint8_t* blk, int i) {
     return h2f(dh) * (float) sc[(l >> 4) + 2 * grp] * (float) qv;
 }
 
+// o = v_b . ctx per head, times sigmoid(gate) (cols: as mla_absorb_kernel)
+template <int TY>
 __global__ void __launch_bounds__(256) mla_out_kernel(const float* __restrict__ ctx, const uint8_t* __restrict__ vb,
-                                                      const float* __restrict__ gate, int n_head, float* __restrict__ o) {
+                                                      const float* __restrict__ gate, int n_head, int cols,
+                                                      float* __restrict__ o) {
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kV) return;
-    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
-    gate += (size_t) blockIdx.y * n_head * kV;
-    o += (size_t) blockIdx.y * n_head * kV;
-    const int h = row / kV;
-    const uint8_t* w = vb + (size_t) row * (kLat / 256) * 210;
-    const float* c = ctx + (size_t) h * kLat;
-    float acc = 0.0f;
-    for (int e = lane; e < kLat; e += 32) acc += q6_k_val(w + (e >> 8) * 210, e & 255) * c[e];
-    acc = warp_sum(acc);
-    if (lane == 0) o[row] = acc * sigm(gate[row]);
-}
-
-// the same over Q8_0 rows (our own GGUFs keep v_b in Q8_0): each value d * q, the float the load-time widening made,
-// summed in the same order as mla_out_f32_kernel
-__global__ void __launch_bounds__(256) mla_out_q8_kernel(const float* __restrict__ ctx, const uint8_t* __restrict__ vb,
-                                                         const float* __restrict__ gate, int n_head, float* __restrict__ o) {
-    const int lane = threadIdx.x & 31;
-    const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
-    if (row >= n_head * kV) return;
-    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
-    gate += (size_t) blockIdx.y * n_head * kV;
-    o += (size_t) blockIdx.y * n_head * kV;
-    const int h = row / kV;
-    const uint8_t* w = vb + (size_t) row * (kLat / 32) * 34;
-    const float* c = ctx + (size_t) h * kLat;
-    float acc = 0.0f;
-    for (int e = lane; e < kLat; e += 32) acc += q8_0_val(w + (e >> 5) * 34, e & 31) * c[e];
-    acc = warp_sum(acc);
-    if (lane == 0) o[row] = acc * sigm(gate[row]);
-}
-
-__global__ void __launch_bounds__(256) mla_out_f32_kernel(const float* __restrict__ ctx, const float* __restrict__ vb,
-                                                          const float* __restrict__ gate, int n_head,
-                                                          float* __restrict__ o) {
-    const int lane = threadIdx.x & 31;
-    const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
-    if (row >= n_head * kV) return;
-    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
-    gate += (size_t) blockIdx.y * n_head * kV;
-    o += (size_t) blockIdx.y * n_head * kV;
-    const int h = row / kV;
-    const float* w = vb + (size_t) row * kLat;
-    const float* c = ctx + (size_t) h * kLat;
-    float acc = 0.0f;
-    for (int e = lane; e < kLat; e += 32) acc += w[e] * c[e];
-    acc = warp_sum(acc);
-    if (lane == 0) o[row] = acc * sigm(gate[row]);
+    const uint8_t* w = vb + (size_t) row * row_size<TY>(kLat);
+    float v[kLat / 32];
+#pragma unroll
+    for (int b = 0; b < kLat / 32; ++b) v[b] = row_val<TY>(w, b * 32 + lane);
+    const float* c = ctx + (size_t) (row / kV) * kLat;
+    for (int k = 0; k < cols; ++k, c += (size_t) n_head * kLat) {
+        float acc = 0.0f;
+#pragma unroll
+        for (int b = 0; b < kLat / 32; ++b) acc += v[b] * c[b * 32 + lane];
+        acc = warp_sum(acc);
+        const size_t at = (size_t) k * n_head * kV + row;
+        if (lane == 0) o[at] = acc * sigm(gate[at]);
+    }
 }
 
 // ---- the indexer
@@ -1027,51 +1016,49 @@ void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float
     mla_prep_kernel<<<1, 512, 0, s>>>(q, n_head, kv, kv_norm, eps, pos, base, cache_row);
     check("mla_prep");
 }
-void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, bool f32, int cols) {
-    const int rows = n_head * kLat;
-    const dim3 grid((unsigned) (rows + 7) / 8, (unsigned) cols);
-    if (f32)
-        mla_absorb_f32_kernel<<<grid, 256, 0, s>>>(q, (const float*) k_b, n_head, qabs);
-    else
-        mla_absorb_kernel<<<grid, 256, 0, s>>>(q, (const uint8_t*) k_b, n_head, qabs);
+void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, int type, int cols) {
+    const unsigned grid = (unsigned) (n_head * kLat + 7) / 8;
+    const uint8_t* w = (const uint8_t*) k_b;
+    if (type == 0) mla_absorb_kernel<0><<<grid, 256, 0, s>>>(q, w, n_head, cols, qabs);
+    else if (type == 30) mla_absorb_kernel<30><<<grid, 256, 0, s>>>(q, w, n_head, cols, qabs);
+    else mla_absorb_kernel<8><<<grid, 256, 0, s>>>(q, w, n_head, cols, qabs);
     check("mla_absorb");
 }
-void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
-                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* ctx, cudaStream_t s) {
-    const int n = cells != nullptr ? n_cells : (int) (hi - lo + 1);
-    if (n > kMaxCells || n < 1) {
-        ++g_launch_errors;
-        std::fprintf(stderr, "hy4 mla_attend: %d keys (1..%d)\n", n, kMaxCells);
-        return;
-    }
-    AttKeys k{};
-    k.n[0] = n;
-    k.lo[0] = cells != nullptr ? -1 : lo;
-    mla_attend_kernel<<<n_head, kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, 0, k, sinks, scale, ctx);
-    check("mla_attend");
-}
 void mla_attend_cols(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int cells_ld,
-                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* ctx,
+                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* work, float* ctx,
                      cudaStream_t s) {
-    for (int t = 0; t < cols; ++t)
+    int most = 0;
+    for (int t = 0; t < cols; ++t) {
         if (cols > kMaxCols || keys.n[t] > kMaxCells || keys.n[t] < 1 || (keys.lo[t] < 0 && cells == nullptr)) {
             ++g_launch_errors;
-            std::fprintf(stderr, "hy4 mla_attend_cols: column %d of %d, %d keys (1..%d)\n", t, cols, keys.n[t], kMaxCells);
+            std::fprintf(stderr, "hy4 mla_attend: column %d of %d, %d keys (1..%d)\n", t, cols, keys.n[t], kMaxCells);
             return;
         }
-    mla_attend_kernel<<<dim3((unsigned) n_head, (unsigned) cols), kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, cells_ld,
-                                                                                      keys, sinks, scale, ctx);
-    check("mla_attend_cols");
+        most = std::max(most, keys.n[t]);
+    }
+    const dim3 grid((unsigned) n_head, (unsigned) (most + kKeysBlock - 1) / kKeysBlock, (unsigned) cols);
+    mla_score_kernel<<<grid, 256, 0, s>>>(qabs, q, cache, ring, cells, cells_ld, keys, scale, n_head, work);
+    check("mla_score");
+    mla_ctx_kernel<<<dim3((unsigned) n_head, (unsigned) cols), 256, 0, s>>>(work, cache, ring, cells, cells_ld, keys, sinks,
+                                                                           n_head, ctx);
+    check("mla_ctx");
 }
-void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s, bool f32,
-             int type, int cols) {
-    const dim3 grid((unsigned) (n_head * kV + 7) / 8, (unsigned) cols);
-    if (f32)
-        mla_out_f32_kernel<<<grid, 256, 0, s>>>(ctx, (const float*) v_b, gate, n_head, o);
-    else if (type == 8)
-        mla_out_q8_kernel<<<grid, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
-    else
-        mla_out_kernel<<<grid, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
+void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
+                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* work, float* ctx,
+                cudaStream_t s) {
+    AttKeys k{};
+    k.n[0] = cells != nullptr ? n_cells : (int) (hi - lo + 1);
+    k.lo[0] = cells != nullptr ? -1 : lo;
+    mla_attend_cols(qabs, q, cache, ring, cells, 0, k, sinks, scale, n_head, 1, work, ctx, s);
+}
+void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s, int type,
+             int cols) {
+    const unsigned grid = (unsigned) (n_head * kV + 7) / 8;
+    const uint8_t* w = (const uint8_t*) v_b;
+    if (type == 0) mla_out_kernel<0><<<grid, 256, 0, s>>>(ctx, w, gate, n_head, cols, o);
+    else if (type == 30) mla_out_kernel<30><<<grid, 256, 0, s>>>(ctx, w, gate, n_head, cols, o);
+    else if (type == 8) mla_out_kernel<8><<<grid, 256, 0, s>>>(ctx, w, gate, n_head, cols, o);
+    else mla_out_kernel<14><<<grid, 256, 0, s>>>(ctx, w, gate, n_head, cols, o);
     check("mla_out");
 }
 void idx_pool(const float* tk4, const float* wv, const float* wg, const float* ape, const float* norm, float eps,

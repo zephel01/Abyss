@@ -337,7 +337,7 @@ bool Glm5Model::dfly_draft(int32_t y, int32_t* drafts, float* conf, std::string&
         const gf::MvJob jq = {L.q_b.q, M.qrq, M.qr, M.q, nullptr, 1.0f, L.q_b.type, M.QL, H * (hk::kNope + hk::kRot)};
         if (!mvn(&jq, 1, R)) return fail("q_b");
         hk::mla_prep_rows(M.q, H, M.kv, L.kv_a_norm, M.eps, M.pos_d, p, M.base, T.cache[i], 0, T.ring, R, s);
-        hk::mla_absorb(M.q, L.k_b, H, M.qabs, s, false, R);
+        hk::mla_absorb(M.q, L.k_b, H, M.qabs, s, 8, R);
         // the keys: the source row's cells, then the block's rows (one list, each row its own length)
         hk::AttKeys keys{};
         for (int r = 0; r < R; ++r) {
@@ -345,8 +345,8 @@ bool Glm5Model::dfly_draft(int32_t y, int32_t* drafts, float* conf, std::string&
             keys.n[r] = T.n[i] < 0 ? (int) p + r + 1 : T.n[i] + r + 1;
         }
         if (T.n[i] >= 0) cudaMemcpyAsync(T.cells[i] + T.n[i], M.own_d, (size_t) R * 4, cudaMemcpyDeviceToDevice, s);
-        hk::mla_attend_cols(M.qabs, M.q, T.cache[i], T.ring, T.cells[i], 0, keys, L.sinks, scale, H, R, M.ctx, s);
-        hk::mla_out(M.ctx, L.v_b, M.gate, H, M.o, s, false, 8, R);
+        hk::mla_attend_cols(M.qabs, M.q, T.cache[i], T.ring, T.cells[i], 0, keys, L.sinks, scale, H, R, T.att, M.ctx, s);
+        hk::mla_out(M.ctx, L.v_b, M.gate, H, M.o, s, 8, R);
         gf::quantize_q8_1(M.o, M.oq, R * H * hk::kV, s);
         const gf::MvJob jo = {L.out.q, M.oq, M.o, M.a, nullptr, 1.0f, L.out.type, H * hk::kV, D};
         if (!mvn(&jo, 1, R)) return fail("attn_output");

@@ -1034,6 +1034,7 @@ public:
         int* cells[8] = {};                  // ... the cells the source row's attention selected there
         int n[8] = {};                       // ... how many (-1: every position up to the source row)
         int ring = 0;
+        float* att = nullptr;                // the attention's scratch
         int64_t pos[8][3] = {};              // the block rows' rotary positions
     };
     bool hy4_tap_init(const std::vector<int>& layers, std::string& err);
