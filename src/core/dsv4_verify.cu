@@ -32,6 +32,7 @@
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "nemochonk_carve.hpp"
+#include "strata/kernels/nemotron_fast.hpp"
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/qsa27.hpp"
 #include "strata/kernels/mrope.hpp"
@@ -43,6 +44,9 @@
 #include "strata/kernels/laguna_fast.hpp"
 #include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/ling_fast.hpp"
+#include "strata/kernels/giga_fast.hpp"
+#include "strata/kernels/ds32_fast.hpp"
+#include "strata/kernels/raon_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/elementwise.hpp"
@@ -212,6 +216,10 @@ struct VerifyBuf {
     // replay's scratch state, a mv() reference's outputs
     float *chk_pre = nullptr, *chk_post = nullptr, *chk_ref = nullptr, *mvn_ref = nullptr;
     size_t mvn_ref_n = 0;
+    // nemotron_h: a Mamba-2 layer x a column, ssm_in's rows (the rewind replays the kept ones); the layers' scan and conv
+    // states before the window; the mixer's y, the shared expert's hidden (and q8_1), the attention's partials
+    float *nh_zx = nullptr, *nh_snap = nullptr, *nh_csnap = nullptr, *nh_y = nullptr, *nh_sh = nullptr, *nh_part = nullptr;
+    void *nh_yq = nullptr, *nh_shq = nullptr;
     void* q4pack = nullptr;   // muse: the window's Q4_K activations packed a dot call (gf::mvn_pack_scratch)
     size_t q4pack_n = 0;
     bool chk_pre_ok = false;
@@ -258,10 +266,15 @@ bool Glm5Model::verify_ready() const {
         // no refusal edit)
         if (m->g_.ling && (m->mtp_il_ < 0 || m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;
         // (nemochonk: the window only with its MTP drafter - verify_part_nc; one part, no refusal edit)
-        if (m->g_.nc && (m->mtp_il_ < 0 || m->nc_mt_ == nullptr || m->split_next_ != nullptr || m != this || m->abl_loaded()))
+        if (m->g_.nh) {   // (nemotron_h: verify_part_nh - with or without a drafter; STRATA_NH_WINDOW=0: a token at a time)
+            static const bool on = [] { const char* v = getenv("STRATA_NH_WINDOW"); return v == nullptr || std::atoi(v) != 0; }();
+            if (!on || m->split_next_ != nullptr || m != this || m->abl_loaded() || F->cpu_plan != 0ull) return false;
+        } else if (m->g_.nc && (m->mtp_il_ < 0 || m->nc_mt_ == nullptr || m->split_next_ != nullptr || m != this || m->abl_loaded()))
             return false;
+        if (m->g_.ds32 && (m->g_.ds32_wide || m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;   // (glm-loop: no window)
+        if (m->g_.giga && (m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;   // (one part, no refusal edit)
         for (int il = m->l0_; il < m->l1_; ++il)
-            if (!F->L[(size_t) il].moe && !m->g_.q35_dense() && !m->g_.laguna && !m->g_.ling && !m->g_.nc)   // (the dense
+            if (!F->L[(size_t) il].moe && !m->g_.q35_dense() && !m->g_.laguna && !m->g_.ling && !m->g_.nc && !m->g_.giga && !m->g_.ds32)   // (the dense
                 return false;                  // qwen35: every layer dense; laguna, ling: the lead; nemochonk: by layer)
     }
     const Glm5Model* tail = verify_tail();
@@ -351,7 +364,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
         f(V->q35_qf, 2 * HD); f(V->q35_k, KV); f(V->q35_v, KV); f(V->q35_q, HD); f(V->q35_ao, HD); b(V->q35_aoq, HD / 32 * kQ8);
         f(V->q35_shg, 1);
         ok = ok && cudaMalloc((void**) &V->q35_part,
-                              (g.ling || g.nc ? (size_t) 64   // (ling: its MLA attends with ling_sc_ / ling_part_; nemochonk: a column at a time)
+                              (g.ling || g.nc || g.giga || g.ds32 ? (size_t) 64   // (ling: its MLA attends with ling_sc_ / ling_part_; nemochonk: a column at a time)
                                       : q35::attn_window_floats(g.n_head, (int) D, (int) std::max<int64_t>(max_ctx_, 1), (int) TM)) *
                                   sizeof(float)) == cudaSuccess;
         if (ok && g.ling) {   // ling: a column's KDA scratch, the dense lead layers' FFN rows
@@ -361,6 +374,22 @@ bool Glm5Model::verify_alloc(std::string& err) {
         }
     }
     if (ok && g.gem4 && !gem4_win_alloc(err)) return false;
+    if (ok && g.nh) {
+        size_t nm = 0;
+        for (int il = l0_; il < l1_; ++il) nm += fast_->L[(size_t) il].nh_kind == 0 ? 1 : 0;
+        nm = std::max<size_t>(nm, 1);
+        const size_t DI = (size_t) g.nh_inner, FS = (size_t) g.n_ff_shexp;
+        ok = cudaMalloc((void**) &V->nh_zx, nm * TM * (size_t) g.nh_in_proj() * sizeof(float)) == cudaSuccess &&
+             cudaMalloc((void**) &V->nh_snap, nm * (size_t) g.ssm_state * DI * sizeof(float)) == cudaSuccess &&
+             cudaMalloc((void**) &V->nh_csnap, nm * (size_t) g.nh_conv_ch() * (size_t) (g.d_conv - 1) * sizeof(float)) == cudaSuccess &&
+             cudaMalloc((void**) &V->nh_part, strata::kernels::lag::attn_part_floats(TM, g.n_head, strata::kernels::lag::kMaxSplits) *
+                                                  sizeof(float)) == cudaSuccess;
+        f(V->nh_y, DI); b(V->nh_yq, DI / 32 * kQ8); f(V->nh_sh, FS); b(V->nh_shq, FS / 32 * kQ8);
+    }
+    if (ok && (g.giga || g.ds32)) {   // gigachat4, xing4.1: the dense lead layers' FFN rows
+        f(V->glm_dg, (size_t) g.n_ff_dense); f(V->glm_du, (size_t) g.n_ff_dense);
+        b(V->glm_dhq, (size_t) g.n_ff_dense / 32 * kQ8);
+    }
     if (ok && g.q4x) {
         const size_t HE = (size_t) g.hc * E, LR = (size_t) g.hc_lr, ID = (size_t) g.idx_key, IH = (size_t) g.idx_heads;
         f(V->q4_xn, HE); b(V->q4_xnq, HE / 32 * kQ8); f(V->q4_lo, LR); b(V->q4_loq, (LR + 31) / 32 * kQ8);
@@ -509,7 +538,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
     // (inkling: every column its own set, so a full 8-row window - --parallel's batch above all - runs its experts in
     // the column-batched launches too; 7 columns and more went a launch a column, 4 launches each a layer)
     // (and Qwen4-35B-A3B with its DFlash 2, whose 7 drafts make 8 columns: 7-8 columns took ~2 ms a window more)
-    const int NS = std::min(TM - 1, g.ink || (g.q4x && dflash_cut_width()) ? (int) VerifyBuf::kScrMax
+    const int NS = std::min(TM - 1, g.ink || g.nh || (g.q4x && dflash_cut_width()) ? (int) VerifyBuf::kScrMax
                                           : g.v41 || g.qwen35() || g.arch == 0 ? (int) VerifyBuf::kScrSets : 3);
     V->scr_set[0] = fast_->md.scratch;
     if (ok && sstride > 0 && cudaMalloc(&V->scr, (size_t) NS * KS * sstride) == cudaSuccess) {
@@ -857,7 +886,7 @@ bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::st
     // experts' launch back ~6 us a layer (RTX 5090)
     if (verify_sh_gate_early(g, Ly, nj == 1))
         j[nj++] = {Ly.sh_gate_w, nullptr, V->x + (size_t) tb * E, V->q35_shg + tb, nullptr, 1.0f, gf::kTypeF32, E, 1};
-    if (!(g.arch == 0 || g.ink || g.ling ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : gf::mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
+    if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : gf::mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
     return true;
 }
 
@@ -943,7 +972,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     static const int route_quiet_min = [] { const char* v = getenv("STRATA_GLM_ROUTE_QUIET_MIN"); return v ? std::atoi(v) : -1; }();
     const int quiet_min = route_quiet_min >= 0 ? route_quiet_min : g.q4x ? 2 : 4;
     bool routed = false;
-    if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
+    if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
         !F->prof_on) {
         const int* hid[8] = {};
         for (int t = 0; t < T && t < 8; ++t)
@@ -952,7 +981,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                                     k, g.w_scale, g.norm_w != 0, il, V->x + (size_t) tb * E, (size_t) E,
                                     V->md.data() + tb, T, V->route_sync, s, fast_skip_from(il),
                                     lane ? F->cpu_plan : 0ull, promote_min, pf_rank, g.gating, hid, fast_skip_w(il),
-                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 : route_quiet != 0) && T >= quiet_min);
+                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga : route_quiet != 0) && T >= quiet_min);
         if (routed) F->expected += T;
     }
     for (int t = tb; t < tb + T && !routed; ++t) {
@@ -985,7 +1014,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             if (!gf::mv(&sd, 1, s)) { err = "verify: shared expert down"; return false; }
         }
     } else if (late) {
-        if (!(g.arch == 0 || g.ink || g.ling ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : gf::mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
+        if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : gf::mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
         gf::sh_swiglu(V->sh_g + (size_t) tb * FFs, V->sh_u + (size_t) tb * FFs, lim_s, T * FFs,
                       (uint8_t*) V->sh_hq + (size_t) tb * (FFs / 32) * kQ8, s);
     }
@@ -1031,7 +1060,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         const char* v = getenv("STRATA_GLM_FETCH_COLS");
         return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
     }();
-    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink || g.gem4 : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
+    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
     if (fcols) {
         if (F->stream_fetch)
             gf::moe_wait_fetch_cols(V->md_d + tb, T, E, k, Ly.blob, s, Ly.gu_bytes, Ly.dn_bytes, F->read_chunks,
@@ -1137,7 +1166,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             const char* v = getenv("STRATA_GLM_CPU_WAIT_COLS");
             return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
         }();
-        if ((wait_cols < 0 ? g.q4x || g.ink || g.gem4 : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
+        if ((wait_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
             gf::CpuWaitCols c;
             c.n = T;
             c.k = k;
@@ -1300,8 +1329,11 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
               : g.ink ? m->verify_part_ink(toks, p0, err)
               : g.v41 ? m->verify_part_v41(toks, p0, err) : g.q4x ? m->verify_part_q4x(toks, p0, err)
               : g.ling ? m->verify_part_ling(toks, p0, err)
+              : g.nh ? m->verify_part_nh(toks, p0, err)
               : g.nc ? m->verify_part_nc(toks, p0, err)
               : g.gem4 ? m->verify_part_gem4(toks, p0, err)
+              : g.giga ? m->verify_part_giga(toks, p0, err)
+              : g.ds32 ? m->verify_part_ds32(toks, p0, err)
               : g.qwen35() ? m->verify_part_q35(toks, p0, err)
                                                                        : m->verify_part(toks, p0, err))) return false;
     }
@@ -2181,6 +2213,290 @@ bool Glm5Model::verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, s
     return true;
 }
 
+// gigachat4's (one part): fast_giga_layers over the columns - the GEMVs through glm_mvn (mv()'s sums a column, the
+// weights read once), the GatedNorms, the delta-net's conv / gates / recurrence and the MLA's cache rows through the row
+// kernels, the indexer's choice and the latent attention a column at a time (column t sees positions <= p0 + t; a later
+// column's row is past its count).  Kept for the rewind: the delta-net states before the window (q35_snap / q35_csnap),
+// the columns' projections (q35_qkv), prepped rows (q35_rows) and gates (q35_alpha / q35_beta).
+bool Glm5Model::verify_part_giga(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    namespace gk = strata::kernels::giga;
+    namespace lk = strata::kernels::ling;
+    namespace rk = strata::kernels::raon;
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int T = V->T, TM = V->TM, E = g.n_embd, H = g.n_head, FD = g.n_ff_dense;
+    const int C = g.ssm_conv_dim(), Vd = g.ssm_inner, Sd = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
+    const int QL = g.q_lora, HQ = H * gk::kQHead, HO = H * lk::kV, IH = g.idx_heads, K = g.idx_top_k;
+    const size_t state_n = (size_t) Sd * HV * Sd, conv_n = (size_t) C * (g.d_conv - 1);
+    if (giga_buf_ == nullptr || HO > Vd) { err = "gigachat4 verify: no scratch"; return false; }
+    if (p0 + T > std::max<int64_t>(max_ctx_, 1)) { err = "gigachat4 verify: past the context"; return false; }
+    const GigaScr S = giga_scr();
+    const double* freq = giga_freq();
+    const auto gn = [&](const auto& n, float* h, int ldh, const float* add, int lda, int len, float* y, int ldy) {
+        gk::gated_norm_ld(h, ldh, add, lda, n.w, n.up, n.down, g.giga_gate_w, g.norm_eps, len, g.giga_rank, 6, y, ldy, s, T);
+    };
+    for (int t = 0; t < T; ++t) V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    V->q35_p0 = p0;
+    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
+    if (F->prof_on) F->mark("vg_start");
+    int li = 0, mla = 0;
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        gn(Ly.gn[0], V->R, 2 * E, il == l0_ ? nullptr : V->ffn, E, E, V->x, E);
+        gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        if (Ly.recr) {
+            float* qkv = V->q35_qkv + (size_t) li * TM * C;
+            float* rows = V->q35_rows + (size_t) li * TM * C;
+            float* alpha = V->q35_alpha + (size_t) li * TM * HV;
+            float* beta = V->q35_beta + (size_t) li * TM * HV;
+            cudaMemcpyAsync(V->q35_snap + (size_t) li * state_n, Ly.gdn_state, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            cudaMemcpyAsync(V->q35_csnap + (size_t) li * conv_n, Ly.gdn_conv, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            gf::MvJob j[4];
+            j[0] = {Ly.qkv.q, V->xq, V->x, qkv, nullptr, 1.0f, Ly.qkv.type, E, C};
+            j[1] = {Ly.zg.q, V->xq, V->x, V->q35_z, nullptr, 1.0f, Ly.zg.type, E, Vd};
+            j[2] = {Ly.alpha_w.q, V->xq, V->x, alpha, nullptr, 1.0f, Ly.alpha_w.type, E, HV};
+            j[3] = {Ly.beta_w.q, V->xq, V->x, beta, nullptr, 1.0f, Ly.beta_w.type, E, HV};
+            if (!glm_mvn(j, 4, T, s)) { err = "gigachat4 verify: the delta-net projections"; return false; }
+            q35::conv_rows(qkv, T, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, rows, s);
+            q35::gdn_prep_gates(rows, T, C, HK, Sd, g.norm_eps, alpha, beta, Ly.dt_bias, Ly.ssm_a, HV, s);
+            giga_scan(rows, alpha, beta, T, il, S.exp);
+            gk::gdn_out(V->q35_o, V->q35_z, Ly.ssm_norm, V->q35_y, HV, Sd, g.norm_eps, g.giga_gdn_gate, false, s, T);
+            gf::quantize_q8_1(V->q35_y, V->q35_yq, T * Vd, s);
+            gf::MvJob o = {Ly.ssm_o.q, V->q35_yq, V->q35_y, V->mixer, nullptr, 1.0f, Ly.ssm_o.type, Vd, E};
+            if (!glm_mvn(&o, 1, T, s)) { err = "gigachat4 verify: ssm_out"; return false; }
+            ++li;
+            if (F->prof_on) F->mark("vg_gdn");
+        } else {
+            const bool pick = p0 + T > (int64_t) K;   // (some column has more positions than the indexer keeps)
+            float* gate = V->q35_y;
+            float* ikraw = V->q35_v;
+            uint16_t* keys = giga_keys(mla++);
+            gf::MvJob j[5];
+            j[0] = {Ly.rn_qa.q, V->xq, V->x, V->qr_raw, nullptr, 1.0f, Ly.rn_qa.type, E, QL};
+            j[1] = {Ly.lg_kva.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};
+            j[2] = {Ly.lg_gate.q, V->xq, V->x, gate, nullptr, 1.0f, Ly.lg_gate.type, E, HO};
+            j[3] = {Ly.gi_ik.q, V->xq, V->x, ikraw, nullptr, 1.0f, Ly.gi_ik.type, E, gk::kIdxKey};
+            j[4] = {Ly.gi_iproj.q, V->xq, V->x, V->iw, nullptr, 1.0f, Ly.gi_iproj.type, E, IH};
+            if (!glm_mvn(j, pick ? 5 : 4, T, s)) { err = "gigachat4 verify: the MLA projections"; return false; }
+            gn(Ly.gn_qa, V->qr_raw, QL, nullptr, 0, QL, V->qr, QL);
+            gk::scale(V->qr, std::sqrt((float) E / (float) QL), T * QL, s);
+            gf::quantize_q8_1(V->qr, V->qr_q, T * QL, s);
+            gf::MvJob qb[2];
+            qb[0] = {Ly.rn_qb.q, V->qr_q, V->qr, V->q35_qf, nullptr, 1.0f, Ly.rn_qb.type, QL, HQ};
+            qb[1] = {Ly.gi_iqb.q, V->qr_q, V->qr, V->iq, nullptr, 1.0f, Ly.gi_iqb.type, QL, IH * gk::kIdxKey};
+            if (!glm_mvn(qb, pick ? 2 : 1, T, s)) { err = "gigachat4 verify: the MLA q_b"; return false; }
+            // the latent in place in kv_a's rows [512 | 64 rope], then the caches' rows of every column
+            float* lat = V->q35_o;   // (rows of kLat; the attention's output takes the buffer after)
+            gn(Ly.gn_kva, V->q35_k, gk::kRow, nullptr, 0, gk::kLat, lat, gk::kLat);
+            gk::scale(lat, std::sqrt((float) E / (float) gk::kLat), T * gk::kLat, s);
+            gk::mla_prep_rows(V->q35_qf, HQ, H, lat, V->q35_k, freq, p0, T, Ly.kc + (size_t) p0 * gk::kRow, s);
+            gk::idx_keys_rows(ikraw, Ly.gi_ikn, g.norm_eps, freq, p0, T, keys + (size_t) p0 * gk::kIdxKey, s);
+            if (pick) gk::idx_q_rope_rows(V->iq, IH, freq, p0, T, s);
+            if (F->prof_on) F->mark("vg_mla_mv");
+            for (int t = 0; t < T; ++t) {
+                const int64_t n = p0 + t + 1;
+                const float* qf = V->q35_qf + (size_t) t * HQ;
+                lk::mla_absorb(qf, Ly.lg_kb, H, V->q35_q, s);
+                const uint16_t* cache = Ly.kc;
+                int64_t rows = n;
+                if (n > (int64_t) K) {
+                    gk::idx_score(V->iq + (size_t) t * IH * gk::kIdxKey, V->iw + (size_t) t * IH, keys, n, 1.0f, S.score, s);
+                    gk::idx_topk(S.score, n, K, S.sel, s);
+                    gk::gather_rows(Ly.kc, S.sel, K, S.comp, s);
+                    cache = S.comp;
+                    rows = K;
+                }
+                lk::mla_attend(V->q35_q, qf, cache, rows, S.scale, H, giga_sc_, giga_part_, V->q35_ao, s);
+                rk::mla_out_gated(V->q35_ao, Ly.lg_vb, gate + (size_t) t * HO, H, V->q35_o + (size_t) t * HO, s);
+            }
+            gf::quantize_q8_1(V->q35_o, V->q35_aoq, T * HO, s);
+            gf::MvJob o = {Ly.out.q, V->q35_aoq, V->q35_o, V->mixer, nullptr, 1.0f, Ly.out.type, HO, E};
+            if (!glm_mvn(&o, 1, T, s)) { err = "gigachat4 verify: the MLA output"; return false; }
+            if (F->prof_on) F->mark("vg_mla");
+        }
+        gn(Ly.gn[1], V->mixer, E, nullptr, 0, E, V->mixer, E);
+        gn(Ly.gn[2], V->R, 2 * E, V->mixer, E, E, V->x, E);
+        gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        if (!Ly.moe) {   // (fast_dense_ffn's, as ling's)
+            gf::MvJob jd[2];
+            jd[0] = {Ly.ffn_gate.q, V->xq, V->x, V->glm_dg, nullptr, 1.0f, Ly.ffn_gate.type, E, FD};
+            jd[1] = {Ly.ffn_up.q, V->xq, V->x, V->glm_du, nullptr, 1.0f, Ly.ffn_up.type, E, FD};
+            if (!glm_mvn(jd, 2, T, s)) { err = "gigachat4 verify: the dense FFN's gate / up"; return false; }
+            const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32;
+            if (hf) gf::swiglu_f32(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FD, V->glm_dg, s);
+            else gf::swiglu_q8(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FD, V->glm_dhq, s);
+            gf::MvJob dn = {Ly.ffn_down.q, V->glm_dhq, hf ? V->glm_dg : nullptr, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
+            if (!glm_mvn(&dn, 1, T, s)) { err = "gigachat4 verify: the dense FFN's down"; return false; }
+        } else if (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err)) {
+            return false;
+        }
+        gn(Ly.gn[3], V->ffn, E, nullptr, 0, E, V->ffn, E);
+        if (F->prof_on) F->mark("vg_ffn");
+    }
+    FastState::Layer::GatedNorm on;
+    on.w = giga_out_w_;
+    on.down = giga_out_down_;
+    on.up = giga_out_up_;
+    gn(on, V->R, 2 * E, V->ffn, E, E, V->head_x, E);
+    gf::quantize_q8_1(V->head_x, V->head_xq, T * E, s);
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
+    if (ow.type == 0) o.w = ow.f32;
+    if (!glm_mvn(&o, 1, T, s)) { err = "gigachat4 verify: output head"; return false; }
+    if (g.softcapped()) strata::kernels::ink::softcap(V->logits, (int64_t) T * g.n_vocab, g.ink_softcap, s, g.logit_scale());
+    gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, F->zero_copy ? V->tok_hd : V->tok, nullptr, s);
+    if (!F->zero_copy) cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    if (F->prof_on) F->mark("vg_head");
+    if (gk::launch_errors() != 0 || lk::launch_errors() != 0 || rk::launch_errors() != 0) {
+        err = "gigachat4 verify: a kernel launch failed";
+        return false;
+    }
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
+// the recurrence over prepped rows, with q / k written once a value head where the model repeats them (fast path: giga_gdn)
+void Glm5Model::giga_scan(const float* rows, const float* alpha, const float* beta, int T, int il, float* exp) {
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    const auto& Ly = F->L[(size_t) il];
+    const int C = g.ssm_conv_dim(), Vd = g.ssm_inner, Sd = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
+    if (HK == HV) {
+        q35::gdn_scan(Ly.gdn_state, rows, T, C, alpha, beta, Sd, HK, HV, V->q35_o, F->cs);
+        return;
+    }
+    for (int t = 0; t < T; ++t) {   // (exp: a token's room)
+        strata::kernels::giga::gdn_expand(rows + (size_t) t * C, exp, HK, HV, Sd, F->cs);
+        q35::gdn_scan(Ly.gdn_state, exp, 1, 3 * Vd, alpha + (size_t) t * HV, beta + (size_t) t * HV, Sd, HV, HV,
+                      V->q35_o + (size_t) t * Vd, F->cs);
+    }
+}
+
+// gigachat4: the delta-net states back to before the window, then the kept columns replayed from their prepped rows; the
+// MLA layers' latent rows and indexer keys past the kept columns are written over later
+void Glm5Model::verify_rewind_giga(int kept) {
+    auto* V = (VerifyBuf*) vb_;
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int TM = V->TM, C = g.ssm_conv_dim(), Sd = g.ssm_state, HV = g.ssm_v_heads;
+    const size_t state_n = (size_t) Sd * HV * Sd, conv_n = (size_t) C * (g.d_conv - 1);
+    const GigaScr S = giga_scr();
+    int li = 0;
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        if (!Ly.recr) continue;
+        cudaMemcpyAsync(Ly.gdn_state, V->q35_snap + (size_t) li * state_n, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+        cudaMemcpyAsync(Ly.gdn_conv, V->q35_csnap + (size_t) li * conv_n, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+        if (kept > 0) {
+            q35::conv_state_rows(V->q35_qkv + (size_t) li * TM * C, kept, C, g.d_conv, Ly.gdn_conv, s);
+            giga_scan(V->q35_rows + (size_t) li * TM * C, V->q35_alpha + (size_t) li * TM * HV,
+                      V->q35_beta + (size_t) li * TM * HV, kept, il, S.exp);
+        }
+        ++li;
+    }
+}
+
+// xing4.1's (one part): fast_qwen35_layers' ds32 layers over the columns - the GEMVs through glm_mvn (mv()'s sums a column,
+// the weights read once), the norms and the cache rows through the row kernels, the indexer's choice and the latent
+// attention a column at a time (column t sees positions <= p0 + t; a later column's row is past its count)
+bool Glm5Model::verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    namespace gk = strata::kernels::giga;
+    namespace lk = strata::kernels::ling;
+    namespace dk = strata::kernels::ds32;
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int T = V->T, E = g.n_embd, H = g.n_head, FD = g.n_ff_dense, QL = g.q_lora, HQ = H * gk::kQHead, HO = H * g.ling_v,
+              IH = g.idx_heads, K = ds32_top_k_;
+    static const bool dense = getenv("STRATA_DS32_DENSE") != nullptr;
+    if (ds32_buf_ == nullptr) { err = "xing4.1 verify: no scratch"; return false; }
+    if (p0 + T > std::max<int64_t>(max_ctx_, 1)) { err = "xing4.1 verify: past the context"; return false; }
+    const Ds32Scr S = ds32_scr();
+    const double* freq = ds32_freq();
+    for (int t = 0; t < T; ++t) V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    V->q35_p0 = p0;
+    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
+    if (F->prof_on) F->mark("vx_start");
+    const bool pick = !dense && p0 + T > (int64_t) K;   // (some column has more positions than the indexer keeps)
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        gf::rms_q8_rows(V->R, 2 * E, il == l0_ ? nullptr : V->ffn, E, Ly.attn_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        uint16_t* keys = ds32_keys(il);
+        float* ikraw = V->q35_v;
+        gf::MvJob j[4];
+        j[0] = {Ly.rn_qa.q, V->xq, V->x, V->qr_raw, nullptr, 1.0f, Ly.rn_qa.type, E, QL};
+        j[1] = {Ly.lg_kva.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};
+        j[2] = {Ly.gi_ik.q, V->xq, V->x, ikraw, nullptr, 1.0f, Ly.gi_ik.type, E, gk::kIdxKey};
+        j[3] = {Ly.gi_iproj.q, V->xq, V->x, V->iw, nullptr, 1.0f, Ly.gi_iproj.type, E, IH};
+        if (!glm_mvn(j, pick ? 4 : 3, T, s)) { err = "xing4.1 verify: the MLA projections"; return false; }
+        gf::rms_q8_rows(V->qr_raw, QL, nullptr, QL, Ly.rn_qan, g.ds32_lat_eps, QL, V->qr, QL, V->qr_q, QL / 32, T, s);
+        gf::MvJob qb[2];
+        qb[0] = {Ly.rn_qb.q, V->qr_q, V->qr, V->q35_qf, nullptr, 1.0f, Ly.rn_qb.type, QL, HQ};
+        qb[1] = {Ly.gi_iqb.q, V->qr_q, V->qr, V->iq, nullptr, 1.0f, Ly.gi_iqb.type, QL, IH * gk::kIdxKey};
+        if (!glm_mvn(qb, pick ? 2 : 1, T, s)) { err = "xing4.1 verify: the MLA q_b"; return false; }
+        float* lat = V->q35_o;   // (rows of kLat, and their unread q8_1: the attention's output takes the buffers after)
+        gf::rms_q8_rows(V->q35_k, gk::kRow, nullptr, gk::kRow, Ly.lg_kvn, g.ds32_lat_eps, gk::kLat, lat, gk::kLat, V->q35_aoq,
+                        gk::kLat / 32, T, s);
+        gk::mla_prep_rows(V->q35_qf, HQ, H, lat, V->q35_k, freq, p0, T, Ly.kc + (size_t) p0 * gk::kRow, s);
+        dk::idx_keys_rows(ikraw, Ly.gi_ikn, Ly.gi_iknb, g.ds32_idx_eps, freq, p0, T, keys + (size_t) p0 * gk::kIdxKey, s);
+        if (pick) gk::idx_q_rope_rows(V->iq, IH, freq, p0, T, s);
+        if (F->prof_on) F->mark("vx_mla_mv");
+        for (int t = 0; t < T; ++t) {
+            const int64_t n = p0 + t + 1;
+            const float* qf = V->q35_qf + (size_t) t * HQ;
+            lk::mla_absorb(qf, Ly.lg_kb, H, V->q35_q, s);
+            const uint16_t* cache = Ly.kc;
+            int64_t rows = n;
+            if (!dense && n > (int64_t) K) {
+                gk::idx_score(V->iq + (size_t) t * IH * gk::kIdxKey, V->iw + (size_t) t * IH, keys, n, 1.0f, S.score, s);
+                gk::idx_topk(S.score, n, K, S.sel, s);
+                gk::gather_rows(Ly.kc, S.sel, K, S.comp, s);
+                cache = S.comp;
+                rows = K;
+            }
+            lk::mla_attend(V->q35_q, qf, cache, rows, S.scale, H, ds32_sc_, ds32_part_, V->q35_ao, s);
+            dk::mla_out(V->q35_ao, Ly.lg_vb, H, V->q35_o + (size_t) t * HO, s);
+        }
+        gf::quantize_q8_1(V->q35_o, V->q35_aoq, T * HO, s);
+        gf::MvJob o = {Ly.out.q, V->q35_aoq, V->q35_o, V->mixer, nullptr, 1.0f, Ly.out.type, HO, E};
+        if (!glm_mvn(&o, 1, T, s)) { err = "xing4.1 verify: the MLA output"; return false; }
+        if (F->prof_on) F->mark("vx_mla");
+        gf::rms_q8_rows(V->R, 2 * E, V->mixer, E, Ly.post_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        if (!Ly.moe) {
+            gf::MvJob jd[2];
+            jd[0] = {Ly.ffn_gate.q, V->xq, V->x, V->glm_dg, nullptr, 1.0f, Ly.ffn_gate.type, E, FD};
+            jd[1] = {Ly.ffn_up.q, V->xq, V->x, V->glm_du, nullptr, 1.0f, Ly.ffn_up.type, E, FD};
+            if (!glm_mvn(jd, 2, T, s)) { err = "xing4.1 verify: the dense FFN's gate / up"; return false; }
+            const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32;
+            if (hf) gf::swiglu_f32(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FD, V->glm_dg, s);
+            else gf::swiglu_q8(V->glm_dg, V->glm_du, g.swiglu_shexp, T * FD, V->glm_dhq, s);
+            gf::MvJob dn = {Ly.ffn_down.q, V->glm_dhq, hf ? V->glm_dg : nullptr, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
+            if (!glm_mvn(&dn, 1, T, s)) { err = "xing4.1 verify: the dense FFN's down"; return false; }
+        } else if (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err)) {
+            return false;
+        }
+        if (F->prof_on) F->mark("vx_ffn");
+    }
+    gf::rms_q8_rows(V->R, 2 * E, V->ffn, E, w_.at("output_norm.weight"), g.norm_eps, E, V->head_x, E, V->head_xq, E / 32, T, s);
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
+    if (ow.type == 0) o.w = ow.f32;
+    if (!glm_mvn(&o, 1, T, s)) { err = "xing4.1 verify: output head"; return false; }
+    gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, F->zero_copy ? V->tok_hd : V->tok, nullptr, s);
+    if (!F->zero_copy) cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    if (F->prof_on) F->mark("vx_head");
+    if (gk::launch_errors() != 0 || lk::launch_errors() != 0 || dk::launch_errors() != 0) { err = "xing4.1 verify: a kernel launch failed"; return false; }
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
 // ling's (one part, STRATA_LING_MTP): every column through the token path's kernels - the KDA layers' kda_prep /
 // kda_rec, the MLA layers' rope / prep / absorb / attend / out, the norms, swiglu, the routes and experts - a column at
 // a time where the token path's kernel reads or writes a state (the conv rows, the recurrence, the latent cache), and
@@ -2590,6 +2906,175 @@ void Glm5Model::verify_rewind_nc(int kept) {
             q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
             nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                          g.nc_decay_min, V->q35_z, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state, V->q35_y, s);
+        }
+        ++li;
+    }
+}
+
+// nemotron_h's (one part; Cascade-3): fast_nh_layers over the columns - the GEMVs through glm_mvn and the norms, the
+// Mamba-2 mixers and the attention in rows launches, each column the token path's sums.  Kept for the rewind: the scan
+// and conv states before the window and every column's ssm_in row
+bool Glm5Model::verify_part_nh(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    namespace hk = strata::kernels::nh;
+    namespace nk = strata::kernels::nc;
+    namespace lk = strata::kernels::lag;
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int T = V->T, TM = V->TM, E = g.n_embd, DI = g.nh_inner, C = g.nh_conv_ch(), DP = g.nh_in_proj();
+    const int NH = g.n_head, HD = NH * g.head_dim, KV = g.attn_head_kv * g.head_dim, NE = g.n_expert, FS = g.n_ff_shexp,
+              K = g.n_exp_used;
+    const int64_t ldr = 2 * (int64_t) g.hc * E;   // (verify()'s column stride of R)
+    const size_t q8e = (size_t) (E / 32) * kQ8, state_n = (size_t) g.ssm_state * DI, conv_n = (size_t) C * (g.d_conv - 1);
+    if (V->nh_zx == nullptr || p0 + T > max_ctx_) { err = "nemotron_h verify: no window scratch, or past the context"; return false; }
+    static const int q8f = [] { const char* v = getenv("STRATA_NH_Q8F"); return v ? std::atoi(v) : 63; }();   // (fast_nh_layers')
+    const auto ty = [&](int type, int n_in, int bit) {
+        return type == 8 && (q8f & bit) != 0 && n_in % 32 == 0 ? (int) gf::kTypeQ8F : type;
+    };
+    const auto quant = [](int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32 && type != gf::kTypeQ8F; };
+    static const int promote_min = [] { const char* v = getenv("STRATA_GLM_PROMOTE_MIN"); return v ? std::max(0, std::atoi(v)) : 0; }();
+    for (int t = 0; t < T; ++t) V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    const bool cols = T > 1 && T <= 8 && T <= 1 + V->n_scr && V->cols_d != nullptr && V->md_d != nullptr;
+    V->q35_p0 = p0;
+    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    if (F->prof_on) F->mark("vh_start");
+    const float* add = nullptr;
+    int li = 0;
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        gf::rms_q8_rows(V->R, ldr, add, E, Ly.attn_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
+        if (dfl_ != nullptr) dflash_capture(il, V->R, T, (size_t) ldr, false, s);   // (DFlash 2's features a column)
+        if (F->prof_on) F->mark("vh_norm");
+        if (Ly.nh_kind == 0) {
+            float* zx = V->nh_zx + (size_t) li * TM * DP;
+            gf::MvJob in = {Ly.q.q, V->xq, V->x, zx, nullptr, 1.0f, ty(Ly.q.type, E, 1), E, DP};
+            if (!glm_mvn(&in, 1, T, s)) { err = "nemotron_h verify: ssm_in"; return false; }
+            if (F->prof_on) F->mark("vh_ssm_in");
+            const int ot = ty(Ly.out.type, DI, 2);
+            void* yq = quant(ot) ? V->nh_yq : nullptr;
+            if (!hk::mamba_rows(zx, DP, T, Ly.gdn_conv, Ly.gdn_conv, V->nh_csnap + (size_t) li * conv_n, Ly.conv[0], Ly.conv[1],
+                                Ly.dt_bias, Ly.ssm_a, Ly.nh_d, Ly.ssm_norm, g.norm_eps, DI, g.nh_heads, g.nh_groups, g.d_conv,
+                                Ly.gdn_state, Ly.gdn_state, V->nh_snap + (size_t) li * state_n, V->nh_y, yq, s)) {
+                err = "nemotron_h verify: the Mamba-2 shape";
+                return false;
+            }
+            if (F->prof_on) F->mark("vh_scan");
+            gf::MvJob o = {Ly.out.q, yq, V->nh_y, V->mixer, nullptr, 1.0f, ot, DI, E};
+            if (!glm_mvn(&o, 1, T, s)) { err = "nemotron_h verify: ssm_out"; return false; }
+            if (F->prof_on) F->mark("vh_ssm_out");
+            add = V->mixer;
+            ++li;
+        } else if (Ly.nh_kind == 1) {
+            gf::MvJob j[3];
+            j[0] = {Ly.aq.q, V->xq, V->x, V->q35_q, nullptr, 1.0f, ty(Ly.aq.type, E, 4), E, HD};
+            j[1] = {Ly.ak.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, ty(Ly.ak.type, E, 4), E, KV};
+            j[2] = {Ly.av.q, V->xq, V->x, V->q35_v, nullptr, 1.0f, ty(Ly.av.type, E, 4), E, KV};
+            if (!glm_mvn(j, 3, T, s)) { err = "nemotron_h verify: the attention projections"; return false; }
+            nk::kv_store(V->q35_k, V->q35_v, T * KV, Ly.kc + (size_t) p0 * KV, Ly.vc + (size_t) p0 * KV, s);
+            const float scale = 1.0f / std::sqrt((float) g.head_dim);
+            if (!lk::attn_rows(V->q35_q, Ly.kc, Ly.vc, (int) max_ctx_, NH, g.attn_head_kv, p0, T, 0, scale, V->nh_part,
+                               lk::kMaxSplits, V->q35_ao, s))
+                for (int t = 0; t < T; ++t)   // (the token path's launches, a column at a time)
+                    if (!lk::attn_rows(V->q35_q + (size_t) t * HD, Ly.kc, Ly.vc, (int) max_ctx_, NH, g.attn_head_kv, p0 + t, 1, 0,
+                                       scale, V->nh_part, lk::kMaxSplits, V->q35_ao + (size_t) t * HD, s))
+                        lk::attn(V->q35_q + (size_t) t * HD, Ly.kc, Ly.vc, (int) max_ctx_, NH, g.attn_head_kv, p0 + t, 1, 0,
+                                 scale, V->nh_part, lk::kMaxSplits, V->q35_ao + (size_t) t * HD, s);
+            const int ot = ty(Ly.out.type, HD, 8);
+            if (quant(ot)) gf::quantize_q8_1(V->q35_ao, V->q35_aoq, T * HD, s);
+            gf::MvJob o = {Ly.out.q, quant(ot) ? V->q35_aoq : nullptr, V->q35_ao, V->mixer, nullptr, 1.0f, ot, HD, E};
+            if (!glm_mvn(&o, 1, T, s)) { err = "nemotron_h verify: attn_output"; return false; }
+            if (F->prof_on) F->mark("vh_attn");
+            add = V->mixer;
+        } else {
+            gf::MvJob j[2];
+            j[0] = {Ly.router, V->xq, V->x, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
+            j[1] = {Ly.nc_sh_up.q, V->xq, V->x, V->nh_sh, nullptr, 1.0f, ty(Ly.nc_sh_up.type, E, 16), E, FS};
+            if (!glm_mvn(j, 2, T, s)) { err = "nemotron_h verify: the router / shared expert projections"; return false; }
+            if (F->prof_on) F->mark("vh_moe_mv");
+            const bool routed = cols && !F->prof_on && V->route_sync != nullptr &&
+                gf::moe_route_cols(V->rlog, (size_t) NE, Ly.router_bias, NE, K, g.w_scale, g.norm_w != 0, il, V->x, (size_t) E,
+                                   V->md.data(), T, V->route_sync, s, fast_skip_from(il), 0ull, promote_min, 0, g.gating, nullptr,
+                                   fast_skip_w(il), F->tail_skip_disk ? 1 : 0, true);
+            if (routed) F->expected += T;
+            for (int t = 0; t < T && !routed; ++t) {
+                gf::MoeDev md = V->md[(size_t) t];
+                md.nv_scale = Ly.nv_scale;
+                gf::moe_route(V->rlog + (size_t) t * NE, Ly.router_bias, NE, K, g.w_scale, g.norm_w != 0, il, V->x + (size_t) t * E, E,
+                              md, nullptr, nullptr, g.lim_shexp(il), 0, F->sh_hq, s, nullptr, nullptr, 0, nullptr, nullptr, 0,
+                              fast_skip_from(il), 0ull, promote_min, 0, g.gating, nullptr, fast_skip_w(il),
+                              F->tail_skip_disk ? 1 : 0, nullptr, 0);
+                ++F->expected;
+            }
+            if (F->prof_on) F->mark("vh_route");
+            const int sd_type = ty(Ly.nc_sh_down.type, FS, 32);
+            const bool sq = quant(sd_type);
+            if (sq && FS % 32 == 0) hk::relu2_q8(V->nh_sh, V->nh_sh, V->nh_shq, T * FS, s);
+            else hk::relu2(V->nh_sh, V->nh_sh, T * FS, s);
+            gf::MvJob sd = {Ly.nc_sh_down.q, sq ? V->nh_shq : nullptr, V->nh_sh, V->sh_out, nullptr, 1.0f, sd_type, FS, E};
+            if (!glm_mvn(&sd, 1, T, s)) { err = "nemotron_h verify: the shared expert's down"; return false; }
+            if (F->prof_on) F->mark("vh_shexp");
+            if (cols) {
+                gf::moe_wait_fetch_cols(V->md_d, T, E, K, Ly.blob, s);
+                if (F->prof_on) F->mark("vh_fetch");
+                gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, K, E, g.n_ff_exp, g.lim_exp(il), V->xq, q8e, V->hq, V->hq_n, nullptr,
+                                     0, V->sh_hq, 0, 0, V->sh_out, (size_t) E, s, Ly.nv_scale, Ly.up_type);
+                if (F->prof_on) F->mark("vh_up");
+                gf::moe_down_cols(Ly.d_type, V->cols_d, T, K, E, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n, V->sh_out, V->ffn,
+                                  (size_t) E, s, Ly.nv_scale);
+                if (F->prof_on) F->mark("vh_down");
+            }
+            for (int t = 0; t < T && !cols; ++t) {
+                gf::MoeDev md = V->md[(size_t) t];
+                md.nv_scale = Ly.nv_scale;
+                void* hq = (uint8_t*) V->hq + (size_t) t * V->hq_n;
+                gf::moe_wait(md, E, s);
+                gf::moe_fetch(md, K, Ly.blob, s);
+                gf::moe_gate_up(Ly.gu_type, md, K, E, g.n_ff_exp, g.lim_exp(il), (const uint8_t*) V->xq + (size_t) t * q8e, hq,
+                                nullptr, 0, F->sh_hq, 0, V->sh_out + (size_t) t * E, s, Ly.up_type);
+                gf::moe_down(Ly.d_type, md, K, E, g.n_ff_exp, Ly.down_off, hq, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, s);
+            }
+            F->bg_drain(s, F->bg_pace);
+            add = V->ffn;
+        }
+    }
+    const auto nw = w_.find("output_norm.weight");
+    if (nw == w_.end()) { err = "nemotron_h verify: output_norm.weight"; return false; }
+    gf::rms_q8_rows(V->R, ldr, add, E, nw->second, g.norm_eps, E, V->head_x, E, V->head_xq, E / 32, T, s);
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
+    if (ow.type == 0) o.w = ow.f32;
+    if (!glm_mvn(&o, 1, T, s)) { err = "nemotron_h verify: output head"; return false; }
+    gf::argmax_cols(V->logits, g.n_vocab, (size_t) g.n_vocab, T, F->zero_copy ? V->tok_hd : V->tok, nullptr, s);
+    if (!F->zero_copy) cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    if (F->prof_on) F->mark("vh_head");
+    if (hk::launch_errors() != 0 || nk::launch_errors() != 0) { err = "nemotron_h verify: a kernel launch failed"; return false; }
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
+// nemotron_h: the Mamba-2 states after the kept columns - the window's start (its snapshots) with those columns' ssm_in
+// rows run again; the attention layers' rows past them are written over before they are read
+void Glm5Model::verify_rewind_nh(int kept) {
+    namespace hk = strata::kernels::nh;
+    auto* V = (VerifyBuf*) vb_;
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int DI = g.nh_inner, DP = g.nh_in_proj();
+    const size_t state_n = (size_t) g.ssm_state * DI, conv_n = (size_t) g.nh_conv_ch() * (g.d_conv - 1);
+    int li = 0;
+    for (int il = l0_; il < l1_; ++il) {
+        const auto& Ly = F->L[(size_t) il];
+        if (Ly.nh_kind != 0) continue;
+        const float *sn = V->nh_snap + (size_t) li * state_n, *cn = V->nh_csnap + (size_t) li * conv_n;
+        if (kept > 0) {
+            hk::mamba_rows(V->nh_zx + (size_t) li * V->TM * DP, DP, kept, cn, Ly.gdn_conv, nullptr, Ly.conv[0], Ly.conv[1],
+                           Ly.dt_bias, Ly.ssm_a, Ly.nh_d, Ly.ssm_norm, g.norm_eps, DI, g.nh_heads, g.nh_groups, g.d_conv, sn,
+                           Ly.gdn_state, nullptr, nullptr, nullptr, s);
+        } else {
+            cudaMemcpyAsync(Ly.gdn_state, sn, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            cudaMemcpyAsync(Ly.gdn_conv, cn, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         }
         ++li;
     }
@@ -3155,10 +3640,19 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
         verify_rewind_ling(kept);
         return;
     }
+    if (g.nh) {
+        verify_rewind_nh(kept);
+        return;
+    }
     if (g.nc) {
         verify_rewind_nc(kept);
         return;
     }
+    if (g.giga) {
+        verify_rewind_giga(kept);
+        return;
+    }
+    if (g.ds32) return;   // (no state but the rows: the dropped columns' are written over later)
     if (g.gem4) {   // (the rows the dropped columns took the place of in the window layers' rings)
         const Gem4::Win& W = F->gem4->win;
         strata::kernels::gem4::ring_rows(W.rings, W.n_rings, p0, kept, T, W.save, W.row_w, kVerifyMax, true, s);

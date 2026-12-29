@@ -260,6 +260,105 @@ __global__ void __launch_bounds__(1024) mamba_token_norm_kernel(const float* __r
     if (yq != nullptr) q81_store(o, yq + i / 32, lane);
 }
 
+// mamba_token's two launches over T rows (a verify window's columns, in order): each row's sums as the token kernels
+// make them, the scan's state in registers between the rows.  in: the states before the first row (sin, cstate; read),
+// out: after the last (sout), snap (null: none): a copy of sin.  The conv's taps of row t: the state's, then the rows'
+__device__ __forceinline__ float row_tap(const float* __restrict__ cstate, const float* __restrict__ xbc, int ldz, int hl,
+                                         int c, int j) {
+    return j < hl ? cstate[(size_t) c * hl + j] : xbc[(size_t) (j - hl) * ldz + c];
+}
+__global__ void __launch_bounds__(1024) mamba_rows_scan_kernel(const float* __restrict__ zx, int ldz, int T,
+                                                               const float* __restrict__ cstate,
+                                                               const float* __restrict__ w, const float* __restrict__ b,
+                                                               const float* __restrict__ dt_bias,
+                                                               const float* __restrict__ A, const float* __restrict__ D,
+                                                               int inner, int heads, int groups, int d_conv,
+                                                               const float* sin, float* sout, float* snap, float* y) {
+    __shared__ float s_x[128], s_B[kState], s_C[kState], s_sum[1024];
+    const int h = blockIdx.x, tid = threadIdx.x, hd = inner / heads, g = h / (heads / groups);
+    const int C = inner + 2 * groups * kState, hl = d_conv - 1;
+    const float* xbc = zx + inner;
+    constexpr int N = kState / kParts;
+    const int il = tid % hd, part = tid / hd, i = h * hd + il, c0 = part * N;
+    float v[N];
+#pragma unroll
+    for (int c = 0; c < N; ++c) v[c] = sin[(size_t) (c0 + c) * inner + i];
+    const int r = tid - hd;
+    const int cc = tid < hd ? h * hd + tid
+                 : r < kState ? inner + g * kState + r
+                 : r < 2 * kState ? inner + (groups + g) * kState + (r - kState) : -1;
+    for (int t = 0; t < T; ++t) {
+        if (cc >= 0) {
+            float sum = 0.0f;
+            for (int k = 0; k < d_conv; ++k) sum += row_tap(cstate, xbc, ldz, hl, cc, t + k) * w[(size_t) cc * d_conv + k];
+            if (b != nullptr) sum += b[cc];
+            const float o = silu(sum);
+            if (tid < hd) s_x[tid] = o;
+            else if (r < kState) s_B[r] = o;
+            else s_C[r - kState] = o;
+        }
+        __syncthreads();
+        const float* zr = zx + (size_t) t * ldz;
+        const float xv = s_x[il];
+        const float dsp = softplus(zr[inner + C + h] + dt_bias[h]);
+        const float dA = expf(dsp * A[h]);
+        const float xdt = xv * dsp;
+        float sum = 0.0f;
+        if (t == 0 && snap != nullptr) {
+#pragma unroll
+            for (int c = 0; c < N; ++c) snap[(size_t) (c0 + c) * inner + i] = v[c];
+        }
+#pragma unroll
+        for (int c = 0; c < N; ++c) {
+            v[c] = __fmaf_rn(v[c], dA, s_B[c0 + c] * xdt);
+            sum = __fmaf_rn(v[c], s_C[c0 + c], sum);
+        }
+        s_sum[tid] = sum;
+        __syncthreads();
+        if (tid < hd && y != nullptr) {
+            float tot = 0.0f;
+#pragma unroll
+            for (int k = 0; k < kParts; ++k) tot += s_sum[k * hd + tid];
+            y[(size_t) t * inner + i] = (tot + xv * D[h]) * silu(zr[i]);
+        }
+        __syncthreads();   // (s_x, s_sum: the next row's)
+    }
+#pragma unroll
+    for (int c = 0; c < N; ++c) sout[(size_t) (c0 + c) * inner + i] = v[c];
+}
+// a block a (group, row): the norm and the q8_1 row
+__global__ void __launch_bounds__(1024) mamba_rows_norm_kernel(const float* __restrict__ nw, float eps, int inner,
+                                                               int groups, float* __restrict__ y, Q81* __restrict__ yq) {
+    __shared__ float sred[32];
+    const int g = blockIdx.x, tid = threadIdx.x, lane = tid & 31, gs = inner / groups, i = g * gs + tid;
+    y += (size_t) blockIdx.y * inner;
+    const float yv = y[i];
+    const float ss = warp_sum(yv * yv);
+    if (lane == 0) sred[tid >> 5] = ss;
+    __syncthreads();
+    float tot = 0.0f;
+    for (int k = 0; k < gs / 32; ++k) tot += sred[k];
+    const float o = yv * rsqrtf(tot / (float) gs + eps) * nw[i];
+    y[i] = o;
+    if (yq != nullptr) q81_store(o, yq + (size_t) blockIdx.y * (inner / 32) + i / 32, lane);
+}
+// a thread a channel: the conv state after the rows (snap: the one before them)
+__global__ void mamba_rows_conv_kernel(const float* __restrict__ xbc, int ldz, int C, int d_conv, int T, const float* cin,
+                                       float* cout, float* snap) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x, hl = d_conv - 1;
+    if (c >= C) return;
+    float v[kMaxConv], o[kMaxConv];
+    for (int k = 0; k < hl; ++k) {
+        o[k] = cin[(size_t) c * hl + k];
+        const int j = T + k;
+        v[k] = j < hl ? cin[(size_t) c * hl + j] : xbc[(size_t) (j - hl) * ldz + c];
+    }
+    for (int k = 0; k < hl; ++k) {
+        if (snap != nullptr) snap[(size_t) c * hl + k] = o[k];
+        cout[(size_t) c * hl + k] = v[k];
+    }
+}
+
 // a block a (group, row)
 __global__ void __launch_bounds__(1024) group_norm_rows_kernel(const float* y, const float* __restrict__ w, float eps,
                                                                int inner, int gs, float* out) {
@@ -343,6 +442,30 @@ bool mamba_token(const float* zx, float* conv_state, const float* w, const float
     check("mamba_token_scan");
     mamba_token_norm_kernel<<<groups, gs, 0, s>>>(zx, conv_state, norm_w, eps, inner, groups, d_conv, y, (Q81*) yq);
     check("mamba_token_norm");
+    return true;
+}
+
+static bool mamba_shape_ok(int inner, int heads, int groups, int d_conv) {
+    if (groups <= 0 || heads <= 0 || inner % groups != 0 || heads % groups != 0 || inner % heads != 0) return false;
+    const int gs = inner / groups, hd = inner / heads;
+    return gs <= 1024 && gs % 32 == 0 && gs >= 2 * kState && hd <= 128 && hd % 32 == 0 && hd * kParts >= hd + 2 * kState &&
+           d_conv >= 2 && d_conv <= kMaxConv;
+}
+bool mamba_rows(const float* zx, int ldz, int T, const float* cin, float* cout, float* csnap, const float* w, const float* b,
+                const float* dt_bias, const float* A, const float* D, const float* norm_w, float eps, int inner, int heads,
+                int groups, int d_conv, const float* sin, float* sout, float* snap, float* y, void* yq, cudaStream_t s) {
+    if (T < 1 || !mamba_shape_ok(inner, heads, groups, d_conv)) return false;
+    const int C = inner + 2 * groups * kState;
+    mamba_rows_scan_kernel<<<heads, inner / heads * kParts, 0, s>>>(zx, ldz, T, cin, w, b, dt_bias, A, D, inner, heads,
+                                                                    groups, d_conv, sin, sout, snap, y);
+    check("mamba_rows_scan");
+    mamba_rows_conv_kernel<<<(C + 255) / 256, 256, 0, s>>>(zx + inner, ldz, C, d_conv, T, cin, cout, csnap);
+    check("mamba_rows_conv");
+    if (y != nullptr) {
+        mamba_rows_norm_kernel<<<dim3((unsigned) groups, (unsigned) T), inner / groups, 0, s>>>(norm_w, eps, inner, groups, y,
+                                                                                              (Q81*) yq);
+        check("mamba_rows_norm");
+    }
     return true;
 }
 

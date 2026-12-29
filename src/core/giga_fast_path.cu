@@ -192,6 +192,18 @@ uint16_t* Glm5Model::giga_keys(int mla) const {
     const GigaCarve c = giga_carve(g_, std::max<int64_t>(max_ctx_, 1));
     return (uint16_t*) (giga_buf_ + c.keys + (size_t) mla * c.key_layer);
 }
+Glm5Model::GigaScr Glm5Model::giga_scr() const {
+    const GigaCarve c = giga_carve(g_, std::max<int64_t>(max_ctx_, 1));
+    GigaScr r;
+    r.exp = giga_buf_ + c.exp;
+    r.score = giga_buf_ + c.score;
+    r.cs = giga_buf_ + c.cs;
+    r.sel = (int*) (giga_buf_ + c.sel);
+    r.comp = (uint16_t*) (giga_buf_ + c.comp);
+    const float ms = yarn_mscale(g_);
+    r.scale = ms * ms / std::sqrt((float) gk::kQHead);
+    return r;
+}
 const double* Glm5Model::giga_freq() const {
     return (const double*) (giga_buf_ + giga_carve(g_, std::max<int64_t>(max_ctx_, 1)).freq);
 }
@@ -253,10 +265,9 @@ static bool giga_gdn(FS* F, const Glm5Geometry& g, int il, float* buf, const Gig
 
 // the MLA layer at position p: F->x / xq -> F->mixer.  mla: the layer's place among the MLA layers (its indexer keys)
 template <class FS>
-static bool giga_mla(FS* F, const Glm5Geometry& g, int il, int mla, int64_t p, float* buf, const GigaCarve& c, float* sc,
-                     float* part, std::string& err) {
+static bool giga_mla(FS* F, const Glm5Geometry& g, const typename FS::Layer& Ly, int il, uint16_t* keys, int64_t p, float* buf,
+                     const GigaCarve& c, float* sc, float* part, std::string& err) {
     cudaStream_t s = F->cs;
-    const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, H = g.n_head, HV = H * lk::kV, QL = g.q_lora, IH = g.idx_heads, K = g.idx_top_k;
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
     const bool pick = p + 1 > (int64_t) K;   // (more positions than the indexer keeps)
@@ -269,7 +280,6 @@ static bool giga_mla(FS* F, const Glm5Geometry& g, int il, int mla, int64_t p, f
     float* ikraw = buf + c.ikraw;
     float* iw = buf + c.iw;
     float* iq = buf + c.iq;
-    uint16_t* keys = (uint16_t*) (buf + c.keys + (size_t) mla * c.key_layer);
     gf::MvJob j[5];
     j[0] = {Ly.rn_qa.q, F->xq, F->x, qa, nullptr, 1.0f, Ly.rn_qa.type, E, QL};
     j[1] = {Ly.lg_kva.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};
@@ -323,6 +333,12 @@ static bool giga_mla(FS* F, const Glm5Geometry& g, int il, int mla, int64_t p, f
     return true;
 }
 
+// (the drafter's: the same mixer over its own caches, F->x / xq -> F->mixer)
+bool Glm5Model::giga_mla_at(const void* layer, uint16_t* keys, int64_t p, std::string& err) {
+    return giga_mla(fast_, g_, *(const FastState::Layer*) layer, g_.n_layers, keys, p, giga_buf_,
+                    giga_carve(g_, std::max<int64_t>(max_ctx_, 1)), giga_sc_, giga_part_, err);
+}
+
 bool Glm5Model::fast_giga_layers(int64_t p, std::string& err) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
@@ -348,7 +364,7 @@ bool Glm5Model::fast_giga_layers(int64_t p, std::string& err) {
             giga_dump(s, "attn_norm", il, F->x, E);
         }
         if (!(Ly.recr ? giga_gdn(F, g, il, giga_buf_, c, err)
-                      : giga_mla(F, g, il, mla++, p, giga_buf_, c, giga_sc_, giga_part_, err)))
+                      : giga_mla(F, g, Ly, il, giga_keys(mla++), p, giga_buf_, c, giga_sc_, giga_part_, err)))
             return false;
         if (dumps) giga_dump(s, "mixer", il, F->mixer, E);
         gnorm(Ly.gn[1], g, F->mixer, nullptr, E, F->mixer, s);

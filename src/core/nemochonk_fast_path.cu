@@ -178,7 +178,8 @@ void Glm5Model::nc_bind(int il, std::string& missing) {
     // the MoE (fast_setup bound the router, exp_probs_b and the experts' layout)
     const int X = g.exp_dim(), FS = g.n_ff_shexp;
     if (!Ly.mtp) Ly.nc_rd[2] = f32n("hc_moe_read.weight", hc);
-    Ly.nc_pre_norm = f32n("ffn_pre_exp_norm.weight", E);
+    // (NemoChonk-Flash's MTP block has no such norm: its router and latent read what the shared expert reads)
+    if (!Ly.mtp || w_.count(P + "ffn_pre_exp_norm.weight") != 0) Ly.nc_pre_norm = f32n("ffn_pre_exp_norm.weight", E);
     Ly.nc_routed_norm = f32n("ffn_routed_norm.weight", X);
     Ly.nc_lat_down = q("ffn_latent_down.weight", E, X);
     Ly.nc_lat_up = q("ffn_latent_up.weight", X, E);
@@ -737,11 +738,13 @@ bool Glm5Model::nc_mtp_step(int64_t p, const int* tok_dev, const float* h, float
         nc_dump(s, "mtp_x", il, F->mtp_h, E);
     }
     // the router's and the latent's input: x itself under ffn_pre_exp_norm (before the attention's residual)
-    nk::rms(F->mtp_h, Ly.nc_pre_norm, g.norm_eps, E, nc_buf_ + c.sc, s);
+    if (Ly.nc_pre_norm != nullptr) nk::rms(F->mtp_h, Ly.nc_pre_norm, g.norm_eps, E, nc_buf_ + c.sc, s);
     gf::rms_q8(F->mtp_h, nullptr, Ly.attn_norm, g.norm_eps, E, F->x, F->xq, s);
     if (!fast_nc_mqa(il, p, err)) return false;
     if (dumps) nc_dump(s, "mtp_mixer", il, F->mixer, E);
     gf::rms_q8(F->mtp_h, F->mixer, Ly.post_norm, g.norm_eps, E, F->x, F->xq, s);   // (mtp_h: x + the attention)
+    if (Ly.nc_pre_norm == nullptr)   // (NemoChonk-Flash: the residual under ffn_norm, after the attention)
+        cudaMemcpyAsync(nc_buf_ + c.sc, F->x, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
     if (!fast_nc_moe(il, err)) return false;
     if (dumps) nc_dump(s, "mtp_ffn", il, F->ffn, E);
     gf::rms_q8(F->mtp_h, F->ffn, Ly.shnorm, g.norm_eps, E, F->head_x, F->head_xq, s);

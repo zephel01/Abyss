@@ -484,8 +484,9 @@ ai-sage's [Q4_K_M](https://huggingface.co/ai-sage/GigaChat4-37B-A4B-GGUF) (`./se
 [MANUAL](MANUAL.md#gigachat4-37b-a4b-beta)); **license: noncommercial use by individuals**. Quality: KL(reference ||
 engine) against a float64 numpy forward written from the model code, on the same Q4_K_M weights dequantized
 (`recipes/giga4/ref.py`), over a raw English prompt (17 positions), English / Russian / Japanese chats (34-36 each) and
-2,303 positions of plain text (`docs/MANUAL.md`'s start), which crosses the indexer's 2,048. Speeds: RTX 5090 (Gen4 x4),
-123 GB RAM, iGPU lane off.
+2,303 positions of plain text (`docs/MANUAL.md`'s start), which crosses the indexer's 2,048. Speeds in the table: v1.3.220,
+RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off. v1.3.317, RTX 5090 (PCIe 5.0), 400 tokens through the server, all in VRAM: 247-358
+tok/s with the built-in MTP block (`STRATA_GIGA_MTP`; Japanese 247-252, code 315), 134-137 in v1.3.316; after a 36K prompt 204 (77).
 
 | file | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
@@ -817,7 +818,9 @@ slower in Abyss: about 60 ms of a prompt do not depend on its length.
 The files' own loss (the exact evaluation of each file against BF16): 0.0260 / 0.0462 / 0.0158, so the engine adds
 little to it. On a 24 GB card: with the VRAM held to 22 and 23.6 GB (`STRATA_GLM_VRAM_GB`, IQ4_NL, 64K context) every
 expert stayed in VRAM; a long prompt borrows part of the expert pool and pushes a few out for a while - decode 286-336
-tok/s, 173-215 on the first answer after a 17K-token prompt. Through the server: a Japanese answer, thinking on and off,
+tok/s, 173-215 on the first answer after a 17K-token prompt. From v1.3.317 repeated text is copied and an opt-in DFlash 2
+drafter (`--dflash`) writes ahead, the same answers: code 352 -> 461 tok/s, JSON 646, an edit of given text ~1,050,
+Japanese ~355 ([MANUAL](MANUAL.md#nemotron-labs-cascade-3-30b-a3b-beta)). Through the server: a Japanese answer, thinking on and off,
 a tool round trip pass. Not yet: the experts in RAM (CPU lane), a second GPU, conversation slots.
 
 ### Xing4.1-Preview (beta)
@@ -830,7 +833,7 @@ code prompts. Speeds: RTX 5090 (Gen4 x4), RAM tier 60 GB, iGPU lane off.
 
 | file (source) | size | quality | speed | use |
 | --- | ---: | --- | --- | --- |
-| `32G96G` (ours: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF); from the official FP8 checkpoint upcast to BF16; IQ2_XS routed experts on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's template + en / zh / ja / code / math - the rest Q8_0; the MTP layer kept but not used yet) | 91.9 GB | the engine on the 4-layer test file: KL 0.00017 (token path and prompt path); our 12 Japanese facts 8 (the Q8_0 master 11); 5 / 5 small code tasks | decode 30.8 tok/s, a 4K prompt 590 tok/s | 32 GB GPU + 96 GB RAM; not measured: other GPUs, AMD |
+| `32G96G` (ours: [zephel01/Xing4.1-Preview-32G96G-GGUF](https://huggingface.co/zephel01/Xing4.1-Preview-32G96G-GGUF); from the official FP8 checkpoint upcast to BF16; IQ2_XS routed experts on all 42 MoE layers with our imatrix - 421,888 tokens, mostly Japanese chats in Xing's template + en / zh / ja / code / math - the rest Q8_0; the MTP layer drafts opt-in, `STRATA_DS32_MTP=1`) | 91.9 GB | the engine on the 4-layer test file: KL 0.00017 (token path and prompt path); our 12 Japanese facts 8 (the Q8_0 master 11); 5 / 5 small code tasks | decode 30.8 tok/s, a 4K prompt 590 tok/s | 32 GB GPU + 96 GB RAM; not measured: other GPUs, AMD |
 
 Our `32G96G` sets up with one command: `./setup-deepseek.sh --model xing41` (beta, NVIDIA, one GPU, text only, 32K
 context; the pack and the config, [MANUAL](MANUAL.md#xing41-preview-beta)). It is built for coding and agents (the maker's

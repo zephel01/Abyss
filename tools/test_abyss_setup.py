@@ -3722,6 +3722,37 @@ class Cascade3(unittest.TestCase):
     def test_default(self):
         self.setup_run([], 24.0, "IQ4_NL")
 
+    def test_the_drafter_is_opt_in(self):
+        pin = A.CASCADE3_DFLASH
+        name, size, sha = pin["file"]
+        self.assertEqual((pin["repo"], pin["rev"], size), ("LeVraiCNL/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2-GGUF",
+                                                           "7c4af53f6846770f5f0e5c3af15ee0c77788bf83", 569423424))
+        self.assertEqual(len(sha), 64)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            cfg = d / "abyss-cascade3-iq4_nl.json"
+            cfg.write_text(json.dumps({"exe": "abyss"}), encoding="utf-8")
+            dst = d / "models" / pin["repo"] / name
+            dst.parent.mkdir(parents=True)
+            dst.write_bytes(b"GGUF" * 10)
+            small = {**pin, "file": (name, 40, hashlib.sha256(b"GGUF" * 10).hexdigest())}
+
+            def step(fits=True, gpus=1, **kw):
+                a = Namespace(dflash=kw.get("dflash", False), no_dflash=kw.get("no_dflash", False), yes=True)
+                A.muse_dflash_step(a, d, cfg, [{"index": 0, "vram_gb": 32.0}] * gpus, fits, small, "STRATA_NH_DFLASH",
+                                   A.CASCADE3_DFLASH_GB)
+                return json.loads(cfg.read_text(encoding="utf-8")).get("env", {})
+            self.assertEqual(step(), {})
+            self.assertEqual(step(dflash=True), {"STRATA_NH_DFLASH": str(dst)})
+            self.assertEqual(step(), {"STRATA_NH_DFLASH": str(dst)})   # (setup again keeps it)
+            self.assertEqual(step(no_dflash=True), {})
+            self.assertEqual(step(gpus=2, dflash=True), {})
+        for flag in ("--dflash", "--no-dflash"):   # (the option check lets the model through)
+            with mock.patch.object(sys, "argv", ["abyss_setup.py", "--model", "cascade3", flag]), \
+                    mock.patch.object(A.S, "step", side_effect=RuntimeError("past the option check")), \
+                    self.assertRaisesRegex(RuntimeError, "past the option check"):
+                A.main()
+
     def test_q4_0_and_q5_0(self):
         self.setup_run(["--quant", "Q4_0"], 24.0, "Q4_0")
         self.setup_run(["--quant", "Q5_0"], 32.0, "Q5_0")

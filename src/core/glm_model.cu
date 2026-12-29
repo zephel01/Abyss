@@ -5788,7 +5788,13 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             const strata::TensorInfo* tu = x.find(B + "ffn_up_exps.weight");
             const strata::TensorInfo* td = x.find(B + "ffn_down_exps.weight");
             const strata::TensorInfo* te = x.find(B + "nextn.eh_proj.weight");
-            const bool fits = tk != nullptr && tu != nullptr && td != nullptr && tu->shape.size() == 3 && te->shape.size() == 2 &&
+            // (NemoChonk-Flash's MXFP4 block writes every shape with 4 dimensions, 1s at the end)
+            const auto dims = [](const strata::TensorInfo* t) {
+                size_t n = t->shape.size();
+                while (n > 1 && t->shape[n - 1] == 1) --n;
+                return n;
+            };
+            const bool fits = tk != nullptr && tu != nullptr && td != nullptr && dims(tu) == 3 && dims(te) == 2 &&
                               (int64_t) tu->shape[0] == g_.exp_dim() && (int64_t) tu->shape[1] == g_.n_ff_exp &&
                               (int64_t) tu->shape[2] == g_.n_expert && (int64_t) te->shape[0] == 2 * g_.n_embd &&
                               (int64_t) te->shape[1] == g_.n_embd;
@@ -6142,6 +6148,7 @@ bool strata::core::Glm5Model::load_mtp(const std::vector<std::unique_ptr<strata:
         }
         for (const char* n : rows) {
             const strata::TensorInfo* t = find(P + n, si);
+            if (t == nullptr && std::strcmp(n, "ffn_pre_exp_norm.weight") == 0) continue;   // (Flash's block has none)
             if (t == nullptr) { err = "mtp: " + P + n + " missing"; return false; }
             nb_all += ((uint64_t) t->elements() * 4 + 255u) & ~(uint64_t) 255u;
         }
@@ -6204,6 +6211,7 @@ bool strata::core::Glm5Model::load_mtp(const std::vector<std::unique_ptr<strata:
         }
         for (const char* n : rows) {
             const strata::TensorInfo* t = find(P + n, si);
+            if (t == nullptr) continue;   // (Flash's ffn_pre_exp_norm)
             if (!f32_up(P + n, t, si)) return false;
         }
         if (pack_layers_.size() < (size_t) il + 1) pack_layers_.resize((size_t) il + 1);

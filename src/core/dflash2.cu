@@ -779,16 +779,16 @@ bool Glm5Model::dflash_load(std::string& err) {
     const Glm5Geometry& g = g_;
     // Flash-Next's (STRATA_Q4X_DFLASH) or the dense qwen35's (STRATA_Q35_DFLASH: Qwen3.8-27B's z-lab DFlash 2)
     // (Muse-Glimmer: STRATA_MUSE_DFLASH=<its DFlash 2 GGUF>, opt-in - the dense mode: one residual, raw embedding rows)
-    const char* path = getenv(g.muse ? "STRATA_MUSE_DFLASH" : g.q35_dense() ? "STRATA_Q35_DFLASH" : "STRATA_Q4X_DFLASH");
+    const char* path = getenv(g.nh ? "STRATA_NH_DFLASH" : g.muse ? "STRATA_MUSE_DFLASH" : g.q35_dense() ? "STRATA_Q35_DFLASH" : "STRATA_Q4X_DFLASH");
     if (path == nullptr || !path[0]) return true;
     const auto refuse = [&](const std::string& why) {
         std::fprintf(stderr, "dflash: not loaded - %s\n", why.c_str());
         dflash_destroy();
         return true;   // the target runs on without the drafter
     };
-    const bool dense = g.q35_dense() && !g.loop && (!g.laguna || g.muse);
+    const bool dense = (g.q35_dense() && !g.loop && (!g.laguna || g.muse)) || g.nh;   // (nemotron_h: one residual stream too)
     if (!(g.q4x && g.hc == 4) && !dense)
-        return refuse("Qwen3.8-Flash-Next (qwen4exp), a dense qwen35 (Qwen3.8-27B) or Muse-Glimmer only");
+        return refuse("Qwen3.8-Flash-Next (qwen4exp), a dense qwen35 (Qwen3.8-27B), Muse-Glimmer or Cascade-3 only");
     if (n_parts_ != 1 || l0_ != 0 || l1_ != g.n_layers) return refuse("one device only (no split)");
     auto* D = new DflState();
     dfl_ = D;
@@ -832,7 +832,7 @@ bool Glm5Model::dflash_load(std::string& err) {
         (int) num("dflash.attention.value_length", 0) != kHD || (int) num("dflash.conv_kernel_size", 0) != 2 ||
         (int) num("dflash.conv_group_size", 0) != kGrp || (int) num("dflash.selector_rank", 0) != kRank ||
         (int) num("dflash.selector_top_k", 0) != kTopK || (int) num("dflash.attention.sliding_window", 0) != kRing ||
-        E % (kGrp * 32) != 0 || E % 256 != 0 || E > 256 * kRmsPer)
+        (g.nh ? E % 32 != 0 : E % (kGrp * 32) != 0 || E % 256 != 0) || E > 256 * kRmsPer)
         return refuse("the drafter's layout (5 layers over 5 target layers, the target's width, 32 / 8 or 16 / 2 heads of 128, "
                       "an ff of 256s, a 2-tap conv in groups of 16, selector rank 256 top-16, a 2048-row window)");
     if (const int bs = (int) num("dflash.block_size", 0); bs >= 2) D->n_max = std::min(D->n_max, bs - 1);
@@ -1076,7 +1076,8 @@ bool Glm5Model::dflash_load(std::string& err) {
     fb(D->res_conf_d, 16);
     if (ok && dense && strata::prefill::mmq::built()) {
         const char* v = getenv("STRATA_Q35_DFLASH_MMQ");
-        if (v == nullptr || std::atoi(v) != 0) {
+        // (Cascade-3: mvn - its drafter's products are small, 1.14 ms a draft against 1.3 on an RTX 5090)
+        if (v == nullptr ? !g.nh : std::atoi(v) != 0) {
             namespace mmq = strata::prefill::mmq;
             D->mq_x = dev(mmq::q8_bytes(kCh, (int64_t) FE) + 4096);
             D->mq_ids = (int32_t*) dev((size_t) mmq::ids_pad(kCh) * sizeof(int32_t));
@@ -1347,7 +1348,7 @@ bool Glm5Model::dflash_commit(int64_t p0, int n, bool prompt, cudaStream_t s) {
     for (int c0 = 0; c0 < n; c0 += kCh) {
         const int m = std::min(kCh, n - c0);
         const float* fr = feat + (size_t) c0 * FE;
-        if (!D->mq) gf::quantize_q8_1(fr, D->featq, (int) (m * FE), s);
+        if (!D->mq || FE % 512 != 0) gf::quantize_q8_1(fr, D->featq, (int) (m * FE), s);   // (MMQ takes 512s: dmm)
         if (!dmm(D, D->fc, (int) FE, E, fr, D->featq, D->gpre, m, s)) return false;
         rms_rows(D->gpre, E, D->enc_norm, D->eps, E, m, D->gv, E, D->gq, s);
         if (D->mq) {

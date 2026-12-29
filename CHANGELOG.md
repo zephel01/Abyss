@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.317 - unreleased
+
+**GigaChat4-37B-A4B writes 1.8 - 2.7 times as fast (NVIDIA).**
+- The model's own MTP block drafts up to 2 tokens and the model checks them, so the answers stay the same (`STRATA_GIGA_MTP`; `0`: off). Text that repeats is
+  copied. No setup run is needed: the block is in the GGUF already. The gated norms and the sparse attention's scores run in faster kernels, the same bits.
+  RTX 5090, Q4_K_M, all in VRAM, 400 tokens through the server, v1.3.316 -> this version, tok/s: Japanese 136 -> 247 - 252, chat 137 -> 276, code 137 -> 315,
+  JSON 136 -> 335, an edit of given text 134 -> 358; after a 36K prompt 77 -> 204.
+
+**Cascade-3-30B-A3B copies repeated text and can use a DFlash 2 drafter (NVIDIA).**
+- Repeated text is copied in windows the model checks; `./setup-deepseek.sh --model cascade3 --dflash` also downloads a drafter (0.57 GB, ~1.3 GB of VRAM). The
+  answers stay the same. RTX 5090, IQ4_NL, 800 tokens through the server, before -> copies -> with the drafter, tok/s: code 352 -> 379 -> 461, JSON 352 -> 437 -> 646,
+  an edit of given text 345 -> 1,073 -> 1,053, chat 352 -> 349 -> 346, Japanese 352 -> 356 - 358 -> 355 (the drafter rests there).
+
+**NemoChonk-Flash's MTP block can be loaded (NVIDIA, opt-in).** `STRATA_NC_MTP=1` with `STRATA_GLM_MTP_GGUF=<ggml-org's mtp-NemoChonk-Flash-...-MXFP4.gguf>`; it was
+  refused before. 72% of its drafts are kept, but the answers do not come faster: 48 - 50 tok/s without, 47 with (RTX 5090, 192 GB RAM, IQ2_XXS, six texts).
+
+**Xing4.1-Preview: a little faster (NVIDIA).** The least recently used expert leaves VRAM and a lone missing one goes to the CPU, as for DeepSeek and GLM-5.3,
+  and text that repeats is copied: 34.6 -> 36.3 tok/s over six texts, an edit of given text 29.3 -> 33.6 (RTX 5090, 192 GB RAM). Its MTP block can draft
+  (`STRATA_DS32_MTP=1`), off by default: +2 - 3%.
+
 ## v1.3.316 - 2026-12-29
 
 **Fixes a slowdown of v1.3.315, Gemma 4 26B-A4B writes with its MTP drafter (NVIDIA), and Qwen4 / Qwen3.8-Flash-Next are faster on an R9700 (AMD).**

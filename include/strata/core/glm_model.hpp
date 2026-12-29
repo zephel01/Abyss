@@ -1215,6 +1215,8 @@ public:
     // columns at once (glm_mvn: mv()'s sums); verify_rewind_nc - the GDP states back to after the kept columns
     bool verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
     void verify_rewind_nc(int kept);
+    bool verify_part_nh(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    void verify_rewind_nh(int kept);
     float* nc_mt_ = nullptr;       // the drafter's rows / the window's scratch (nc_alloc carves it; null: no MTP block)
     float* nc_buf_ = nullptr;      // the scratch (nc_alloc carves it)
     void* nc_idx_ = nullptr;       // the MQA layers' indexer key caches and the token path's selection scratch
@@ -1238,6 +1240,43 @@ public:
     // full layer's K / V; STRATA_GEM4_MTP) behind qwen35_fast_path.cu's q35_mtp_* hooks
     bool gem4_win_alloc(std::string& err);
     bool verify_part_gem4(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    bool verify_part_giga(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // (gigachat4's window)
+    void verify_rewind_giga(int kept);
+    void giga_scan(const float* rows, const float* alpha, const float* beta, int T, int il, float* exp);
+    struct GigaScr {   // (giga_fast_path.cu's carve, a token's: the window's columns take turns)
+        float *exp = nullptr, *score = nullptr, *cs = nullptr;
+        int* sel = nullptr;
+        uint16_t* comp = nullptr;
+        float scale = 1.0f;   // the attention's (1/sqrt(192) x the YaRN mscale^2)
+    };
+    GigaScr giga_scr() const;
+    // (giga_mtp.cu: the model's own NextN block as the drafter; gigad_: its weights, caches and scratch)
+    bool giga_mtp_load(std::string& err);
+    void giga_mtp_free();
+    bool giga_mtp_on() const;
+    bool giga_mtp_in(const int* tok_dev, int n, const float* h, size_t h_stride, std::string& err);
+    bool giga_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_stride, const int32_t* next, std::string& err);
+    bool giga_mtp_prompt(int64_t p0, int n, const float* R, size_t ldr, const float* ffn, const int32_t* next, std::string& err);
+    bool giga_mtp_logits(int64_t p, const int* tok_dev, const float* h, std::string& err);
+    bool giga_mla_at(const void* layer, uint16_t* keys, int64_t p, std::string& err);   // (a FastState::Layer)
+    void* gigad_ = nullptr;
+    // (ds32_mtp.cu: Xing4.1's own NextN block as the drafter, ds32d_, and dsv4_verify.cu's window for it)
+    bool verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    bool ds32_mtp_load(std::string& err);
+    void ds32_mtp_free();
+    bool ds32_mtp_on() const;
+    bool ds32_mtp_in(const int* tok_dev, int n, const float* h, size_t h_stride, std::string& err);
+    bool ds32_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_stride, const int32_t* next, std::string& err);
+    bool ds32_mtp_prompt(int64_t p0, int n, const float* R, size_t ldr, const float* ffn, const int32_t* next, std::string& err);
+    bool ds32_mtp_logits(int64_t p, const int* tok_dev, const float* h, std::string& err);
+    void* ds32d_ = nullptr;
+    struct Ds32Scr {   // (ds32_fast_path.cu's carve, a token's: the window's columns take turns)
+        float* score = nullptr;
+        int* sel = nullptr;
+        uint16_t* comp = nullptr;
+        float scale = 1.0f;
+    };
+    Ds32Scr ds32_scr() const;
     bool gem4_mtp_load(std::string& err);
     void gem4_mtp_free();
     bool gem4_mtp_on() const;
@@ -1271,7 +1310,8 @@ public:
     // fast_qwen35_layers' loop - the norms, residuals, FFN and head are that loop's)
     void ds32_bind(int il, std::string& missing);
     bool ds32_alloc(std::string& err);
-    bool fast_ds32_mla(int il, int64_t p, std::string& err, int pass = 0);
+    // (layer / layer_keys: another layer's weights, a FastState::Layer, and its indexer keys - the NextN block's)
+    bool fast_ds32_mla(int il, int64_t p, std::string& err, int pass = 0, const void* layer = nullptr, uint16_t* layer_keys = nullptr);
     void ds32_free();
     std::vector<void*> ds32_owned_;     // (ds32_bind's device copies: k_b / v_b as F32 rows; the scratch)
     float *ds32_buf_ = nullptr, *ds32_sc_ = nullptr, *ds32_part_ = nullptr;

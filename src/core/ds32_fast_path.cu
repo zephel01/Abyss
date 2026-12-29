@@ -331,6 +331,7 @@ bool Glm5Model::ds32_alloc(std::string& err) {
 }
 
 void Glm5Model::ds32_free() {
+    ds32_mtp_free();
     for (void* p : ds32_owned_) cudaFree(p);
     ds32_owned_.clear();
     ds32_buf_ = ds32_sc_ = ds32_part_ = ds32_psc_ = nullptr;
@@ -384,11 +385,23 @@ const double* Glm5Model::ds32_freq() {
 }
 
 // the MLA layer at position p: F->x / xq -> F->mixer
-bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass) {
+Glm5Model::Ds32Scr Glm5Model::ds32_scr() const {
+    Ds32Scr r;
+    if (ds32_buf_ == nullptr) return r;
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? g_.n_layers : 0);
+    r.score = ds32_buf_ + c.score;
+    r.sel = (int*) (ds32_buf_ + c.sel);
+    r.comp = (uint16_t*) (ds32_buf_ + c.comp);
+    const float ms = ds32_mscale(g_);
+    r.scale = ms * ms / std::sqrt((float) (g_.ling_qk_nope + g_.ling_rope));
+    return r;
+}
+
+bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass, const void* layer, uint16_t* layer_keys) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
-    const auto& Ly = F->L[(size_t) il];
+    const auto& Ly = layer != nullptr ? *(const FastState::Layer*) layer : F->L[(size_t) il];
     const int E = g.n_embd, H = g.n_head, V = g.ling_v, HV = H * V, QL = g.q_lora, IH = g.idx_heads, K = ds32_top_k_;
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
     static const bool dense = getenv("STRATA_DS32_DENSE") != nullptr;
@@ -409,7 +422,7 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass) {
     float* ikraw = buf + c.ikraw;
     float* iw = buf + c.iw;
     float* iq = buf + c.iq;
-    uint16_t* keys = ds32_keys(il);
+    uint16_t* keys = layer_keys != nullptr ? layer_keys : ds32_keys(il);
     gf::MvJob j[4];
     j[0] = {Ly.rn_qa.q, F->xq, F->x, qa, nullptr, 1.0f, Ly.rn_qa.type, E, QL};
     j[1] = {Ly.lg_kva.q, F->xq, F->x, F->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};

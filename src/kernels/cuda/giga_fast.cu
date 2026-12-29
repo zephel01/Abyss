@@ -7,6 +7,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <algorithm>
+#include <cstdlib>
 
 // the prompt path's WMMA kernels (the attention as raon_fast's, the indexer's scores): sm_80+; HIP: none -
 // prompt_attn_ok false, prompts stay on the token path
@@ -112,6 +115,90 @@ __global__ void gated_norm_kernel(float* h, const float* add, const float* __res
         }
         y[i] = h[i] * inv * w[i] * g;
     }
+}
+
+// the model's form (6: the gate reads rms(x) * w, SiLU, gate_w * sigmoid) at rank 16, the bits of gated_norm_kernel: every
+// sum in its order (a thread's elements, the warp's lanes, the warps), but the 16 dots in one pass and their block sums
+// between two barriers instead of 16 rounds of three
+constexpr int kNormMax = 8;   // (elements a thread: n <= 4,096)
+__global__ void __launch_bounds__(kNormThreads) gated_norm16_kernel(float* h, const float* add, const float* __restrict__ w,
+                                                                    const float* __restrict__ down, const float* __restrict__ up,
+                                                                    float gate_w, float eps, int n, float* y, int ldh, int lda,
+                                                                    int ldy) {
+    constexpr int R = 16, NW = kNormThreads / 32;
+    __shared__ float sred[32];
+    __shared__ float part[R][32];
+    __shared__ float t[R];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    h += (size_t) blockIdx.x * ldh;
+    y += (size_t) blockIdx.x * ldy;
+    if (add != nullptr) add += (size_t) blockIdx.x * lda;
+    float x[kNormMax], wi[kNormMax];
+    const int m = tid < n ? (n - tid + kNormThreads - 1) / kNormThreads : 0;
+    float ss = 0.0f;
+#pragma unroll
+    for (int j = 0; j < kNormMax; ++j) {
+        if (j >= m) break;
+        const int i = tid + j * kNormThreads;
+        float v = h[i];
+        if (add != nullptr) {
+            v += add[i];
+            h[i] = v;
+        }
+        x[j] = v;
+        wi[j] = w[i];
+        ss += v * v;
+    }
+    ss = block_sum(ss, sred);
+    const float inv = rsqrtf(ss / (float) n + eps);
+    float a[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) a[r] = 0.0f;
+#pragma unroll
+    for (int j = 0; j < kNormMax; ++j) {
+        if (j >= m) break;
+        float gi = x[j];
+        gi *= inv;
+        gi *= wi[j];
+        const float* d = down + tid + j * kNormThreads;
+#pragma unroll
+        for (int r = 0; r < R; ++r) a[r] += d[(size_t) r * n] * gi;
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const float v = warp_sum(a[r]);
+        if (lane == 0) part[r][warp] = v;
+    }
+    __syncthreads();
+    {   // (a warp a dot: the warps' sums as block_sum adds them, then the activation)
+        const float v = warp_sum(lane < NW ? part[warp][lane] : 0.0f);
+        if (lane == 0) t[warp] = v * sigm(v);
+    }
+    __syncthreads();
+    float tr[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) tr[r] = t[r];
+#pragma unroll
+    for (int j = 0; j < kNormMax; ++j) {
+        if (j >= m) break;
+        const int i = tid + j * kNormThreads;
+        const float4* u = (const float4*) (up + (size_t) i * R);
+        float g = 0.0f;
+#pragma unroll
+        for (int c = 0; c < R / 4; ++c) {
+            const float4 f = u[c];
+            g += f.x * tr[4 * c];
+            g += f.y * tr[4 * c + 1];
+            g += f.z * tr[4 * c + 2];
+            g += f.w * tr[4 * c + 3];
+        }
+        y[i] = x[j] * inv * wi[j] * (gate_w * sigm(g));
+    }
+}
+static_assert(kNormThreads / 32 == 16, "gated_norm16_kernel: a warp a dot");
+bool norm16(const float* up, int n, int rank, int form) {
+    static const bool on = [] { const char* v = getenv("STRATA_GIGA_NORM16"); return v == nullptr || std::atoi(v) != 0; }();
+    return on && rank == 16 && form == 6 && n <= kNormMax * kNormThreads && ((uintptr_t) up & 15u) == 0;
 }
 
 // a block a value head, S threads (S 128)
@@ -227,6 +314,59 @@ __global__ void __launch_bounds__(256) idx_score_kernel(const float* __restrict_
     if ((tid & 31) == 0) sred[tid >> 5] = a;
     __syncthreads();
     if (h == 0 && pos < n) score[pos] = scale * (sred[2 * q] + sred[2 * q + 1]);
+}
+
+// the same scores (idx_score_kernel's bits: a head's dot in the dims' order, the heads' sums in the lanes' order), 32
+// positions a step: the query once a block, transposed in shared memory (a warp's 32 heads of one dim are one row of it),
+// a thread one head against 8 positions; the blocks share the steps
+constexpr int kScPos = 32, kScBlocks = 512;
+__global__ void __launch_bounds__(256) idx_score32_kernel(const float* __restrict__ iq, const float* __restrict__ w,
+                                                          const uint16_t* __restrict__ keys, int64_t n, float scale,
+                                                          float* __restrict__ score) {
+    __shared__ __align__(16) float qt[kIdxKey][64];
+    __shared__ __align__(16) float key[kScPos][kIdxKey];
+    __shared__ float sred[kScPos][2];
+    const int tid = threadIdx.x, grp = tid >> 6, h = tid & 63, half = (tid >> 5) & 1;
+    for (int i = tid; i < 64 * kIdxKey; i += 256) qt[i % kIdxKey][i / kIdxKey] = iq[i];
+    const float wh = w[h];
+    for (int64_t c = blockIdx.x; c * kScPos < n; c += gridDim.x) {
+        const int64_t p0 = c * kScPos;
+        __syncthreads();
+        for (int i = tid; i < kScPos * kIdxKey / 4; i += 256) {
+            const int64_t pp = p0 + i / (kIdxKey / 4);
+            const int d = i % (kIdxKey / 4) * 4;
+            float4 f = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (pp < n) {
+                const ushort4 k = *(const ushort4*) (keys + (size_t) pp * kIdxKey + d);
+                f = make_float4(__half2float(__ushort_as_half(k.x)), __half2float(__ushort_as_half(k.y)),
+                                __half2float(__ushort_as_half(k.z)), __half2float(__ushort_as_half(k.w)));
+            }
+            *(float4*) &key[i / (kIdxKey / 4)][d] = f;
+        }
+        __syncthreads();
+        float a[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) a[j] = 0.0f;
+#pragma unroll 2
+        for (int d = 0; d < kIdxKey; d += 4) {
+            const float q0 = qt[d][h], q1 = qt[d + 1][h], q2 = qt[d + 2][h], q3 = qt[d + 3][h];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const float4 k = *(const float4*) &key[grp * 8 + j][d];
+                a[j] += q0 * k.x;
+                a[j] += q1 * k.y;
+                a[j] += q2 * k.z;
+                a[j] += q3 * k.w;
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const float v = warp_sum(wh * fmaxf(a[j], 0.0f));
+            if ((tid & 31) == 0) sred[grp * 8 + j][half] = v;
+        }
+        __syncthreads();
+        if (tid < kScPos && p0 + tid < n) score[p0 + tid] = scale * (sred[tid][0] + sred[tid][1]);
+    }
 }
 
 // a float's bits as an unsigned key in the floats' order
@@ -678,7 +818,11 @@ void idx_prep(float* iq, int n_heads, const float* kraw, const float* k_norm, fl
 
 void idx_score(const float* iq, const float* w, const uint16_t* keys, int64_t n, float scale, float* score,
                cudaStream_t s) {
-    idx_score_kernel<<<(unsigned) ((n + 3) / 4), 256, 0, s>>>(iq, w, keys, n, scale, score);
+    static const bool wide = [] { const char* v = getenv("STRATA_IDX_SCORE32"); return v == nullptr || std::atoi(v) != 0; }();
+    if (wide)
+        idx_score32_kernel<<<(unsigned) std::min<int64_t>((n + kScPos - 1) / kScPos, kScBlocks), 256, 0, s>>>(iq, w, keys, n, scale, score);
+    else
+        idx_score_kernel<<<(unsigned) ((n + 3) / 4), 256, 0, s>>>(iq, w, keys, n, scale, score);
     check("idx_score");
 }
 
@@ -704,7 +848,10 @@ void gated_norm(float* h, const float* add, const float* w, const float* down, c
         g_errors.fetch_add(1);
         return;
     }
-    gated_norm_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, rank, form, y, n, n, n);
+    if (norm16(up, n, rank, form))
+        gated_norm16_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, y, n, n, n);
+    else
+        gated_norm_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, rank, form, y, n, n, n);
     check("gated_norm");
 }
 
@@ -714,7 +861,10 @@ void gated_norm_ld(float* h, int ldh, const float* add, int lda, const float* w,
         g_errors.fetch_add(rows < 1 ? 0 : 1);
         return;
     }
-    gated_norm_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, rank, form, y, ldh, lda, ldy);
+    if (norm16(up, n, rank, form))
+        gated_norm16_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, y, ldh, lda, ldy);
+    else
+        gated_norm_kernel<<<rows, kNormThreads, 0, s>>>(h, add, w, down, up, gate_w, eps, n, rank, form, y, ldh, lda, ldy);
     check("gated_norm_ld");
 }
 

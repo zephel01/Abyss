@@ -1742,8 +1742,8 @@ __global__ void __launch_bounds__(256) mvn_kernel_f(const __grid_constant__ MvBa
     const int lane = threadIdx.x & 31;
     if (row >= J.n_out) return;   // (no global access before this: an exit is the trigger)
     if (b.pf)
-        mv_prefetch_l2((const uint8_t*) J.w + (size_t) row * J.n_in * (J.type == kTypeBF16 ? 2 : 4),
-                       (size_t) J.n_in * (J.type == kTypeBF16 ? 2 : 4), lane, 0, 1);
+        mv_prefetch_l2((const uint8_t*) J.w + (size_t) row * any_row_bytes(J.type, J.n_in), any_row_bytes(J.type, J.n_in),
+                       lane, 0, 1);
     STRATA_PDL_ENTRY();   // (pdl.hpp: before any read of what an earlier kernel writes)
     const size_t xs = J.xs ? (size_t) J.xs : (size_t) J.n_in, ys = J.ys ? (size_t) J.ys : (size_t) J.n_out;
     float acc[NC];
@@ -1762,6 +1762,16 @@ __global__ void __launch_bounds__(256) mvn_kernel_f(const __grid_constant__ MvBa
                 const float4* x4 = (const float4*) (J.xf + (size_t) c * xs);
                 const float4 a = x4[2 * k], bb = x4[2 * k + 1];
                 acc[c] += w0 * a.x + w1 * a.y + w2 * a.z + w3 * a.w + w4 * bb.x + w5 * bb.y + w6 * bb.z + w7 * bb.w;
+            }
+        }
+    } else if (J.type == kTypeQ8F) {   // Q8_0 rows, the input as it is (row_dot_q8_0f's sums)
+        const uint8_t* r = (const uint8_t*) J.w + (size_t) row * (J.n_in / 32) * 34;
+        for (int k = lane; k < J.n_in / 4; k += 32) {
+            const float4 a = q8_0_at4(r, (size_t) k);
+#pragma unroll
+            for (int c = 0; c < NC; ++c) {
+                const float4 xx = ((const float4*) (J.xf + (size_t) c * xs))[k];
+                acc[c] += a.x * xx.x + a.y * xx.y + a.z * xx.z + a.w * xx.w;
             }
         }
     } else {   // F32
@@ -5661,7 +5671,7 @@ size_t row_bytes(int type, int64_t n_in) {
 bool mvn_supported(int type) {   // (qwen4exp's i-quant projections too: IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S)
     return type == 8 || type == 12 || type == 13 || type == 14 || type == 18 || type == 20 || type == 21 || type == 22 ||
            type == 23 || type == 7 || type == 42 || type == 2 || type == 3 || type == 143 ||   // (Q4_0 / Q4_1: Qwen3.8-27B's; PTQ1_0)
-           type == kTypeBF16 || type == kTypeF32;
+           type == kTypeBF16 || type == kTypeF32 || type == kTypeQ8F;
 }
 
 // mvn's launches: PDL (pdl_launch) unless STRATA_GLM_MVN_PDL=0, the early L2 pull of the rows where mv takes it
@@ -5744,7 +5754,7 @@ bool mvn(const MvJob* jobs, int n, int nc, cudaStream_t s) {
         MvBatch b{};
         int acc = 0, m = 0;
         for (int i = 0; i < n; ++i)
-            if (!done[i] && (jobs[i].type == T || (T == kTypeBF16 && jobs[i].type == kTypeF32))) {
+            if (!done[i] && (jobs[i].type == T || (T == kTypeBF16 && (jobs[i].type == kTypeF32 || jobs[i].type == kTypeQ8F)))) {
                 b.j[m] = jobs[i];
                 acc += (jobs[i].n_out + MV_ROWS - 1) / MV_ROWS;
                 b.blk_end[m++] = acc;

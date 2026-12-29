@@ -47,6 +47,13 @@ void group_norm_rows(const float* y, const float* w, float eps, int inner, int g
 bool mamba_token(const float* zx, float* conv_state, const float* w, const float* b, const float* dt_bias,
                  const float* A, const float* D, const float* norm_w, float eps, int inner, int heads, int groups,
                  int d_conv, float* state, float* y, void* yq, cudaStream_t s);
+/// mamba_token over T rows in order (a verify window's columns): row t of zx at zx + t * ldz, y [T][inner] with its q8_1
+/// rows - every row the bits mamba_token makes one after the other.  The states before the first row cin / sin, after
+/// the last cout / sout (the same buffers allowed), copies of the ones before in csnap / snap (null: none).  y null:
+/// the states alone (a rewind's replay of the kept rows).  false: a shape mamba_token does not take either.
+bool mamba_rows(const float* zx, int ldz, int T, const float* cin, float* cout, float* csnap, const float* w, const float* b,
+                const float* dt_bias, const float* A, const float* D, const float* norm_w, float eps, int inner, int heads,
+                int groups, int d_conv, const float* sin, float* sout, float* snap, float* y, void* yq, cudaStream_t s);
 /// out[i] = relu(in[i])^2 and its q8_1 row (quantize_q8_1's bits; n a multiple of 32; in place allowed).
 void relu2_q8(const float* in, float* out, void* q, int n, cudaStream_t s);
 /// out[i] = relu(in[i])^2 (in place allowed).

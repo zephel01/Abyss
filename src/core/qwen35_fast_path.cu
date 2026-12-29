@@ -1393,6 +1393,8 @@ bool Glm5Model::q35_slot_load(const uint8_t* src, uint64_t bytes, int64_t n, std
 // writes the row itself.  Chained drafts feed the block its own normed output as h and its argmax as the token.
 bool Glm5Model::q35_mtp_on() const {
     if (g_.gem4) return gem4_mtp_on();
+    if (g_.giga) return giga_mtp_on();
+    if (g_.ds32) return ds32_mtp_on();
     if (g_.q4x)
         return q4d_ != nullptr && fast_ != nullptr && fast_->q35_pend_h != nullptr &&
                (fast_->emb_tab_d != nullptr || fast_->emb_q8_d != nullptr);
@@ -1429,6 +1431,8 @@ bool Glm5Model::q35_mtp_rows(int64_t p0, int n, const float* h_rows, size_t h_st
         q35_row_done_ = std::max(q35_row_done_, p0 + n - 1);
         return true;
     }
+    if (g.giga) return giga_mtp_rows(p0, n, h_rows, h_stride, next, err);
+    if (g.ds32) return ds32_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.q4x) return q4x_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.arch == 0) return glm_mtp_rows(p0, n, h_rows, h_stride, next, err);
     if (g.ling) return ling_mtp_rows(p0, n, h_rows, h_stride, next, err);
@@ -1471,6 +1475,10 @@ bool Glm5Model::q35_mtp_step(int64_t p, const int* tok_dev, const float* h, floa
     if (g.nc) return nc_mtp_step(p, tok_dev, h, conf_out, tok_out, err);
     if (g.gem4) {
         if (!gem4_mtp_logits(tok_dev, h, err)) return false;
+    } else if (g.giga) {
+        if (!giga_mtp_logits(p, tok_dev, h, err)) return false;
+    } else if (g.ds32) {
+        if (!ds32_mtp_logits(p, tok_dev, h, err)) return false;
     } else {
         const int il = mtp_il_, E = g.n_embd;
         const auto& Ly = F->L[(size_t) il];
@@ -1598,9 +1606,10 @@ bool Glm5Model::q35_mtp_draft(int32_t y, int32_t* drafts, float* conf, std::stri
         // verify window costs 5-7 ms a column - UD-Q4_K_XL code 101.4 -> 103.5 tok/s, en 94.3 -> 96.1, ja 92.0 -> 92.3)
         if (v == nullptr && g_.q4x && !(g_.n_embd == 2560 && g_.hc_lr == 320)) return 2;
 #endif
+        // (gigachat4: 2 - Q4_K_M, RTX 5090, 6 texts through the server, mean: none 236 tok/s, 2: 294, 3: 293, 4: 289)
         // (nemochonk: 1 - unsloth's UD-Q4_K_XL, RTX 5090, code, 128 greedy tokens, every run from the same usage
         // profile: off 86.7 tok/s, 1: 83.6, 2: 80.1, 3: 76.8 - a 2-column window costs 21.8 ms beside a 12.2 ms token)
-        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x || g_.gem4 ? 4 : g_.ling || g_.nc ? 1 : 3;
+        return v != nullptr ? std::max(1, std::min(5, std::atoi(v))) : g_.q4x || g_.gem4 ? 4 : g_.giga ? 2 : g_.ling || g_.nc || g_.ds32 ? 1 : 3;
     }();
     // every step writes the KV row at its position: the chain stops where the context ends (the caller's `room` bounds
     // the accepted drafts, not the rows tried; the server's CTX_SLACK of 8 hid the overrun, the CLI had none)

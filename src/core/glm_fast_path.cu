@@ -756,7 +756,7 @@ static double lane_gpu_ms(const Glm5Geometry& g) {
 #if defined(STRATA_USE_HIP)
     return std::max(0.0, env);
 #else
-    return env >= 0.0 ? env : g.arch == 0 || g.dsv4() || g.nc || g.is_hy4() ? 0.06 : 0.0;
+    return env >= 0.0 ? env : g.arch == 0 || g.dsv4() || g.nc || g.is_hy4() || (g.ds32 && !g.ds32_wide) ? 0.06 : 0.0;
 #endif
 }
 
@@ -1439,6 +1439,8 @@ bool Glm5Model::fast_setup(std::string& err) {
         // DSpark (STRATA_DS4_DSPARK): the drafter's weights and expert cache before the pool takes what is left
         if (!dspark_load(err)) return false;
         if (!gem4_mtp_load(err)) return false;   // (Gemma 4's drafter, STRATA_GEM4_MTP)
+        if (!giga_mtp_load(err)) return false;   // (GigaChat4's NextN block, STRATA_GIGA_MTP)
+        if (!ds32_mtp_load(err)) return false;   // (Xing4.1's, STRATA_DS32_MTP)
         if (!dflash_load(err)) return false;   // (Qwen3.8's DFlash 2, STRATA_Q4X_DFLASH)
         if (!dflash_mtp_fallback(err)) return false;   // (refused: the MTP block drafts instead)
         if (!inkd_load(err)) return false;     // (Inkling 2 Mini's DSpark, STRATA_INK_DSPARK)
@@ -7619,7 +7621,8 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             // The default for GLM-5.x and DeepSeek V4 / V4.1 on CUDA (RTX 5090 + Gen5 x16, 2026-12-29, six 256-token
             // answers, ms a token; VRAM hits in brackets): V4.1 1214 UD-IQ1_M with DSpark 19.5 -> 16.5 (72 -> 79%),
             // V4 0731 UD-Q2_K_XL 19.7 -> 17.6 (69 -> 73), GLM-5.3 32G96G 22.9 -> 20.8 (71 -> 74).  Qwen3.8-Flash-Next
-            // and NemoChonk the same either way: the counts, as before.  =counts: the counts everywhere
+            // and NemoChonk the same either way: the counts, as before.  Xing4.1 (2026-12-29, both with lane_gpu_ms 0.06, six
+            // texts, twice): 34.9 -> 36.1 and 34.6 -> 35.6 tok/s.  =counts: the counts everywhere
             static const int vram_evict = [] {
                 const char* ve = getenv("STRATA_GLM_VRAM_EVICT");
                 return ve == nullptr || ve[0] == '\0' ? -1 : std::strcmp(ve, "lru") == 0 ? 1 : 0;
@@ -7627,7 +7630,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
 #if defined(STRATA_USE_HIP)
             const bool vram_lru = vram_evict == 1;
 #else
-            const bool vram_lru = vram_evict >= 0 ? vram_evict == 1 : g.arch == 0 || g.dsv4();
+            const bool vram_lru = vram_evict >= 0 ? vram_evict == 1 : g.arch == 0 || g.dsv4() || (g.ds32 && !g.ds32_wide);
 #endif
             int v = -1;
             uint32_t bc = UINT32_MAX;

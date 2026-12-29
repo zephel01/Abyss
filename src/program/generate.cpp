@@ -2837,9 +2837,10 @@ static int glm_pack_generate(const Options& o) {
 #if defined(STRATA_USE_HIP)
     const bool copy_new = false;   // (not measured on AMD)
 #else
-    const bool copy_new = model.geometry().muse || model.geometry().llama || model.geometry().gem4 ||
+    const bool copy_new = model.geometry().muse || model.geometry().llama || model.geometry().gem4 || model.geometry().giga ||
+                          (model.geometry().ds32 && !model.geometry().ds32_wide) ||
                           (model.geometry().q4x && model.geometry().n_expert > 0) ||
-                          (model.geometry().nc && model.q35_mtp_on());
+                          model.geometry().nh || (model.geometry().nc && model.q35_mtp_on());
 #endif
     const bool spec_adapt = spec_adapt_env >= 0 ? spec_adapt_env != 0
                                                 : ds_v4 || glm53 || model.geometry().v41 || model.geometry().ink ||
@@ -4021,12 +4022,13 @@ static int glm_pack_generate(const Options& o) {
             // STRATA_Q4X_DFLASH_CJK (default 1): Qwen4's DFlash 2 rests while the answer's last 16 tokens are mostly kana /
             // CJK - Japanese kept ~45% of its drafts and the gate's measures still cost 2-3% there.  Off by default with
             // every expert in VRAM: the windows got cheaper and the gate decides - 8 Japanese prompts on an RTX 5090
-            // (2026-12-28): 277 -> 319 tok/s (geometric mean), the worst -2%
+            // (2026-12-28): 277 -> 319 tok/s (geometric mean), the worst -2%.  Cascade-3 keeps the rest there too: its
+            // Japanese drafts lose (331 -> 350 tok/s with it, 2026-12-29)
             static const double q4_cjk_set = [] {   // (the share; 0 off)
                 const char* v = std::getenv("STRATA_Q4X_DFLASH_CJK");
                 return v == nullptr ? -1.0 : std::atof(v);
             }();
-            const double q4_cjk_min = q4_cjk_set >= 0.0 ? q4_cjk_set : q4_vram ? 0.0 : 0.33;
+            const double q4_cjk_min = q4_cjk_set >= 0.0 ? q4_cjk_set : q4_vram && !model.geometry().nh ? 0.0 : 0.33;
             const bool q4_cjk_env = q4_cjk_min > 0.0;
             double q4_cjk = 0.0;
             int64_t q4_cjk_n = 0;

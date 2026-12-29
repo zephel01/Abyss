@@ -4409,7 +4409,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // updates, but omit the output projection and FFN (including both mHC write halves). Split boundaries and seam
     // dumps consume these rows, so keep their full path. STRATA_GLM_PREFILL_TAIL_SKIP=0 is the A/B baseline.
     const char* tail_env = getenv("STRATA_GLM_PREFILL_TAIL_SKIP");
-    const bool tail_skip = !prefill_logits && l0_ == 0 && l1_ == g.n_layers && split_next_ == nullptr && mtp_il_ < 0 && dsp_ == nullptr && q4d_ == nullptr &&
+    const bool tail_skip = !prefill_logits && l0_ == 0 && l1_ == g.n_layers && split_next_ == nullptr && mtp_il_ < 0 && dsp_ == nullptr && q4d_ == nullptr && gigad_ == nullptr && ds32d_ == nullptr &&
                            inkd_ == nullptr &&   // (Inkling's DSpark reads the last application's head rows)
                            (cb_dir == nullptr || !cb_dir[0]) && (tail_env == nullptr || std::atoi(tail_env) != 0);
     const auto dump_row = [&](const std::string& name, const float* rows, int width, int row = -1) {
@@ -5401,6 +5401,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             // nemotron_h: a plain residual (R's first stream) that takes the layer before's output (ffn: a layer is one
             // sublayer - nemotron_prefill.cu), x = rms(R) * attn_norm and its FP16
             q35::add_rms_rows(S->R, 4 * E, il == l0_ ? nullptr : S->ffn, Ly.attn_norm, g.norm_eps, T, E, S->x, S->x16, s);
+            if (dfl_ != nullptr) dflash_capture(il, S->R, T, (size_t) 4 * E, true, s);   // DFlash 2's features
         } else if (g.nc) {
             // nemochonk (nemochonk_prefill.cu): the last FFN written into the streams (a layer may have none), a MoE
             // layer's shortcut read into R's 4th slot, the attention's read
@@ -8190,6 +8191,13 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             S->mark("mtp_rows", s);
         }
     }
+    if ((gigad_ != nullptr || ds32d_ != nullptr) && next_ids != nullptr && kv_cut < 0) {   // (gigachat4's / xing4.1's drafter; giga: S->ffn is post-normed above)
+        int Tv = 0;
+        while (Tv < T && next_ids[Tv] >= 0) ++Tv;
+        if (Tv > 0 && !(gigad_ != nullptr ? giga_mtp_prompt(p0, Tv, S->R, (size_t) 4 * E, S->ffn, next_ids, err)
+                                          : ds32_mtp_prompt(p0, Tv, S->R, (size_t) 4 * E, S->ffn, next_ids, err))) return false;
+        S->mark("mtp_rows", s);
+    }
     if (mtp_il_ >= 0 && next_ids != nullptr && kv_cut < 0) {
         int Tv = 0;   // rows whose next token is known (all but possibly the prompt's last)
         while (Tv < T && next_ids[Tv] >= 0) ++Tv;
@@ -8749,7 +8757,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                 std::fprintf(stderr, "glm prefill: the chunk's embedding rows: %.0f ms on the host\n",
                              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emb_t0).count());
             std::vector<int32_t> nx0;
-            if (mtp_il_ >= 0 || q4d_ != nullptr) next_of(c, nx0);   // a single device carries the draft block itself
+            if (mtp_il_ >= 0 || q4d_ != nullptr || gigad_ != nullptr || ds32d_ != nullptr) next_of(c, nx0);   // a single device carries the draft block itself
             pf_kv_cut_ = cs[(size_t) c + 1] <= cut ? yl : -1;
             pf_ahead_toks_.clear();
             if (g.v41 && c + 1 < nc) {   // (deepseek41: the next chunk's Engram rows prefetched, dsv41_engram_hash)

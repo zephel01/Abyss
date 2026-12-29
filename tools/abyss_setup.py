@@ -525,6 +525,14 @@ CASCADE3_LICENSE = ("License: OpenMDW-1.1 (permissive: use, change and share, co
 # be in one GPU: setup stops before anything is downloaded when it is not (cascade3_gpu_check)
 CASCADE3_ROOM_GB = 2.5
 CASCADE3_KV_BYTES = 6144
+# its DFlash 2 drafter (leventct's, trained for Cascade-3; LeVraiCNL's Q8_0 GGUF of it; OpenMDW-1.1), at a pinned
+# commit: (name, bytes, SHA-256) from Hugging Face's file list.  Opt-in (--dflash; STRATA_NH_DFLASH): up to 7 tokens a
+# step, the verify window keeps the output the model's own.  CASCADE3_DFLASH_GB: its VRAM beside the model
+CASCADE3_DFLASH = {"repo": "LeVraiCNL/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2-GGUF",
+                   "rev": "7c4af53f6846770f5f0e5c3af15ee0c77788bf83", "folder": "",
+                   "file": ("Nemotron-Labs-Cascade-3-30B-A3B-DFlash2-Q8_0.gguf", 569423424,
+                            "3ff7329b689a6c2433347ab6424129eb6cfbe61047d7e075aba6981caf6a7ca9")}
+CASCADE3_DFLASH_GB = 1.3
 GEMMA4_FILES = {
     "UD-Q4_K_XL": (17010980576, "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"),
     "Q8_0": (26859861728, "5f7cbd0f4564e84342fc34321a09acb54b1a3da9215124e5bf444baa6dda152c"),
@@ -2186,7 +2194,7 @@ MODELS = {
     # mixers, 23 MoE layers (128 experts top-6 + a shared expert, ReLU^2) and 6 attention layers without positions.
     # zephel01's own GGUFs pinned to commit 5ef65e7 (CASCADE3_FILES): IQ4_NL (default), Q4_0 or Q5_0 experts, the rest
     # Q8_0.  NVIDIA only (the nemotron_h path is CUDA's; never run on an AMD GPU); one GPU, the whole file in VRAM (no
-    # CPU lane for its experts yet: cascade3_gpu_check); text only; no drafter in the files.  The chat template is the
+    # CPU lane for its experts yet: cascade3_gpu_check); text only; no drafter in the files (--dflash: CASCADE3_DFLASH).  The chat template is the
     # GGUF's (ChatML with <think>: thinking on unless the request turns it off; Qwen3-Coder style tool calls).
     # NVIDIA's sampling (temperature 1.0, top_p 0.95).  2026-12-20, RTX 5090, IQ4_NL: prompts 512 / 2,048 / 8,192 at
     # 6,344 / 14,830 / 18,661 tok/s, decode 348 tok/s
@@ -3641,15 +3649,17 @@ def dflash27_step(a, data: Path, cfg: Path, gpus, fits: bool, drafter: dict | No
     save(f"DFlash 2 drafter on in {cfg.name} (STRATA_Q35_DFLASH)")
 
 
-def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUSE_DFLASH) -> None:
+def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUSE_DFLASH,
+                     var: str = "STRATA_MUSE_DFLASH", gb: float = MUSE_DFLASH_GB) -> None:
     """Muse-Glimmer-1.5-30B's DFlash-2 drafter, opt-in: --dflash downloads the drafter (pin: unsloth's Q8_0 for
     unsloth's files, Meta's INT4 one for the other keys - MUSE_DFLASH_BY_KEY; size and
     SHA-256 checked) and names it in the config's env (STRATA_MUSE_DFLASH); --no-dflash takes it out (the file stays).
     Without either the config stays as it is.  fits: the model's file, the image encoder if resident and the drafter
-    in one GPU's VRAM - said when not (the engine drops the drafter while the FFN does not fit beside it)."""
+    in one GPU's VRAM - said when not (the engine drops the drafter while the FFN does not fit beside it).
+    Cascade-3's drafter takes the same step with its own pin, var (STRATA_NH_DFLASH) and gb."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     env = conf.setdefault("env", {})
-    have = env.get("STRATA_MUSE_DFLASH") or None
+    have = env.get(var) or None
 
     def save(what: str) -> None:
         cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
@@ -3657,7 +3667,7 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
 
     if a.no_dflash or (have and len(gpus) > 1):   # (the engine runs it on one device only)
         if have:
-            del env["STRATA_MUSE_DFLASH"]
+            del env[var]
             save(f"DFlash 2 drafter off in {cfg.name} (the file stays: {have})")
         return
     if not a.dflash:
@@ -3668,7 +3678,7 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
         S.ok("DFlash 2 drafter: not with more than one GPU")
         return
     if not fits:
-        S.warn(f"the model and the drafter (~{MUSE_DFLASH_GB} GB) do not both fit in this GPU's VRAM: the engine "
+        S.warn(f"the model and the drafter (~{gb} GB) do not both fit in this GPU's VRAM: the engine "
                "drops the drafter while the model's FFN does not fit beside it")
     name, size, sha = pin["file"]
     sub = pin["folder"] + "/" if pin["folder"] else ""   # (unsloth's in the repo's dflash/ folder, Meta's at the top)
@@ -3679,8 +3689,8 @@ def muse_dflash_step(a, data: Path, cfg: Path, gpus, fits: bool, pin: dict = MUS
         S.download(DSPARK_URL.format(repo=pin["repo"], rev=pin["rev"], file=sub + name), dst, name)
     if dst.stat().st_size != size or not verified(dst, sha):
         S.fail(f"{dst.name} does not match Hugging Face's size and SHA-256", "delete it and run again")
-    env["STRATA_MUSE_DFLASH"] = str(dst)
-    save(f"DFlash 2 drafter on in {cfg.name} (STRATA_MUSE_DFLASH)")
+    env[var] = str(dst)
+    save(f"DFlash 2 drafter on in {cfg.name} ({var})")
 
 
 def gemma4_mtp_step(data: Path, gguf: Path) -> None:
@@ -4517,14 +4527,15 @@ def main() -> int:
     ap.add_argument("--no-uncensor", action="store_true", help="take the refusal-direction edit out of the config again")
     ap.add_argument("--dflash", action="store_true", help="(qwen38) download the DFlash 2 drafter (0.65 GB) and turn it on "
                     "in the config instead of the MTP layer: faster code and lists, slower prose (docs/MANUAL.md, "
-                    "Qwen3.8-Flash-Next); one GPU.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
+                    "Qwen3.8-Flash-Next); one GPU.  (cascade3) download its DFlash 2 drafter (0.57 GB, ~1.3 GB of VRAM) and "
+                    "turn it on: faster code and JSON, the same output.  (qwen38-27b) set up its DFlash 2 drafter (1.14 GB) also where it does "
                     "not fit in VRAM beside the model (it is set up by default where it fits); orcacyber-nano: the same with its own "
                     "drafter (2.06 GB); qwen4-35b (and dark-frost-35b, langcohesive-35b): RadixArk's DFlash 2 drafter (0.79 GB, converted to a 0.42 GB GGUF), the same; "
                     "muse-glimmer: download the repo's DFlash 2 drafter (2.96 GB, ~3.1 GB of VRAM) and turn it on - 1.2-2.3x "
                     "the n-gram drafts' speed on an RTX 5090, the same output; muse-glimmer-meta / -unc / -chips / -abl: "
                     "the same with Meta's INT4 drafter (1.88 GB)")
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
-                    "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up; muse-glimmer (every key): take it out of the config")
+                    "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up; muse-glimmer (every key), cascade3: take it out of the config")
     ap.add_argument("--mtp", action="store_true", help="(qwen4-35b, dark-frost-35b, langcohesive-35b) the model file's own MTP block as the drafter "
                     "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS and dark-frost-35b): faster "
                     "Japanese and long-prompt answers, slower code than DFlash 2 at UD-Q4_K_XL (docs/MANUAL.md, Qwen4-35B-A3B)")
@@ -4558,7 +4569,7 @@ def main() -> int:
                      (f"; {model['repo']} has {', '.join(any_found['names'])} (--quant list)" if any_found else ""))
     if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
-    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano") + QWEN4_KEYS + MUSE_KEYS:
+    if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano", "cascade3") + QWEN4_KEYS + MUSE_KEYS:
         ap.error("--dflash: the DFlash 2 drafters are Qwen3.8-Flash-Next's, Qwen3.8-27B's, OrcaCyber-Nano's, "
                  "Qwen4-35B-A3B's and Muse-Glimmer-1.5-30B's (--model qwen38 / qwen38-27b / orcacyber-nano / qwen4-35b "
                  "and its derivatives / muse-glimmer and its other makers' files)")
@@ -4708,9 +4719,9 @@ def main() -> int:
             S.warn("Raon-1 mini keeps the experts that do not fit the GPU in RAM: with under 32 GB of RAM it is not measured")
     elif a.model == "giga4":
         S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB: the experts that do not fit the GPU go to RAM)")
-        S.say("  GigaChat4-37B-A4B on an RTX 5090 decoded 116 tok/s all in VRAM, 97 / 85 held to 12 / 8 GB;")
-        S.say("  the 4K prompt 7,380 / 2,850 / 2,310 tok/s")
-        S.say("  (4K prompt + 512, median of 3, 123 GB RAM; a 32 GB-RAM PC and other GPUs are not measured)")
+        S.say("  GigaChat4-37B-A4B on an RTX 5090 (short prompts): ~250-360 tok/s all in VRAM with its MTP block,")
+        S.say("  ~185-230 with 16 GB, ~150-180 with 12 GB; a 5K prompt ~11,300 tok/s")
+        S.say("  (192 GB RAM; a 32 GB-RAM PC and other GPUs are not measured)")
         S.say("  License: noncommercial use by individuals only (LICENSE.txt in the repo)")
         if S.ram_gb() < 30:
             S.warn("GigaChat4-37B-A4B keeps the experts that do not fit the GPU in RAM: with under 32 GB of RAM it is not "
@@ -5030,13 +5041,13 @@ def main() -> int:
              else " (SenseNova-Loop-9B: no draft block - n-gram drafts)" if a.model == "sensenova-loop-9b"
              else " (Ling-3.2-air: its MTP block drafts opt-in, STRATA_LING_MTP=1 with the pack's nextn.gguf - docs/MANUAL.md)" if a.model == "ling32air"
              else f" ({model['title']}: no drafter yet - the DFly2 drafter is not in the file)" if a.model in HY4_KEYS
-             else " (Xing4.1-Preview: the MTP layer in the file is not used yet)" if a.model == "xing41"
+             else " (Xing4.1-Preview: text that repeats is copied; the MTP layer in the file drafts opt-in, STRATA_DS32_MTP=1)" if a.model == "xing41"
              else " (Raon-1 mini: the repo's DFlash drafter is not used yet)" if a.model == "raon"
              else " (Hy-MT3: no drafter in the files)" if a.model == "hymt3"
-             else " (GigaChat4-37B-A4B: the NextN block in the file is not used yet)" if a.model == "giga4"
+             else " (GigaChat4-37B-A4B: the MTP block in the file, up to 2 tokens a step; STRATA_GIGA_MTP=0 turns it off)" if a.model == "giga4"
              else " (ERNIE-5.5-Flash-Preview: Xylolabs' files have no DSpark head)" if a.model == "ernie55"
              else " (Gemma 4: the repo's MTP drafter, up to 4 tokens a step; STRATA_GEM4_MTP=0 turns it off)" if a.model == "gemma4"
-             else " (Cascade-3: no draft block in the files)" if a.model == "cascade3"
+             else " (Cascade-3: text that repeats is copied; a DFlash 2 drafter is opt-in - setup with --dflash downloads it)" if a.model == "cascade3"
              else " (llm-jp-4.2: no drafter - text that repeats is copied, up to 7 tokens a window)" if a.model == "llmjp42-8b"
              else (" (Muse-Glimmer: the repo's DFlash-2 drafter is opt-in - setup with --dflash downloads it and turns "
                    "it on; the n-gram drafts are on)") if a.model == "muse-glimmer"
@@ -5045,7 +5056,7 @@ def main() -> int:
              else (" (NemoChonk-Nano: AtomicChat's files have no MTP block)" if model.get("chat_template") else
                    " (NemoChonk-Nano: MTP drafts are opt-in, STRATA_NC_MTP=1 - faster on code, even on long prose: docs/MANUAL.md)")
              if a.model in NEMOCHONK_KEYS
-             else " (NemoChonk-Flash: no drafter yet)" if a.model in NEMOCHONK_FLASH_KEYS
+             else " (NemoChonk-Flash: its MTP block did not make it faster, so it is not set up: docs/MANUAL.md)" if a.model in NEMOCHONK_FLASH_KEYS
              else f" ({model['title']}: no draft block in the files)" if a.model in GLM54_KEYS
              else " (Ling-3.3-flash: no drafter yet - the repo's DSpark file is not used)" if a.model == "ling33"
              else " (Inkling 2 Small: the repo's MTP block, arch inkling2-mtp, is not read yet)" if a.model == "inkling2small"
@@ -5085,6 +5096,10 @@ def main() -> int:
         muse_dflash_step(a, data, cfg, gpus, bool(gpus) and backend == "cuda" and (gpus[0].get("vram_gb") or 0.0) + 0.5 >=
                          file_gb + (MUSE_VISION_GB if fits else 0.0) + MUSE_VISION_ROOM_GB + MUSE_DFLASH_GB,
                          MUSE_DFLASH_BY_KEY[a.model])
+    if a.model == "cascade3":
+        muse_dflash_step(a, data, cfg, gpus, bool(gpus) and (gpus[0].get("vram_gb") or 0.0) + 0.5 >=
+                         cascade3_need(quant, ctx) + CASCADE3_DFLASH_GB, CASCADE3_DFLASH, "STRATA_NH_DFLASH",
+                         CASCADE3_DFLASH_GB)
     if a.model in QWEN4_KEYS:
         if not mtp_q4_step(a, cfg, a.model, quant, backend, gpus):
             dflash_q4_step(a, data, cfg, gpus, backend, quant)

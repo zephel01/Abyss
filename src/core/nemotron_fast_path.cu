@@ -199,6 +199,7 @@ bool Glm5Model::fast_nh_layers(int64_t p, std::string& err) {
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
         gf::rms_q8(state_, add, Ly.attn_norm, g.norm_eps, E, F->x, F->xq, s);
+        if (dfl_ != nullptr) dflash_capture(il, state_, 1, 0, false, s);   // (DFlash 2's features)
         if (F->prof_on) F->mark("nh_norm");
         if (dumps) {
             if (il > l0_) nh_dump(s, "l_out", il - 1, state_, E);
