@@ -7,6 +7,26 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.322 - 2026-12-29
+
+**DeepSeek V4.1 Flash 1214: ISTA-DASLab's GSQ-RCO GGUFs in the setup (`--model v41-1214-ista-gsq`).**
+- [ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  at commit `02631ea9` (MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB Engram file) or `--quant IQ2_XXS`
+  (138.8 GB + the same Engram). Five root-level backbone shards (`of-00005`) plus a separate
+  `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`; setup downloads the Engram once per repo (the second quant hard-links
+  the checked file) and passes it to `iq_pack.py` with `--engram` (not the 1017 shard-6 name). `IQ1_S` is not offered:
+  its 52 `Q1_0` (type 41) expert tensors are not read by the packer or engine yet. Added to the 1214 vision and DSpark
+  keys; settings docs list the key.
+- Checked on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier, mirrored tuned config with lazy vision (256K;
+  steady 256-token decode / thinking / 5.9K prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s (512K 28.4 / 1,140;
+  1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842); the current official
+  IQ2_XS baseline measured 23.6 / 19.2 and 547 tok/s at 256K in the same setup. Image smoke returned `Red` for both.
+  On a fixed 1,023-position local mixed-language/code probe against the official IQ2_XS log-probabilities, `IQ1_M`
+  measured KL 0.214 / NLL 1.613 and `IQ2_XXS` 0.173 / 1.574 (reference NLL 1.525); matched AtomicChat IQ1_M/IQ2_XXS
+  controls measured KL 0.244 / 1.620 and 0.178 / 1.579.
+- Tests: pinned entry/shards/Engram hashes, the no-shard-6 collision regression, `--engram` pack arguments, sharing
+  the Engram across quants, and `fetch_files` checking the six real paths.
+
 ## v1.3.321 - 2026-12-29
 
 **Ornith reads prompts 20 - 24% faster, Flash-Next and Qwen4 up to 5% (NVIDIA RTX 50 series); Qwen4 and Flash-Next faster on AMD RDNA4.**
