@@ -2439,10 +2439,10 @@ token, 128K ~2.8 GB). NVIDIA only, one GPU; images too since v1.3.278 (the repo'
 levels); the reasoning (`<|channel>thought ... <channel|>`) comes back as `reasoning_content`. A turn ends with
 `<turn|>`. **Tool calls** in the model's own notation (`<|tool_call>call:NAME{key:<|"|>text<|"|>,n:2}<tool_call|>`) come
 back as OpenAI / Anthropic tool calls; results go back in the same turn as `<|tool_response>response:NAME{...}`. Speeds
-and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM), 173 held to 12 GB; prompts run
-token by token for now ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). **Images** from v1.3.278: setup asks (unsloth's
+and checks: 202 tok/s decode on an RTX 5090 (UD-Q4_K_XL, 4K prompt, all in VRAM), 173 held to 12 GB; prompts are
+read in batches from v1.3.318, ~15,000 - 17,000 tok/s ([docs/MODELS](MODELS.md#gemma-4-26b-a4b-beta)). **Images** from v1.3.278: setup asks (unsloth's
 `mmproj-BF16.gguf`, 1.19 GB, and `strata-vision`; `--no-vision` skips it), a picture is 70-280 rows
-([docs/SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)). Not yet: the repo's MTP drafter, AMD (HIP).
+([docs/SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)). Not yet: AMD (HIP).
 
 ## Muse-Glimmer-1.5-30B (beta)
 
@@ -3189,6 +3189,7 @@ Environment variables for the engine, in the config's `"env"` block (all of Maya
 | `STRATA_NH_WINDOW` | on | Cascade-3-30B-A3B (v1.3.317): the verify window, which the copies of repeated text and the drafter need. `0`: a token at a time, as before. NVIDIA |
 | `STRATA_NC_CPU_LANE` | on | NemoChonk-Nano decode: the RAM tier's experts computed on the CPU (the CPU lane). `0`: off - they go over PCIe to the GPU, as before the lane (the measured decode, 156-159 tok/s on unsloth's UD-Q4_K_XL, is with it on) |
 | `STRATA_GEM4_MTP` | on when the drafter is there | Gemma 4 26B-A4B (v1.3.316): the repo's MTP drafter (`mtp-*.gguf`, 0.46 GB, 4 layers that read the model's own keys and values) drafts up to `STRATA_Q35_MTP_K` tokens and a verify window checks them, so the tokens kept are the model's (greedy output the same on and off, with everything in VRAM or `STRATA_DETERMINISTIC=1`). Unset or `1`: the `mtp-*.gguf` beside the model (setup downloads it; an older install: run `./setup-deepseek.sh --model gemma4` again); a path: that file; `0`: off, repeated text is still copied through windows. NVIDIA. RTX 5090, UD-Q4_K_XL, 400 tokens through the server, tok/s without -> with: Japanese 209 -> 275-279, chat 209 -> 334, code 209 -> 405, JSON 208 -> 463, an edit 204 -> 678 |
+| `STRATA_GEM4_PREFILL` | `1` | Gemma 4 26B-A4B (v1.3.318): the prompt is read in batches (~15,000 - 17,000 tok/s on an RTX 5090); `0`: a token at a time (~200 tok/s). A prompt with a picture always runs a token at a time. `STRATA_GEM4_Q51_MMQ=0`: its Q5_1 experts through FP16 instead of int8 (a check) |
 | `STRATA_GIGA_MTP` | on | GigaChat4-37B-A4B (v1.3.317): the model's own MTP block (blk.32: one MLA layer with its own embedding table and head) drafts up to `STRATA_Q35_MTP_K` tokens and a verify window checks them, so the tokens kept are the model's (greedy output the same on and off, with everything in VRAM or `STRATA_DETERMINISTIC=1`). The engine reads the block from the GGUF: an existing pack stays as it is. It takes 376 MB of VRAM with a 64K context. `0`: off (text that repeats is still copied in windows). NVIDIA. RTX 5090, Q4_K_M, 400 tokens through the server, tok/s off -> on: Japanese 220 -> 247-252, chat 220 -> 276, code 223 -> 315, JSON 237 -> 335, an edit 308 -> 358; mean of the six held to 16 GB 172 -> 200, 12 GB 148 -> 163 |
 | `STRATA_GIGA_NORM16`, `STRATA_IDX_SCORE32` | on | GigaChat4's gated norm and the sparse-attention indexer's scores (GigaChat4, and models that share the kernel) in faster kernels with the same bits (v1.3.317). `0`: the earlier ones |
 | `STRATA_DS32_MTP` | off | Xing4.1-Preview, `1` (v1.3.317): the model's own MTP block (blk.45, in the 32G96G file) drafts 1 token a step (`STRATA_Q35_MTP_K`) and a verify window checks it, so the tokens kept are the model's (greedy output the same on and off with `STRATA_DETERMINISTIC=1`). **Opt-in**: on an RTX 5090 the 32G96G file is held by the reads of the experts that are not in VRAM, which a window does not share between its tokens: +2-3% over six texts, for 1.1 GB of VRAM and 3.3 GB of RAM. NVIDIA |

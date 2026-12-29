@@ -479,6 +479,11 @@ __global__ void __launch_bounds__(kNormThreads) norm_rows_kernel(const float* x,
     }
 }
 
+__global__ void rows_f16_kernel(const float* __restrict__ x, int n, int64_t total, uint16_t* __restrict__ out, int os) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    *reinterpret_cast<__half*>(out + (size_t) (i / n) * os + i % n) = __float2half(x[i]);
+}
 __global__ void concat_kernel(const float* __restrict__ a, float sa, const float* __restrict__ b, int n, float* __restrict__ out) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= 2 * n) return;
@@ -570,6 +575,11 @@ void add_norm_rows(float* R, int r_stride, const float* y, const float* y2, cons
     check("add_norm_rows");
 }
 
+void rows_f16(const float* x, int n, int T, uint16_t* out, int out_stride, cudaStream_t s) {
+    const int64_t total = (int64_t) n * T;
+    rows_f16_kernel<<<(unsigned) ((total + 255) / 256), 256, 0, s>>>(x, n, total, out, out_stride);
+    check("rows_f16");
+}
 void norm_rows(const float* x, int x_stride, const float* w, float a, float eps, int n, int T, float* out, cudaStream_t s) {
     if (n > kNormThreads * kNormPer) { g_errors.fetch_add(1); return; }
     norm_rows_kernel<<<T, kNormThreads, 0, s>>>(x, x_stride, w, a, eps, n, out);

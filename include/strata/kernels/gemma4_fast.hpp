@@ -67,6 +67,8 @@ void ring_rows(const RingRef* layers, int n_layers, int64_t p0, int t0, int T, u
 /// add_norm / norm a row (y, y2, out: n apart)
 void add_norm_rows(float* R, int r_stride, const float* y, const float* y2, const float* w, float eps, int n, int T,
                    const float* scale, cudaStream_t s);
+/// out[t][i] = FP16(x[t][i]), i < n, out's rows out_stride halves apart
+void rows_f16(const float* x, int n, int T, uint16_t* out, int out_stride, cudaStream_t s);
 void norm_rows(const float* x, int x_stride, const float* w, float a, float eps, int n, int T, float* out, cudaStream_t s);
 
 // ---- the MTP drafter (its queries on the trunk's K / V)

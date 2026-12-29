@@ -636,8 +636,8 @@ logit softcap; 256K context. The files are unsloth's [GGUFs](https://huggingface
 pinned to commit `c099eb4` (`./setup-deepseek.sh --model gemma4`, UD-Q4_K_XL by default, `--quant Q8_0` or another UD
 quant; [MANUAL](MANUAL.md#gemma-4-26b-a4b-beta)); license Apache 2.0. Quality: KL to a float64 reference on the same weights (512 positions of English,
 Japanese and code as the model's turn). Speeds: decode / prompt tok/s, median of 3 runs of a prompt then 512 tokens
-(RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off; VRAM held with `STRATA_GLM_VRAM_GB`). Prompts run token by token for
-now (no batched prompt path), so a 32K prompt takes ~3 minutes. Images from v1.3.278 (unsloth's `mmproj-BF16.gguf`
+(RTX 5090 (Gen4 x4), 123 GB RAM, iGPU lane off; VRAM held with `STRATA_GLM_VRAM_GB`). From v1.3.318 prompts are
+read in batches (below); a prompt with a picture still runs token by token. Images from v1.3.278 (unsloth's `mmproj-BF16.gguf`
 with `strata-vision`, 70-280 rows a picture; [SETTINGS](SETTINGS.md#images-on-gemma-4-26b-a4b)): against llama.cpp
 with the same image rows, KL 0.000006-0.0045 over its greedy answers to seven picture prompts.
 
@@ -645,6 +645,11 @@ From v1.3.316 the repo's MTP drafter writes up to 4 tokens ahead and the model c
 `STRATA_GEM4_MTP`). RTX 5090 (PCIe 5.0), 400 tokens through the server, tok/s, v1.3.315 -> v1.3.316: Japanese 209 -> 275-279,
 chat 209 -> 334, code 209 -> 405, JSON 208 -> 463, an edit of given text 204 -> 678; held to 12 GB of VRAM, without -> with
 the drafter: Japanese 194-197 -> 235-247, code 173 -> 279. The table below was measured before it.
+
+From v1.3.318 prompts are read in batches (`STRATA_GEM4_PREFILL=0`: a token at a time, as before). RTX 5090 (PCIe 5.0), UD-Q4_K_XL,
+through the server: ~200 -> 16,993 tok/s for a 5.4K prompt (first token 0.32 s) and 14,650 for 37.6K (2.6 s; it took ~3 minutes);
+held to 12 GB of VRAM 12,117 and 13,600, the text after a prompt there 0 - 9% slower. Against the token path over 3.1K positions: the same
+first choice 92 - 93% (99.3% in the model's own turn), the mean loss 3.93 against 3.94 - 3.97.
 
 | UD-Q4_K_XL | 4K prompt | 8K prompt | 32K prompt |
 | --- | ---: | ---: | ---: |

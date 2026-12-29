@@ -30,6 +30,7 @@
 #include "strata/kernels/cpu/lane_q81.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/exl3.hpp"
+#include "strata/kernels/gemma4_fast.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/glm_batch.hpp"
 #include "strata/kernels/inkling_fast.hpp"
@@ -629,6 +630,7 @@ int mixer_sub(size_t T, const Glm5Geometry& g, bool kda, bool dsa, bool dense, b
             else { Carve m; carve_ling_mla(m, (size_t) t2, g); need = std::max(need, m.off); }
         }
         if (g.giga) need = std::max(need, giga_prompt_bytes(g, (size_t) t2));
+        if (g.gem4) need = std::max(need, gem4_prompt_bytes(g, (size_t) t2));
         if (g.nc) need = std::max(need, g.nh ? nh_prompt_bytes(g, (size_t) t2) : nc_prompt_bytes(g, (size_t) t2));
         if (g.ds32) need = std::max(need, ds32_prompt_bytes(g, (size_t) t2));
         if (dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, (size_t) t2, g, max_pools) : (void) carve_dsa(d, (size_t) t2, g, max_pools); need = std::max(need, d.off); }
@@ -1273,10 +1275,15 @@ static bool int8_dense(int type, int64_t rows, int64_t cols) { return mmq::suppo
 static bool deq_expert_type(int t);
 // an expert matrix MMQ reads.  Q5_1 (orcarouter's Inkling Mix-16G down experts, under NVFP4 gate/up) only in a layer the
 // FP16 path cannot take whole (NVFP4 is not decoded there): a layer it can take keeps it, the bits it gave before
+// (Gemma 4: always - 29 of UD-Q4_K_XL's 30 layers have a Q5_1 down, and the FP16 path runs an expert at a time)
+static bool& mmq_q51_always() {
+    static bool on = false;
+    return on;
+}
 template <class L> static bool mmq_expert(int t, const L& Ly) {
     return mmq::supported(t) ||
-           (t == 7 && mmq::built() &&
-            !(deq_expert_type(Ly.gu_type) && deq_expert_type(Ly.up_type) && deq_expert_type(Ly.d_type)));
+           (t == 7 && mmq::built() && (mmq_q51_always() ||
+            !(deq_expert_type(Ly.gu_type) && deq_expert_type(Ly.up_type) && deq_expert_type(Ly.d_type))));
 }
 template <class L> static bool int8_layer(const L& Ly, const Glm5Geometry& g) {
     return ((mmq_expert(Ly.gu_type, Ly) && mmq_expert(Ly.up_type, Ly)) || own_gate_up(Ly, g) || own_gu_split(Ly, g)) &&
@@ -1425,10 +1432,18 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
-    // gemma4: no batched prompt path yet - its prompts run through the token path
+    // gemma4: its norms, attention, dense FFN and router are gemma4_prefill.cu's (gem4_prompt_ok); the experts here.
+    // STRATA_GEM4_PREFILL=0: the token path reads the prompt
     if (g.gem4) {
-        std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path yet - token by token\n", dev_);
-        return true;
+        std::string hw;
+        const char* pe = getenv("STRATA_GEM4_PREFILL");
+        if (pe != nullptr && std::atoi(pe) == 0) hw = "STRATA_GEM4_PREFILL=0";
+        if (!hw.empty() || !gem4_prompt_ok(hw)) {
+            std::fprintf(stderr, "glm prefill: CUDA%d gemma4 has no prompt path (%s) - token by token\n", dev_, hw.c_str());
+            return true;
+        }
+        static const bool q51 = [] { const char* v = getenv("STRATA_GEM4_Q51_MMQ"); return v == nullptr || std::atoi(v) != 0; }();
+        mmq_q51_always() = q51;
     }
     // giga: its norms and mixers are giga_prefill.cu's (giga_prompt_ok); the dense FFN and the experts here
     if (g.giga) {
@@ -1470,7 +1485,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     }
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
-        if (g.is_hy4() || g.ink || g.giga || g.ds32 || g.nc) {
+        if (g.is_hy4() || g.ink || g.giga || g.ds32 || g.nc || g.gem4) {
             // (hy4_prompt_ok / ink_prompt_ok / giga_prompt_ok / ds32_prompt_ok / nc_prompt_ok above)
         } else if (g.ernie) {
             // (the attention: the token path's, a token at a time - no batched projections)
@@ -1572,7 +1587,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             deq_ok(Ly.q_b, "attn_q_b", il);
             deq_ok(Ly.kv_a, "attn_kv_a", il);
         }
-        if (!g.dsv4() && !(g.qwen35() && Ly.recr) && !g.is_hy4() && !g.ink && !g.giga && !g.nc) deq_ok(Ly.out, "attn_output", il);
+        if (!g.dsv4() && !(g.qwen35() && Ly.recr) && !g.is_hy4() && !g.ink && !g.giga && !g.nc && !g.gem4) deq_ok(Ly.out, "attn_output", il);
         if (Ly.moe) {
             has_moe = true;
             if (g.n_shared > 0) {   // (inkling: no shared expert)
@@ -2267,6 +2282,7 @@ static std::pair<size_t, size_t> chunk_bytes(const Glm5Geometry& g, size_t T, bo
     if (g.ling) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); if (g.ling_csa) uni = std::max(uni, ling_csa_prompt_bytes(g, ts)); else { Carve m; carve_ling_mla(m, ts, g); uni = std::max(uni, m.off); } }
     if (g.raon) { Carve k; carve_kda(k, ts, g); uni = std::max(uni, k.off); Carve m; carve_raon_mla(m, ts, g); uni = std::max(uni, m.off); }
     if (g.giga) uni = std::max(uni, giga_prompt_bytes(g, ts));
+    if (g.gem4) uni = std::max(uni, gem4_prompt_bytes(g, ts));
     if (g.nc) uni = std::max(uni, g.nh ? nh_prompt_bytes(g, ts) : nc_prompt_bytes(g, ts));
     if (g.ds32) uni = std::max(uni, ds32_prompt_bytes(g, ts));
     if (has_dsa) { Carve d; g.dsv4() ? (void) carve_ds4(d, ts, g, max_pools) : (void) carve_dsa(d, ts, g, max_pools); uni = std::max(uni, d.off); }
@@ -5412,6 +5428,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (!raon_prompt_coef(T, err)) return false;
             if (il > l0_) strata::kernels::raon::mhc_post(S->R, S->ffn, raon_pc_ + (size_t) 24 * T, E, s, T);
             raon_prompt_read(il, 0, T, S->R, S->x, S->x16, s);
+        } else if (g.gem4) {
+            // gemma4: x = rms(R) * attn_norm (R took the last layer's output after its MoE - gemma4_prefill.cu)
+            if (!gem4_prompt_read(il, 0, T, S->sub, S->R, nullptr, S->x, S->x16, hy4_io(S, (size_t) S->T * E), err)) return false;
         } else if (g.giga) {
             // giga: the last FFN through its post norm into R's first stream, x = GN_attn(R) (giga_prefill.cu)
             giga_prompt_norm(il, 0, T, S->R, 4 * E, il == l0_ ? nullptr : S->ffn, S->x, S->x16, s);
@@ -5545,6 +5564,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 ds_io.rows = std::max(ds_io.rows, T);   // (the dense tier's chunk is longer than S->T)
                 if (!ds32_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, ds_io, err, t0,
                                        g.app_pass(ia)))
+                    return false;
+            } else if (g.gem4) {
+                // gemma4 (gemma4_prefill.cu): the full / window attention layer over the sub-batch's rows
+                if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
+                if (!gem4_prompt_mixer(il, p0 + t0, tn, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
                     return false;
             } else if (g.nh) {
                 // nemotron_h (nemotron_prefill.cu): the Mamba-2 / attention layer over the sub-batch's rows, its
@@ -6022,6 +6046,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         else if (g.raon) {   // (raon: the attention's mHC post, the FFN's read)
             strata::kernels::raon::mhc_post(S->R, S->mixer, raon_pc_, E, s, T);
             raon_prompt_read(il, 1, T, S->R, S->x, S->x16, s);
+        } else if (g.gem4) {   // (gemma4: the mixer's add, the dense FFN into mixer, the router's input, the experts' x)
+            if (!gem4_prompt_read(il, 1, T, S->sub, S->R, S->mixer, S->x, S->x16, hy4_io(S, (size_t) S->T * E), err)) return false;
         } else if (g.giga)   // (giga: the mixer through its post norm into R, x = GN_ffn(R))
             giga_prompt_norm(il, 1, T, S->R, 4 * E, S->mixer, S->x, S->x16, s);
         else if (g.nc)   // (nemochonk: the mixer written into the streams, the FFN's read where the layer has one)
@@ -6304,6 +6330,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         if (!hy4_sh_ok) return false;
         if (g.is_hy4()) {   // (its router reads x at the residual's width)
             if (!hy4_prompt_router(il, T, M.logits, hy4_io(S, (size_t) S->T * E), err)) return false;
+        } else if (g.gem4) {   // (its own input rows, R's last slot)
+            if (!gem4_prompt_router(il, T, S->R, M.logits, hy4_io(S, (size_t) S->T * E), err)) return false;
         } else if (g.ernie) {
             // the two BF16 routers on the residual-width x (s = sigmoid(l0) + sigmoid(l1): gating 3), then fc1 -> the
             // latent rows into x (the routers' input is read by then; the shared expert reads x16)
@@ -8140,6 +8168,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         if (g.is_hy4()) {   // routed_up, the shared expert, post_ffw_norm and the streams' add
             if (!hy4_prompt_ffn_out(il, T, hy4_io(S, (size_t) S->T * E), err)) return false;
             S->mark("hy4_out", s);
+        } else if (g.gem4) {   // R = (R + rms(the dense FFN + the MoE) * post_ffw_norm) * the layer's scale
+            if (!gem4_prompt_ffn_out(il, T, S->R, S->mixer, S->ffn, err)) return false;
+            S->mark("gem4_out", s);
         } else if (g.ink) {   // the FFN's post conv and add (the last application: the head's rows)
             if (!ink_prompt_ffn_out(ia, T, hy4_io(S, (size_t) S->T * E), err)) return false;
             S->mark("ink_out", s);
@@ -8172,7 +8203,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     if (!tail_skip && g.giga && kv_cut < 0) giga_prompt_norm(l1_ - 1, 2, T, S->R, 4 * E, S->ffn, S->x, S->x16, s);
     // the other qwen35 family on a split's earlier part (#55): the rows' residual takes the last FFN here - the next
     // part's first layer reads R as it is (one device adds it at the next layer's norm, the same float sum)
-    if (g.qwen35() && !g.q4x && !g.ink && l1_ < g.n_layers && kv_cut < 0)
+    if (g.qwen35() && !g.q4x && !g.ink && !g.gem4 && l1_ < g.n_layers && kv_cut < 0)
         strata::kernels::ink::add_rows(S->R, (int64_t) 4 * E, S->ffn, E, E, T, s);
     if (!tail_skip && !g.qwen35() && !g.is_hy4() && kv_cut < 0) {   // (hy4: each layer added its own; inkling is qwen35)
         gb::hc_update(S->ffn, S->R, S->post, S->comb, nullptr, T, E, s);
@@ -8473,10 +8504,13 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
     int64_t min_n = 32;
     if (const char* mn = getenv("STRATA_GLM_PREFILL_MIN")) min_n = std::max<int64_t>(1, std::atoll(mn));
     if (!prefill_logits && (int64_t) tokens.size() < min_n) return false;
-    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || g_.nc || g_.ds32 || g_.lag_dense() || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
+    if (prefill_logits && (!(g_.v41 || g_.ernie || g_.ink || g_.ling || g_.raon || g_.giga || g_.nc || g_.gem4 || g_.ds32 || g_.lag_dense() || (g_.memt && !g_.dsv4()) || g_.prism_block > 0) || split_next_ ||
                            l0_ != 0 || l1_ != g_.n_layers)) {
         err = "prefill logits requires single-device DeepSeek V4.1, Inkling, Ling or MemT"; return false;
     }
+    if (g_.gem4 && has_image_rows())   // (gemma4: an image's rows see each other in the window layers - the token path's)
+        for (int64_t i = 0; i < (int64_t) tokens.size(); ++i)
+            if (image_row(pos_ + i) != nullptr) return false;
     // the chunk for this prompt: no bigger than it needs (rounded up to 64), so it borrows only that much; a prompt
     // longer than the largest chunk is cut into EQUAL chunks (the parts of a split pipeline chunks)
     int Tmax = pf_->T;
@@ -8744,6 +8778,7 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
         }
         abl_res(S->x, T, E, fast_->cs);
         if (g.muse) strata::kernels::muse::norm_rows(S->x, nullptr, g.norm_eps, T, E, fast_->cs);   // (muse: rms, no weight)
+        if (g.gem4) strata::kernels::gem4::scale(S->x, g.gem_emb_scale, T * E, fast_->cs);
         gb::embed_rows(S->x, S->R, T, E, fast_->cs);
         if (g.v41 || g.q4x) S->toks_h.assign(tokens.begin() + i, tokens.begin() + i + T);
         return true;
@@ -8826,6 +8861,9 @@ bool Glm5Model::prefill_run(const std::vector<int32_t>& tokens, std::string& err
                                    fast_->cs);
                     else if (g.giga)   // (giga: R's row takes the post-normed last FFN, GN_output - the token path's head)
                         giga_prompt_head(pf_->R + (size_t) t * 4 * E, pf_->ffn + (size_t) t * E, fast_->cs);
+                    else if (g.gem4)   // (gemma4: R's row, output_norm)
+                        gf::rms_q8(pf_->R + (size_t) t * 4 * E, nullptr, w_.at("output_norm.weight"), g.norm_eps, E,
+                                   fast_->head_x, fast_->head_xq, fast_->cs);
                     else if (g.nc && !g.nh)   // (nemochonk: the head's read of R's row, output_norm - the token path's)
                         nc_prompt_head(pf_->R + (size_t) t * 4 * E, fast_->cs);
                     else if (g.ernie)   // (ernie: R's row through the deepseek4 head's hc collapse, dsv4_head's)

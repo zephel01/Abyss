@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.318 - 2026-12-29
+
+**Gemma 4 26B-A4B reads prompts 70 - 80 times as fast (NVIDIA).**
+- Prompts are read in batches instead of a token at a time (`STRATA_GEM4_PREFILL`; `0`: as before). RTX 5090, UD-Q4_K_XL, through the server, tok/s: a 5.4K prompt
+  ~200 -> 16,993 (first token 0.32 s), 37.6K ~200 -> 14,650 (2.6 s instead of ~3 minutes); held to 12 GB of VRAM 12,117 and 13,600, where the text right after a
+  prompt comes 0 - 9% slower. A prompt with a picture still runs a token at a time.
+- The attention on tensor cores takes heads of 512 dims (the model's full layers). The answers can differ in wording from v1.3.317's: the sums are rounded
+  differently, as on every model with a batched prompt.
+
 ## v1.3.317 - 2026-12-29
 
 **GigaChat4-37B-A4B writes 1.8 - 2.7 times as fast (NVIDIA).**

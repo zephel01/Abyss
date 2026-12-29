@@ -77,7 +77,7 @@ __device__ __forceinline__ uint32_t pack_h2(float lo, float hi) {
     return *reinterpret_cast<uint32_t*>(&h);
 }
 
-// grid (ceil(T * G / 64), n_head_kv), 128 threads.  Block b of KV head g: query rows r = 64 b .. 64 b + 63 of the
+// grid (ceil(T * G / 64), n_head_kv), 128 threads (H 2: 256).  Block b of KV head g: query rows r = 64 b .. 64 b + 63 of the
 // group (row r: token r / G, head g G + r % G), warp w its rows 16 w .. 16 w + 15.  The keys stream through shared
 // memory in tiles of BN (two buffers, cp.async), each warp S = Q K^T on tensor cores, the masked online softmax in
 // registers (a row's max / sum over the 4 lanes that hold it), O += P V with P from the S fragments.
@@ -87,25 +87,31 @@ __device__ __forceinline__ uint32_t pack_h2(float lo, float hi) {
 //   value (float) code * scale rounded to FP16, the same operands the old two-pass kernel built - before the products;
 //   the next tile's bytes load while the warps work on this one.  (A single FP16 tile: D 256's two FP16 buffers, the
 //   staging and q would pass the 99 KB a block of sm_120.)
-template <int D, int BN, int W, int F = 0>
+//   H 2 (D 512, Gemma 4's full layers): a row's output fragments would take 256 registers, so two warps share 16 rows,
+//   the first on the dims 0 .. 255 of q, K and V, the second on 256 .. 511: each multiplies its half of S = Q K^T, the
+//   halves are added through shared memory (sS), then each runs the softmax and its half of P V.  Tiles of 16 keys, 64 rows
+//   a block (73 KB): 32 rows read every key twice as often - Gemma 4's 37.6K prompt 13.7K against 14.7K tok/s.
+template <int D, int BN, int W, int F = 0, int H = 1>
 struct Cfg {
-    static constexpr int BM = 16 * W;                      // query rows a block: a warp 16 rows of one KV group
+    static constexpr int BM = 16 * W / H;                      // query rows a block: a warp 16 rows of one KV group
     static constexpr int KS = D + 8;                       // a row's pitch in halves (conflict-free fragments)
-    static constexpr bool QREG = D <= 128;
+    static constexpr bool QREG = D <= 128 || H == 2;
     static constexpr int RB = D / 32 * 2 + D;              // F 2: a cache row's bytes
     static constexpr int CB = RB % 16 == 0 ? 16 : 8;       // F 2: its cp.async pieces
     static constexpr size_t kv_bytes = F == 2 ? (size_t) 2 * BN * KS * 2 + (size_t) 2 * BN * RB
                                               : (size_t) 2 * 2 * BN * KS * 2;   // K, V: two buffers (F 2: one + staging)
     static constexpr size_t q_bytes = (size_t) BM * KS * 2;
-    static constexpr size_t smem = QREG ? (kv_bytes > q_bytes ? kv_bytes : q_bytes) : kv_bytes + q_bytes;
+    static constexpr size_t s_bytes = H == 2 ? (size_t) W * 32 * (BN / 8 * 4) * 4 : 0;   // H 2: the S halves
+    static constexpr size_t smem = (QREG ? (kv_bytes > q_bytes ? kv_bytes : q_bytes) : kv_bytes + q_bytes) + s_bytes;
 };
 
-template <int D, int BN, int W, int F>
+template <int D, int BN, int W, int F, int H>
 __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q, const __half* __restrict__ kc,
                                                           const __half* __restrict__ vc, int64_t ring, int n_head,
                                                           int n_kv, int G, int64_t p0, int T, int window, float qscale,
                                                           float* __restrict__ out) {
-    using C = Cfg<D, BN, W, F>;
+    using C = Cfg<D, BN, W, F, H>;
+    constexpr int OD = D / H;   // the output dims a warp holds
     constexpr int KS = C::KS, kBM = C::BM, kWarps = W;
     extern __shared__ __align__(16) unsigned char fpa_sm[];
     __half* sKV = reinterpret_cast<__half*>(fpa_sm);   // [buf][K, V][BN][KS] (F 2: one buffer, then the staging)
@@ -113,6 +119,7 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
     __half* sQ = C::QREG ? sKV : reinterpret_cast<__half*>(fpa_sm + (C::kv_bytes + 15) / 16 * 16);  // [kBM][KS] (D 128: aliased)
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, gid = lane >> 2, tig = lane & 3;
     const int g = blockIdx.y;
+    const int wr = warp % (W / H), od0 = warp / (W / H) * OD;   // the warp's 16 rows, its first output dim
     const int rows = T * G, rb = blockIdx.x * kBM;
     const int rlast = min(rb + kBM, rows) - 1;
     // the block's keys: from the first row's lo to the last row's position
@@ -133,7 +140,7 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
         *reinterpret_cast<uint2*>(sQ + rr * KS + c4 * 4) = u;
     }
     __syncthreads();
-    const int w0 = rb + warp * 16;                       // the warp's first row
+    const int w0 = rb + wr * 16;                         // the warp's first row
     const bool wact = w0 < rows;
     const int wl = min(w0 + 15, rows - 1);
     const int rA = w0 + gid, rB = rA + 8;                // this lane's two rows
@@ -144,11 +151,11 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
     const int64_t wlo = window > 0 ? max((int64_t) 0, p0 + w0 / G - window + 1) : 0;
     const int64_t wlo_max = window > 0 ? max((int64_t) 0, whi - window + 1) : 0;   // every row's keys start by it
 
-    uint32_t qa[C::QREG ? D / 16 : 1][4];
+    uint32_t qa[C::QREG ? OD / 16 : 1][4];
     if constexpr (C::QREG) {
 #pragma unroll
-        for (int kk = 0; kk < D / 16; ++kk) {
-            const __half* p = sQ + (warp * 16 + gid) * KS + kk * 16 + tig * 2;
+        for (int kk = 0; kk < OD / 16; ++kk) {
+            const __half* p = sQ + (wr * 16 + gid) * KS + od0 + kk * 16 + tig * 2;
             qa[kk][0] = *reinterpret_cast<const uint32_t*>(p);
             qa[kk][1] = *reinterpret_cast<const uint32_t*>(p + 8 * KS);
             qa[kk][2] = *reinterpret_cast<const uint32_t*>(p + 8);
@@ -218,9 +225,9 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
         }
     };
 
-    float o[D / 8][4];
+    float o[OD / 8][4];
 #pragma unroll
-    for (int n = 0; n < D / 8; ++n) o[n][0] = o[n][1] = o[n][2] = o[n][3] = 0.0f;
+    for (int n = 0; n < OD / 8; ++n) o[n][0] = o[n][1] = o[n][2] = o[n][3] = 0.0f;
     float mA = -INFINITY, mB = -INFINITY, lA = 0.0f, lB = 0.0f;
 
     if constexpr (F == 2) load_raw(kt0);
@@ -245,12 +252,13 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
         }
         const __half* sk = sKV + (size_t) buf * 2 * BN * KS;
         const __half* sv = sk + BN * KS;
-        if (wact && kt <= whi && kt + BN - 1 >= wlo) {
-            float sc[BN / 8][4];
+        const bool tact = wact && kt <= whi && kt + BN - 1 >= wlo;
+        float sc[BN / 8][4];
+        if (tact) {
 #pragma unroll
             for (int n = 0; n < BN / 8; ++n) sc[n][0] = sc[n][1] = sc[n][2] = sc[n][3] = 0.0f;
 #pragma unroll
-            for (int kk = 0; kk < D / 16; ++kk) {
+            for (int kk = 0; kk < OD / 16; ++kk) {
                 uint32_t a[4];
                 if constexpr (C::QREG) {
                     a[0] = qa[kk][0];
@@ -258,7 +266,7 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
                     a[2] = qa[kk][2];
                     a[3] = qa[kk][3];
                 } else {
-                    const __half* p = sQ + (warp * 16 + gid) * KS + kk * 16 + tig * 2;
+                    const __half* p = sQ + (wr * 16 + gid) * KS + kk * 16 + tig * 2;
                     a[0] = *reinterpret_cast<const uint32_t*>(p);
                     a[1] = *reinterpret_cast<const uint32_t*>(p + 8 * KS);
                     a[2] = *reinterpret_cast<const uint32_t*>(p + 8);
@@ -266,10 +274,29 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
                 }
 #pragma unroll
                 for (int n = 0; n < BN / 8; ++n) {
-                    const __half* p = sk + (n * 8 + gid) * KS + kk * 16 + tig * 2;
+                    const __half* p = sk + (n * 8 + gid) * KS + od0 + kk * 16 + tig * 2;
                     mma16816(sc[n], a, *reinterpret_cast<const uint32_t*>(p), *reinterpret_cast<const uint32_t*>(p + 8));
                 }
             }
+        }
+        if constexpr (H == 2) {   // (S's other half: the warp that shares the rows; the same lane, the same elements)
+            float4* sS = reinterpret_cast<float4*>(fpa_sm + (C::smem - C::s_bytes));
+            if (tact)
+#pragma unroll
+                for (int n = 0; n < BN / 8; ++n) sS[n * W * 32 + tid] = make_float4(sc[n][0], sc[n][1], sc[n][2], sc[n][3]);
+            __syncthreads();
+            if (tact)
+#pragma unroll
+                for (int n = 0; n < BN / 8; ++n) {
+                    const float4 x = sS[n * W * 32 + (tid + W * 32 / H) % (W * 32)];
+                    sc[n][0] += x.x;
+                    sc[n][1] += x.y;
+                    sc[n][2] += x.z;
+                    sc[n][3] += x.w;
+                }
+            __syncthreads();   // (read before the next tile's halves)
+        }
+        if (tact) {
             // the mask: only a tile that crosses a row's first or last key
             if (kt < wlo_max || kt + BN - 1 > whi_min) {
 #pragma unroll
@@ -310,7 +337,7 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
             lA = lA * cA + sA;
             lB = lB * cB + sB;
 #pragma unroll
-            for (int n = 0; n < D / 8; ++n) {
+            for (int n = 0; n < OD / 8; ++n) {
                 o[n][0] *= cA;
                 o[n][1] *= cA;
                 o[n][2] *= cB;
@@ -325,9 +352,9 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
                 a[2] = pack_h2(sc[2 * k2 + 1][0], sc[2 * k2 + 1][1]);
                 a[3] = pack_h2(sc[2 * k2 + 1][2], sc[2 * k2 + 1][3]);
                 const int mi = lane >> 3;   // the matrix this lane addresses: keys + 8 (mi & 1), dims + 8 (mi >> 1)
-                const __half* vb = sv + (k2 * 16 + (mi & 1) * 8 + (lane & 7)) * KS + (mi >> 1) * 8;
+                const __half* vb = sv + (k2 * 16 + (mi & 1) * 8 + (lane & 7)) * KS + od0 + (mi >> 1) * 8;
 #pragma unroll
-                for (int nd = 0; nd < D / 16; ++nd) {
+                for (int nd = 0; nd < OD / 16; ++nd) {
                     uint32_t b[4];
                     ldsm_x4_trans(b, vb + nd * 16);
                     mma16816(o[2 * nd], a, b[0], b[1]);
@@ -343,25 +370,25 @@ __global__ void __launch_bounds__(W * 32) fpa_kernel(const float* __restrict__ q
     lB += __shfl_xor_sync(0xffffffffu, lB, 2);
     const float iA = lA > 0.0f ? 1.0f / lA : 0.0f, iB = lB > 0.0f ? 1.0f / lB : 0.0f;
     if (rA < rows) {
-        float* op = out + ((size_t) (rA / G) * n_head + g * G + rA % G) * D + tig * 2;
+        float* op = out + ((size_t) (rA / G) * n_head + g * G + rA % G) * D + od0 + tig * 2;
 #pragma unroll
-        for (int n = 0; n < D / 8; ++n) *reinterpret_cast<float2*>(op + n * 8) = make_float2(o[n][0] * iA, o[n][1] * iA);
+        for (int n = 0; n < OD / 8; ++n) *reinterpret_cast<float2*>(op + n * 8) = make_float2(o[n][0] * iA, o[n][1] * iA);
     }
     if (rB < rows) {
-        float* op = out + ((size_t) (rB / G) * n_head + g * G + rB % G) * D + tig * 2;
+        float* op = out + ((size_t) (rB / G) * n_head + g * G + rB % G) * D + od0 + tig * 2;
 #pragma unroll
-        for (int n = 0; n < D / 8; ++n) *reinterpret_cast<float2*>(op + n * 8) = make_float2(o[n][2] * iB, o[n][3] * iB);
+        for (int n = 0; n < OD / 8; ++n) *reinterpret_cast<float2*>(op + n * 8) = make_float2(o[n][2] * iB, o[n][3] * iB);
     }
 }
 
-template <int D, int BN, int W, int F = 0>
+template <int D, int BN, int W, int F = 0, int H = 1>
 bool launch(int dev, const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_head, int n_kv,
             int64_t p0, int T, int window, float scale, float* out, cudaStream_t s) {
-    using C = Cfg<D, BN, W, F>;
+    using C = Cfg<D, BN, W, F, H>;
     static int oks[64] = {};   // a device's: 1 set, -1 refused
     int& ok = oks[dev];
     if (ok == 0) {
-        ok = cudaFuncSetAttribute(fpa_kernel<D, BN, W, F>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::smem) ==
+        ok = cudaFuncSetAttribute(fpa_kernel<D, BN, W, F, H>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::smem) ==
                      cudaSuccess
                  ? 1
                  : -1;
@@ -371,7 +398,7 @@ bool launch(int dev, const float* q, const uint16_t* kc, const uint16_t* vc, int
     const int G = n_head / n_kv;
     const dim3 grid((unsigned) ((T * G + C::BM - 1) / C::BM), (unsigned) n_kv);
     const float log2e = 1.4426950408889634f;
-    fpa_kernel<D, BN, W, F><<<grid, W * 32, C::smem, s>>>(q, reinterpret_cast<const __half*>(kc),
+    fpa_kernel<D, BN, W, F, H><<<grid, W * 32, C::smem, s>>>(q, reinterpret_cast<const __half*>(kc),
                                                           reinterpret_cast<const __half*>(vc), ring, n_head, n_kv, G, p0,
                                                           T, window, scale * log2e, out);
     return true;
@@ -415,6 +442,7 @@ bool attn(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, 
     }
     if (head_dim == 128) return launch<128, 32, 4>(dev, q, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, out, s);
     if (head_dim == 256) return launch<256, 32, 4>(dev, q, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, out, s);
+    if (head_dim == 512) return launch<512, 16, 8, 0, 2>(dev, q, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, out, s);
     return false;
 #endif
 }
@@ -423,7 +451,7 @@ bool attn(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, 
 void warm_module() {
 #if !defined(__HIPCC__)
     cudaFuncAttributes a;
-    if (cudaFuncGetAttributes(&a, fpa_kernel<128, 32, 4, 0>) != cudaSuccess) cudaGetLastError();
+    if (cudaFuncGetAttributes(&a, fpa_kernel<128, 32, 4, 0, 1>) != cudaSuccess) cudaGetLastError();
 #endif
 }
 

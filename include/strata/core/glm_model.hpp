@@ -1235,6 +1235,16 @@ public:
     bool gem4_alloc(std::string& err);
     bool fast_gem4_layers(int64_t p, std::string& err);
     void gem4_free();
+    // the prompt path (gemma4_prefill.cu; prefill_half's gem4 branches): a sub-batch's attention (the caches left as the
+    // token path leaves them); site 0 = x from R, site 1 = the mixer's add, the dense FFN (its normed rows into mixer),
+    // the router's input (R's last slot) and x for the experts; the router's logits; the layer's closing add
+    bool gem4_prompt_ok(std::string& why);
+    bool gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16, float* mixer, bool skip_output,
+                           const Hy4PromptIo& io, std::string& err);
+    bool gem4_prompt_read(int il, int site, int T, int sub, float* R, float* mixer, float* x, uint16_t* x16,
+                          const Hy4PromptIo& io, std::string& err);
+    bool gem4_prompt_router(int il, int T, float* R, float* logits, const Hy4PromptIo& io, std::string& err);
+    bool gem4_prompt_ffn_out(int il, int T, float* R, const float* d1, float* ffn, std::string& err);
     // the verify window (dsv4_verify.cu: the columns through the _cols kernels, the token path's bits) and the MTP
     // drafter (gemma4_mtp.cu: Google's gemma4-assistant - 4 layers whose queries read the trunk's last window and last
     // full layer's K / V; STRATA_GEM4_MTP) behind qwen35_fast_path.cu's q35_mtp_* hooks
@@ -1998,6 +2008,7 @@ size_t glm_prefill_lend_bytes(const Glm5Geometry& g, size_t T, bool has_kda, boo
                               bool has_moe, bool mtp, int64_t max_ctx, size_t gstride);
 /// gigachat4: the scratch its mixers take for a sub-batch of T rows (src/core/giga_prefill.cu; the chunk's union).
 size_t giga_prompt_bytes(const Glm5Geometry& g, size_t T);
+size_t gem4_prompt_bytes(const Glm5Geometry& g, size_t T);
 size_t nc_prompt_bytes(const Glm5Geometry& g, size_t T);
 size_t nh_prompt_bytes(const Glm5Geometry& g, size_t T);   // (nemotron_prefill.cu: a sub-batch's scratch)
 /// deepseek32: the scratch its MLA mixer takes for a sub-batch of T rows (src/core/ds32_prefill.cu)
