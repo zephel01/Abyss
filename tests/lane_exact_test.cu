@@ -308,9 +308,11 @@ int main() {
     int bad = 0;
     const TypeCase c18 = {18, 20, 98, 256, 18, 32, "IQ3_XXS/IQ4_NL"};
     const TypeCase c21 = {21, 20, 110, 256, 18, 32, "IQ3_S/IQ4_NL"};
+    const TypeCase c41 = {41, 41, 18, 128, 18, 128, "Q1_0/Q1_0"};
     bad |= run_case(c18, 1e30f);
     bad |= run_case(c18, 7.0f);
     bad |= run_case(c21, 1e30f);
+    if (kc::lane_q81_dev_order(41)) bad |= run_case(c41, 1e30f);
     std::printf(bad ? "lane_exact_test: FAILED\n" : "lane_exact_test: OK\n");
     return bad;
 }

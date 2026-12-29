@@ -2098,7 +2098,24 @@ class Hy4(unittest.TestCase):
         for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why", "env"):   # (the same model: hy41's settings)
             self.assertEqual(m[k], base[k])
         self.assertNotEqual(m["prefix"], base["prefix"])
-        self.assertEqual(A.HY4_KEYS, ("hy4", "hy41", "hy41-abl"))
+        self.assertEqual(A.HY4_KEYS, ("hy4", "hy41", "hy41-gsq", "hy41-abl"))
+
+    def test_hy41_gsq_the_entry(self):
+        m, base = A.MODELS["hy41-gsq"], A.MODELS["hy41"]
+        self.assertEqual((m["repo"], m["model_name"]), ("ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF", "hy4.1-flash-gsq"))
+        self.assertEqual(m["quants"], ("IQ2_XXS", "IQ2_S", "Q2_K_XL", "Q3_K_S"))
+        self.assertIn(m["quant"], m["quants"])
+        self.assertEqual(len(m["revision"]), 40)
+        for q in m["quants"]:   # (each its own model file and the one Engram table)
+            f, table = m["files_by_quant"][q]
+            self.assertEqual(f[0], f"Hy4.1-flash-GSQ-RCO-{q}.gguf")
+            self.assertIs(table, A.HY41_GSQ_ENGRAM)
+            self.assertEqual((len(f[2]), len(table[2])), (64, 64))
+            self.assertEqual(m["gb_by_quant"][q], math.ceil((f[1] + table[1]) / 1e9))
+        self.assertEqual(m["gb"], m["gb_by_quant"][m["quant"]])
+        self.assertEqual(len({m["files_by_quant"][q][0][2] for q in m["quants"]}), 4)
+        for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why"):
+            self.assertEqual(m[k], base[k])
 
     def test_a_pinned_commit_that_is_gone(self):
         """live_url: the pinned commit while it answers; after a squash main's file if its SHA-256 is the pinned one,

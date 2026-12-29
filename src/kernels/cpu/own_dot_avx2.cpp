@@ -177,6 +177,24 @@ float s_q2_0(int n, const void* vx, const void* vy) {
     }
     return sumf;
 }
+float s_q1_0(int n, const void* vx, const void* vy) {   // (own_dot_body.hpp's dot_q1_0)
+    const block_q1_0* x = (const block_q1_0*) vx;
+    const block_q8_0* y = (const block_q8_0*) vy;
+    __m256 acc = _mm256_setzero_ps();
+    for (int i = 0; i < n / 128; ++i) {
+        __m256 blk = _mm256_setzero_ps();
+        for (int k = 0; k < 4; ++k) {
+            const block_q8_0& b = y[4 * i + k];
+            // bits32: 0xFF where the bit is set -> 1 there, -1 elsewhere
+            const __m256i set = bits32(rd32(x[i].qs + 4 * k));
+            const __m256i q = _mm256_or_si256(_mm256_xor_si256(set, _mm256_set1_epi8(-1)), _mm256_set1_epi8(1));
+            const __m256 v = cvt(sdot(q, ld(b.qs))), d = _mm256_set1_ps(f16(b.d));
+            blk = k == 0 ? _mm256_mul_ps(d, v) : _mm256_fmadd_ps(d, v, blk);
+        }
+        acc = _mm256_fmadd_ps(_mm256_set1_ps(f16(x[i].d)), blk, acc);
+    }
+    return hsum(acc);
+}
 // two 16-value scales of a 32-value chunk as int16 lanes (low half: values 0-15, high half: 16-31)
 inline __m256i sc2(int a, int b) { return _mm256_set_m128i(_mm_set1_epi16((short) b), _mm_set1_epi16((short) a)); }
 // the same from a vector of 16 int16 scales (scale 2c and 2c + 1 the 32-bit element c): chunk c's scale vector
@@ -535,13 +553,14 @@ float dot_simd(int type, int n, const void* w, const void* a) {
         case 39: return s_kv<true>(n, w, a);
         case 40: return s_nvfp4(n, w, a);
         case 42: return s_q2_0(n, w, a);
+        case 41: return s_q1_0(n, w, a);
         default: return NAN;
     }
 }
 bool has_simd(int type) {
     switch (type) {
         case 2: case 3: case 6: case 7: case 8: case 10: case 11: case 12: case 13: case 14: case 16: case 17: case 18:
-        case 19: case 20: case 21: case 22: case 23: case 29: case 39: case 40: case 42:
+        case 19: case 20: case 21: case 22: case 23: case 29: case 39: case 40: case 41: case 42:
             return true;
         default: return false;
     }

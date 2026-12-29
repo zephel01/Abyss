@@ -482,6 +482,29 @@ struct T42 {   // Q2_0: 64 values a block (two sub-blocks), codes - 1
         T20::fin2(p, v, A, B, g, a, b);
     }
 };
+struct T41 {   // Q1_0: 128 values a block (four sub-blocks), a sign bit each: 1 or -1
+    static constexpr int qk = 128, bytes = 18, form = SIGNED, needs_u = 0;
+    using P = T20::P;
+    static void dec(const uint8_t* b, int ns, __m256i* w, __m256i*, P& p) {
+        const __m256i sh = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+        const __m256i bit = _mm256_set1_epi64x((long long) 0x8040201008040201ull);
+        alignas(32) float dw[8] = {};
+        for (int j = 0; j < ns; ++j) {
+            const uint8_t* blk = b + bytes * (j / 4);
+            int32_t q;
+            std::memcpy(&q, blk + 2 + 4 * (j & 3), 4);
+            const __m256i v = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(q), sh), bit);
+            w[j] = _mm256_or_si256(_mm256_cmpeq_epi8(v, _mm256_setzero_si256()), _mm256_set1_epi8(1));   // clear: -1, set: 1
+            dw[j] = hf(blk);
+        }
+        p.dw = _mm256_load_ps(dw);
+    }
+    static __m256 fin(const P& p, const __m256i* v, __m256i A, __m256i B, const TokG& g) { return T20::fin(p, v, A, B, g); }
+    static void fin2(const P& p, const __m256i* v, __m256i A, __m256i B, const TokG& g, __m256& a, __m256& b) {
+        T20::fin2(p, v, A, B, g, a, b);
+    }
+};
 struct T143 {   // PTQ1_0 (PrismML): 128 trits a block in 28 bytes (lane_q81.cpp's dw143 has the layout)
     static constexpr int qk = 128, bytes = 28, form = SIGNED, needs_u = 0;
     using P = T20::P;
@@ -823,7 +846,7 @@ inline __m256 round_away(__m256 r) {   // roundf
 bool lane_q81_avx2_type(int t) noexcept {
     switch (t) {
         case 16: case 17: case 22: case 18: case 21: case 19: case 29: case 23: case 20: case 39: case 8: case 6:
-        case 7: case 42: case 143: case 40: case 10: case 11: case 12: case 13: case 14: case 2: case 3: return true;
+        case 7: case 42: case 41: case 143: case 40: case 10: case 11: case 12: case 13: case 14: case 2: case 3: return true;
         default: return false;
     }
 }
@@ -855,6 +878,7 @@ void lane_q81_avx2_rows(int t, const uint8_t* w, size_t row_bytes, int n, const 
         case 2: rows_any<T2>(w, row_bytes, n, act, nt, out, r0, r1); break;
         case 3: rows_any<T3>(w, row_bytes, n, act, nt, out, r0, r1); break;
         case 42: rows_any<T42>(w, row_bytes, n, act, nt, out, r0, r1); break;
+        case 41: rows_any<T41>(w, row_bytes, n, act, nt, out, r0, r1); break;
         case 143: rows_any<T143>(w, row_bytes, n, act, nt, out, r0, r1); break;
         case 40: rows_any<T40>(w, row_bytes, n, act, nt, out, r0, r1); break;
         case 10: rows_any<T10>(w, row_bytes, n, act, nt, out, r0, r1); break;

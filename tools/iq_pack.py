@@ -1218,6 +1218,9 @@ def main() -> int:
     extra = []
     eng_file = a.engram or (str(src.parent / str(g.metadata["deepseek41.engram.file"]))
                             if "deepseek41.engram.file" in g.metadata else None)
+    # hy_v4_flash the same way (ISTA-DASLab's GSQ-RCO Hy4.1-flash: hy_v4_flash.ple.file names the table's GGUF)
+    if eng_file is None and arch == "hy_v4_flash" and "hy_v4_flash.ple.file" in g.metadata:
+        eng_file = str(src.parent / pathlib.PurePosixPath(str(g.metadata["hy_v4_flash.ple.file"])).name)
     if eng_file is None and arch == "qwen4exp" and "-of-" in src.name:
         # Qwen4 from unsloth: shard 2 holds only the PLE table (per_layer_token_embd), which its repo also ships once as
         # engram/<model>-engram-<type>.gguf_file - taken in place of a missing shard 2 when it is there; ISTA-DASLab's
@@ -1233,8 +1236,8 @@ def main() -> int:
                 eng_file = str(cands[0])
     if eng_file:
         if not pathlib.Path(eng_file).is_file():
-            print("deepseek41: the Engram tables' file %s is missing (download it, or pass --engram <a GGUF with "
-                  "them>)" % eng_file)
+            print("%s: the Engram tables' file %s is missing (download it, or pass --engram <a GGUF with "
+                  "them>)" % (arch, eng_file))
             return 1
         extra.append(eng_file)
         print("%s: the Engram / PLE table from %s" % (arch, eng_file))

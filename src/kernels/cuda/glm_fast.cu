@@ -1179,6 +1179,26 @@ template<> __device__ __forceinline__ float dw<42>(const uint8_t* row, int kbx, 
 template<> struct F<42> { static constexpr int qk = 64, ipb = 2, step = 1, bytes = sizeof(block_q2_0);
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) {
         return dw<42>((const uint8_t*) v, kbx, iqs, load_xv(y + iqs), nullptr); } };
+// Q1_0 (ISTA-DASLab's GSQ-RCO Hy4.1-flash: routed experts): 128 values, one FP16 scale, a sign bit each (1: +d, 0: -d)
+// - a call per q8_1 block (iqs 0..3), the bits spread to signed bytes, an exact integer sum
+__device__ __forceinline__ int q1_0_bytes(uint32_t n) {   // 4 bits -> 4 signed bytes, 1 or -1
+    return __vsub4((int) ((((n & 15u) * 0x00204081u) & 0x01010101u) << 1), 0x01010101);
+}
+template<> __device__ __forceinline__ float dw<41>(const uint8_t* row, int kbx, int iqs, const XV& x, const uint32_t*) {
+    const block_q1_0* b = (const block_q1_0*) row + kbx;
+    const uint16_t* qs = (const uint16_t*) b->qs + iqs * 2;
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const uint32_t q = qs[j];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) sumi = __dp4a(q1_0_bytes(q >> (4 * i)), x.u[4 * j + i], sumi);
+    }
+    return __half2float(b->d) * x.d * (float) sumi;
+}
+template<> struct F<41> { static constexpr int qk = 128, ipb = 4, step = 1, bytes = sizeof(block_q1_0);
+    __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) {
+        return dw<41>((const uint8_t*) v, kbx, iqs, load_xv(y + iqs), nullptr); } };
 // PTQ1_0 (PrismML's Ternary Bonsai, ggml type 143): 128 trits a block in 28 bytes - qs[24] five trits a byte, qh[2] four,
 // then the FP16 scale.  A trit n of byte q is ((uint8_t) (q * 3^n) * 3) >> 8 (0..2, meaning -1..1); qs[0..16) hold
 // elements n * 16 + m (byte m), qs[16..24) 80 + n * 8 + m, qh[h] 120 + n * 2 + h.  A call per q8_1 block (iqs 0..3:
@@ -1362,7 +1382,7 @@ __device__ __forceinline__ float any_row_dot(int type, const void* w, int row, c
         case kTypeQ8F: return row_dot_q8_0f((const uint8_t*) w + (size_t) row * (n_in / 32) * 34, xf, n_in, lane);
 #define GF_CASE(T) case T: return row_dot<T>((const uint8_t*) w + (size_t) row * rbytes<T>(n_in), (const block_q8_1*) xq, n_in, lane);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
-        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
+        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(41) GF_CASE(2) GF_CASE(3) GF_CASE(143)
 #undef GF_CASE
         default: return 0.0f;
     }
@@ -1376,7 +1396,7 @@ __device__ __forceinline__ size_t any_row_bytes(int type, int n_in) {
         case kTypeQ8F: return (size_t) (n_in / 32) * 34;
 #define GF_CASE(T) case T: return rbytes<T>(n_in);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
-        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
+        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(41) GF_CASE(2) GF_CASE(3) GF_CASE(143)
 #undef GF_CASE
         default: return 0;
     }
@@ -1438,7 +1458,7 @@ __device__ __forceinline__ float any_row_dot_part(int type, const void* w, int r
         }
 #define GF_CASE(T) case T: return row_dot_part<T>((const uint8_t*) w + (size_t) row * rbytes<T>(n_in), (const block_q8_1*) xq, n_in, lane, p, split);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
-        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
+        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(41) GF_CASE(2) GF_CASE(3) GF_CASE(143)
 #undef GF_CASE
         default: return 0.0f;
     }
@@ -5690,7 +5710,7 @@ bool mv_supported(int type) { return mv_type_ok(type) == 1; }
 bool moe_supported(int type) {   // moe_gate_up's and moe_down's instantiations
     return type == 10 || type == 11 || type == 12 || type == 13 || type == 14 || type == 16 || type == 17 ||
            type == 18 || type == 19 || type == 20 || type == 21 || type == 22 || type == 23 || type == 29 || type == 39 ||
-           type == 7 || type == 6 || type == 8 || type == 42 || type == 40 || type == 2;   // (2: Q4_0 - Cascade-3's experts)
+           type == 7 || type == 6 || type == 8 || type == 42 || type == 41 || type == 40 || type == 2;   // (2: Q4_0 - Cascade-3's experts)
     //   // (40: NVFP4, its scale_2 in MoeDev::nv_scale)   // (Qwen3.8 GGUFs: unsloth's Q5_1 / Q5_0 / Q8_0, ISTA's Q2_0 down experts)
 }
 
@@ -5728,6 +5748,7 @@ size_t row_bytes(int type, int64_t n_in) {
         case 7: return (size_t) (n_in / 32) * sizeof(block_q5_1);
         case 6: return (size_t) (n_in / 32) * sizeof(block_q5_0);
         case 42: return (size_t) (n_in / 64) * sizeof(block_q2_0);
+        case 41: return (size_t) (n_in / 128) * sizeof(block_q1_0);
         case 143: return (size_t) (n_in / 128) * 28;   // (PTQ1_0)
         case 2: return (size_t) (n_in / 32) * sizeof(block_q4_0);
         case 3: return (size_t) (n_in / 32) * sizeof(block_q4_1);
@@ -7317,7 +7338,7 @@ void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, flo
                                                                      n_ff_sh, sh_out, mc.ca, mc.xq_cs, mc.hq_cs,      \
                                                                      mc.shq_cs, mc.out_cs, cf); break;
         GLMF_GU(16) GLMF_GU(18) GLMF_GU(19) GLMF_GU(23) GLMF_GU(10) GLMF_GU(11) GLMF_GU(17) GLMF_GU(22) GLMF_GU(21) GLMF_GU(29)
-        GLMF_GU(12) GLMF_GU(13) GLMF_GU(14) GLMF_GU(39) GLMF_GU(20) GLMF_GU(7) GLMF_GU(6) GLMF_GU(8) GLMF_GU(42) GLMF_GU(40) GLMF_GU(2)
+        GLMF_GU(12) GLMF_GU(13) GLMF_GU(14) GLMF_GU(39) GLMF_GU(20) GLMF_GU(7) GLMF_GU(6) GLMF_GU(8) GLMF_GU(42) GLMF_GU(41) GLMF_GU(40) GLMF_GU(2)
 #undef GLMF_GU
         default: std::fprintf(stderr, "glm_fast moe_gate_up: type %d unsupported\n", gu_type); return;
     }
@@ -7580,7 +7601,7 @@ __global__ void __launch_bounds__(GU_WARPS * 32) xrows_down_kernel(const uint8_t
 }
 }  // namespace
 
-bool rows_exact_type(int t) { return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 22 || t == 23; }
+bool rows_exact_type(int t) { return t == 41 || t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 22 || t == 23; }
 
 bool rows_experts_exact(int gu_type, int d_type, const uint8_t* base, size_t stride, size_t down_off, const int* light,
                         int n, const int* row_tok, const float* x, int n_tok, int n_embd, int n_ff, float limit, int rlo,
@@ -7597,8 +7618,8 @@ bool rows_experts_exact(int gu_type, int d_type, const uint8_t* base, size_t str
     const dim3 ggu((unsigned) (n_ff / GU_ROWS), (unsigned) n), gdn((unsigned) (n_embd / (GU_WARPS * 2)), (unsigned) n);
 #define XGU(T) case T: xrows_gate_up_kernel<T><<<ggu, GU_WARPS * 32, 0, s>>>(base, stride, ptrs, light, row_tok, xq, n_embd, n_ff, limit, hq, rlo); break;
 #define XDN(T) case T: xrows_down_kernel<T><<<gdn, GU_WARPS * 32, 0, s>>>(base, stride, ptrs, down_off, light, hq, rlo, n_ff, n_embd, out, ld); break;
-    switch (gu_type) { XGU(16) XGU(17) XGU(18) XGU(20) XGU(21) XGU(22) XGU(23) }
-    switch (d_type) { XDN(16) XDN(17) XDN(18) XDN(20) XDN(21) XDN(22) XDN(23) }
+    switch (gu_type) { XGU(41) XGU(16) XGU(17) XGU(18) XGU(20) XGU(21) XGU(22) XGU(23) }
+    switch (d_type) { XDN(41) XDN(16) XDN(17) XDN(18) XDN(20) XDN(21) XDN(22) XDN(23) }
 #undef XGU
 #undef XDN
     launch_check("rows_experts_exact");
@@ -7657,7 +7678,7 @@ void down_impl(int d_type, const MoeDev& d, int k, int n_embd, int n_ff, size_t 
         case T: pdl_launch(moe_down_kernel<T>, grid, 256, 0, s, d, k, n_embd, n_ff, down_off, H, sh_out, out, mc.ca, mc.hq_cs, \
                                                          mc.out_cs, cf); break;
         GLMF_DN(16) GLMF_DN(18) GLMF_DN(19) GLMF_DN(23) GLMF_DN(10) GLMF_DN(11) GLMF_DN(17) GLMF_DN(22) GLMF_DN(21) GLMF_DN(29)
-        GLMF_DN(12) GLMF_DN(13) GLMF_DN(14) GLMF_DN(39) GLMF_DN(20) GLMF_DN(7) GLMF_DN(6) GLMF_DN(8) GLMF_DN(42) GLMF_DN(40) GLMF_DN(2)
+        GLMF_DN(12) GLMF_DN(13) GLMF_DN(14) GLMF_DN(39) GLMF_DN(20) GLMF_DN(7) GLMF_DN(6) GLMF_DN(8) GLMF_DN(42) GLMF_DN(41) GLMF_DN(40) GLMF_DN(2)
 #undef GLMF_DN
         default: std::fprintf(stderr, "glm_fast moe_down: type %d unsupported\n", d_type); return;
     }

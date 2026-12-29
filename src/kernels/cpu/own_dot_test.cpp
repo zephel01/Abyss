@@ -77,7 +77,7 @@ void check(bool ok, const std::string& what) {
     }
 }
 
-const int kTypes[] = {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 40, 42};
+const int kTypes[] = {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 40, 41, 42};
 }  // namespace
 
 int main(int argc, char** argv) {
