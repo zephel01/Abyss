@@ -181,7 +181,7 @@ numpy の参照と、短いプロンプトで top-1 が一致（位置ごとの 
 
 Tencent の Hy4-flash の後継です（v1.3.297。Tencent Hy License 1.0）。構造・トークナイザー・チャットテンプレートは同じで重みだけが
 新しくなりました。セットアップは [Xylolabs/Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF) を
-コミット `0cfc1717` に固定します。NVIDIA、GPU 1 枚、ドラフターなし。画像も、Xylolabs の Hy4.1 用エンコーダー（`mmproj-Hy4.1-flash-BF16.gguf`、1.04 GB）で
+コミット `0cfc1717` に固定します。NVIDIA、GPU 1 枚、v1.3.322 から DFly2.1 の下書き役つき（下記）。画像も、Xylolabs の Hy4.1 用エンコーダー（`mmproj-Hy4.1-flash-BF16.gguf`、1.04 GB）で
 使えます。作りは Hy4 と同じですが重みが学習し直されているので、Hy4-flash のエンコーダーは代わりになりません。
 （新聞の見出しと日付、写真の説明を英語と日本語で確認）。ツール呼び出しも使えます（v1.3.297 から `hy4` でも）。
 

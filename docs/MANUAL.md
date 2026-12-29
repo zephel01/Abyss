@@ -2227,10 +2227,15 @@ path: a newspaper's headline and date read right, a photo described in English a
 
 `./setup-deepseek.sh --model hy41` (Xylolabs' IQ2_M, 91.9 GB) writes `abyss-hy41-iq2_m.json` with [Hy4-flash](#hy4-flash-beta)'s
 settings: a 65,536 context, temperature 0.9, top_p 1.0, `STRATA_GLM_RAM_GB` = RAM - 34 GB. The engine path and its `STRATA_HY4_*`
-settings are Hy4-flash's. Images are asked for as there, with Hy4.1's own encoder. NVIDIA only, one GPU, no drafts. What was measured: [MODELS](MODELS.md#hy41-flash-beta).
+settings are Hy4-flash's. Images are asked for as there, with Hy4.1's own encoder. NVIDIA only, one GPU. From v1.3.322 the
+DFly2.1 drafter drafts up to 7 tokens a step (setup downloads it beside the model, 0.91 GB; `STRATA_HY4_DFLY`). What was measured: [MODELS](MODELS.md#hy41-flash-beta).
 
 `--model hy41-abl` (v1.3.298) is orcarouter's abliterated `Mix-128G` (137.9 GB; gated: accept the terms on the repo's page first) with the same
-settings and the same image encoder; it writes `abyss-hy41-abl-mix-128g.json`. Slower than `hy41`: 32-37 tok/s against 58-60.
+settings and the same image encoder; it writes `abyss-hy41-abl-mix-128g.json`. Slower than `hy41`: 32-37 tok/s against 58-60. The drafter is not
+set up for it (not measured with its weights).
+
+`--model hy41-gsq` (v1.3.322) is ISTA-DASLab's GSQ-RCO GGUFs, `--quant IQ2_S` (default), `IQ2_XXS`, `Q2_K_XL` or `Q3_K_S`: 44-69 GB of model and a
+separate Engram file of 126.7 GB (BF16, shared by the four sizes, read from the SSD). Same settings, drafter and image encoder.
 
 ## Raon-1 mini (beta, v1.3.211)
 

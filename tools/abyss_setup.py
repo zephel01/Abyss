@@ -4889,12 +4889,16 @@ def main() -> int:
         else:
             S.ok(f"RAM {S.ram_gb():.0f} GB (the {quant} file is ~{model['gb']} GB, made for a 32 GB GPU + 96 GB RAM: the experts "
                  "that do not fit there and the Engram table are read from the SSD - keep the model on a fast NVMe)")
-        S.say("  Hy4-flash 32G96G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 52.2 tok/s;"
-              if a.model == "hy4" else
-              "  Hy4.1-flash abliterated Mix-128G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 32-37 tok/s;"
-              if a.model == "hy41-abl" else
-              "  Hy4.1-flash IQ2_M on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 48-64 tok/s;")
-        S.say("  the missed experts ran on a Ryzen AI Max+ 395's LPDDR5X - a dual-channel DDR5 desktop computes them slower")
+        if a.model == "hy41-gsq":
+            S.say("  Hy4.1-flash GSQ-RCO on an RTX 5090 + a Ryzen 9 9950X (dual-channel DDR5), with the drafter: IQ2_XXS 121, "
+                  "IQ2_S 99 tok/s")
+        else:
+            S.say("  Hy4-flash 32G96G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 52.2 tok/s;"
+                  if a.model == "hy4" else
+                  "  Hy4.1-flash abliterated Mix-128G on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 32-37 tok/s;"
+                  if a.model == "hy41-abl" else
+                  "  Hy4.1-flash IQ2_M on an RTX 5090 (PCIe Gen4 x4) + a 60 GB RAM tier decoded 48-64 tok/s before the drafter;")
+            S.say("  the missed experts ran on a Ryzen AI Max+ 395's LPDDR5X - a dual-channel DDR5 desktop computes them slower")
         if (gpus[0].get("vram_gb") or 0) < 30 or S.ram_gb() < 90:
             S.warn(f"{model['title']} {quant} is measured on a 32 GB GPU + 94 GB RAM only: with less, more experts come from the "
                    "SSD (slower)")

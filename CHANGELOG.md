@@ -7,6 +7,19 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.322 - 2026-12-30
+
+**Hy4.1-flash writes 1.6 - 1.8x as fast with the DFly2.1 drafter, ISTA-DASLab's GSQ-RCO files are registered, and Qwen4 and Qwen3.8-27B read prompts faster (NVIDIA).**
+- Hy4.1-flash: a drafter proposes up to 7 tokens a step and a verify window checks them, so the tokens kept are the model's (`STRATA_HY4_DFLY`, `STRATA_HY4_DFLY_N`;
+  `STRATA_HY4_WINDOW=0`: as before). Setup downloads it beside the model (0.91 GB) for `hy41` and `hy41-gsq`; it takes 0.87 GB of VRAM. RTX 5090, six prompts of 256
+  tokens through the server, geometric mean, tok/s: GSQ-RCO IQ2_XXS 66 -> 121, IQ2_S 62 -> 99. With `STRATA_DETERMINISTIC=1` the text was the same with and without the
+  drafter on 5 of 5 prompts. The forward is adapted from Basalt (MIT, `third_party/basalt`).
+- Hy4 / Hy4.1 without the drafter: k_b / v_b are read as stored (BF16), which leaves room for ~1,700 more experts in VRAM (IQ2_XXS), the same text.
+- `--model hy41-gsq`: [ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF), `--quant IQ2_S` (default), `IQ2_XXS`, `Q2_K_XL`, `Q3_K_S`, with
+  the Q1_0 type and the separate 126.7 GB Engram file.
+- Weight unpacking for Q2_K, Q3_K and the i-quants is 3 - 20x faster (the same values), and Qwen4's prompt attention has a kernel of its own. Prompt reading on the RTX 5090,
+  tok/s: Qwen4-35B-A3B 32K 20,170 -> 21,670; Qwen3.8-27B 4K 6,240 -> 7,070, 32K 5,870 -> 6,050. The answers were identical on the 4 models checked.
+
 ## v1.3.321 - 2026-12-29
 
 **Ornith reads prompts 20 - 24% faster, Flash-Next and Qwen4 up to 5% (NVIDIA RTX 50 series); Qwen4 and Flash-Next faster on AMD RDNA4.**

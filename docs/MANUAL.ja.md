@@ -2117,10 +2117,15 @@ RTX 5090（Gen4 x4）+ RAM 段 60 GB、iGPU レーンなし、459 トークン�
 
 `./setup-deepseek.sh --model hy41`（Xylolabs の IQ2_M、91.9 GB）は、[Hy4-flash](#hy4-flashベータ) と同じ設定で `abyss-hy41-iq2_m.json` を
 書きます: 文脈 65,536、temperature 0.9、top_p 1.0、`STRATA_GLM_RAM_GB` = RAM − 34 GB。エンジンの経路と `STRATA_HY4_*` の設定も
-Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚、ドラフトなし。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
+Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚。v1.3.322 から
+DFly2.1 の下書き役が 1 ステップに最大 7 トークンを下書きします（セットアップがモデルの隣に取得、0.91 GB。`STRATA_HY4_DFLY`）。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
 
 `--model hy41-abl`（v1.3.298）は、orcarouter の abliterated `Mix-128G`（137.9 GB。ゲート付きなので、先にリポジトリのページで条件に同意）です。設定と画像の
-エンコーダーは同じで、`abyss-hy41-abl-mix-128g.json` を書きます。`hy41` より遅く、58〜60 に対して 32〜37 tok/s です。
+エンコーダーは同じで、`abyss-hy41-abl-mix-128g.json` を書きます。`hy41` より遅く、58〜60 に対して 32〜37 tok/s です。下書き役は
+入れません（この重みでは未計測）。
+
+`--model hy41-gsq`（v1.3.322）は、ISTA-DASLab の GSQ-RCO 版 GGUF です。`--quant` は `IQ2_S`（標準）、`IQ2_XXS`、`Q2_K_XL`、`Q3_K_S`。モデルは 44〜69 GB で、別に
+126.7 GB の Engram ファイル（BF16、4 サイズ共通、SSD から読む）があります。設定、下書き役、画像のエンコーダーは同じです。
 
 ## Raon-1 mini（ベータ、v1.3.211）
 

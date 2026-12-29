@@ -185,7 +185,7 @@ the config, [MANUAL](MANUAL.md#hy4-flash-beta)).
 
 Tencent's successor to Hy4-flash (v1.3.297; Tencent Hy License 1.0): the same architecture, tokenizer and chat template with new
 weights. The setup pins [Xylolabs/Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF)
-at commit `0cfc1717`. NVIDIA, one GPU, no drafter. Images too, with their Hy4.1 encoder (`mmproj-Hy4.1-flash-BF16.gguf`, 1.04 GB):
+at commit `0cfc1717`. NVIDIA, one GPU, with the DFly2.1 drafter from v1.3.322 (below). Images too, with their Hy4.1 encoder (`mmproj-Hy4.1-flash-BF16.gguf`, 1.04 GB):
 the tower is Hy4's with retrained weights, so Hy4-flash's encoder file is not interchangeable with it (checked: a
 newspaper's headline and date, a photo in English and Japanese). Tool calls work, also on `hy4` (v1.3.297).
 
