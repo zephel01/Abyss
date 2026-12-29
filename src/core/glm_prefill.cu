@@ -4094,16 +4094,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     const auto q4_mix = [&](int il, int w, const float* out, const float* inj_prev, float* inj_out, bool combine_only) {
         const auto& H = F->L[(size_t) il].hc4[w];
         const int HE = g.hc * E, LR = g.hc_lr;
-        // STRATA_Q4X_HC_FP16 (default on; CUDA): the normed streams written once, as FP16.  STRATA_Q4X_HC_SUB: rows a pass
+        // STRATA_Q4X_HC_FP16 (default on): the normed streams written once, as FP16.  STRATA_Q4X_HC_SUB: rows a pass
         // (0: the mixers' sub-batch; RTX 5090, 32K: 256 / 512 / 1024 rows 10.7 / 11.2 / 11.4K tok/s)
-#if defined(STRATA_USE_HIP)
-        constexpr bool x16_only = false;
-        const int hsub = S->sub;
-#else
         static const bool x16_only = [] { const char* v = getenv("STRATA_Q4X_HC_FP16"); return v == nullptr || std::atoi(v) != 0; }();
         static const int hs_env = [] { const char* v = getenv("STRATA_Q4X_HC_SUB"); return v != nullptr ? std::atoi(v) : 0; }();
         const int hsub = hs_env > 0 ? std::min(hs_env, S->sub) : S->sub;
-#endif
         for (int t0 = 0; t0 < T; t0 += hsub) {
             const int tn = std::min(hsub, T - t0);
             Carve c{S->uni};
@@ -4296,7 +4291,11 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             // gathered copy)
             // STRATA_Q4X_QSA_ROW: each row over its own selection on tensor cores (qsa_row_attn.hpp; 1 / 0: on / off)
             static const int row_env = [] { const char* v = getenv("STRATA_Q4X_QSA_ROW"); return v == nullptr ? -1 : std::atoi(v); }();
+#if defined(STRATA_USE_HIP)
+            const bool by_row = row_env != 0;   // (gfx12, where q4x_qsa_setup found the kernel; the union kernel is CUDA's)
+#else
             const bool by_row = row_env >= 0 ? row_env != 0 : g.n_head == 12 * g.attn_head_kv;
+#endif
             if (by_row && F->q4_pf_union != nullptr &&
                 k::qsa_row_attn(q + (size_t) (nd + r0) * HDq, Ly.kc, Ly.vc, F->q4_pf_ids, st, F->q4_cap, ng, g.n_head,
                                 g.attn_head_kv, D, scale, ao + (size_t) (nd + r0) * HDq, s)) {

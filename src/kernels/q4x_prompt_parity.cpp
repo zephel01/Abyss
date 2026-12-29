@@ -248,7 +248,8 @@ int main(int argc, char** argv) {
     ok &= attention(12288, 256, 0.8, 1, reps, rng);
     ok &= attention(20000, 61, 0.0, 3, reps, rng);
     ok &= attention(4096, 3, 0.5, 1, reps, rng);
-    for (int gh : {8, 12}) {
+    for (int gh : {8, 12, 16}) {
+        if (!k::qsa_row_attn_ok(gh * 2, 2, 256)) { std::printf("by row: no kernel for %d heads a KV head here\n", gh); continue; }
         ok &= attention(32768, 256, 0.9, 1, reps, rng, true, gh);
         ok &= attention(32768, 256, 0.9, 8, reps, rng, true, gh);
         ok &= attention(20000, 61, 0.0, 3, reps, rng, true, gh);

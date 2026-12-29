@@ -22,6 +22,7 @@
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_group_attn.hpp"
+#include "strata/kernels/qsa_row_attn.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/qsa27.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
@@ -563,6 +564,12 @@ bool Glm5Model::q4x_qsa_setup(std::string& err) {
         const bool grouped = g.n_head == 8 * g.attn_head_kv;   // (by row: no scratch, the pointer only says "on")
         dm(&F->q4_pf_union, grouped ? k::qsa_group_scratch_bytes(F->q4_grp, F->q4_cap) : 256);
         if (grouped) shared_part = k::qsa_group_part_floats(F->q4_grp, g.n_head);
+    }
+#else
+    // (AMD gfx12: every row over its own cells on the matrix cores, whatever the heads a KV head)
+    if (share && q35_kv_ == 0 && k::qsa_row_attn_ok(g.n_head, g.attn_head_kv, g.head_dim)) {
+        if (ctx <= 262144) F->q4_grp = 256;
+        dm(&F->q4_pf_union, 256);
     }
 #endif
     dm(&F->q4_pf_scores, (size_t) F->q4_grp * F->q4_max_blocks * 4);

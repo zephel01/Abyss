@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 
 #include <cstdio>
+#include <cstring>
 
 namespace strata::kernels {
 namespace {
@@ -265,10 +266,180 @@ qsa_row_attn_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc
 #endif
 }
 
+#if defined(__HIPCC__)
+// ---- RDNA4: the same block on the matrix cores (v_wmma_f32_16x16x16_f16, wave32), in place of the mma.sync / cp.async
+// body above.  An operand lane l holds k 8 (l / 16) .. + 7 of row l % 16, a result lane D[8 (l / 16) + e][l % 16] (own_gemm.cu's
+// gfx12 layout).  The heads are the products' first side, so a lane owns eight heads of one cell (the scores), then the
+// same eight heads of one dim (the sums): the softmax's scale is the lane's own.  K and V go from memory to the operand
+// registers, each byte loaded once a tile: K by cell, and V as 16-byte pieces of eight dims, the lane's row of eight
+// products at once (the sums' dim order is free: product 8 b + p, lane row r is dim 128 b + 8 r + p).
+typedef _Float16 rh8 __attribute__((ext_vector_type(8)));
+typedef float rf8 __attribute__((ext_vector_type(8)));
+constexpr int AW = 4, AT = AW * 32;
+
+__device__ __forceinline__ rf8 mm16(rh8 a, rh8 b, rf8 c) {
+#if defined(__GFX12__)
+    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
+#else
+    __builtin_trap();   // (the host asks for gfx12)
+    return c;
+#endif
+}
+// v of the lane N to the right in its half of the wave (a ring of 16)
+template <int N>
+__device__ __forceinline__ float ror16(float v) {
+#if defined(__GFX12__)
+    const int i = __builtin_bit_cast(int, v);
+    return __builtin_bit_cast(float, __builtin_amdgcn_update_dpp(i, i, 0x120 + N, 0xf, 0xf, true));
+#else
+    return v;
+#endif
+}
+__device__ __forceinline__ float max16(float v) {
+    v = fmaxf(v, ror16<8>(v));
+    v = fmaxf(v, ror16<4>(v));
+    v = fmaxf(v, ror16<2>(v));
+    return fmaxf(v, ror16<1>(v));
+}
+__device__ __forceinline__ float sum16(float v) {
+    v += ror16<8>(v);
+    v += ror16<4>(v);
+    v += ror16<2>(v);
+    return v + ror16<1>(v);
+}
+__device__ __forceinline__ rh8 ld8(const void* p) { return *reinterpret_cast<const rh8*>(p); }
+
+template <int G>
+__global__ void __launch_bounds__(AT) qsa_row_attn_wmma_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc,
+                                                               const uint16_t* __restrict__ vc, const int32_t* __restrict__ ids,
+                                                               const int32_t* __restrict__ steps, int cap, int n_head_kv,
+                                                               float scale_log2, float* __restrict__ out) {
+    __shared__ __align__(16) _Float16 sq[16][HD];
+    __shared__ __align__(16) _Float16 sp[AW][16][16];
+    __shared__ __align__(16) float mrg[16][HD];
+    __shared__ float qmax[AW], sm[AW][16], sl[AW][16];
+    const int kvh = blockIdx.x, qi = blockIdx.y, n_head = n_head_kv * G;
+    q += ((size_t) qi * n_head + kvh * G) * HD;
+    out += ((size_t) qi * n_head + kvh * G) * HD;
+    ids += (size_t) qi * cap;
+    const int n = steps[(size_t) qi * 4 + 3];
+    const int t = threadIdx.x, lane = t & 31, w = t >> 5, r16 = lane & 15, h0 = (lane >> 4) * 8;
+
+    // q times a power of two: the block's largest value near 2^14 in FP16; the heads past G are zero rows
+    float qm = 0.0f;
+    for (int i = t; i < G * HD; i += AT) qm = fmaxf(qm, fabsf(q[i]));
+    qm = max16(qm);
+    qm = fmaxf(qm, __shfl_xor_sync(0xffffffffu, qm, 16));
+    if (lane == 0) qmax[w] = qm;
+    __syncthreads();
+    qm = fmaxf(fmaxf(qmax[0], qmax[1]), fmaxf(qmax[2], qmax[3]));
+    int qe = 0;
+    if (qm > 0.0f) frexpf(qm, &qe);
+    const float qup = ldexpf(1.0f, 14 - qe), qdown = ldexpf(scale_log2, qe - 14);
+    for (int i = t; i < 16 * HD; i += AT) sq[i / HD][i % HD] = (_Float16) (i < G * HD ? q[i] * qup : 0.0f);
+    __syncthreads();
+
+    rf8 o[16], m, l;
+#pragma unroll
+    for (int b = 0; b < 16; ++b) o[b] = 0.0f;
+    m = -INFINITY;
+    l = 0.0f;
+    for (int c0 = w * TILE; c0 < n; c0 += AW * TILE) {
+        const size_t kat = ((size_t) ids[min(c0 + r16, n - 1)] * n_head_kv + kvh) * HD + h0;
+        size_t vat[8];
+#pragma unroll
+        for (int e = 0; e < 8; ++e) vat[e] = ((size_t) ids[min(c0 + h0 + e, n - 1)] * n_head_kv + kvh) * HD + r16 * 8;
+        rh8 kk[16];
+#pragma unroll
+        for (int b = 0; b < 16; ++b) kk[b] = ld8(kc + kat + 16 * b);
+        rf8 s = 0.0f;   // [head h0 + e], this lane's cell
+#pragma unroll
+        for (int b = 0; b < 16; ++b) s = mm16(ld8(&sq[r16][16 * b + h0]), kk[b], s);
+        const bool in = c0 + r16 < n;
+        rf8 al;
+        bool one = true;
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            s[e] = in ? s[e] * qdown : -INFINITY;
+            const float mn = fmaxf(m[e], max16(s[e]));
+            al[e] = m[e] == -INFINITY ? 0.0f : exp2f(m[e] - mn);
+            one = one && al[e] == 1.0f;
+            const float p = in ? exp2f(s[e] - mn) : 0.0f;
+            l[e] = l[e] * al[e] + p;
+            m[e] = mn;
+            sp[w][h0 + e][r16] = (_Float16) p;
+        }
+        if (!one)
+#pragma unroll
+            for (int b = 0; b < 16; ++b) o[b] *= al;
+        __syncwarp();
+        const rh8 pa = ld8(&sp[w][r16][h0]);
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            rh8 v[8];
+#pragma unroll
+            for (int e = 0; e < 8; ++e) v[e] = ld8(vc + vat[e] + 128 * b);
+#pragma unroll
+            for (int p = 0; p < 8; ++p) {
+                const rh8 x = {v[0][p], v[1][p], v[2][p], v[3][p], v[4][p], v[5][p], v[6][p], v[7][p]};
+                o[8 * b + p] = mm16(pa, x, o[8 * b + p]);
+            }
+        }
+        __syncwarp();   // (sp is read)
+    }
+
+    // the four partial softmaxes, each rescaled to the common maximum, added in the waves' order
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const float x = sum16(l[e]);
+        if (r16 == 0) {
+            sm[w][h0 + e] = m[e];
+            sl[w][h0 + e] = x;
+        }
+    }
+    __syncthreads();
+    rf8 f, inv;
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        float M = -INFINITY, L = 0.0f;
+#pragma unroll
+        for (int x = 0; x < AW; ++x) M = fmaxf(M, sm[x][h0 + e]);
+#pragma unroll
+        for (int x = 0; x < AW; ++x) L += sm[x][h0 + e] == -INFINITY ? 0.0f : sl[x][h0 + e] * exp2f(sm[x][h0 + e] - M);
+        inv[e] = L > 0.0f ? 1.0f / L : 0.0f;
+        f[e] = m[e] == -INFINITY ? 0.0f : exp2f(m[e] - M);
+    }
+#pragma unroll
+    for (int x = 0; x < AW; ++x) {
+        if (x == w)
+#pragma unroll
+            for (int e = 0; e < 8; ++e)
+                if (h0 + e < G)
+#pragma unroll
+                    for (int b = 0; b < 2; ++b)
+#pragma unroll
+                        for (int p = 0; p < 8; ++p) {
+                            const int d = 128 * b + 8 * r16 + p;
+                            const float y = o[8 * b + p][e] * f[e] + (x > 0 ? mrg[h0 + e][d] : 0.0f);
+                            if (x < AW - 1) mrg[h0 + e][d] = y;
+                            else out[(size_t) (h0 + e) * HD + d] = y * inv[e];
+                        }
+        __syncthreads();
+    }
+}
+#endif
+
 template <int G>
 bool ready() {
 #if defined(__HIPCC__)
-    return false;
+    static int state[64] = {};   // 0 unknown, 1 yes, 2 no
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+    if (state[dev] == 0) {
+        hipDeviceProp_t p;
+        state[dev] = hipGetDeviceProperties(&p, dev) == hipSuccess && std::strncmp(p.gcnArchName, "gfx12", 5) == 0 ? 1 : 2;
+    }
+    return state[dev] == 1;
 #else
     static int state[64] = {};   // 0 unknown, 1 yes, 2 no
     int dev = 0;
@@ -286,18 +457,33 @@ bool ready() {
 }
 }  // namespace
 
+bool qsa_row_attn_ok(int n_head, int n_head_kv, int head_dim) {
+    if (head_dim != HD) return false;
+#if defined(__HIPCC__)
+    return (n_head == 8 * n_head_kv || n_head == 12 * n_head_kv || n_head == 16 * n_head_kv) && ready<0>();
+#else
+    return (n_head == 12 * n_head_kv && ready<12>()) || (n_head == 8 * n_head_kv && ready<8>());
+#endif
+}
 bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
                   int rows, int n_head, int n_head_kv, int head_dim, float scale, float* out, cudaStream_t s) {
     if (rows <= 0) return true;
     if (head_dim != HD || cap <= 0) return false;
     const dim3 grid((unsigned) n_head_kv, (unsigned) rows);
     const float sl2 = scale * 1.4426950408889634f;
+#if defined(__HIPCC__)
+    if (!qsa_row_attn_ok(n_head, n_head_kv, head_dim)) return false;
+    if (n_head == 16 * n_head_kv) qsa_row_attn_wmma_kernel<16><<<grid, AT, 0, s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
+    else if (n_head == 12 * n_head_kv) qsa_row_attn_wmma_kernel<12><<<grid, AT, 0, s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
+    else qsa_row_attn_wmma_kernel<8><<<grid, AT, 0, s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
+#else
     if (n_head == 12 * n_head_kv && ready<12>())
         qsa_row_attn_kernel<12><<<grid, THREADS, sizeof(Smem), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
     else if (n_head == 8 * n_head_kv && ready<8>())
         qsa_row_attn_kernel<8><<<grid, THREADS, sizeof(Smem), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
     else
         return false;
+#endif
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) std::fprintf(stderr, "qsa_row_attn: %s\n", cudaGetErrorString(e));
     return e == cudaSuccess;

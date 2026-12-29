@@ -15,9 +15,12 @@
 
 namespace strata::kernels {
 
+/// whether this device has a kernel for the shape: CUDA sm_80 and newer, 8 or 12 query heads a KV head; AMD gfx12 (matrix
+/// cores, a kernel of its own in the same file), 8, 12 or 16
+bool qsa_row_attn_ok(int n_head, int n_head_kv, int head_dim);
+
 /// q [rows][n_head][256], kc / vc FP16 [cell][n_head_kv][256], ids [rows][cap], steps [rows][4] (width last) -> out
-/// [rows][n_head][256]. False (nothing launched): another shape than 8 or 12 query heads a KV head of 256 dims, a card
-/// before sm_80 or without the shared memory, HIP.
+/// [rows][n_head][256]. False (nothing launched): a shape or a device qsa_row_attn_ok declines.
 bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
                   int rows, int n_head, int n_head_kv, int head_dim, float scale, float* out, cudaStream_t s);
 
