@@ -176,6 +176,8 @@ void bench(hipblasHandle_t hb, bool lib, bool small) {
         {4096, 512, 4096, HIP_R_16F},  {512, 2048, 4096, HIP_R_16F},  {4096, 4096, 1536, HIP_R_16F},
         {2048, 2048, 2048, HIP_R_16BF}, {64, 2048, 4096, HIP_R_32F},  {256, 2048, 3072, HIP_R_32F},
         {2048, 2048, 2048, HIP_R_32F},
+        {8192, 1024, 2048, HIP_R_16F}, {2048, 1024, 4096, HIP_R_16F}, {256, 1024, 8192, HIP_R_16F},   // qwen4exp's sub-batches
+        {4, 1024, 8192, HIP_R_16F},    {32, 1024, 2048, HIP_R_16F},
     };
     std::vector<S> shapes;
     if (small) shapes.assign(std::begin(small_shapes), std::end(small_shapes));
@@ -258,6 +260,9 @@ int main(int argc, char** argv) {
             cases.push_back({512, 300, 4096, 0, 0, 0, 1, in, out, 1.0f, 0.0f});
             cases.push_back({257, 129, 1000, 0, 8, 0, 3, in, out, 0.125f, 1.0f});   // batched
             cases.push_back({64, 1100, 576, 0, 0, 0, 2, in, out, 1.0f, 0.0f});
+            cases.push_back({4, 300, 8192, 0, 0, 0, 1, in, out, 1.0f, 0.0f});        // few weight rows, k split
+            cases.push_back({31, 77, 1024, 0, 8, 3, 2, in, out, 0.5f, 1.0f});
+            cases.push_back({250, 130, 4096, 0, 0, 2, 1, in, out, 1.0f, 1.0f});
             cases.push_back({200, 50, 0, 0, 0, 0, 1, in, out, 1.0f, 1.0f});   // k = 0: C = beta C
         }
     }

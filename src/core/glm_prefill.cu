@@ -1653,7 +1653,6 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         std::fprintf(stderr, "glm prefill: CUDA%d experts without MMQ (IQ1_M ...) decoded to FP16 once each, then cuBLAS\n", dev_);
     const int64_t w16_elems = wsc.first, w32_elems = wsc.second;
     int64_t wc_elems = 0;
-#if !defined(STRATA_USE_HIP)
     // STRATA_Q4X_WCACHE=0: every sub-batch widens the weights again (the same bits, ~85 MB less borrowed)
     if (const char* v = getenv("STRATA_Q4X_WCACHE"); g.q4x && (v == nullptr || std::atoi(v) != 0)) {
         const int64_t gdn = (int64_t) g.ssm_conv_dim() + 2 * (int64_t) g.ssm_inner + 2 * (int64_t) g.ssm_v_heads,
@@ -1661,7 +1660,6 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         wc_elems = E * std::max(gdn, att) + 2 * (int64_t) g.hc * E * (2 * (int64_t) g.hc_lr + g.hc) +
                    3 * E * (int64_t) g.n_ff_exp * std::max(1, g.n_shared) + 4096;
     }
-#endif
     S->wc_elems = wc_elems;
     const size_t ws_bytes = kPfWorkspace;
     // ---- the chunk T, as Strata's --prefill (the config's args; STRATA_GLM_PREFILL, unset = auto).  `auto`: the
