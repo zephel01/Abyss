@@ -210,6 +210,18 @@ RAM tier 60 GB, thinking off:
 The use tests are within noise of each other, but stray English words in Japanese answers are more frequent than in ours. The KL's reference is Q8_0 with the Engram table in IQ4_NL (every file here has the same
 table type), not the BF16 weights, and its Japanese part is unrelated web sentences: compare the columns with each other, not other tables.
 
+**The drafter and ISTA-DASLab's GSQ-RCO files (v1.3.322).** `./setup-deepseek.sh --model hy41-gsq --download-model` takes
+[ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF) at commit `3391f588`: a model file of the size you choose and
+one Engram file (126.7 GB, BF16, read from the SSD) for all of them. Their DFly2.1 drafter (0.91 GB) is set up with it and with `hy41`; the tokens kept are the
+model's. RTX 5090 + Ryzen 9 9950X (dual-channel DDR5), 256 tokens through the server, geometric mean of six prompts; facts as in the table above, with the drafter:
+
+| `--quant` | model file | decode without -> with the drafter | prompts 4K / 32K | Japanese facts, temp 0.9 / temp 0 | passcodes up to 33K |
+| --- | --- | --- | --- | --- | --- |
+| `IQ2_XXS` | 44.4 GB | 66 -> 121 tok/s | 2,720 / 3,140 tok/s | 183 of 198 / 90 of 99 | 7 of 7 |
+| `IQ2_S` (default) | 54.1 GB | 62 -> 99 tok/s | 2,500 / 3,060 tok/s | 183 of 198 / 95 of 99 | 7 of 7 |
+@@ROWS@@
+Japanese prose gains less than code: six Japanese prompts of 200 tokens, two runs, 79 -> 88 tok/s (`IQ2_XXS`) and 68 -> 72 (`hy41`); `hy41` on code 64 -> 95.
+
 **orcarouter's abliterated (v1.3.298).** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
 `Mix-128G` (137.9 GB, of it 44.5 GB the Engram table, read from the SSD) at commit `eaf181ff`: refusals removed by its maker. Gated: accept
 the terms on the repo's page first. The image encoder is Xylolabs' above (the maker left the image tower as it was). It is slower than

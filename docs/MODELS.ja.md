@@ -206,6 +206,18 @@ RAM 段 60 GB、思考なし:
 使用テストの差は誤差の範囲です。ただし、日本語の答えに英語の単語が混じる回数は、自作より多めです。KL の基準は BF16 の重みではなく、Engram の表を IQ4_NL にした Q8_0 です（どのファイルの表も同じ型）。
 日本語の部分はつながりのない Web の短文なので、この表の列どうしだけを比べてください。
 
+**下書き役と ISTA-DASLab の GSQ-RCO 版（v1.3.322）。** `./setup-deepseek.sh --model hy41-gsq --download-model` は
+[ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF)（コミット `3391f588`）から、選んだサイズのモデルと、
+全サイズ共通の Engram ファイル（126.7 GB、BF16、SSD から読む）を取得します。同じ配布元の DFly2.1 の下書き役（0.91 GB）は、これと `hy41` に入ります。残る
+トークンは本体のものです。RTX 5090 ＋ Ryzen 9 9950X（DDR5 2 チャンネル）、サーバー経由で 256 トークン、6 問の幾何平均。事実の問いは上の表と同じもので、下書きあり:
+
+| `--quant` | モデル | 生成 下書きなし → あり | プロンプト 4K / 32K | 日本語の事実、temp 0.9 / temp 0 | 暗証番号（3.3 万トークンまで） |
+| --- | --- | --- | --- | --- | --- |
+| `IQ2_XXS` | 44.4 GB | 66 → 121 tok/s | 2,720 / 3,140 tok/s | 198 中 183 / 99 中 90 | 7 中 7 |
+| `IQ2_S`（標準） | 54.1 GB | 62 → 99 tok/s | 2,500 / 3,060 tok/s | 198 中 183 / 99 中 95 | 7 中 7 |
+@@ROWS@@
+日本語の文章はコードより伸びが小さめです: 日本語 6 問（200 トークン、2 回）で 79 → 88 tok/s（`IQ2_XXS`）、68 → 72（`hy41`）。`hy41` のコードは 64 → 95。
+
 **orcarouter の abliterated（v1.3.298）。** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
 の `Mix-128G`（137.9 GB。うち 44.5 GB は SSD から読む Engram の表）をコミット `eaf181ff` に固定します。配布元が拒否を取り除いた版です。
 ゲート付きなので、先にリポジトリのページで条件に同意してください。画像のエンコーダーは上の Xylolabs のものを使います（配布元は画像側を変えていません）。
