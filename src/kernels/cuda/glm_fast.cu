@@ -1638,6 +1638,46 @@ __global__ void __launch_bounds__(256) mv_kernel_gs(const __grid_constant__ MvBa
         J.y[row] = J.alpha * t + (J.bias ? J.bias[row] : 0.0f);
     }
 }
+
+// ... and against NC activations (HIP's mvn_mv for a call mv() fuses into mv_kernel_gs): each column's parts exactly as
+// mv_kernel_gs makes them for one activation (the same any_row_dot_part, the parts added in order) - the row comes
+// from L2 for the second column on, but the window's small mixed calls are one launch instead of one a column
+template<int SPLIT, int NC>
+__global__ void __launch_bounds__(256) mvn_kernel_gs(const __grid_constant__ MvBatch b) {
+    constexpr int RPB = MV_ROWS / SPLIT;
+    __shared__ float s_part[NC][MV_ROWS];
+    const int bid = blockIdx.x;
+    int ji = 0;
+    while (ji < b.n - 1 && bid >= b.blk_end[ji]) ++ji;
+    const MvJob& J = b.j[ji];
+    const int blk0 = ji ? b.blk_end[ji - 1] : 0;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int row = (bid - blk0) * RPB + warp / SPLIT, part = warp % SPLIT;
+    const bool f = J.type == kTypeBF16 || J.type == kTypeF32;
+    const size_t xs = J.xs ? (size_t) J.xs : (size_t) (f ? J.n_in : J.n_in / 32);
+    const size_t ys = J.ys ? (size_t) J.ys : (size_t) J.n_out;
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        float s = 0.0f;
+        if (row < J.n_out) {
+            const void* xq = f || J.xq == nullptr ? J.xq : (const void*) ((const block_q8_1*) J.xq + (size_t) c * xs);
+            const float* xf = J.xf == nullptr ? nullptr : J.xf + (size_t) c * (f ? xs : (size_t) J.n_in);
+            s = any_row_dot_part(J.type, J.w, row, xq, xf, J.n_in, lane, part, SPLIT);
+        }
+        s = warp_sum(s);
+        if (lane == 0) s_part[c][warp] = s;
+    }
+    __syncthreads();
+    if (part == 0 && lane == 0 && row < J.n_out) {
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            float t = 0.0f;
+#pragma unroll
+            for (int p = 0; p < SPLIT; ++p) t += s_part[c][warp + p];
+            J.y[(size_t) c * ys + row] = J.alpha * t + (J.bias ? J.bias[row] : 0.0f);
+        }
+    }
+}
 #endif
 
 // ... and against NC activations at once (a verify window's tokens): the weight row is read once, every column's
@@ -5871,9 +5911,6 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
         }
         return true;
     };
-#if defined(STRATA_USE_HIP)
-    return per_column(jobs, n);   // (HIP's mv fuses small calls of mixed types: not reproduced here)
-#else
     if (nc > 8) {   // (runs of up to 8 columns: a column's sum does not depend on the run)
         for (int c0 = 0; c0 < nc; c0 += 8) {
             const int take = std::min(8, nc - c0);
@@ -5897,6 +5934,47 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
         }
         return true;
     }
+#if defined(STRATA_USE_HIP)
+    // HIP: the call mv() would fuse into one mv_kernel_gs<4> launch (several types, <= 8192 rows, no EXL3) as
+    // mvn_kernel_gs<4, nc> - every column the same bits; any other call goes the typed / one-warp way below, as mv()'s
+    // own does (STRATA_HIP_MVN_PER_COLUMN=1: a mv() a column, the v1.3.254-v1.3.260 behaviour)
+    {
+        static const bool fuse = getenv("STRATA_GLM_MV_FUSE") == nullptr || std::atoi(getenv("STRATA_GLM_MV_FUSE")) != 0;
+        static const bool per_col = getenv("STRATA_HIP_MVN_PER_COLUMN") != nullptr &&
+                                    std::atoi(getenv("STRATA_HIP_MVN_PER_COLUMN")) != 0;
+        if (per_col) return per_column(jobs, n);
+        if (fuse && n > 1) {
+            int rows = 0;
+            bool mixed = false, exl = false;
+            for (int i = 0; i < n; ++i) {
+                rows += jobs[i].n_out;
+                mixed = mixed || jobs[i].type != jobs[0].type;
+                exl = exl || jobs[i].type == exl3::kTypeEXL3;
+            }
+            if (mixed && !exl && rows <= 8192) {
+                MvBatch b{};
+                int acc = 0;
+                for (int i = 0; i < n; ++i) {
+                    b.j[i] = jobs[i];
+                    acc += (jobs[i].n_out + MV_ROWS / 4 - 1) / (MV_ROWS / 4);
+                    b.blk_end[i] = acc;
+                }
+                b.n = n;
+                switch (nc) {
+                    case 2: mvn_kernel_gs<4, 2><<<acc, 256, 0, s>>>(b); break;
+                    case 3: mvn_kernel_gs<4, 3><<<acc, 256, 0, s>>>(b); break;
+                    case 4: mvn_kernel_gs<4, 4><<<acc, 256, 0, s>>>(b); break;
+                    case 5: mvn_kernel_gs<4, 5><<<acc, 256, 0, s>>>(b); break;
+                    case 6: mvn_kernel_gs<4, 6><<<acc, 256, 0, s>>>(b); break;
+                    case 7: mvn_kernel_gs<4, 7><<<acc, 256, 0, s>>>(b); break;
+                    default: mvn_kernel_gs<4, 8><<<acc, 256, 0, s>>>(b); break;
+                }
+                launch_check("mvn_mv (one launch)");
+                return true;
+            }
+        }
+    }
+#endif
     for (int i = 0; i < n; ++i)
         if (!mv_type_ok(jobs[i].type) || jobs[i].type == exl3::kTypeEXL3) {
             std::fprintf(stderr, "glm_fast mvn_mv: type %d unsupported\n", jobs[i].type);
@@ -5928,7 +6006,9 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             const int split = sforce > 0 ? sforce
                             : split_env >= 0 ? (split_env == 2 || split_env == 4 ? split_env : 1)
                             : (acc < 256 || (q6k_split && T == 14 && acc <= 4096)) ? 4 : 1;
+#if !defined(STRATA_USE_HIP)
             if (T == 8 && mvn_q8s(b, nc, split, s)) continue;
+#endif
             // (3+ columns: two rows a warp, mvn_kernel_t2 - the same bits; STRATA_GLM_MVN_2ROW=0: one.  Q4_K / Q5_K / Q6_K
             // only by default: Q8_0 measured slower two rows a warp - RTX 5090, synthetic rows, 7 columns: 6656 x 19968
             // 145 -> 270 us, 19968 x 6656 gate+up 227 -> 284, while Q4_K / Q5_K / Q6_K gained 15-32%.  =2: Q8_0 too)
@@ -6075,7 +6155,6 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
     if (no > 0 && !per_column(other, no)) return false;
     launch_check("mvn_mv");
     return true;
-#endif
 }
 
 bool mv(const MvJob* jobs, int n, cudaStream_t s) {

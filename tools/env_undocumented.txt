@@ -202,6 +202,7 @@ STRATA_GLM_WINDOW_JUNK  # src/core/qwen35_fast_path.cu
 STRATA_GROUP_COPY  # src/prefill/prefill.cpp
 STRATA_GR_UNFUSED  # src/prefill/prefill.cpp
 STRATA_HIPBLASLT_VERBOSE  # src/prefill/gemm.cu
+STRATA_HIP_MVN_PER_COLUMN  # src/kernels/cuda/glm_fast.cu
 STRATA_HY4_DUMP_CACHE  # src/core/hy4_fast_path.cu
 STRATA_HY4_DUMP_CACHE_AT  # src/core/hy4_fast_path.cu
 STRATA_HY4_ENGRAM  # src/core/hy4_fast_path.cu

@@ -63,8 +63,9 @@ bool mvn(const MvJob* jobs, int n, int nc, cudaStream_t s);
 bool mvn_supported(int type);
 /// mvn with mv()'s sums: every column gets the same bits a mv() call of the same jobs gives it (the same split of a
 /// row over warps that mv() picks for the call's per-type block count; one warp a row otherwise) - GLM-5.3's verify
-/// window (STRATA_GLM_WINDOW), where the token path's bits are the reference.  Types mvn has no kernel for, and HIP:
-/// a mv() a column.
+/// window (STRATA_GLM_WINDOW), where the token path's bits are the reference.  Types mvn has no kernel for: a mv() a
+/// column.  HIP: the calls mv() fuses into one mv_kernel_gs launch (several types, <= 8192 rows) as mvn_kernel_gs, the
+/// rest as on CUDA (STRATA_HIP_MVN_PER_COLUMN=1: a mv() a column for every call, as before v1.3.261).
 bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s);
 /// mvn_mv's Q4_K jobs with the activations packed a dot call (mvn_kernel_q4p: mv()'s bits, 2 loads and 15 operations a
 /// dot and column instead of 6 and ~26): the scratch the calls that follow may pack into - mvn_pack_bytes(n_in, nc)
