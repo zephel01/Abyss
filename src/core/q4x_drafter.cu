@@ -76,6 +76,7 @@ struct Q4xDrafter {
     int head_type = 0;
     int64_t nv = 0;
     int32_t* dvocab = nullptr;
+    int64_t nv_step = 0;   // the head's rows a step computes: nv, or the vocabulary's first ones (q4x_mtp_recent)
     uint64_t vram = 0;
     // ---- Qwen4's block from a GGUF (q4x_mtp_load_gguf): the file's own tensor types, the experts resident as
     // [gate | up | down] blobs, the route's plan for moe_gate_up / moe_down
@@ -577,6 +578,29 @@ bool Glm5Model::q4x_mtp_row_set(Q4xMtpRowSet& r) const {
     r.vc = M->vc;
     r.eh_swap = M->eh_swap;
     return ok;
+}
+
+// The head is a third of a draft step's time, and a BPE vocabulary has the common tokens first: a step computes only the
+// first `prefix` rows while none of the last `back` tokens lies past them - a text that uses the later ones (many
+// scripts' words are there) gets the whole head, token by token.  The verify window decides every token either way.
+// STRATA_Q4X_MTP_PREFIX=<rows> (0: always the whole head), STRATA_Q4X_MTP_PREFIX_BACK=<tokens>.  By default on AMD with
+// the 248,320-token vocabulary: 131,072 and 32 (R9700, UD IQ3_XXS: English and code +3..+5%, ja / zh / ko / ru / ar / th /
+// de / fr / vi the same or faster; a fixed 163,840 rows cost Vietnamese 6%); not with a vocabulary of the draft's own (draft_vocab.bin, STRATA_Q4X_MTP_VOCAB)
+void Glm5Model::q4x_mtp_recent(const int32_t* toks, int64_t n, int32_t y) {
+    Q4xDrafter* M = (Q4xDrafter*) q4d_;
+    if (M == nullptr) return;
+    static const int64_t prefix_env = [] { const char* v = getenv("STRATA_Q4X_MTP_PREFIX"); return v != nullptr ? std::atoll(v) : -1ll; }();
+    static const int64_t back = [] { const char* v = getenv("STRATA_Q4X_MTP_PREFIX_BACK"); return v != nullptr ? std::max(1ll, std::atoll(v)) : 32ll; }();
+#if defined(STRATA_USE_HIP)
+    const int64_t prefix = prefix_env >= 0 ? prefix_env : g_.n_vocab == 248320 ? 131072 : 0;
+#else
+    const int64_t prefix = prefix_env >= 0 ? prefix_env : 0;
+#endif
+    M->nv_step = M->nv;
+    if (prefix <= 0 || prefix >= M->nv || M->dvocab != nullptr || y >= prefix) return;
+    for (int64_t i = std::max<int64_t>(0, n - back + 1); i < n; ++i)
+        if (toks[i] >= prefix) return;
+    M->nv_step = prefix;
 }
 
 const float* Glm5Model::q4x_mtp_residual() const { return q4d_ != nullptr ? ((const Q4xDrafter*) q4d_)->R : nullptr; }
@@ -1129,12 +1153,13 @@ bool Glm5Model::q4x_mtp_forward_gguf(int64_t p0, int n, const float* Rin, size_t
     h.y = M->logits;
     h.type = M->head_type;
     h.n_in = E;
-    h.n_out = (int) M->nv;
+    const int nv = (int) (M->nv_step > 0 ? M->nv_step : M->nv);
+    h.n_out = nv;
     if (!gf::mv(&h, 1, s)) { err = "q4x mtp: the head"; return false; }
-    q35::argmax_top_prob(M->logits, (int) M->nv, tok_out, conf_out, s);
+    q35::argmax_top_prob(M->logits, nv, tok_out, conf_out, s);
     if (M->dvocab != nullptr) strata::kernels::map_ids(tok_out, M->dvocab, 1, (void*) s);
     if (M->dump_steps != nullptr) {   // (debug: the step's logits after its header and residual)
-        std::vector<float> lg((size_t) M->nv);
+        std::vector<float> lg((size_t) nv);
         cudaMemcpyAsync(lg.data(), M->logits, lg.size() * 4, cudaMemcpyDeviceToHost, s);
         cudaStreamSynchronize(s);
         std::fwrite(lg.data(), 4, lg.size(), M->dump_steps);

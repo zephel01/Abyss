@@ -1520,6 +1520,13 @@ token outside can never be drafted; the verify window still decides every token)
 0.7-1.2 ms draft (RTX 5090). Qwen3.8-Flash-Next's `draft_vocab.bin` (106K ids, the same tokenizer) works. The block's attention
 reads every cached position (dense: the checkpoint's QSA indexer is not used).
 
+`STRATA_Q4X_MTP_PREFIX=<rows>` / `STRATA_Q4X_MTP_PREFIX_BACK=<tokens>`: a draft computes only the first `<rows>` rows of
+the head while none of the text's last `<tokens>` tokens (default 32) lies past them, else the whole head - so a text in
+a script whose words are late in the vocabulary keeps its drafts. The verify window decides every token either way. On AMD
+the default is 131072 rows (the 248,320-token vocabulary), on NVIDIA off (not measured); `0`: always the whole head. Not
+used with `STRATA_Q4X_MTP_VOCAB`. Radeon AI PRO R9700, 300 greedy tokens through the server, the same text: English and
+code +3 to +5%, Japanese, Chinese, Korean, Russian, Arabic, Thai, German, French and Vietnamese the same or up to 1% faster.
+
 Measured on an RTX 5090 (512 greedy tokens, decode, median of 5 rounds interleaved in one job; the 4K prompt under
 `STRATA_DETERMINISTIC=1`; the same tokens in every column, md5). MTP+v = with Qwen3.8-Flash-Next's `draft_vocab.bin`:
 
