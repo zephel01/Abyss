@@ -230,7 +230,7 @@ __global__ void dequant_q8_0_f16_kernel(const uint8_t* __restrict__ blocks, int6
     out[i] = make_uint4(h[0], h[1], h[2], h[3]);
 }
 
-// Q4_K / Q5_K / Q6_K -> f16 the same way: 8 values (a quarter of one 32-value group) a thread, one 16-byte store; the
+// Q2_K / Q3_K / Q4_K / Q5_K / Q6_K / IQ4_XS -> f16 the same way: 8 values (a quarter of one 32-value group) a thread, one 16-byte store; the
 // expressions are group32's, value for value.  (The prompt path's KDA/DSA projections are Q5_K: ~2 s of a 2.6k prompt
 // per GPU went to the generic kernel; a Q4_K attention cost 13-19% of prefill there.)
 template <int TYPE>
@@ -270,6 +270,36 @@ __global__ void dequant_k_f16_kernel(const uint8_t* __restrict__ blocks, int64_t
             const int nib = hi ? (ql[l] >> 4) : (ql[l] & 0xF);
             v[t] = __float2half_rn(d1 * (float) (nib + ((qh[l] & u) ? 16 : 0)) - m1);
         }
+    } else if constexpr (TYPE == 10) {
+        const uint8_t* b = blocks + (row0 + r) * row_bytes + (c8 / 32) * 84;
+        const int n = gi / 4, jj = gi % 4, shift = 2 * jj;
+        const uint8_t* q = b + 16 + n * 32;
+        const float d = h2f(b + 80), dmin = h2f(b + 82);
+        const uint8_t sc = b[n * 8 + jj * 2 + (l0 >= 16 ? 1 : 0)];
+#pragma unroll
+        for (int t = 0; t < 8; ++t)
+            v[t] = __float2half_rn(d * (float) (sc & 0xF) * (float) ((q[l0 + t] >> shift) & 3) - dmin * (float) (sc >> 4));
+    } else if constexpr (TYPE == 11) {
+        const uint8_t* b = blocks + (row0 + r) * row_bytes + (c8 / 32) * 110;
+        const int n = gi / 4, jj = gi % 4, shift = 2 * jj;
+        const uint8_t *q = b + 32 + n * 32, *sc = b + 96;
+        // scale `is` of 16: the low 4 bits in bytes 0-7 (its low, then its high half), the high 2 in bytes 8-11
+        const int is = n * 8 + jj * 2 + (l0 >= 16 ? 1 : 0);
+        const int s6 = ((is < 8 ? sc[is] : sc[is - 8] >> 4) & 0xF) | (((sc[8 + is % 4] >> (2 * (is / 4))) & 3) << 4);
+        const float dl = h2f(b + 108) * (float) (s6 - 32);
+        const uint8_t m = (uint8_t) (1u << (n * 4 + jj));
+#pragma unroll
+        for (int t = 0; t < 8; ++t)
+            v[t] = __float2half_rn(dl * (float) ((int) ((q[l0 + t] >> shift) & 3) - ((b[l0 + t] & m) ? 0 : 4)));
+    } else if constexpr (TYPE == 23) {
+        const uint8_t* b = blocks + (row0 + r) * row_bytes + (c8 / 32) * 136;
+        const uint16_t scales_h = (uint16_t) (b[2] | (b[3] << 8));
+        const int ls = ((b[4 + gi / 2] >> (4 * (gi % 2))) & 0xf) | (((scales_h >> (2 * gi)) & 3) << 4);
+        const float dl = h2f(b) * (float) (ls - 32);
+        const uint8_t* q = b + 8 + 16 * gi + (l0 & 8);
+        const int shift = l0 >= 16 ? 4 : 0;
+#pragma unroll
+        for (int t = 0; t < 8; ++t) v[t] = __float2half_rn(dl * (float) kv_iq4nl[(q[t] >> shift) & 0xf]);
     } else {   // 14: Q6_K
         const uint8_t* b = blocks + (row0 + r) * row_bytes + (c8 / 32) * 210;
         const int n = gi / 4, qu = gi % 4;
@@ -422,20 +452,14 @@ void dequant_f16(int ggml_type, const void* blocks, int64_t row0, int64_t rows, 
         if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;
     }
-    if ((ggml_type == 12 || ggml_type == 13 || ggml_type == 14) && cols % 256 == 0 && rows > 0 &&
-        ((uintptr_t) out & 15u) == 0) {
-        const int64_t runs = cols / 8, total = rows * runs,
-                      rb = cols / 256 * (ggml_type == 12 ? 144 : ggml_type == 13 ? 176 : 210);
+    int be = 0, bb = 0;
+    if ((ggml_type == 10 || ggml_type == 11 || ggml_type == 12 || ggml_type == 13 || ggml_type == 14 || ggml_type == 23) &&
+        geometry(ggml_type, be, bb) && cols % be == 0 && rows > 0 && ((uintptr_t) out & 15u) == 0) {
+        const int64_t runs = cols / 8, total = rows * runs, rb = cols / be * bb;
         const unsigned grid = (unsigned) ((total + 255) / 256);
-        if (ggml_type == 12)
-            dequant_k_f16_kernel<12><<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rb, row0, rows,
-                                                                            runs, reinterpret_cast<uint4*>(out));
-        else if (ggml_type == 13)
-            dequant_k_f16_kernel<13><<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rb, row0, rows,
-                                                                            runs, reinterpret_cast<uint4*>(out));
-        else
-            dequant_k_f16_kernel<14><<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rb, row0, rows,
-                                                                            runs, reinterpret_cast<uint4*>(out));
+#define STRATA_DK(TY) case TY: dequant_k_f16_kernel<TY><<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rb, row0, rows, runs, reinterpret_cast<uint4*>(out)); break
+        switch (ggml_type) { STRATA_DK(10); STRATA_DK(11); STRATA_DK(12); STRATA_DK(13); STRATA_DK(14); STRATA_DK(23); }
+#undef STRATA_DK
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) { std::fprintf(stderr, "dequant launch: %s\n", cudaGetErrorString(e)); std::exit(1); }
         return;

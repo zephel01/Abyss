@@ -247,7 +247,7 @@ template <bool GLU, bool FINE>
 void run(const void* W, const void* Wu, int64_t N, int64_t K, const void* X, int64_t T, void* out, int64_t ldo, cudaStream_t s) {
     if (T <= 0) return;
     const unsigned nb = (unsigned) (((N + (GLU ? 128 : BR) - 1) / (GLU ? 128 : BR)) * ((T + BT - 1) / BT));
-    i8_tile_kernel<GLU, FINE><<<nb, NT, SMEM, s>>>((const uint8_t*) W, (const uint8_t*) Wu, (const uint8_t*) X, out, ldo, (int) N, (int) K, (int) T, 4);
+    i8_tile_kernel<GLU, FINE><<<nb, NT, SMEM, s>>>((const uint8_t*) W, (const uint8_t*) Wu, (const uint8_t*) X, out, ldo, (int) N, (int) K, (int) T, 16);
     check("product");
 }
 }  // namespace
