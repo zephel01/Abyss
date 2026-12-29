@@ -1021,6 +1021,31 @@ public:
     const float* hy4_head_x() const;
     const void* hy4_head_xq() const;
     void hy4_reset();
+    // the verify window (its MoE stage and head: dsv4_verify.cu's verify_part_hy4) and what the DFly drafter reads
+    bool hy4_win_alloc(std::string& err);
+    bool hy4_win_embed(const int32_t* toks, int64_t p0, int T, std::string& err);
+    bool hy4_win_layer(int il, int64_t p0, int T, float* rlog, float* lat, void* latq, bool& moe, std::string& err);
+    bool hy4_win_ffn_out(int il, int T, const float* ffn, std::string& err);
+    bool hy4_win_head(int64_t p0, int T, const float*& x, const void*& xq, std::string& err);
+    bool verify_part_hy4(const std::vector<int32_t>& toks, int64_t p0, std::string& err);
+    struct Hy4Tap {
+        const float* h = nullptr;            // the source row's final hidden state (after the output norm)
+        uint16_t* cache[8] = {};             // per draft layer: its target layer's cache (rows of 576 FP16)
+        int* cells[8] = {};                  // ... the cells the source row's attention selected there
+        int n[8] = {};                       // ... how many (-1: every position up to the source row)
+        int ring = 0;
+        int64_t pos[8][3] = {};              // the block rows' rotary positions
+    };
+    bool hy4_tap_init(const std::vector<int>& layers, std::string& err);
+    void hy4_tap_free();
+    bool hy4_tap_source(int64_t p, Hy4Tap& t) const;
+    // the DFly2.1 drafter (src/core/hy4_dfly.cu, STRATA_HY4_DFLY)
+    void* dfly_ = nullptr;
+    bool dfly_load(std::string& err);
+    void dfly_destroy();
+    bool dfly_draft(int32_t y, int32_t* drafts, float* conf, std::string& err);
+    int dfly_max() const;
+    void dfly_report() const;
     void hy4_destroy();                                    // fast_destroy: the arena, the buffers, the table's file
     bool hy4_snap_copy(bool restore);                      // the window rings + the open indexer groups <-> a copy
     // the batched prompt path's hy4 half (hy4_fast_path.cu): glm_prefill.cu's prefill_half runs the latent MoE through
@@ -1825,8 +1850,8 @@ public:
     /// token, window (the kept columns) and prompt chunk by itself.  dspark_draft(y): the block at position() with y,
     /// the pending token -> 5 drafts and their confidences (host; waits for the device).  dspark_upload: the expert
     /// cache's copies the last draft planned - after the window is queued, so they run under it.
-    bool dspark_ready() const { return dsp_ != nullptr || dfl_ != nullptr || inkd_ != nullptr || chain_mtp_on(); }
-    bool dflash_on() const { return dfl_ != nullptr; }   // DFlash2 (dflash2.cu): its walk applied the threshold
+    bool dspark_ready() const { return dsp_ != nullptr || dfl_ != nullptr || inkd_ != nullptr || dfly_ != nullptr || chain_mtp_on(); }
+    bool dflash_on() const { return dfl_ != nullptr || dfly_ != nullptr; }   // DFlash2 (dflash2.cu): its walk applied the threshold
     // the dense qwen35 with both drafters (DFlash 2 and its NextN block): dspark_draft runs DFlash 2 while this is set,
     // the NextN chain otherwise (the decode picks a step's drafter by their measured rates)
     bool dfl_pick_ = true;

@@ -221,6 +221,8 @@ __global__ void __launch_bounds__(256) mla_absorb_kernel(const float* __restrict
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kLat) return;
+    q += (size_t) blockIdx.y * n_head * (kNope + kRot);   // (a verify window's column: blockIdx.y; the token path: 0)
+    qabs += (size_t) blockIdx.y * n_head * kLat;
     const int h = row / kLat;
     const uint8_t* w = kb + (size_t) row * (kNope / 32) * 34;
     const float* qn = q + (size_t) h * (kNope + kRot);
@@ -237,6 +239,8 @@ __global__ void __launch_bounds__(256) mla_absorb_f32_kernel(const float* __rest
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kLat) return;
+    q += (size_t) blockIdx.y * n_head * (kNope + kRot);   // (a verify window's column: blockIdx.y; the token path: 0)
+    qabs += (size_t) blockIdx.y * n_head * kLat;
     const int h = row / kLat;
     const float* w = kb + (size_t) row * kNope;
     const float* qn = q + (size_t) h * (kNope + kRot);
@@ -250,9 +254,16 @@ __global__ void __launch_bounds__(256) mla_absorb_f32_kernel(const float* __rest
 constexpr int kAttnThreads = 256;
 __global__ void __launch_bounds__(kAttnThreads) mla_attend_kernel(const float* __restrict__ qabs, const float* __restrict__ q,
                                                                   const uint16_t* __restrict__ cache, int ring,
-                                                                  const int* __restrict__ cells, int n_cells, int64_t lo,
+                                                                  const int* __restrict__ cells, int cells_ld, AttKeys keys,
                                                                   const float* __restrict__ sinks, float scale,
                                                                   float* __restrict__ ctx) {
+    const int n_cells = keys.n[blockIdx.y];   // (blockIdx.y: a verify window's column; the token path launches one)
+    const int64_t lo = keys.lo[blockIdx.y];
+    if (lo >= 0) cells = nullptr;
+    else cells += (size_t) blockIdx.y * cells_ld;
+    qabs += (size_t) blockIdx.y * gridDim.x * kLat;
+    q += (size_t) blockIdx.y * gridDim.x * (kNope + kRot);
+    ctx += (size_t) blockIdx.y * gridDim.x * kLat;
     __shared__ float s_q[kRow];
     __shared__ float s_p[kMaxCells];
     __shared__ int s_row[kMaxCells];
@@ -324,6 +335,9 @@ __global__ void __launch_bounds__(256) mla_out_kernel(const float* __restrict__ 
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kV) return;
+    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
+    gate += (size_t) blockIdx.y * n_head * kV;
+    o += (size_t) blockIdx.y * n_head * kV;
     const int h = row / kV;
     const uint8_t* w = vb + (size_t) row * (kLat / 256) * 210;
     const float* c = ctx + (size_t) h * kLat;
@@ -340,6 +354,9 @@ __global__ void __launch_bounds__(256) mla_out_q8_kernel(const float* __restrict
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kV) return;
+    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
+    gate += (size_t) blockIdx.y * n_head * kV;
+    o += (size_t) blockIdx.y * n_head * kV;
     const int h = row / kV;
     const uint8_t* w = vb + (size_t) row * (kLat / 32) * 34;
     const float* c = ctx + (size_t) h * kLat;
@@ -355,6 +372,9 @@ __global__ void __launch_bounds__(256) mla_out_f32_kernel(const float* __restric
     const int lane = threadIdx.x & 31;
     const int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (row >= n_head * kV) return;
+    ctx += (size_t) blockIdx.y * n_head * kLat;   // (a verify window's column)
+    gate += (size_t) blockIdx.y * n_head * kV;
+    o += (size_t) blockIdx.y * n_head * kV;
     const int h = row / kV;
     const float* w = vb + (size_t) row * kLat;
     const float* c = ctx + (size_t) h * kLat;
@@ -426,16 +446,16 @@ __global__ void __launch_bounds__(128) idx_pool_rows_kernel(const float* __restr
     const float* tk[4];
     for (int m = 0; m < 4; ++m) {
         const int64_t j = 4 * g + m;
-        tk[m] = j >= pt0 ? tkb + (size_t) (j - pt0) * 128 : tk4 + (size_t) (j % 4) * 128;
+        tk[m] = j >= pt0 ? tkb + (size_t) (j - pt0) * 128 : tk4 + (size_t) (j % kTkSlots) * 128;
     }
     idx_pool_body(tk, wv, wg, ape, norm, eps, pos[4 * g - (pt0 - 3)], base, pooled + (size_t) g * 128);
 }
 // the sub-batch's last positions' token keys into tk4's slots (after the pools read the older ones)
 __global__ void idx_tk4_kernel(const float* __restrict__ tkb, int64_t pt0, int tn, float* __restrict__ tk4) {
-    const int64_t j0 = pt0 + (tn > 4 ? tn - 4 : 0);
-    for (int i = threadIdx.x; i < 4 * 128; i += blockDim.x) {
+    const int64_t j0 = pt0 + (tn > 8 ? tn - 8 : 0);   // (8: every key of a verify window)
+    for (int i = threadIdx.x; i < 8 * 128; i += blockDim.x) {
         const int64_t j = j0 + i / 128;
-        if (j < pt0 + tn) tk4[(size_t) (j % 4) * 128 + i % 128] = tkb[(size_t) (j - pt0) * 128 + i % 128];
+        if (j < pt0 + tn) tk4[(size_t) (j % kTkSlots) * 128 + i % 128] = tkb[(size_t) (j - pt0) * 128 + i % 128];
     }
 }
 
@@ -463,9 +483,13 @@ __global__ void idx_query_rows_kernel(float* __restrict__ iq, int heads, float* 
 }
 
 __global__ void __launch_bounds__(256) idx_score_kernel(const float* __restrict__ iq, const float* __restrict__ w,
-                                                        int heads, const float* __restrict__ pooled, int n_groups,
-                                                        float* __restrict__ score) {
+                                                        int heads, const float* __restrict__ pooled, AttKeys groups,
+                                                        float* __restrict__ score, int score_ld) {
     constexpr int K = 128;
+    const int n_groups = groups.n[blockIdx.y];   // (blockIdx.y: a verify window's column)
+    iq += (size_t) blockIdx.y * heads * K;
+    w += (size_t) blockIdx.y * heads;
+    score += (size_t) blockIdx.y * score_ld;
     __shared__ float s_iq[32 * K];
     __shared__ float s_w[32];
     for (int i = threadIdx.x; i < heads * K; i += blockDim.x) s_iq[i] = iq[i];
@@ -949,6 +973,27 @@ __global__ void add_bias_kernel(float* __restrict__ y, const float* __restrict__
         y[i] += b[i % n];
 }
 
+// x[i] = base[i] + a[i] * (w ? w[i] : 1)
+__global__ void add_scaled_kernel(float* x, const float* base, const float* __restrict__ a,
+                                  const float* __restrict__ w, int64_t n) {
+    const int64_t i = blockIdx.x * (int64_t) blockDim.x + threadIdx.x;
+    if (i < n) x[i] = base[i] + (w != nullptr ? a[i] * w[i] : a[i]);
+}
+__global__ void scale_by_kernel(float* __restrict__ x, const float* __restrict__ w, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] *= w[0];
+}
+// the DFly drafter's confidence: sigmoid(w . [z | c] + b)
+__global__ void __launch_bounds__(256) dfly_chance_kernel(const float* __restrict__ z, const float* __restrict__ c,
+                                                          const float* __restrict__ w, const float* __restrict__ b, int n,
+                                                          int rank, float* __restrict__ out) {
+    __shared__ float sred[32];
+    float a = 0.0f;
+    for (int i = threadIdx.x; i < n + rank; i += blockDim.x) a += w[i] * (i < n ? z[i] : c[i - n]);
+    a = block_sum(a, sred);
+    if (threadIdx.x == 0) *out = sigm(a + b[0]);
+}
+
 int g_launch_errors = 0;
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -982,12 +1027,13 @@ void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float
     mla_prep_kernel<<<1, 512, 0, s>>>(q, n_head, kv, kv_norm, eps, pos, base, cache_row);
     check("mla_prep");
 }
-void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, bool f32) {
+void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, bool f32, int cols) {
     const int rows = n_head * kLat;
+    const dim3 grid((unsigned) (rows + 7) / 8, (unsigned) cols);
     if (f32)
-        mla_absorb_f32_kernel<<<(rows + 7) / 8, 256, 0, s>>>(q, (const float*) k_b, n_head, qabs);
+        mla_absorb_f32_kernel<<<grid, 256, 0, s>>>(q, (const float*) k_b, n_head, qabs);
     else
-        mla_absorb_kernel<<<(rows + 7) / 8, 256, 0, s>>>(q, (const uint8_t*) k_b, n_head, qabs);
+        mla_absorb_kernel<<<grid, 256, 0, s>>>(q, (const uint8_t*) k_b, n_head, qabs);
     check("mla_absorb");
 }
 void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
@@ -998,18 +1044,34 @@ void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ri
         std::fprintf(stderr, "hy4 mla_attend: %d keys (1..%d)\n", n, kMaxCells);
         return;
     }
-    mla_attend_kernel<<<n_head, kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, n, lo, sinks, scale, ctx);
+    AttKeys k{};
+    k.n[0] = n;
+    k.lo[0] = cells != nullptr ? -1 : lo;
+    mla_attend_kernel<<<n_head, kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, 0, k, sinks, scale, ctx);
     check("mla_attend");
 }
+void mla_attend_cols(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int cells_ld,
+                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* ctx,
+                     cudaStream_t s) {
+    for (int t = 0; t < cols; ++t)
+        if (cols > kMaxCols || keys.n[t] > kMaxCells || keys.n[t] < 1 || (keys.lo[t] < 0 && cells == nullptr)) {
+            ++g_launch_errors;
+            std::fprintf(stderr, "hy4 mla_attend_cols: column %d of %d, %d keys (1..%d)\n", t, cols, keys.n[t], kMaxCells);
+            return;
+        }
+    mla_attend_kernel<<<dim3((unsigned) n_head, (unsigned) cols), kAttnThreads, 0, s>>>(qabs, q, cache, ring, cells, cells_ld,
+                                                                                      keys, sinks, scale, ctx);
+    check("mla_attend_cols");
+}
 void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s, bool f32,
-             int type) {
-    const int rows = n_head * kV;
+             int type, int cols) {
+    const dim3 grid((unsigned) (n_head * kV + 7) / 8, (unsigned) cols);
     if (f32)
-        mla_out_f32_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const float*) v_b, gate, n_head, o);
+        mla_out_f32_kernel<<<grid, 256, 0, s>>>(ctx, (const float*) v_b, gate, n_head, o);
     else if (type == 8)
-        mla_out_q8_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
+        mla_out_q8_kernel<<<grid, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
     else
-        mla_out_kernel<<<(rows + 7) / 8, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
+        mla_out_kernel<<<grid, 256, 0, s>>>(ctx, (const uint8_t*) v_b, gate, n_head, o);
     check("mla_out");
 }
 void idx_pool(const float* tk4, const float* wv, const float* wg, const float* ape, const float* norm, float eps,
@@ -1024,8 +1086,33 @@ void idx_query(float* iq, int heads, float* w, Pos3 pos, float base, cudaStream_
 void idx_score(const float* iq, const float* w, int heads, const float* pooled, int n_groups, float* score,
                cudaStream_t s) {
     if (n_groups <= 0) return;
-    idx_score_kernel<<<(n_groups + 7) / 8, 256, 0, s>>>(iq, w, heads, pooled, n_groups, score);
+    AttKeys k{};
+    k.n[0] = n_groups;
+    idx_score_kernel<<<(n_groups + 7) / 8, 256, 0, s>>>(iq, w, heads, pooled, k, score, 0);
     check("idx_score");
+}
+void idx_score_cols(const float* iq, const float* w, int heads, const float* pooled, const AttKeys& groups, float* score,
+                    int score_ld, int cols, cudaStream_t s) {
+    int most = 0;
+    for (int t = 0; t < cols; ++t) most = std::max(most, groups.n[t]);
+    if (most <= 0) return;
+    idx_score_kernel<<<dim3((unsigned) (most + 7) / 8, (unsigned) cols), 256, 0, s>>>(iq, w, heads, pooled, groups, score,
+                                                                                    score_ld);
+    check("idx_score_cols");
+}
+void add_scaled_rows(float* x, const float* base, const float* a, const float* w, int64_t n, cudaStream_t s) {
+    if (n <= 0) return;
+    add_scaled_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>(x, base, a, w, n);
+    check("add_scaled_rows");
+}
+void dfly_chance(const float* z, const float* c, const float* w, const float* b, int n, int rank, float* out,
+                 cudaStream_t s) {
+    dfly_chance_kernel<<<1, 256, 0, s>>>(z, c, w, b, n, rank, out);
+    check("dfly_chance");
+}
+void scale_by(float* x, const float* w, int n, cudaStream_t s) {
+    scale_by_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>(x, w, n);
+    check("scale_by");
 }
 void idx_select(const float* score, int n_vis, int top, int64_t pos, int* cells, int* n_out, cudaStream_t s) {
     idx_select_kernel<<<1, 1024, 0, s>>>(score, n_vis, top, pos, cells, n_out);

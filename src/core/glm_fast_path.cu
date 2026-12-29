@@ -1443,6 +1443,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (!ds32_mtp_load(err)) return false;   // (Xing4.1's, STRATA_DS32_MTP)
         if (!dflash_load(err)) return false;   // (Qwen3.8's DFlash 2, STRATA_Q4X_DFLASH)
         if (!dflash_mtp_fallback(err)) return false;   // (refused: the MTP block drafts instead)
+        if (!dfly_load(err)) return false;     // (Hy4.1-flash's DFly2.1, STRATA_HY4_DFLY)
         if (!inkd_load(err)) return false;     // (Inkling 2 Mini's DSpark, STRATA_INK_DSPARK)
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
@@ -5618,6 +5619,7 @@ void Glm5Model::fast_destroy() {
     q35d_destroy();
     ink_free();   // (inkling_fast_path.cu: its slots and scratch)
     gem4_free();  // (gemma4_fast_path.cu: its caches and scratch)
+    dfly_destroy();
     hy4_destroy();   // (hy4_fast_path.cu: its arena, buffers and the Engram table's file)
     ernie_free();    // (ernie_fast_path.cu: its scratch, caches and folded weights)
     F->quit.store(true);
@@ -9391,6 +9393,7 @@ const char* Glm5Model::drafter_kind() const {
     if (dsp_ != nullptr) return "dspark";
     if (dfl_ != nullptr) return "dflash";
     if (inkd_ != nullptr) return "dspark";
+    if (dfly_ != nullptr) return "dfly";
     if (chain_mtp_on()) return g_.q4x ? "mtp" : "nextn";
     return has_mtp() ? "mtp" : "none";
 }

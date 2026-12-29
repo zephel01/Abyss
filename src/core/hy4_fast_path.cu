@@ -204,13 +204,50 @@ struct Hy4Layer {
     const float *ekv_b = nullptr, *egate = nullptr, *elnorm = nullptr, *escale = nullptr, *epg = nullptr;
     // caches
     uint16_t* cache = nullptr;   // rows x 576 FP16
-    int ring = 0;                // rows (a window layer: n_swa; else the context)
-    float* tk4 = nullptr;        // the indexer's last 4 token keys (4 x 128)
+    int ring = 0;                // rows (a window layer: n_swa + kHy4Slack; else the context)
+    float* tk4 = nullptr;        // the indexer's last token keys (kTkSlots x 128)
     float* pooled = nullptr;     // the closed groups' keys (ctx / 4 x 128)
+};
+
+// a window layer's spare ring rows: a verify window's dropped columns overwrite none of the rows read after them
+constexpr int kHy4Slack = 8;
+
+// the verify window (hy4_win_*; dsv4_verify.cu's verify_part_hy4 runs its MoE stage and head): the token path's
+// activations for kMaxCols columns, a column after the other
+struct Hy4Win {
+    void* arena = nullptr;
+    float *R = nullptr, *x = nullptr, *mix = nullptr, *post = nullptr, *qr = nullptr, *q = nullptr, *kv = nullptr,
+          *gate = nullptr, *qabs = nullptr, *ctx = nullptr, *o = nullptr, *a = nullptr, *f = nullptr, *iq = nullptr,
+          *iw = nullptr, *tk = nullptr, *score = nullptr, *sg = nullptr, *su = nullptr, *sh = nullptr, *r_out = nullptr,
+          *dgv = nullptr, *duv = nullptr, *e = nullptr, *ekv = nullptr, *erow = nullptr, *head_x = nullptr;
+    void *xq = nullptr, *qrq = nullptr, *oq = nullptr, *shq = nullptr, *ffq = nullptr, *dhq = nullptr, *eq = nullptr,
+         *head_xq = nullptr;
+    int *cells = nullptr, *n_cells = nullptr;
+    uint8_t* erow_raw = nullptr;
+    hk::Pos3* pos = nullptr;           // positions p0 - 3 ..
+    unsigned char* skip = nullptr;     // per column: no Engram add
+    // pinned
+    float* emb_h = nullptr;
+    uint8_t* erow_h = nullptr;
+    float* erow_fh = nullptr;
+    hk::Pos3* pos_h = nullptr;
+    unsigned char* skip_h = nullptr;
+    std::vector<uint64_t> sel;         // the Engram rows being read ([Engram layer][column][16])
+    bool all_skip = false;
+    int score_ld = 0;
 };
 
 struct Hy4State {
     std::vector<Hy4Layer> L;
+    Hy4Win win;
+    // the DFly drafter's source (hy4_dfly.cu): the last token's or window's final hidden rows and, per layer it reads,
+    // the cells their attention selected
+    std::vector<int> tap_layers;       // empty: no drafter
+    int* tap_cells = nullptr;          // [layer][kMaxCols][kMaxCells]
+    int tap_n[8][hk::kMaxCols] = {};   // the cells of a column (-1: every position up to its own)
+    const float* tap_h = nullptr;      // rows of hy_dim
+    int64_t tap_p0 = -1;
+    int tap_T = 0;
     void* arena = nullptr;
     size_t arena_bytes = 0;
     // activations
@@ -303,6 +340,14 @@ size_t q8b(int64_t n) { return (size_t) (n / 32) * 36; }
 
 Hy4State* S(void* p) { return static_cast<Hy4State*>(p); }
 
+// where layer il's selections go: the drafter's rows (kept until it reads them), else the shared scratch
+int tap_of(const Hy4State* H, int il) {
+    for (size_t i = 0; i < H->tap_layers.size(); ++i)
+        if (H->tap_layers[i] == il) return (int) i;
+    return -1;
+}
+int* tap_rows(const Hy4State* H, int i) { return H->tap_cells + (size_t) i * hk::kMaxCols * hk::kMaxCells; }
+
 }  // namespace
 
 const float* Glm5Model::hy4_head_x() const { return S(hy4_)->head_x; }
@@ -317,6 +362,7 @@ void Glm5Model::hy4_reset() {
     }
     H->hist.clear();
     H->img_pos.clear();
+    H->tap_T = 0;
 }
 
 bool Glm5Model::hy4_setup(std::string& err) {
@@ -452,6 +498,7 @@ bool Glm5Model::hy4_setup(std::string& err) {
         if (Y.moe) {
             Y.router = f32m(P + "ffn_gate_inp.weight", D, g.n_expert);
             Y.bias = f32(P + "exp_probs_b.bias");
+            F->L[(size_t) il].router_bias = Y.bias;   // (the verify window's routes: verify_moe)
             Y.rdown = q(P + "ffn_routed_down.weight", D, E);
             Y.rup = q(P + "ffn_routed_up.weight", E, D);
             Y.shg = q(P + "ffn_gate_shexp.weight", D, g.n_ff_shexp);
@@ -492,9 +539,9 @@ bool Glm5Model::hy4_setup(std::string& err) {
     size_t need = 0;
     for (int il = 0; il < g.n_layers; ++il) {
         Hy4Layer& Y = H->L[(size_t) il];
-        Y.ring = Y.swa ? (int) std::min<int64_t>(ctx, g.n_swa) : (int) ctx;
+        Y.ring = Y.swa ? (int) std::min<int64_t>(ctx, g.n_swa + kHy4Slack) : (int) ctx;
         need += al((size_t) Y.ring * hk::kRow * 2);
-        if (!Y.swa) need += al(4 * 128 * 4) + al((size_t) (ctx / 4 + 1) * 128 * 4);
+        if (!Y.swa) need += al((size_t) hk::kTkSlots * 128 * 4) + al((size_t) (ctx / 4 + 1) * 128 * 4);
     }
     const int64_t fl[] = {D, 16, 8, g.q_lora, (int64_t) NH * g.head_dim, g.kv_lora + g.n_rot, (int64_t) NH * g.v_head,
                           (int64_t) NH * g.kv_lora, (int64_t) NH * g.kv_lora, (int64_t) NH * g.v_head, D, D,
@@ -521,7 +568,7 @@ bool Glm5Model::hy4_setup(std::string& err) {
         Hy4Layer& Y = H->L[(size_t) il];
         Y.cache = (uint16_t*) take((size_t) Y.ring * hk::kRow * 2);
         if (!Y.swa) {
-            Y.tk4 = (float*) take(4 * 128 * 4);
+            Y.tk4 = (float*) take((size_t) hk::kTkSlots * 128 * 4);
             Y.pooled = (float*) take((size_t) (ctx / 4 + 1) * 128 * 4);
         }
     }
@@ -927,6 +974,8 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
         err = "hy4: the context is full";
         return false;
     }
+    H->tap_p0 = p;   // (the drafter's source: this row, once hy4_head has its hidden state)
+    H->tap_T = 0;
     const bool eng_live = H->eng_fd != kEngNone && H->eng_on;
     const bool pm = F->prof_on;   // (STRATA_GLM_PROF: the stages' events)
     if (pm) F->mark("start");
@@ -996,10 +1045,12 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
             if (pm) F->mark("attn_win");
         } else {
             // the indexer's token key into its slot; a closed group's pooled key
-            hk::rms(H->tk, Y.ik_norm, g.norm_eps, g.idx_key, Y.tk4 + (size_t) (p % 4) * 128, s);
+            hk::rms(H->tk, Y.ik_norm, g.norm_eps, g.idx_key, Y.tk4 + (size_t) (p % hk::kTkSlots) * 128, s);
             if (p % 4 == 3)
-                hk::idx_pool(Y.tk4, Y.cv, Y.cg, Y.ape, Y.cnorm, g.norm_eps, rp(p - 3), g.rope_base, Y.pooled + (size_t) (p / 4) * 128, s);
+                hk::idx_pool(Y.tk4 + (size_t) ((p - 3) % hk::kTkSlots) * 128, Y.cv, Y.cg, Y.ape, Y.cnorm, g.norm_eps, rp(p - 3), g.rope_base, Y.pooled + (size_t) (p / 4) * 128, s);
             if (pm) F->mark("idx_key");
+            const int tap = tap_of(H, il);
+            if (tap >= 0) H->tap_n[tap][0] = -1;
             if (p + 1 <= g.idx_top_k) {
                 hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, nullptr, 0, 0, p, Y.sinks, scale, nh, H->ctx, s);
                 if (pm) F->mark("attn_dense");
@@ -1009,9 +1060,11 @@ bool Glm5Model::fast_hy4_layers(int64_t p, std::string& err) {
                 hk::idx_score(H->iq, H->iw, g.idx_heads, Y.pooled, own, H->score, s);
                 if (pm) F->mark("idx_score");
                 const int top = g.idx_top_k / 4 - 1;
-                hk::idx_select(H->score, own, top, p, H->cells, H->n_cells, s);
+                int* cells = tap >= 0 ? tap_rows(H, tap) : H->cells;
+                hk::idx_select(H->score, own, top, p, cells, H->n_cells, s);
+                if (tap >= 0) H->tap_n[tap][0] = std::min(top, own) * 4 + 4;
                 if (pm) F->mark("idx_select");
-                hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, H->cells, std::min(top, own) * 4 + 4, 0, 0, Y.sinks,
+                hk::mla_attend(H->qabs, H->q, Y.cache, Y.ring, cells, std::min(top, own) * 4 + 4, 0, 0, Y.sinks,
                                scale, nh, H->ctx, s);
                 if (pm) F->mark("attn_sel");
             }
@@ -1083,7 +1136,376 @@ bool Glm5Model::hy4_head(std::string& err) {
                nullptr, s);
     gf::quantize_q8_1(H->head_x, H->head_xq, D, s);
     hy4_dump(H->dump_dir, "result_norm", H->head_x, D, s);
+    H->tap_h = H->head_x;
+    H->tap_T = 1;
     (void) err;
+    return true;
+}
+
+// ================================================================ the verify window
+// T columns (tokens at p0 .. p0 + T - 1) through fast_hy4_layers' steps, a layer at a time: every kernel the token
+// path's own with a column a block row, every GEMV through glm_mvn (mv()'s sums a column, the weights read once), so a
+// column's bits are the token path's.  Column t attends the rows of the columns before it (all rows are written before
+// the attention; a column's keys end at its own position).  Dropped columns need no rewind: the full layers' cache
+// rows, token keys (kTkSlots) and pooled keys are written again before they are read, and the window layers' rings
+// have kHy4Slack spare rows.
+bool Glm5Model::hy4_win_alloc(std::string& err) {
+    Hy4State* H = S(hy4_);
+    Hy4Win& W = H->win;
+    if (W.arena != nullptr) return true;
+    const Glm5Geometry& g = g_;
+    const size_t D = (size_t) g.hy_dim, E = (size_t) g.n_embd, NH = (size_t) g.n_head, HC = (size_t) g.hc,
+                 T = (size_t) hk::kMaxCols, NL = std::max<size_t>(1, g.hy_eng.size());
+    W.score_ld = (int) (max_ctx_ / 4 + 8);
+    const std::pair<float**, size_t> fl[] = {
+        {&W.R, HC * D}, {&W.x, D}, {&W.mix, 2 * HC}, {&W.post, HC}, {&W.qr, (size_t) g.q_lora}, {&W.q, NH * g.head_dim},
+        {&W.kv, (size_t) hk::kRow}, {&W.gate, NH * g.v_head}, {&W.qabs, NH * g.kv_lora}, {&W.ctx, NH * g.kv_lora},
+        {&W.o, NH * g.v_head}, {&W.a, D}, {&W.f, D}, {&W.iq, (size_t) g.idx_heads * g.idx_key}, {&W.iw, (size_t) g.idx_heads},
+        {&W.tk, (size_t) g.idx_key}, {&W.score, (size_t) W.score_ld}, {&W.sg, (size_t) g.n_ff_shexp}, {&W.su, (size_t) g.n_ff_shexp},
+        {&W.sh, D}, {&W.r_out, D}, {&W.dgv, (size_t) g.n_ff_dense}, {&W.duv, (size_t) g.n_ff_dense}, {&W.e, 16 * 96},
+        {&W.ekv, (HC + 1) * D}, {&W.erow, NL * 16 * 96}, {&W.head_x, D}};
+    const std::pair<void**, size_t> qn[] = {{&W.xq, D}, {&W.qrq, (size_t) g.q_lora}, {&W.oq, NH * g.v_head},
+                                            {&W.shq, (size_t) g.n_ff_shexp}, {&W.ffq, E}, {&W.dhq, (size_t) g.n_ff_dense},
+                                            {&W.eq, 16 * 96}, {&W.head_xq, D}};
+    size_t need = al(T * hk::kMaxCells * 4) + al(T * 4) + al(T * NL * 16 * 96) + al((T + 3) * sizeof(hk::Pos3)) + al(T);
+    for (const auto& b : fl) need += al(b.second * T * 4);
+    for (const auto& b : qn) need += al(q8b((int64_t) b.second) * T);
+    if (cudaMalloc(&W.arena, need) != cudaSuccess) {
+        cudaGetLastError();
+        W.arena = nullptr;
+        err = "hy4 verify: the window's buffers (" + std::to_string(need >> 20) + " MB) did not allocate";
+        return false;
+    }
+    uint8_t* at = (uint8_t*) W.arena;
+    const auto take = [&](size_t b) { void* p = at; at += al(b); return p; };
+    for (const auto& b : fl) *b.first = (float*) take(b.second * T * 4);
+    for (const auto& b : qn) *b.first = take(q8b((int64_t) b.second) * T);
+    W.cells = (int*) take(T * hk::kMaxCells * 4);
+    W.n_cells = (int*) take(T * 4);
+    W.erow_raw = (uint8_t*) take(T * NL * 16 * 96);
+    W.pos = (hk::Pos3*) take((T + 3) * sizeof(hk::Pos3));
+    W.skip = (unsigned char*) take(T);
+    const size_t rows = T * NL * 16;
+    W.sel.assign(rows, 0);
+    if (cudaHostAlloc((void**) &W.emb_h, T * D * 4, cudaHostAllocPortable) != cudaSuccess ||
+        cudaHostAlloc((void**) &W.erow_h, rows * (size_t) H->eng_rb, cudaHostAllocPortable) != cudaSuccess ||
+        (H->eng_type >= 0 &&
+         cudaHostAlloc((void**) &W.erow_fh, rows * (size_t) H->eng_dim * 4, cudaHostAllocPortable) != cudaSuccess) ||
+        cudaHostAlloc((void**) &W.pos_h, (T + 3) * sizeof(hk::Pos3), cudaHostAllocPortable) != cudaSuccess ||
+        cudaHostAlloc((void**) &W.skip_h, T, cudaHostAllocPortable) != cudaSuccess) {
+        cudaGetLastError();
+        err = "hy4 verify: the window's pinned buffers did not allocate";
+        return false;
+    }
+    std::fprintf(stderr, "hy4 verify: the window's buffers %.0f MB (%d columns)\n", (double) need / 1048576.0, hk::kMaxCols);
+    return true;
+}
+
+// the columns' embedding rows into their streams, the n-gram history, their Engram reads started
+bool Glm5Model::hy4_win_embed(const int32_t* toks, int64_t p0, int T, std::string& err) {
+    Hy4State* H = S(hy4_);
+    Hy4Win& W = H->win;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = fast_->cs;
+    const int D = g.hy_dim, HC = g.hc;
+    if (T < 1 || T > hk::kMaxCols || p0 + T > H->max_ctx) { err = "hy4 verify: the window does not fit"; return false; }
+    if (H->pf_pending) {
+        H->pf_pool->wait();
+        H->pf_pending = false;
+    }
+    if (H->eng_pending) {
+        H->pool->wait();
+        H->eng_pending = false;
+    }
+    H->tap_T = 0;
+    const strata::qt::Traits* tt = strata::qt::traits((strata::qt::Type) pack_emb_type_);
+    const size_t rb = strata::qt::row_size((strata::qt::Type) pack_emb_type_, D);
+    for (int t = 0; t < T; ++t) tt->to_float(pack_emb_src_ + (size_t) toks[t] * rb, W.emb_h + (size_t) t * D, D);
+    cudaMemcpyAsync(W.x, W.emb_h, (size_t) T * D * 4, cudaMemcpyHostToDevice, s);
+    for (int c = 0; c < HC; ++c)
+        cudaMemcpy2DAsync(W.R + (size_t) c * D, (size_t) HC * D * 4, W.x, (size_t) D * 4, (size_t) D * 4, (size_t) T,
+                          cudaMemcpyDeviceToDevice, s);
+    if ((int64_t) H->hist.size() < p0 + T) {
+        H->hist.resize((size_t) (p0 + T), H->eng_pad);
+        H->img_pos.resize((size_t) (p0 + T), 0);
+    }
+    W.all_skip = true;
+    for (int t = 0; t < T; ++t) {
+        H->hist[(size_t) (p0 + t)] = toks[t];
+        H->img_pos[(size_t) (p0 + t)] = 0;
+        const bool m = toks[t] == H->eng_pad || toks[t] == 120120 || toks[t] == 120124;   // (fast_hy4_layers' mask)
+        W.skip_h[t] = m ? 1 : 0;
+        W.all_skip = W.all_skip && m;
+    }
+    const std::vector<int32_t>& mt = mrope_h_;
+    for (int i = 0; i < T + 3; ++i) {
+        const int64_t c = std::max<int64_t>(0, p0 - 3 + i);
+        W.pos_h[i] = (size_t) c * 3 + 2 >= mt.size()
+                         ? hk::Pos3(c)
+                         : hk::Pos3(mt[(size_t) c * 3], mt[(size_t) c * 3 + 1], mt[(size_t) c * 3 + 2]);
+    }
+    cudaMemcpyAsync(W.pos, W.pos_h, (size_t) (T + 3) * sizeof(hk::Pos3), cudaMemcpyHostToDevice, s);
+    cudaMemcpyAsync(W.skip, W.skip_h, (size_t) T, cudaMemcpyHostToDevice, s);
+    if (H->eng_fd == kEngNone || !H->eng_on || W.all_skip) return true;
+    const auto cid = [&](int64_t q) -> int64_t {
+        const int32_t t = q < 0 ? H->eng_pad : H->hist[(size_t) q];
+        return (int64_t) H->tmap[(size_t) ((t >= 0 && (size_t) t < H->tmap.size()) ? t : H->eng_pad)];
+    };
+    const int NL = (int) g.hy_eng.size();
+    for (int t = 0; t < T; ++t) {
+        const int64_t c0 = cid(p0 + t), c1 = cid(p0 + t - 1), c2 = cid(p0 + t - 2);
+        for (int li = 0; li < NL; ++li) {
+            const auto& m = H->eng_mult[(size_t) li];
+            const uint64_t m0 = (uint64_t) (c0 * m[0]), m1 = (uint64_t) (c1 * m[1]), m2 = (uint64_t) (c2 * m[2]);
+            const uint64_t mix[2] = {m0 ^ m1, m0 ^ m1 ^ m2};
+            for (int h = 0; h < 16; ++h) {
+                const size_t gh = (size_t) (16 * li + h);
+                W.sel[(size_t) (li * T + t) * 16 + h] = H->eng_off[gh] + mix[h / 8] % H->eng_size[gh];
+            }
+        }
+    }
+    for (int li = 0; li < NL; ++li) H->eng_done[li].store(0, std::memory_order_relaxed);
+    H->eng_bad.store(false, std::memory_order_relaxed);
+    H->eng_pending = true;
+    H->pool->start(NL * T * 16, [H, T](int k) {   // (the first Engram layer's rows first)
+        Hy4Win& W = H->win;
+        uint8_t* dst = W.erow_h + (size_t) k * H->eng_rb;
+        if (!eng_read(H, dst, (size_t) H->eng_rb, H->eng_table + W.sel[(size_t) k] * (uint64_t) H->eng_rb))
+            H->eng_bad.store(true, std::memory_order_relaxed);
+        else if (H->eng_type >= 0)
+            strata::qt::traits(H->eng_type)->to_float(dst, W.erow_fh + (size_t) k * H->eng_dim, H->eng_dim);
+        H->eng_done[k / (16 * T)].fetch_add(1, std::memory_order_release);
+    });
+    return true;
+}
+
+// layer il up to its experts: the Engram add, the attention, the FFN's read; a dense layer whole (moe false); a MoE
+// layer's router logits (rlog) and latent (lat, latq: q8_1), its shared expert's hidden
+bool Glm5Model::hy4_win_layer(int il, int64_t p0, int T, float* rlog, float* lat, void* latq, bool& moe, std::string& err) {
+    FastState* F = fast_;
+    Hy4State* H = S(hy4_);
+    Hy4Win& W = H->win;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const Hy4Layer& Y = H->L[(size_t) il];
+    const int D = g.hy_dim, HC = g.hc, nh = Y.heads, E = g.n_embd, FS = g.n_ff_shexp;
+    const auto mvn = [&](const gf::MvJob* j, int n, const char* what) {
+        if (glm_mvn(j, n, T, s)) return true;
+        err = std::string("hy4 verify: ") + what;
+        return false;
+    };
+    const auto mark = [&](const char* n) { if (F->prof_on) F->mark(n); };
+    if (Y.eng >= 0 && H->eng_pending) {
+        const size_t n = (size_t) T * 16, off = (size_t) Y.eng * n;
+        while (H->eng_done[Y.eng].load(std::memory_order_acquire) < (int) n) std::this_thread::yield();
+        if (H->eng_bad.load(std::memory_order_relaxed)) { err = "hy4: an Engram row read failed"; return false; }
+        float* er = W.erow + off * 96;
+        if (H->eng_type < 0) {
+            cudaMemcpyAsync(W.erow_raw + off * 96, W.erow_h + off * 96, n * 96, cudaMemcpyHostToDevice, s);
+            hk::e4m3_to_f32(W.erow_raw + off * 96, er, (int) n * 96, s);
+        } else {
+            cudaMemcpyAsync(er, W.erow_fh + off * 96, n * 96 * 4, cudaMemcpyHostToDevice, s);
+        }
+        hk::eng_rows_rows(er, Y.elnorm, 16, 96, H->eng_row_eps, W.e, T, s);
+        gf::quantize_q8_1(W.e, W.eq, T * 16 * 96, s);
+        const gf::MvJob ej = {Y.ekv.q, W.eq, W.e, W.ekv, Y.ekv_b, 1.0f, Y.ekv.type, 16 * 96, (HC + 1) * D};
+        if (!mvn(&ej, 1, "engram_kv")) return false;
+        hk::eng_add_rows(W.ekv, W.R, Y.egate, Y.escale, Y.epg, HC, D, H->eng_eps, H->eng_vfirst, W.skip, T, s);
+        mark("vh_engram");
+    }
+    // ---- attention
+    hk::hc_mix_rows(W.R, Y.hc_fn[0], HC, D, 2 * HC, g.norm_eps, W.mix, T, s);
+    hk::hc_pre_rows(W.mix, 2 * HC, Y.hc_scale[0], Y.hc_base[0], W.R, HC, D, g.hc_eps, g.hc_mag, Y.attn_norm, g.norm_eps,
+                    W.x, W.post, T, s);
+    gf::quantize_q8_1(W.x, W.xq, T * D, s);
+    mark("vh_hc");
+    {
+        gf::MvJob j[5];
+        int nj = 0;
+        j[nj++] = {Y.q_a.q, W.xq, W.x, W.qr, nullptr, 1.0f, Y.q_a.type, D, g.q_lora};
+        j[nj++] = {Y.kv_a.q, W.xq, W.x, W.kv, nullptr, 1.0f, Y.kv_a.type, D, g.kv_lora + g.n_rot};
+        j[nj++] = {Y.gate.q, W.xq, W.x, W.gate, nullptr, 1.0f, Y.gate.type, D, nh * g.v_head};
+        if (!Y.swa) {
+            j[nj++] = {Y.ik.q, W.xq, W.x, W.tk, nullptr, 1.0f, Y.ik.type, D, g.idx_key};
+            j[nj++] = {Y.iproj.q, nullptr, W.x, W.iw, nullptr, 1.0f, gf::kTypeF32, D, g.idx_heads};
+        }
+        if (!mvn(j, nj, "q_a / kv_a / gate")) return false;
+    }
+    hk::rms_rows(W.qr, Y.q_a_norm, g.norm_eps, g.q_lora, W.qr, T, s);
+    gf::quantize_q8_1(W.qr, W.qrq, T * g.q_lora, s);
+    {
+        gf::MvJob j[2];
+        int nj = 0;
+        j[nj++] = {Y.q_b.q, W.qrq, W.qr, W.q, nullptr, 1.0f, Y.q_b.type, g.q_lora, nh * g.head_dim};
+        if (!Y.swa)
+            j[nj++] = {Y.iqb.q, W.qrq, W.qr, W.iq, nullptr, 1.0f, Y.iqb.type, g.q_lora, g.idx_heads * g.idx_key};
+        if (!mvn(j, nj, "q_b")) return false;
+    }
+    mark("vh_proj");
+    hk::mla_prep_rows(W.q, nh, W.kv, Y.kv_a_norm, g.norm_eps, W.pos + 3, p0, Y.swa ? g.rope_base_swa : g.rope_base,
+                      Y.cache, 0, Y.ring, T, s);
+    hk::mla_absorb(W.q, Y.k_b, nh, W.qabs, s, Y.kb_f32, T);
+    mark("vh_prep");
+    const float scale = 1.0f / std::sqrt((float) g.head_dim);
+    hk::AttKeys keys{};
+    int* cells = W.cells;
+    if (Y.swa) {
+        for (int t = 0; t < T; ++t) {
+            keys.lo[t] = std::max<int64_t>(0, p0 + t - g.n_swa + 1);
+            keys.n[t] = (int) (p0 + t - keys.lo[t] + 1);
+        }
+    } else {
+        hk::rms_rows(W.tk, Y.ik_norm, g.norm_eps, g.idx_key, W.tk, T, s);
+        hk::idx_pool_rows(W.tk, p0, T, Y.tk4, Y.cv, Y.cg, Y.ape, Y.cnorm, g.norm_eps, W.pos, g.rope_base, Y.pooled, s);
+        const int tap = tap_of(H, il), top = g.idx_top_k / 4 - 1;
+        if (tap >= 0) cells = tap_rows(H, tap);
+        bool any = false;
+        hk::AttKeys groups{};
+        for (int t = 0; t < T; ++t) {
+            const int64_t p = p0 + t;
+            const int own = (int) (p / 4);
+            const bool dense = p + 1 <= g.idx_top_k;
+            any = any || !dense;
+            groups.n[t] = dense ? 0 : own;
+            keys.lo[t] = dense ? 0 : -1;
+            keys.n[t] = dense ? (int) p + 1 : std::min(top, own) * 4 + 4;
+            if (tap >= 0) H->tap_n[tap][t] = dense ? -1 : keys.n[t];
+        }
+        if (any) {
+            hk::idx_query_rows(W.iq, g.idx_heads, W.iw, W.pos + 3, g.rope_base, T, s);
+            hk::idx_score_cols(W.iq, W.iw, g.idx_heads, Y.pooled, groups, W.score, W.score_ld, T, s);
+            hk::idx_select_rows(W.score, W.score_ld, p0, g.idx_top_k, top, cells, hk::kMaxCells, W.n_cells, T, s);
+        }
+        mark("vh_index");
+    }
+    hk::mla_attend_cols(W.qabs, W.q, Y.cache, Y.ring, cells, hk::kMaxCells, keys, Y.sinks, scale, nh, T, W.ctx, s);
+    mark(Y.swa ? "vh_attn_win" : "vh_attn_full");
+    hk::mla_out(W.ctx, Y.v_b, W.gate, nh, W.o, s, Y.vb_f32, Y.vb_type, T);
+    gf::quantize_q8_1(W.o, W.oq, T * nh * g.v_head, s);
+    const gf::MvJob oj = {Y.out.q, W.oq, W.o, W.a, nullptr, 1.0f, Y.out.type, nh * g.v_head, D};
+    if (!mvn(&oj, 1, "attn_output")) return false;
+    hk::hc_add_rows(W.R, W.post, W.a, Y.post_attn, g.norm_eps, HC, D, T, s);
+    mark("vh_attn_out");
+    // ---- the FFN's read
+    hk::hc_mix_rows(W.R, Y.hc_fn[1], HC, D, 2 * HC, g.norm_eps, W.mix, T, s);
+    hk::hc_pre_rows(W.mix, 2 * HC, Y.hc_scale[1], Y.hc_base[1], W.R, HC, D, g.hc_eps, g.hc_mag, Y.ffn_norm, g.norm_eps,
+                    W.x, W.post, T, s);
+    gf::quantize_q8_1(W.x, W.xq, T * D, s);
+    mark("vh_hc");
+    moe = Y.moe;
+    if (Y.moe) {
+        gf::MvJob j[4];
+        j[0] = {Y.router.q, nullptr, W.x, rlog, nullptr, 1.0f, gf::kTypeF32, D, g.n_expert};
+        j[1] = {Y.rdown.q, W.xq, W.x, lat, nullptr, 1.0f, Y.rdown.type, D, E};
+        j[2] = {Y.shg.q, W.xq, W.x, W.sg, nullptr, 1.0f, Y.shg.type, D, FS};
+        j[3] = {Y.shu.q, W.xq, W.x, W.su, nullptr, 1.0f, Y.shu.type, D, FS};
+        if (!mvn(j, 4, "router / routed_down / shared expert")) return false;
+        gf::quantize_q8_1(lat, latq, T * E, s);
+        hk::swiglu(W.sg, W.su, T * FS, W.sg, s);
+        gf::quantize_q8_1(W.sg, W.shq, T * FS, s);
+        mark("vh_router");
+        return true;
+    }
+    const gf::MvJob dj[2] = {{Y.dg.q, W.xq, W.x, W.dgv, nullptr, 1.0f, Y.dg.type, D, g.n_ff_dense},
+                             {Y.du.q, W.xq, W.x, W.duv, nullptr, 1.0f, Y.du.type, D, g.n_ff_dense}};
+    if (!mvn(dj, 2, "the dense FFN")) return false;
+    hk::swiglu(W.dgv, W.duv, T * g.n_ff_dense, W.dgv, s);
+    gf::quantize_q8_1(W.dgv, W.dhq, T * g.n_ff_dense, s);
+    const gf::MvJob dd = {Y.dd.q, W.dhq, W.dgv, W.r_out, nullptr, 1.0f, Y.dd.type, g.n_ff_dense, D};
+    if (!mvn(&dd, 1, "the dense FFN down")) return false;
+    hk::rms_rows(W.r_out, Y.post_ffw, g.norm_eps, D, W.f, T, s);
+    hk::hc_add_rows(W.R, W.post, W.f, nullptr, g.norm_eps, HC, D, T, s);
+    mark("vh_dense");
+    return true;
+}
+
+// ... and after them: routed_up of the routed sums (ffn), the shared expert's down, the streams' add
+bool Glm5Model::hy4_win_ffn_out(int il, int T, const float* ffn, std::string& err) {
+    Hy4State* H = S(hy4_);
+    Hy4Win& W = H->win;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = fast_->cs;
+    const Hy4Layer& Y = H->L[(size_t) il];
+    const int D = g.hy_dim, E = g.n_embd;
+    gf::quantize_q8_1(ffn, W.ffq, T * E, s);
+    const gf::MvJob u[2] = {{Y.rup.q, W.ffq, ffn, W.r_out, nullptr, 1.0f, Y.rup.type, E, D},
+                            {Y.shd.q, W.shq, W.sg, W.sh, nullptr, 1.0f, Y.shd.type, g.n_ff_shexp, D}};
+    if (!glm_mvn(u, 2, T, s)) { err = "hy4 verify: routed_up / shared down"; return false; }
+    hk::rms_rows(W.r_out, Y.post_ffw, g.norm_eps, D, W.f, T, s, W.sh);
+    hk::hc_add_rows(W.R, W.post, W.f, nullptr, g.norm_eps, g.hc, D, T, s);
+    if (fast_->prof_on) fast_->mark("vh_ffn_out");
+    return true;
+}
+
+bool Glm5Model::hy4_win_head(int64_t p0, int T, const float*& x, const void*& xq, std::string& err) {
+    Hy4State* H = S(hy4_);
+    Hy4Win& W = H->win;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = fast_->cs;
+    const int D = g.hy_dim;
+    if (H->eng_pending) {
+        H->pool->wait();
+        H->eng_pending = false;
+        if (H->eng_bad.load()) { err = "hy4: an Engram row read failed"; return false; }
+    }
+    hk::hc_mix_rows(W.R, H->ohc_fn, g.hc, D, g.hc, g.norm_eps, W.mix, T, s);
+    hk::hc_pre_rows(W.mix, g.hc, H->ohc_scale, H->ohc_base, W.R, g.hc, D, g.hc_eps, 0.0f, H->onorm, g.norm_eps, W.head_x,
+                    nullptr, T, s);
+    gf::quantize_q8_1(W.head_x, W.head_xq, T * D, s);
+    x = W.head_x;
+    xq = W.head_xq;
+    H->tap_h = W.head_x;
+    H->tap_p0 = p0;
+    H->tap_T = T;
+    if (hk::launch_errors() != 0) { err = "hy4 verify: a kernel launch failed"; return false; }
+    return true;
+}
+
+// ---- what the DFly drafter reads of the target (hy4_dfly.cu)
+bool Glm5Model::hy4_tap_init(const std::vector<int>& layers, std::string& err) {
+    Hy4State* H = S(hy4_);
+    if (layers.empty() || layers.size() > 8) { err = "the drafter names " + std::to_string(layers.size()) + " target layers"; return false; }
+    for (int il : layers)
+        if (il < 0 || il >= g_.n_layers || H->L[(size_t) il].swa || H->L[(size_t) il].heads != 32) {
+            err = "target layer " + std::to_string(il) + " is not an indexed layer of 32 heads";
+            return false;
+        }
+    if (cudaMalloc((void**) &H->tap_cells, layers.size() * hk::kMaxCols * hk::kMaxCells * 4) != cudaSuccess) {
+        cudaGetLastError();
+        H->tap_cells = nullptr;
+        err = "out of VRAM";
+        return false;
+    }
+    H->tap_layers = layers;
+    return true;
+}
+void Glm5Model::hy4_tap_free() {
+    if (hy4_ == nullptr) return;
+    Hy4State* H = S(hy4_);
+    if (H->tap_cells != nullptr) cudaFree(H->tap_cells);
+    H->tap_cells = nullptr;
+    H->tap_layers.clear();
+    H->tap_T = 0;
+}
+// the source of a block whose anchor is at position p: the row whose output chose it (p - 1).  False: it was not kept
+// (a prompt's end, a restored conversation)
+bool Glm5Model::hy4_tap_source(int64_t p, Hy4Tap& t) const {
+    const Hy4State* H = S(hy4_);
+    const int64_t c = p - 1 - H->tap_p0;
+    if (H->tap_T <= 0 || c < 0 || c >= H->tap_T || H->tap_layers.empty()) return false;
+    t.h = H->tap_h + (size_t) c * g_.hy_dim;
+    for (size_t i = 0; i < H->tap_layers.size(); ++i) {
+        const Hy4Layer& Y = H->L[(size_t) H->tap_layers[i]];
+        t.cache[i] = Y.cache;
+        t.ring = Y.ring;
+        t.cells[i] = tap_rows(H, (int) i) + (size_t) c * hk::kMaxCells;
+        t.n[i] = H->tap_n[i][c];
+    }
+    const std::vector<int32_t>& mt = mrope_h_;
+    for (int r = 0; r < hk::kMaxCols; ++r) {
+        const size_t q = (size_t) (p + r) * 3;
+        for (int k = 0; k < 3; ++k) t.pos[r][k] = q + 2 >= mt.size() ? p + r : mt[q + (size_t) k];
+    }
     return true;
 }
 
@@ -1096,7 +1518,7 @@ bool Glm5Model::hy4_snap_copy(bool restore) {
     Hy4State* H = S(hy4_);
     size_t need = 0;
     for (const Hy4Layer& Y : H->L)
-        need += Y.swa ? (size_t) Y.ring * hk::kRow * sizeof(uint16_t) : (Y.tk4 != nullptr ? 4 * 128 * sizeof(float) : 0);
+        need += Y.swa ? (size_t) Y.ring * hk::kRow * sizeof(uint16_t) : (Y.tk4 != nullptr ? (size_t) hk::kTkSlots * 128 * sizeof(float) : 0);
     if (H->snap == nullptr) {
         if (restore) return false;
         if (cudaMalloc((void**) &H->snap, need) != cudaSuccess) {
@@ -1108,12 +1530,13 @@ bool Glm5Model::hy4_snap_copy(bool restore) {
     size_t off = 0;
     for (const Hy4Layer& Y : H->L) {
         void* live = Y.swa ? (void*) Y.cache : (void*) Y.tk4;
-        const size_t n = Y.swa ? (size_t) Y.ring * hk::kRow * sizeof(uint16_t) : (Y.tk4 != nullptr ? 4 * 128 * sizeof(float) : 0);
+        const size_t n = Y.swa ? (size_t) Y.ring * hk::kRow * sizeof(uint16_t) : (Y.tk4 != nullptr ? (size_t) hk::kTkSlots * 128 * sizeof(float) : 0);
         if (n == 0 || live == nullptr) continue;
         cudaMemcpyAsync(restore ? live : (void*) (H->snap + off), restore ? (const void*) (H->snap + off) : live, n,
                         cudaMemcpyDeviceToDevice, fast_->cs);
         off += n;
     }
+    if (restore) H->tap_T = 0;
     return true;
 }
 
@@ -1146,6 +1569,11 @@ void Glm5Model::hy4_destroy() {
     H->eng_fdd = -1;
 #endif
     if (H->arena != nullptr) cudaFree(H->arena);
+    if (H->win.arena != nullptr) cudaFree(H->win.arena);
+    if (H->tap_cells != nullptr) cudaFree(H->tap_cells);
+    for (void* h : {(void*) H->win.emb_h, (void*) H->win.erow_h, (void*) H->win.erow_fh, (void*) H->win.pos_h,
+                    (void*) H->win.skip_h})
+        if (h != nullptr) cudaFreeHost(h);
     for (void* d : H->owned) cudaFree(d);
     if (H->snap != nullptr) cudaFree(H->snap);
     for (void* h : {(void*) H->emb_h, (void*) H->erow_h, (void*) H->erow_fh, (void*) H->pf_rows_h, (void*) H->pf_rowsf_h})
@@ -1524,6 +1952,7 @@ bool hy4_eng_wait(Hy4State* H, int li, std::string& err) {
 bool Glm5Model::hy4_prompt_embed(const int32_t* toks, int64_t p0, int T, const Hy4PromptIo& io, std::string& err) {
     FastState* F = fast_;
     Hy4State* H = S(hy4_);
+    H->tap_T = 0;   // (the drafter's source rows end with the token path)
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
     const int D = g.hy_dim, HC = g.hc;

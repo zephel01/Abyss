@@ -1153,12 +1153,12 @@ bool Glm5Model::dfl_fast_on() {
 
 bool Glm5Model::dflash_cut_width() const {
     const auto* D = (const DflState*) dfl_;
-    return D != nullptr && D->causal != 0;
+    return dfly_ != nullptr || (D != nullptr && D->causal != 0);   // (Hy4.1's DFly2.1 too)
 }
 
 int Glm5Model::dflash_max() const {
     const auto* D = (const DflState*) dfl_;
-    return D != nullptr ? D->n_max : 0;
+    return dfly_ != nullptr ? dfly_max() : D != nullptr ? D->n_max : 0;
 }
 
 // DFlash 2 asked for (STRATA_Q4X_DFLASH) and refused at load - an old card's shared memory, VRAM, a file that does not
