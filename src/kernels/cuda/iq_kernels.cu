@@ -453,11 +453,12 @@ template<typename dst_t> __device__ __forceinline__ dst_t cvt(float v);
 template<> __device__ __forceinline__ float cvt<float>(float v) { return v; }
 template<> __device__ __forceinline__ __half cvt<__half>(float v) { return __float2half(v); }
 
-template<typename dst_t>
+// (RUN: yy is the thread's own 8 values, not the superblock's 256)
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq2_xxs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq2_xxs* x = (const block_iq2_xxs*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint16_t* q2 = x[ibs].qs + 4 * ib;
     const uint8_t* aux8 = (const uint8_t*) q2;
     const uint8_t* grid = (const uint8_t*) (iq2xxs_grid + aux8[il]);
@@ -466,32 +467,32 @@ __device__ void dq_iq2_xxs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const uint8_t signs = ksigns_iq2xs[(aux32 >> 7 * il) & 127];
     for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f));
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq2_xs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq2_xs* x = (const block_iq2_xs*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint16_t* q2 = x[ibs].qs + 4 * ib;
     const uint8_t* grid = (const uint8_t*) (iq2xs_grid + (q2[il] & 511));
     const float d = (float) x[ibs].d * (0.5f + ((x[ibs].scales[ib] >> 4 * (il / 2)) & 0xf)) * 0.25f;
     const uint8_t signs = ksigns_iq2xs[q2[il] >> 9];
     for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f));
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq2_s(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq2_s* x = (const block_iq2_s*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint8_t* grid = (const uint8_t*) (iq2s_grid + (x[ibs].qs[4 * ib + il] | ((x[ibs].qh[ib] << (8 - 2 * il)) & 0x300)));
     const float d = (float) x[ibs].d * (0.5f + ((x[ibs].scales[ib] >> 4 * (il / 2)) & 0xf)) * 0.25f;
     const uint8_t signs = x[ibs].qs[QK_K / 8 + 4 * ib + il];
     for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * grid[j] * (signs & kmask_iq2xs[j] ? -1.f : 1.f));
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq3_xxs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq3_xxs* x = (const block_iq3_xxs*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint8_t* q3 = x[ibs].qs + 8 * ib;
     const uint16_t* gas = (const uint16_t*) (x[ibs].qs + QK_K / 4) + 2 * ib;
     const uint8_t* grid1 = (const uint8_t*) (iq3xxs_grid + q3[2 * il + 0]);
@@ -504,11 +505,11 @@ __device__ void dq_iq3_xxs(const void* vx, int64_t ibs, dst_t* yy, int tid) {
         y[j + 4] = cvt<dst_t>(d * grid2[j] * (signs & kmask_iq2xs[j + 4] ? -1.f : 1.f));
     }
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq3_s(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq3_s* x = (const block_iq3_s*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint8_t* qs = x[ibs].qs + 8 * ib;
     const uint8_t* grid1 = (const uint8_t*) (iq3s_grid + (qs[2 * il + 0] | ((x[ibs].qh[ib] << (8 - 2 * il)) & 256)));
     const uint8_t* grid2 = (const uint8_t*) (iq3s_grid + (qs[2 * il + 1] | ((x[ibs].qh[ib] << (7 - 2 * il)) & 256)));
@@ -519,11 +520,11 @@ __device__ void dq_iq3_s(const void* vx, int64_t ibs, dst_t* yy, int tid) {
         y[j + 4] = cvt<dst_t>(d * grid2[j] * (signs & kmask_iq2xs[j + 4] ? -1.f : 1.f));
     }
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq1_s(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq1_s* x = (const block_iq1_s*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const float delta = x[ibs].qh[ib] & 0x8000 ? -1 - IQ1S_DELTA : -1 + IQ1S_DELTA;
     const float d = (float) x[ibs].d * (2 * ((x[ibs].qh[ib] >> 12) & 7) + 1);
     uint32_t grid32[2];
@@ -533,11 +534,11 @@ __device__ void dq_iq1_s(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     grid32[0] &= 0x0f0f0f0f;
     for (int j = 0; j < 8; ++j) y[j] = cvt<dst_t>(d * (q[j] + delta));
 }
-template<typename dst_t>
+template<bool RUN = false, typename dst_t>
 __device__ void dq_iq1_m(const void* vx, int64_t ibs, dst_t* yy, int tid) {
     const block_iq1_m* x = (const block_iq1_m*) vx;
     const int64_t il = tid / 8, ib = tid % 8;
-    dst_t* y = yy + 32 * ib + 8 * il;
+    dst_t* y = RUN ? yy : yy + 32 * ib + 8 * il;
     const uint16_t* sc = (const uint16_t*) x[ibs].scales;
     iq1m_scale_t scale;
     scale.u16 = (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000);
@@ -634,6 +635,27 @@ __global__ void dequant_flat_kernel(int ty, const void* __restrict__ vx, dst_t* 
     const int64_t i = blockIdx.x;
     dq_dispatch<dst_t>(ty, vx, i, y + i * QK_K, threadIdx.x);
 }
+// The types whose thread writes 8 values in a row, FP16: 256 threads a block, 8 superblocks, a 16-byte store a thread in
+// memory order (the flat kernel's block a superblock: 350,000 launched a 90M-value matrix, 3-5x the time)
+template<int TY>
+__global__ void dequant_run_kernel(const void* __restrict__ vx, int64_t n_super, uint4* __restrict__ y) {
+    const int64_t i = (int64_t) blockIdx.x * 8 + threadIdx.x / 32;
+    if (i >= n_super) return;
+    const int run = threadIdx.x % 32, tid = (run % 4) * 8 + run / 4;   // (il * 8 + ib)
+    __half v[8];
+    if constexpr (TY == 16) dq_iq2_xxs<true>(vx, i, v, tid);
+    else if constexpr (TY == 17) dq_iq2_xs<true>(vx, i, v, tid);
+    else if constexpr (TY == 18) dq_iq3_xxs<true>(vx, i, v, tid);
+    else if constexpr (TY == 21) dq_iq3_s<true>(vx, i, v, tid);
+    else if constexpr (TY == 22) dq_iq2_s<true>(vx, i, v, tid);
+    else if constexpr (TY == 29) dq_iq1_m<true>(vx, i, v, tid);
+    else dq_iq1_s<true>(vx, i, v, tid);
+    uint32_t h[4];
+#pragma unroll
+    for (int k = 0; k < 4; ++k)
+        h[k] = (uint32_t) __half_as_ushort(v[2 * k]) | ((uint32_t) __half_as_ushort(v[2 * k + 1]) << 16);
+    y[i * 32 + run] = make_uint4(h[0], h[1], h[2], h[3]);
+}
 // gate/up: superblock i of a role matrix (n_embd/256 per row) -> interleaved row 2r + parity
 __global__ void dequant_gu_kernel(int ty, const void* __restrict__ gate, const void* __restrict__ up, int64_t per_row,
                                   __half* __restrict__ y) {
@@ -703,6 +725,12 @@ void iq_mmvq(int t, const void* w, const void* x_q8_1, float* y, int n_in, int n
 
 void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream) {
     if (n % 256 != 0 || !is_iq(t)) { std::fprintf(stderr, "iq_dequant_f16: bad arguments\n"); std::exit(1); }
+    if (((uintptr_t) dst & 15u) == 0) {
+        const unsigned grid = (unsigned) ((n / 256 + 7) / 8);
+#define STRATA_RUN(TY) case TY: dequant_run_kernel<TY><<<grid, 256, 0, (cudaStream_t) stream>>>(src, n / 256, (uint4*) dst); check("iq_dequant_f16"); return
+        switch (t) { STRATA_RUN(16); STRATA_RUN(17); STRATA_RUN(18); STRATA_RUN(19); STRATA_RUN(21); STRATA_RUN(22); STRATA_RUN(29); default: break; }
+#undef STRATA_RUN
+    }
     dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, (__half*) dst);
     check("iq_dequant_f16");
 }
