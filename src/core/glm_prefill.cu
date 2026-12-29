@@ -498,8 +498,9 @@ bool own_type(int type) {
 // A layer the chosen kernel does not cover takes the other non-MMQ one where that one is trusted (hip_xp_alt_f16 /
 // hip_xp_alt_own: own -> the FP16 path for a type or shape the own GEMM does not take; fp16 -> the own GEMM for a
 // type without an FP16 decode, only where the check measured it and its output agreed), else MMQ as before.
-// RDNA4 (gfx12): the own int8 WMMA kernels have not run on a card yet - auto never times or takes them there (the
-// FP16 path is the known-good one on such a card); STRATA_HIP_EXPERTS=own still tries them.
+// RDNA4 (gfx12): the own int8 GEMM decodes each expert once (own::decode_once) and auto keeps it over MMQ when it is
+// faster in the check, or within 1.25x where the wide output window comes with it (Qwen4-35B-A3B on an AI PRO R9700: a 30K prompt 8-10% shorter).
+// Without those kernels auto neither times nor takes it there (own_kernel: 2-3x MMQ's time).
 enum HipExperts { kXpAuto = -1, kXpMmq = 0, kXpOwn = 1, kXpFp16 = 2 };
 static bool hip_gfx12() {   // the current device is an RDNA4 one
 #if defined(STRATA_USE_HIP)
@@ -1365,7 +1366,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         // that share its buffers - any of their types may be one; STRATA_GLM_Q35_PROJ_MMQ the same)
         // (HIP, STRATA_HIP_EXPERTS=auto: the check may move the experts to the own GEMM - its sums sized for)
         const auto st = [&](int t) {
-            return own::needs_sums(t) && (own_type_l(t, g) || (hip_experts() == kXpAuto && !hip_gfx12() && own::supported(t)));
+            return own::needs_sums(t) && (own_type_l(t, g) || (hip_experts() == kXpAuto && (!hip_gfx12() || own::decode_once()) && own::supported(t)));
         };
         bool on = false, dense = getenv("STRATA_GLM_Q35_PROJ_MMQ") != nullptr;
         for (int il = l0_; il < l1_; ++il) {
@@ -4353,7 +4354,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         S->mark("q4_qsa", s);
         return true;
     };
-#if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
+#if defined(STRATA_MOE_OWN)
     // the MoE layers' wide output window (at the experts' products), as far as the layer's types decide it
     static const bool wide_env = [] {
         const char *v = getenv("STRATA_PREFILL_WIDE"), *o = getenv("STRATA_PREFILL_XQ_ONCE");
@@ -4361,12 +4362,19 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     }();
     const auto wide_type = [&](const auto& Ly) {
         return wide_env && g.qwen35() && E % 4 == 0 && 4 * g.n_ff_exp <= E && own_gate_up(Ly, g) && own_down(Ly, g) &&
-               !own_down_tail(Ly.d_type, g) && S->x16 != nullptr;
+               !own_down_tail(Ly.d_type, g) && S->x16 != nullptr && own::sets_wide(Ly.gu_type, g.n_ff_exp, E, true) &&
+               own::sets_wide(Ly.d_type, E, g.n_ff_exp, false);
     };
     // (a long chunk of such a layer gives the CPU no experts: a few hundred of its 320K rows there cost it that window
     // and every x a copy to the host - Qwen3.8-Flash-Next, 32K.  A 5K prompt keeps them: 5.75 -> 5.93K tok/s)
+#if defined(STRATA_USE_HIP)
+    // (an AI PRO R9700 beside a Ryzen AI Max+: the CPU's share is worth more than the window there - the same model,
+    // 19K / 25K / 43K / 60K prompts: 2,104 / 2,434 / 2,282 / 2,327 tok/s with it, 1,959 / 2,317 / 2,143 / 2,276 without)
+    constexpr bool wide_long = false;
+#else
     const bool wide_long = T >= 8192 && getenv("STRATA_GLM_PREFILL_CPU") == nullptr &&
                            (int64_t) T * K > 2 * (int64_t) moe_window_rows((size_t) T, g);
+#endif
 #else
     const auto wide_type = [&](const auto&) { return false; };
     constexpr bool wide_long = false;
@@ -4960,12 +4968,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #endif
 #if defined(STRATA_USE_HIP)
     // STRATA_HIP_EXPERTS=auto (hip_experts): the first MoE layer of the first batched prompt whose experts MMQ reads,
-    // before its route, times its routed experts on MMQ, on the own int8 GEMM (not on RDNA4: hip_gfx12) and on the FP16
+    // before its route, times its routed experts on MMQ, on the own int8 GEMM (RDNA4: with own::decode_once) and on the FP16
     // path (run_blas_dq's steps) - resident experts of the pool, the chunk's mean rows an expert (32-128), rows of this
     // layer's x - each warmed once, then timed (the fastest of three).  Every path's output is measured against the
     // host's own product of four of those rows (not against MMQ's: #54), every 8-bit path's row also against a sound
     // FP16 path's, and only a sound path - finite, within 0.1 of the reference, no row off - is taken: another path
-    // when MMQ takes more than 1.5x its time, the FP16 path also when it is no slower and closer to the reference,
+    // when MMQ takes more than 1.5x its time (RDNA4's own GEMM: hip_experts), the FP16 path also when it is no slower and closer to the reference,
     // and any sound one when MMQ is not.  The cost is bounded where MMQ is the slow one (~390x in #49: 1.4 s for one
     // dense layer): 4 experts first, and the full 32 only when MMQ took under 5 ms for those.  It writes only the MoE
     // buffers the layer's route and products write again (OUTP, OUTPc / GUX, Xq, Hq, row_tok, bounds) and w16.
@@ -4988,8 +4996,15 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // the rows: the chunk's mean routes an expert (a short prompt: 32, the long prompts' order - its rows repeat);
         // the experts: the longest run of resident slots, 32 at most
         const int W = moe_window_rows((size_t) T, g);
-        const int R = std::min(W, std::max(32, std::min(128, (int) ((int64_t) T * K / std::max(1, g.n_expert)))));
-        const int n_max = std::min(32, W / std::max(1, R));
+        // (RDNA4 and a layer of wide_type's shape: 1,024 rows an expert, 4 experts, whatever the prompt - the choice stays
+        // for the long ones, and the engine's own GEMM is level with MMQ from 500 tokens on: Qwen4-35B-A3B, AI PRO R9700,
+        // own / MMQ 277 / 272 ms at 500 tokens, 447 / 449 at 1,500, 875 / 902 at 4K, 5,484 / 5,993 at 30K)
+        int r_min = 32;
+#if defined(STRATA_MOE_OWN)
+        if (hip_gfx12() && own::decode_once() && g.qwen35() && E % 4 == 0 && 4 * nff <= E) r_min = 1024;
+#endif
+        const int R = std::min(W, std::max(r_min, std::min(128, (int) ((int64_t) T * K / std::max(1, g.n_expert)))));
+        const int n_max = std::min(std::min(32, 4096 / std::max(1, R)), W / std::max(1, R));
         int i0 = -1, n_full = 0;
         for (int sl = 0, run = 0; sl < P.n_main && n_full < n_max; ++sl) {
             run = P.key[(size_t) sl] >= 0 ? run + 1 : 0;
@@ -5059,8 +5074,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             S->mq->run(dn, s);
         };
 #if defined(STRATA_MOE_OWN)
-        // (RDNA4: its int8 WMMA kernels never ran on a card - not timed, not taken by the check)
-        const bool own_ok = !hip_gfx12() && own::usable(Ly.gu_type, nff, E) && own::usable(Ly.d_type, E, nff) &&
+        // (RDNA4: only the kernels that decode an expert once)
+        const bool own_ok = (!hip_gfx12() || (own::decode_once() && own::sets_wide(Ly.gu_type, nff, E, true) && own::sets_wide(Ly.d_type, E, nff, false))) && own::usable(Ly.gu_type, nff, E) && own::usable(Ly.d_type, E, nff) &&
                             (!(own::needs_sums(Ly.gu_type) || own::needs_sums(Ly.d_type)) || own_sums_model());
         const auto run_own = [&] {
             own::Set os;
@@ -5275,7 +5290,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // MMQ unsound: the fastest sound other path, else MMQ (nothing better is known; the log says so)
         int pick = kXpMmq;
         if (mmq_good) {
-            if (own_good && (double) t_own * 1.5 < tm) pick = kXpOwn;
+            double own_edge = 1.5;   // (own is taken when its time x own_edge is under MMQ's)
+#if defined(STRATA_MOE_OWN)
+            // (wide_type's shape: up to 1.25x MMQ's time here - its FP16 window and x quantized once are not in the check)
+            if (hip_gfx12()) own_edge = r_min > 32 ? 0.8 : 1.0;
+#endif
+            if (own_good && (double) t_own * own_edge < tm) pick = kXpOwn;
             const bool f16_wins = (double) t_f16 * 1.5 < tm || ((double) t_f16 <= tm && r_f16 < r_mmq);
             if (f16_good && f16_wins && (pick != kXpOwn || t_f16 < t_own)) pick = kXpFp16;
         } else if (own_good || f16_good) {
@@ -5297,7 +5317,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         if (ran_mmq) std::snprintf(sm, sizeof sm, "MMQ %.2f ms (%s)", tm, em);
         else std::snprintf(sm, sizeof sm, "MMQ -");
         if (ran_own) std::snprintf(so, sizeof so, "own GEMM %.2f ms (%s)", t_own, eo);
-        else std::snprintf(so, sizeof so, "%s", hip_gfx12() ? "own GEMM - (RDNA4: untested, not timed)" : "own GEMM -");
+        else std::snprintf(so, sizeof so, "%s", hip_gfx12() ? "own GEMM - (RDNA4: no decode-once kernels, not timed)" : "own GEMM -");
         if (ran_f16) std::snprintf(sf, sizeof sf, "FP16 %.2f ms (%s)", t_f16, ef);
         else std::snprintf(sf, sizeof sf, "FP16 -");
         const std::string ty = std::string(strata::qt::type_name(Ly.gu_type)) + "/" + strata::qt::type_name(Ly.d_type);
@@ -6569,7 +6589,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // what is left.  Their rows go last in the sorted order; their outputs are uploaded into OUTP before the
         // combine.  STRATA_GLM_PREFILL_CPU=0: off.
         std::vector<Staged> cpu_set;
-#if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
+#if defined(STRATA_MOE_OWN)
         // (the wide window below, as far as the layer alone decides it)
         const bool wide_layer = wide_type(Ly) && !xact && M.GUX == nullptr;
         const bool wide_all = wide_layer && wide_long;
@@ -6867,12 +6887,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         //      A set's rows go in contiguous with what it holds, else the window is added into ffn first (moe_combine_add)
         //      and starts at the set; a set larger than the window runs in parts at expert boundaries
         const int W = moe_window_rows((size_t) T, g);
-        // the wide window (CUDA, qwen35 / qwen4exp; every expert of the layer on the own GEMM, none on the CPU): the experts'
+        // the wide window (qwen35 / qwen4exp; every expert of the layer on the own GEMM, none on the CPU): the experts'
         // outputs as FP16 rows over OUTP and the CPU rows' unused OUTPc - four times the rows, so a 32K chunk's sets add
         // into ffn in 2-3 passes over it, not 11.  h's activations go to Xq then (x's are in x16: xq_once).
         // STRATA_PREFILL_WIDE=0: FP32 rows in OUTP
         int WW = W;
-#if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
+#if defined(STRATA_MOE_OWN)
         const bool wide = wide_layer && cpu_nrows == 0 && n_light == 0 &&
                           own::act_bytes(T, E, true) <= (size_t) T * E * 2 && M.OUTPc == M.OUTP + (size_t) W * E &&
                           own::act_bytes(4 * (int64_t) W, nff, own::needs_sums(Ly.d_type)) <= act_bytes(W, E) &&
@@ -7060,17 +7080,17 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     }
                     else if (own_gu || own_split) {
                         const bool sums = own::needs_sums(Ly.gu_type) || own::needs_sums(Ly.up_type);
-#if !defined(STRATA_USE_HIP)
                         // every token's x quantized once a layer, the experts' products reading its row by its number: a
                         // set's rows are the same tokens K times over.  Into x16, which nothing reads after the route and
                         // the shared expert.  STRATA_PREFILL_XQ_ONCE=0: a copy a set (the same values)
                         static const bool xq_once = [] { const char* v = getenv("STRATA_PREFILL_XQ_ONCE"); return v == nullptr || std::atoi(v) != 0; }();
-                        if (xq_once && g.qwen35() && S->x16 != nullptr && own::act_bytes(T, E, sums) <= (size_t) T * E * 2) {
+                        if (xq_once && g.qwen35() && S->x16 != nullptr && own::act_bytes(T, E, sums) <= (size_t) T * E * 2 &&
+                            (own_gu ? own::sets_wide(Ly.gu_type, nff, E, true)
+                                    : own::sets_wide(Ly.gu_type, nff, E, false) && own::sets_wide(Ly.up_type, nff, E, false))) {
                             if (!xq_done) own::quantize(S->x, nullptr, S->x16, E, E, T, s, sums);
                             xq_done = true;
                             xq_all = true;
                         } else
-#endif
                         own::quantize(S->x, M.row_tok + r0 + a, M.Xq, E, E, nrows, s,
                                       sums);
                     } else

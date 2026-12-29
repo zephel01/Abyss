@@ -586,7 +586,14 @@ int main(int argc, char** argv) {
     if (!run_case(synthetic(qt::IQ3_XXS, qt::Q2_0, 1024, 640, {5, 70, 140}, 0, 10.0f, rng), "iq3_xxs/q2_0 1024x640", true)) ++bad;
     // K with a tail on the down side (Nemotron-H's experts: n_ff 1,856 = 14 x 128 + 64; 448 = 3 x 128 + 64, 480 and 416
     // the other two tails): own::usable_tail's types - the last chunk reads past each row
-    for (int t : {qt::MXFP4, qt::IQ4_NL, qt::Q4_0, qt::Q5_0, qt::Q8_0}) {
+    // (the NVIDIA backend's: on HIP usable_tail is false by design and the engine takes another path)
+#if defined(__HIPCC__)
+    const std::vector<int> tail_types;
+    if (own::usable_tail(qt::Q4_0, 1024, 448)) std::printf("tail                         FAIL  usable_tail is true on HIP: test it\n"), ++bad;
+#else
+    const std::vector<int> tail_types = {qt::MXFP4, qt::IQ4_NL, qt::Q4_0, qt::Q5_0, qt::Q8_0};
+#endif
+    for (int t : tail_types) {
         for (int ff : {448, 480, 416, 1856}) {
             char name[64];
             std::snprintf(name, sizeof name, "%s/%s %dx%d, tail", qt::type_name(t), qt::type_name(t), ff == 1856 ? 2688 : 1024, ff);
