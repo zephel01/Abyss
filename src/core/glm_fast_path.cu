@@ -23,6 +23,7 @@
 #include "strata/platform/memory.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/core/device.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/muse_fast.hpp"
@@ -1090,6 +1091,9 @@ bool Glm5Model::fast_setup(std::string& err) {
                 Ly.dn_bytes = (size_t) nl.fmt.d_row * (size_t) g.exp_dim();
                 Ly.down_off = Ly.gu_bytes + Ly.up_bytes;
                 Ly.blob = Ly.gu_bytes + Ly.up_bytes + Ly.dn_bytes;
+                static const bool nc_sparse = [] { const char* v = getenv("STRATA_NC_SPARSE"); return v != nullptr && std::atoi(v) != 0; }();
+                Ly.dn_col = nc_sparse && g.nc && !g.nh && Ly.up_bytes == 0 && strata::kernels::cpu::cpu_avx512_ok() &&
+                            strata::kernels::fp4s::supported(Ly.d_type, (int) g.exp_dim(), (int) g.n_ff_exp);
                 if (!gf::moe_supported(Ly.gu_type) || !gf::moe_supported(Ly.up_type) || !gf::moe_supported(Ly.d_type) ||
                     !gf::moe_gate_up_pair_supported(Ly.gu_type, Ly.up_type) ||
                     gf::row_bytes(Ly.gu_type, g.exp_dim()) != nl.fmt.gu_row ||
@@ -3439,7 +3443,8 @@ static void lane_down_rows(bool exact, const strata::kernels::cpu::NativeFmt& nf
                            const void* const* h, int nt, float* const* out, int r0, int r1) {
     namespace kc = strata::kernels::cpu;
     if (exact)
-        kc::lane_q81_rows(nf.d_type, down, nf.d_row, (int) nf.n_ff, h, nt, out, r0, r1);
+        if (nf.d_type == kc::kFp4Col) kc::fp4_colmajor_rows(down, (int) nf.n_embd, (int) nf.n_ff, h, nt, out, r0, r1);
+        else kc::lane_q81_rows(nf.d_type, down, nf.d_row, (int) nf.n_ff, h, nt, out, r0, r1);
     else
         kc::native_down_rows_split(nf, down, h, nt, out, r0, r1);
 }
@@ -4381,8 +4386,12 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             static const char* exact_env = getenv("STRATA_GLM_CPU_EXACT");
             const bool exact_on = exact_env == nullptr ? g.q4x : std::atoi(exact_env) != 0;
             F->cpu_exact[(size_t) il] =
-                exact_on && kc::lane_q81_fast(Ly.gu_type) && kc::lane_q81_fast(f.up_type) && kc::lane_q81_fast(Ly.d_type) &&
+                (exact_on || Ly.dn_col) && kc::lane_q81_fast(Ly.gu_type) && kc::lane_q81_fast(f.up_type) && kc::lane_q81_fast(Ly.d_type) &&
                 kc::lane_q81_act_bytes(XE) <= kc::kNativeActBytes && kc::lane_q81_act_bytes(g.n_ff_exp) <= h_max;
+            if (Ly.dn_col) {   // (the column-major rows take the q8_1 activation alone)
+                if (F->cpu_exact[(size_t) il] == 0) { F->cpu_fmt[(size_t) il] = kc::NativeFmt{}; continue; }
+                F->cpu_fmt[(size_t) il].d_type = kc::kFp4Col;
+            }
             if (F->cpu_exact[(size_t) il] != 0)
                 F->cpu_hb = std::max(F->cpu_hb, (kc::lane_q81_act_bytes(g.n_ff_exp) + 63) & ~(size_t) 63);
         }
@@ -5560,6 +5569,7 @@ bool Glm5Model::fast_warm(std::string& err) {
             uint8_t* base = J.vram ? F->stage[(size_t) (job / 3)] : J.dst;
             uint8_t* d = base + (role == 0 ? 0 : role == 1 ? Ly.gu_bytes : Ly.down_off);
             read_slice(sh, off, len, d);
+            if (role == 2 && Ly.dn_col) strata::kernels::cpu::fp4_colmajor(d, (int) g_.exp_dim(), (int) g_.n_ff_exp);
         });
         bool any_shadow = false;
         for (int k = 0; k < nb; ++k) {

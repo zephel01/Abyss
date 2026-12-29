@@ -482,6 +482,7 @@ struct Glm5Model::FastState {
         int up_type = 0;
         size_t blob = 0, down_off = 0, gu_bytes = 0, dn_bytes = 0, up_bytes = 0;
         bool mixed() const { return up_type != gu_type; }
+        bool dn_col = false;   // MXFP4 down rows held in 32-column groups in both tiers (kernels/fp4_sparse_down.hpp)
         // NVFP4 experts: the second-level scales, [n_expert][2] = (gate = up, down) - device (MoeDev::nv_scale) and
         // host (the CPU lane); empty for every other type
         float* nv_scale = nullptr;

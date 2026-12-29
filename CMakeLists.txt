@@ -330,6 +330,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/ling_fast.cu
                           src/kernels/cuda/raon_fast.cu
                           src/kernels/cuda/nemochonk_fast.cu
+                          src/kernels/cuda/fp4_sparse_down.cu
                           src/kernels/cuda/nemotron_fast.cu
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
@@ -1171,7 +1172,7 @@ if(STRATA_NATIVE_EXPERTS)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/lane_q81.cpp
-                                           src/kernels/cpu/lane_q81_gpu_tables.cpp)
+                                           src/kernels/cpu/lane_q81_gpu_tables.cpp src/kernels/cpu/fp4_colmajor.cpp)
   if(STRATA_X86)
     target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/iq_avx512.cpp src/kernels/cpu/iq_avx512_vbmi.cpp
                                              src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx512.cpp
@@ -1204,6 +1205,9 @@ if(STRATA_NATIVE_EXPERTS)
                                 "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off")
     # (the register-lookup rows: VNNI and VBMI too - cpu_avx512_ok() picks them; no FP contraction, as above)
     set_source_files_properties(src/kernels/cpu/iq_avx512_vbmi.cpp PROPERTIES COMPILE_OPTIONS
+                                "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma;-ffp-contract=off")
+    # (the column-major FP4 down: one build, its scalar form where the CPU has no AVX-512 VNNI - see fp4_colmajor_ok)
+    set_source_files_properties(src/kernels/cpu/fp4_colmajor.cpp PROPERTIES COMPILE_OPTIONS
                                 "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma;-ffp-contract=off")
     # (AVX-512F/BW only: Skylake-SP Xeons have no VNNI, and this kernel does not need it)
     set_source_files_properties(src/kernels/cpu/kq_avx512.cpp PROPERTIES COMPILE_OPTIONS

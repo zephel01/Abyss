@@ -35,6 +35,7 @@
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
 #include "strata/kernels/pdl.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/qtypes.hpp"
@@ -235,6 +236,12 @@ bool Glm5Model::nc_alloc(std::string& err) {
         return false;
     }
     cudaMemset(nc_buf_, 0, c.total * 4);
+    if (nc_sp_part_ == nullptr) {   // (STRATA_NC_SPARSE's partial rows and counters, a window of 8 columns)
+        const size_t pb = (size_t) 8 * g.n_exp_used * g.exp_dim() * 4, cb = (size_t) 8 * (g.exp_dim() / 64 + 1) * 4;
+        if (cudaMalloc((void**) &nc_sp_part_, pb + cb) != cudaSuccess) { err = "nemochonk: the experts' partial rows"; return false; }
+        cudaMemset(nc_sp_part_, 0, pb + cb);
+        nc_sp_cnt_ = (unsigned*) ((char*) nc_sp_part_ + pb);
+    }
     // STRATA_NC_HEAD2 (default 1): 2 bits a weight beside a Q8_0 head (251 MB for 819), read instead of it each token
     static const bool head2 = [] { const char* v = getenv("STRATA_NC_HEAD2"); return v == nullptr || std::atoi(v) != 0; }();
     const auto ow = ws_map_.find("output.weight");
@@ -305,6 +312,8 @@ bool Glm5Model::nc_alloc(std::string& err) {
 
 void Glm5Model::nc_free() {
     if (nc_head2_ != nullptr) cudaFree(nc_head2_);
+    if (nc_sp_part_ != nullptr) cudaFree(nc_sp_part_);
+    nc_sp_part_ = nullptr;
     nc_head2_ = nullptr;
     nc_head2_made_ = false;
     if (nc_buf_ != nullptr) cudaFree(nc_buf_);
@@ -664,7 +673,19 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
     gf::moe_gate_up(Ly.gu_type, md, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), (const void*) latq, hq, nullptr, 0,
                     F->sh_hq, 0, F->sh_out, s, Ly.up_type);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_gate_up" : "moe_gate_up");
-    gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
+    if (Ly.dn_col) {
+        strata::kernels::fp4s::Args a;
+        a.plan_ptr = md.plan_ptr;
+        a.plan_w = md.plan_w;
+        a.k = g.n_exp_used; a.n_embd = X; a.n_ff = g.n_ff_exp;
+        a.down_off = Ly.down_off;
+        a.hq = hq;
+        a.out = yl;
+        a.part = nc_sp_part_;
+        a.cnt = nc_sp_cnt_;
+        if (!strata::kernels::fp4s::down(a, 1, s)) { err = "nemochonk: the experts' sparse down product"; return false; }
+    } else
+        gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_down" : "moe_down");
     }
     if (part == 1) return true;
