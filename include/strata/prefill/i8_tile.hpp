@@ -22,13 +22,14 @@ bool ok();
 bool usable(int64_t N, int64_t K);
 size_t w_bytes(int64_t N, int64_t K);
 size_t x_bytes(int64_t T, int64_t K);
+/// fine (pack_w and the products over it alike): the weights too have a scale a 128 values, ~9% slower.
 /// Rows r0 .. r0 + n - 1 (FP16, [n][K]) of an [N][K] matrix into its packed form
-void pack_w(const uint16_t* w, int64_t r0, int64_t n, int64_t N, int64_t K, void* dst, cudaStream_t s);
+void pack_w(const uint16_t* w, int64_t r0, int64_t n, int64_t N, int64_t K, void* dst, cudaStream_t s, bool fine = false);
 /// T rows of K values, `ld` apart, FP32 or FP16
 void pack_x(const float* x, int64_t T, int64_t K, int64_t ld, void* dst, cudaStream_t s);
 void pack_x(const uint16_t* x, int64_t T, int64_t K, int64_t ld, void* dst, cudaStream_t s);
 /// Y[t][n] = sum_k X[t][k] W[n][k]
-void gemm(const void* W, int64_t N, int64_t K, const void* X, int64_t T, float* Y, int64_t ld, cudaStream_t s);
+void gemm(const void* W, int64_t N, int64_t K, const void* X, int64_t T, float* Y, int64_t ld, cudaStream_t s, bool fine = false);
 /// h[t][n] = silu(gate[t][n]) up[t][n] as FP16, both products in one launch
 void gate_up(const void* Wg, const void* Wu, int64_t N, int64_t K, const void* X, int64_t T, uint16_t* h, int64_t ld, cudaStream_t s);
 }  // namespace strata::prefill::i8t

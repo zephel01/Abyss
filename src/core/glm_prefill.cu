@@ -1225,6 +1225,10 @@ void Glm5Model::prefill_settle(double pinned_share) {
 // routed experts MMQ does not read (IQ1_M: ISTA-DASLab's GSQ-RCO V4.1 quants) whose rows dequant_f16 decodes: the
 // prompt path decodes each such expert to FP16 once and multiplies it by cuBLAS (run_blas_dq) - the idea of Strata
 // 0.2.4's gfx12 i-quant tiles and Maya's DS4_FAT_ROWS (a prompt expert's weights decoded once, not once per row tile)
+static int proj_i8_env() {   // STRATA_PROJ_I8: 0 off, 1 without Q8_0 weights, 2 (default) all
+    static const int e = [] { const char* v = getenv("STRATA_PROJ_I8"); return v == nullptr ? 2 : std::atoi(v); }();
+    return e;
+}
 static bool mmq_layer(int gu, int d) { return mmq::supported(gu) && mmq::supported(d); }
 // the own GEMM takes this layer's gate/up product with the SwiGLU fused (one type for both, no NVFP4 second-level
 // scale) / its gate and up products apart (two types, or NVFP4: the experts' scales go between the products and the
@@ -1683,6 +1687,12 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         wc_elems = E * std::max(gdn, att) + 2 * (int64_t) g.hc * E * (2 * (int64_t) g.hc_lr + g.hc) +
                    3 * E * (int64_t) g.n_ff_exp * std::max(1, g.n_shared) + 4096;
     }
+    // the other delta-net models with experts: room for a layer's projections as int8 (proj_i8; their FP16 copies are not kept)
+    if (wc_elems == 0 && has_moe && g.qwen35() && proj_i8_env() != 0 && i8t::ok()) {
+        const int64_t gdn = (int64_t) g.ssm_conv_dim() + 2 * (int64_t) g.ssm_inner,
+                      att = (int64_t) g.head_dim * (3 * (int64_t) g.n_head + 2 * (int64_t) g.attn_head_kv);
+        wc_elems = E * std::max(gdn, att) / 2 / 64 * 67 + 65536;
+    }
     S->wc_elems = wc_elems;
     const size_t ws_bytes = kPfWorkspace;
     // ---- the chunk T, as Strata's --prefill (the config's args; STRATA_GLM_PREFILL, unset = auto).  `auto`: the
@@ -2097,7 +2107,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     // STRATA_PREFILL_Q8D (default on; 0: cuBLAS's FP16 products): off too where it would be asked for nothing
     if (static const bool q8_env = [] { const char* v = getenv("STRATA_PREFILL_Q8D"); return v == nullptr || std::atoi(v) != 0; }();
         q8_env && g.qwen35() && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
-        bool any = false;
+        bool any = has_moe && S->wc_elems > 0 && proj_i8_env() != 0 && i8t::ok();   // (proj_i8's activations)
         for (int il = l0_; il < l1_; ++il) {
             const auto& Ly = fast_->L[(size_t) il];
             any = any || (Ly.recr ? q8d_type(Ly.qkv.type, g) || q8d_type(Ly.zg.type, g) || q8d_type(Ly.ssm_o.type, g)
@@ -3963,8 +3973,40 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     // Y[t][N] = X16[t][K] . deq(W)[N][K]^T (tensor cores, F32 accumulate); beta = 1 adds to Y.  A BF16 weight (a
     // projection the GGUF keeps unquantized) is narrowed to FP16 the same way
+    // STRATA_PROJ_I8 (RTX 50): the mixers' large products of a model with delta-net layers over int8 weights unpacked once
+    // a layer and chunk (i8_tile.hpp), in the room of their FP16 copies.  1: not Q8_0 weights, 2: those too
+    const int pi8 = proj_i8_env();
+    const auto proj_i8 = [&](const WSlot& w, int64_t N, int64_t Kd) -> const void* {
+        if (pi8 == 0 || !g.qwen35() || S->wc == nullptr || T <= S->sub || T < 1024 || N < 1024 || N * Kd < (1 << 20) || w.q == nullptr ||
+            (w.type == 8 && pi8 < 2) || w.type == gf::kTypeBF16 || w.type == gf::kTypeF32 || w.type == strata::kernels::exl3::kTypeEXL3 ||
+            S->q8_xq == nullptr || Kd > S->q8_kmax || !i8t::usable(N, Kd) || !i8t::ok())
+            return nullptr;
+        for (const auto& p : S->wc_at)
+            if (p.first == w.q) return S->wc + p.second;
+        const int64_t need = ((int64_t) (i8t::w_bytes(N, Kd) / 2) + 127) / 128 * 128, step = std::min<int64_t>(N, S->w16_elems / Kd);
+        if (S->wc_used + need > S->wc_elems || step < 1) return nullptr;
+        uint16_t* d = S->wc + S->wc_used;
+        for (int64_t r0 = 0; r0 < N; r0 += step) {
+            const int64_t n = std::min(step, N - r0);
+            strata::kernels::dequant_f16(w.type, w.q, r0, n, Kd, S->w16, s);
+            i8t::pack_w(S->w16, r0, n, N, Kd, d, s, true);
+        }
+        S->wc_at.emplace_back(w.q, S->wc_used);
+        S->wc_used += need;
+        return d;
+    };
     const auto hgemm_q = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn,
                              float beta) {
+        if (beta == 0.0f) {
+            if (const void* W = proj_i8(w, N, Kd)) {
+                for (int t0 = 0; t0 < Tn; t0 += S->q8_rows) {   // (q8_rows: a multiple of 128)
+                    const int n = std::min(S->q8_rows, Tn - t0);
+                    i8t::pack_x(X16 + (size_t) t0 * ldx, n, Kd, ldx, S->q8_xq, s);
+                    i8t::gemm(W, N, Kd, S->q8_xq, n, Y + (size_t) t0 * ldy, ldy, s, true);
+                }
+                return;
+            }
+        }
 #if defined(STRATA_USE_HIP)
         if (!S->lt_tried) {
             S->lt_tried = true;

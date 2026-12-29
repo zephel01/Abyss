@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.321 - 2026-12-29
+
+**Ornith reads prompts 20 - 24% faster, Flash-Next and Qwen4 up to 5% (NVIDIA RTX 50 series).**
+- The delta-net and attention layers' large products run over weights unpacked to int8 once a layer and chunk (`STRATA_PROJ_I8`; `0`: as before), with a scale a 128
+  values on both sides. RTX 5090, through the server, tok/s: Ornith-1.5-35B Q4_K 32K 16,340 -> 19,540, 4K 21,120 -> 26,270; Qwen3.8-Flash-Next IQ3_S 36K
+  11,340 -> 11,900; Qwen4-35B-A3B UD-Q4_K_XL 36K 19,650 -> 20,410, 5.1K 19,340 -> 20,000.
+- The answers can differ in wording from v1.3.320's. Against the token path over 4,200 positions they stay about as close: KL 0.0183 -> 0.0200 (Ornith), 0.0176 ->
+  0.0187 (Flash-Next), 0.0277 -> 0.0276 (Qwen4). Text generation, dense models, older NVIDIA cards and AMD are unchanged.
+
 ## v1.3.320 - 2026-12-29
 
 **Muse-Glimmer, Qwen3.8-27B and llm-jp read prompts 1.25 - 1.67x as fast (NVIDIA RTX 50 series).**

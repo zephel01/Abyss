@@ -14,7 +14,7 @@ namespace {
 #define I8T_SM90 0
 #endif
 constexpr int BK = 128;                        // values a stage
-constexpr int WB = 128 * BK;                   // a weight tile: 128 rows of 128 int8
+constexpr int WB = 128 * BK + 128 * 2;         // a weight tile: 128 rows of 128 int8, then the rows' scales here as FP16 parts of the row's largest
 constexpr int XB = 128 * BK + 128 * 4;         // an activation tile: the same and its rows' scales
 constexpr int BT = 128, BR = 256, ST = 2, WT = 2, WR = 4, NT = WT * WR * 32;
 constexpr int WTOK = BT / WT, WROW = BR / WR, MT = WTOK / 16, MR = WROW / 8;
@@ -28,8 +28,8 @@ template <> __device__ __forceinline__ float ld<float>(const float* p) { return 
 template <> __device__ __forceinline__ float ld<uint16_t>(const uint16_t* p) { return __half2float(*reinterpret_cast<const __half*>(p)); }
 __device__ __forceinline__ signed char code(float v, float inv) { return (signed char) max(-127, min(127, __float2int_rn(v * inv))); }
 
-// a block a row, one scale a row
-__global__ void __launch_bounds__(256) pack_w_kernel(const uint16_t* __restrict__ w, int r0, int N, int K, uint8_t* __restrict__ dst) {
+// a block a row; fine: a scale a 128 values, else the row's (their parts 1)
+__global__ void __launch_bounds__(256) pack_w_kernel(const uint16_t* __restrict__ w, int r0, int N, int K, uint8_t* __restrict__ dst, int fine) {
     __shared__ float sh[8];
     const uint16_t* src = w + (size_t) blockIdx.x * K;
     const int r = r0 + blockIdx.x, KT = K / BK;
@@ -41,13 +41,24 @@ __global__ void __launch_bounds__(256) pack_w_kernel(const uint16_t* __restrict_
     __syncthreads();
 #pragma unroll
     for (int i = 0; i < 8; ++i) m = fmaxf(m, sh[i]);
-    const float inv = m > 0.0f ? 127.0f / m : 0.0f;
     if (threadIdx.x == 0) reinterpret_cast<float*>(dst + (size_t) ((N + 127) / 128) * KT * WB)[r] = m / 127.0f;
+    // the row's largest is kept once, FP32; each 128 values' own as an FP16 part of it, rounded up (no code past 127)
     uint8_t* const row = dst + (size_t) (r / 128) * KT * WB;
-    for (int k = threadIdx.x * 4; k < K; k += 1024) {
-        const float4 v = make_float4(ld(src + k), ld(src + k + 1), ld(src + k + 2), ld(src + k + 3));
-        *reinterpret_cast<char4*>(row + (size_t) (k / BK) * WB + sw(r & 127, k & 127)) =
-            char4{code(v.x, inv), code(v.y, inv), code(v.z, inv), code(v.w, inv)};
+    const int lane = threadIdx.x & 31;
+    for (int kt = threadIdx.x >> 5; kt < KT; kt += 8) {
+        float v[4], a = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            v[i] = ld(src + kt * BK + lane * 4 + i);
+            a = fmaxf(a, fabsf(v[i]));
+        }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
+        const __half part = __float2half_ru(!fine ? 1.0f : m > 0.0f ? a / m : 0.0f);
+        const float sc = __half2float(part) * m, inv = sc > 0.0f ? 127.0f / sc : 0.0f;
+        uint8_t* const tile = row + (size_t) kt * WB;
+        *reinterpret_cast<char4*>(tile + sw(r & 127, lane * 4)) = char4{code(v[0], inv), code(v[1], inv), code(v[2], inv), code(v[3], inv)};
+        if (lane == 0) reinterpret_cast<__half*>(tile + 128 * BK)[r & 127] = part;
     }
 }
 // a block a row, a warp 128 values at a time, each with its own scale
@@ -110,7 +121,7 @@ __device__ __forceinline__ void bulk(void* dst, const void* src, unsigned bytes,
 
 // GLU: the block's first 128 weight rows are the gate's n0 .., the other 128 the up's; a warp holds 32 of each.
 // Else the 256 rows n0 .. (past N: nothing copied, nothing stored).
-template <bool GLU>
+template <bool GLU, bool FINE>
 __global__ void __launch_bounds__(NT, 1) i8_tile_kernel(const uint8_t* __restrict__ W, const uint8_t* __restrict__ Wu,
                                                        const uint8_t* __restrict__ X, void* __restrict__ out, int64_t ldo, int N, int K,
                                                        int T, int group) {
@@ -175,17 +186,19 @@ __global__ void __launch_bounds__(NT, 1) i8_tile_kernel(const uint8_t* __restric
 #pragma unroll
                 for (int ks = 0; ks < 4; ++ks) {
                     unsigned f[2][2];
-                    ldsm4(f[0][0], f[0][1], f[1][0], f[1][1], su(bs + sw(row_of(p) + b_row, ks * 32 + b_col)));
+                    ldsm4(f[0][0], f[0][1], f[1][0], f[1][1], su(bs + (row_of(p) >> 7) * WB + sw((row_of(p) & 127) + b_row, ks * 32 + b_col)));
                     mma_s8(c[0], a[ks], f[0]);
                     mma_s8(c[1], a[ks], f[1]);
                 }
 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
                     float* o = acc[mt][2 * p + h];
-                    o[0] = fmaf((float) c[h][0], s0, o[0]);
-                    o[1] = fmaf((float) c[h][1], s0, o[1]);
-                    o[2] = fmaf((float) c[h][2], s1, o[2]);
-                    o[3] = fmaf((float) c[h][3], s1, o[3]);
+                    const float2 w = !FINE ? make_float2(1.0f, 1.0f) : __half22float2(*reinterpret_cast<const __half2*>(bs + (row_of(p) >> 7) * WB + 128 * BK +
+                                                                                      2 * ((row_of(p) & 127) + h * 8 + 2 * q)));
+                    o[0] = fmaf((float) c[h][0], s0 * w.x, o[0]);
+                    o[1] = fmaf((float) c[h][1], s0 * w.y, o[1]);
+                    o[2] = fmaf((float) c[h][2], s1 * w.x, o[2]);
+                    o[3] = fmaf((float) c[h][3], s1 * w.y, o[3]);
                 }
             }
         }
@@ -230,11 +243,11 @@ void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) std::fprintf(stderr, "i8 tile: %s: %s\n", what, cudaGetErrorString(e));
 }
-template <bool GLU>
+template <bool GLU, bool FINE>
 void run(const void* W, const void* Wu, int64_t N, int64_t K, const void* X, int64_t T, void* out, int64_t ldo, cudaStream_t s) {
     if (T <= 0) return;
     const unsigned nb = (unsigned) (((N + (GLU ? 128 : BR) - 1) / (GLU ? 128 : BR)) * ((T + BT - 1) / BT));
-    i8_tile_kernel<GLU><<<nb, NT, SMEM, s>>>((const uint8_t*) W, (const uint8_t*) Wu, (const uint8_t*) X, out, ldo, (int) N, (int) K, (int) T, 4);
+    i8_tile_kernel<GLU, FINE><<<nb, NT, SMEM, s>>>((const uint8_t*) W, (const uint8_t*) Wu, (const uint8_t*) X, out, ldo, (int) N, (int) K, (int) T, 4);
     check("product");
 }
 }  // namespace
@@ -248,9 +261,10 @@ bool ok() {
         cudaFuncAttributes fa{};
         const bool y = cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && cc >= 9 &&
                        cudaDeviceGetAttribute(&sm, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) == cudaSuccess && sm >= SMEM &&
-                       cudaFuncGetAttributes(&fa, i8_tile_kernel<false>) == cudaSuccess && fa.binaryVersion >= 90 &&
-                       cudaFuncSetAttribute(i8_tile_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess &&
-                       cudaFuncSetAttribute(i8_tile_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess;
+                       cudaFuncGetAttributes(&fa, i8_tile_kernel<false, false>) == cudaSuccess && fa.binaryVersion >= 90 &&
+                       cudaFuncSetAttribute(i8_tile_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess &&
+                       cudaFuncSetAttribute(i8_tile_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess &&
+                       cudaFuncSetAttribute(i8_tile_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM) == cudaSuccess;
         if (!y) cudaGetLastError();
         state[dev] = y ? 1 : 2;
     }
@@ -259,9 +273,9 @@ bool ok() {
 bool usable(int64_t N, int64_t K) { return N > 0 && K > 0 && N % 128 == 0 && K % 128 == 0; }
 size_t w_bytes(int64_t N, int64_t K) { return (size_t) ((N + 127) / 128) * (size_t) (K / BK) * WB + (size_t) N * 4; }
 size_t x_bytes(int64_t T, int64_t K) { return (size_t) ((T + 127) / 128) * (size_t) (K / BK) * XB; }
-void pack_w(const uint16_t* w, int64_t r0, int64_t n, int64_t N, int64_t K, void* dst, cudaStream_t s) {
+void pack_w(const uint16_t* w, int64_t r0, int64_t n, int64_t N, int64_t K, void* dst, cudaStream_t s, bool fine) {
     if (n <= 0) return;
-    pack_w_kernel<<<(unsigned) n, 256, 0, s>>>(w, (int) r0, (int) N, (int) K, (uint8_t*) dst);
+    pack_w_kernel<<<(unsigned) n, 256, 0, s>>>(w, (int) r0, (int) N, (int) K, (uint8_t*) dst, fine ? 1 : 0);
     check("weights");
 }
 void pack_x(const float* x, int64_t T, int64_t K, int64_t ldx, void* dst, cudaStream_t s) {
@@ -274,11 +288,12 @@ void pack_x(const uint16_t* x, int64_t T, int64_t K, int64_t ldx, void* dst, cud
     pack_x_kernel<uint16_t><<<(unsigned) T, 256, 0, s>>>(x, ldx, (int) K, (uint8_t*) dst);
     check("activations");
 }
-void gemm(const void* W, int64_t N, int64_t K, const void* X, int64_t T, float* Y, int64_t ldy, cudaStream_t s) {
-    run<false>(W, nullptr, N, K, X, T, Y, ldy, s);
+void gemm(const void* W, int64_t N, int64_t K, const void* X, int64_t T, float* Y, int64_t ldy, cudaStream_t s, bool fine) {
+    if (fine) run<false, true>(W, nullptr, N, K, X, T, Y, ldy, s);
+    else run<false, false>(W, nullptr, N, K, X, T, Y, ldy, s);
 }
 void gate_up(const void* Wg, const void* Wu, int64_t N, int64_t K, const void* X, int64_t T, uint16_t* h, int64_t ldh, cudaStream_t s) {
-    run<true>(Wg, Wu, N, K, X, T, h, ldh, s);
+    run<true, false>(Wg, Wu, N, K, X, T, h, ldh, s);
 }
 }  // namespace strata::prefill::i8t
 #else
@@ -287,10 +302,10 @@ bool ok() { return false; }
 bool usable(int64_t, int64_t) { return false; }
 size_t w_bytes(int64_t, int64_t) { return 0; }
 size_t x_bytes(int64_t, int64_t) { return 0; }
-void pack_w(const uint16_t*, int64_t, int64_t, int64_t, int64_t, void*, cudaStream_t) {}
+void pack_w(const uint16_t*, int64_t, int64_t, int64_t, int64_t, void*, cudaStream_t, bool) {}
 void pack_x(const float*, int64_t, int64_t, int64_t, void*, cudaStream_t) {}
 void pack_x(const uint16_t*, int64_t, int64_t, int64_t, void*, cudaStream_t) {}
-void gemm(const void*, int64_t, int64_t, const void*, int64_t, float*, int64_t, cudaStream_t) {}
+void gemm(const void*, int64_t, int64_t, const void*, int64_t, float*, int64_t, cudaStream_t, bool) {}
 void gate_up(const void*, const void*, int64_t, int64_t, const void*, int64_t, uint16_t*, int64_t, cudaStream_t) {}
 }  // namespace strata::prefill::i8t
 #endif
