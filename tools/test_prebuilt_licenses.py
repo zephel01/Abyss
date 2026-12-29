@@ -13,7 +13,7 @@ class Licenses(unittest.TestCase):
     def test_every_license_is_in_the_text(self):
         text = T.text()
         found = sorted((ROOT / "third_party").glob("*/LICENSE"))
-        self.assertTrue({"basalt", "exllamav3", "ggml", "infernix"} <= {p.parent.name for p in found})
+        self.assertTrue({"basalt", "ds4", "exllamav3", "ggml", "infernix"} <= {p.parent.name for p in found})
         for p in found:
             self.assertIn(p.read_text(encoding="utf-8").strip("\r\n"), text, p.parent.name)
 
