@@ -30,7 +30,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 **AMD RDNA 4: Qwen4 and Flash-Next read prompts faster.** The delta net's recurrence runs on the matrix cores (`STRATA_Q35_GDN_TC=0`: off), a prompt's experts are
   decoded once each (`STRATA_PROMPT_OWN_ONCE=0`: off), widened weights are kept over a prompt. AI PRO R9700, tok/s: the first, Qwen4-35B-A3B 5K / 19K / 60K tokens
   +11 / +13 / +12%, Flash-Next +15 / +6 / +7%; the experts after that, Qwen4 3,985 -> 4,101, 4,588 -> 4,953, 4,212 -> 4,574, Flash-Next 19K 2,057 -> 2,098,
-  60K 2,262 -> 2,325. Measured on the AMD branch before it was merged here; this version was compiled with ROCm, not run on a card. Other RDNA 4 cards: not checked.
+  60K 2,262 -> 2,325. Measured on the AMD branch before it was merged here; this version was checked on an R9700. Other RDNA 4 cards: not checked.
 
 **Flash-Next 16G64G: the PLE table goes to RAM on more PCs (every GPU).** The automatic choice (`STRATA_Q4X_PLE_RAM`) counted the whole file, which holds experts too
   (47.8 GB, the table 26.8), so a 121 GB PC read the table from the SSD. AI PRO R9700, table on a USB NVMe -> in RAM, tok/s: prompts of 5K 1,075 -> 1,389,
