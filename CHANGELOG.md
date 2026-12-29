@@ -7,6 +7,16 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.319 - 2026-12-29
+
+**Qwen4, Qwen3.8 and Ornith read prompts 4 - 8% faster (NVIDIA RTX 50 series).**
+- The delta-net layers' conv, norms, recurrence and closing norm run in one pass over chunks of 16 rows (`STRATA_Q35_GDN_CHUNK`; `0`: as before), with kernels
+  adapted from Basalt (MIT), which builds on Infernix and ninfer (both Apache-2.0; `third_party/`). RTX 5090, through the server, tok/s:
+  Qwen3.8-Flash-Next IQ3_S 36K 10,570 -> 11,400, 5.1K 6,480 -> 6,800; Qwen4-35B-A3B UD-Q4_K_XL 18,360 -> 19,690 and 18,090 -> 19,360; Ornith-1.5-35B
+  15,450 -> 16,360 and 19,660 -> 21,180; Qwen3.8-27B GSQ-RCO 3,770 -> 3,920 and 4,120 -> 4,390.
+- The answers can differ in wording from v1.3.318's: these layers now compute in BF16 with FP32 sums. Against reference scores Flash-Next and Qwen4 stay as close as
+  before (KL 0.0148 against 0.0154, and 0.0256 against 0.0249). Text generation, older NVIDIA cards and AMD are unchanged.
+
 ## v1.3.318 - 2026-12-29
 
 **Gemma 4 26B-A4B reads prompts 70 - 80 times as fast (NVIDIA).**

@@ -633,9 +633,10 @@ quality reference is Lucebox's held-out set. The DSpark drafter is DeepSeek's (t
 extracted with [Entrpi/ds4](https://github.com/Entrpi/ds4)'s `gguf-tools` and published as GGUF by bleysg (MIT); its
 forward follows antirez's ds4 and llama.cpp's dflash. EXL3 support is Maya's (@needmorevram), after
 [exllamav3](https://github.com/turboderp-org/exllamav3)'s format, codebooks and kernels (MIT, Copyright (c) 2025
-Turboderp; [third_party/exllamav3/LICENSE](third_party/exllamav3/LICENSE)); the EXL3 quants are turboderp's. Two of
-Qwen3.8-Flash-Next's prompt kernels are adapted from Basalt (MIT, Copyright (c) 2026 Jesús Gulfo;
-[third_party/basalt](third_party/basalt/README.md)) and [Infernix](https://github.com/Wallawalla47/Infernix) (Apache-2.0,
+Turboderp; [third_party/exllamav3/LICENSE](third_party/exllamav3/LICENSE)); the EXL3 quants are turboderp's. Three
+of the prompt kernels for Qwen3.8-Flash-Next and Qwen4 are adapted from Basalt (MIT, Copyright (c) 2026 Jesús Gulfo;
+[third_party/basalt](third_party/basalt/README.md)), [ninfer](https://github.com/Neroued/ninfer) (Apache-2.0,
+Neroued and the ninfer contributors; [third_party/ninfer](third_party/ninfer/README.md)) and [Infernix](https://github.com/Wallawalla47/Infernix) (Apache-2.0,
 Ian Ranson and the Infernix contributors; [third_party/infernix](third_party/infernix/README.md)). Thanks to all of them.
 
 ## 📄 License

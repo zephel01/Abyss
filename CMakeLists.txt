@@ -320,6 +320,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/dsv41_fast.cu
                           src/kernels/cuda/qwen35_fast.cu
                           src/kernels/cuda/gdn_tc.cu
+                          src/kernels/cuda/gdn_prompt.cu
                           src/kernels/cuda/prism_had.cu
                           src/kernels/cuda/laguna_fast.cu
                           src/kernels/cuda/hy4_fast.cu

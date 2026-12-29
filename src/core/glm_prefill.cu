@@ -31,6 +31,7 @@
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/exl3.hpp"
 #include "strata/kernels/gemma4_fast.hpp"
+#include "../kernels/cuda/gdn_prompt.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/glm_batch.hpp"
 #include "strata/kernels/inkling_fast.hpp"
@@ -5746,6 +5747,17 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     hgemm_q(Ly.alpha_w, HV, E, x16, E, B.alpha, HV, tn, 0.0f);
                     hgemm_q(Ly.beta_w, HV, E, x16, E, B.beta, HV, tn, 0.0f);
                     S->mark("q35_proj", s);
+                    // the whole layer between its projections in one go (gdn_prompt.cu, from Basalt); STRATA_Q35_GDN_CHUNK=0: the
+                    // conv, the norms, the recurrence and the closing norm apart, FP32's level
+                    static const int gdn_chunk = [] { const char* v = getenv("STRATA_Q35_GDN_CHUNK"); return v == nullptr ? -1 : std::atoi(v); }();
+                    if (gdn_chunk != 0 && tn >= 32 && q35::gdn_prompt_ok(Sd, HK, HV, g.d_conv) &&
+                        q35::gdn_prompt_work_bytes(tn, HV) <= (size_t) tn * C * sizeof(float)) {
+                        if (!q35::gdn_prompt(Ly.gdn_state, Ly.gdn_conv, B.qkv, Ly.conv1d, B.alpha, B.beta, Ly.dt_bias, Ly.ssm_a, B.z,
+                                             Ly.ssm_norm, g.norm_eps, B.conv, B.o, B.y, tn, HV, !g.q4x, s)) {
+                            err = "the prompt's delta net";
+                            return false;
+                        }
+                    } else {
                     q35::conv_rows(B.qkv, tn, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, B.conv, s);
                     S->mark2("q35_gdn.conv", s);
                     q35::gdn_prep_gates(B.conv, tn, C, HK, Sd, g.norm_eps, B.alpha, B.beta, Ly.dt_bias, Ly.ssm_a, HV, s);
@@ -5758,6 +5770,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     else
                         strata::kernels::gdn_out_norm_silu(B.o, B.z, Ly.ssm_norm, B.y, (int64_t) tn * HV, Sd, g.norm_eps,
                                                            (void*) s);
+                    }
                     S->mark("q35_gdn", s);
                     if (t0 + tn == T) dump_row("final_output-" + Ls, B.y, V, tn - 1);
                     if (!skip_output && prism_l(il) && !prism_gdn(B.y, tn, V, nullptr, nullptr, 0, s)) {

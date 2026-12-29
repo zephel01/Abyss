@@ -612,8 +612,9 @@ DSpark のドラフトモデルは DeepSeek のもの（V4 Flash の公式ドラ
 `gguf-tools` で取り出したものを bleysg が GGUF で公開している（MIT）。計算は antirez の ds4 と llama.cpp の dflash に拠る。
 EXL3 対応は Maya（@needmorevram）のもので、[exllamav3](https://github.com/turboderp-org/exllamav3) の形式・コードブック・
 カーネルに拠る（MIT、Copyright (c) 2025 Turboderp。[third_party/exllamav3/LICENSE](third_party/exllamav3/LICENSE)）。EXL3 の
-量子化モデルは turboderp のもの。Qwen3.8-Flash-Next のプロンプト用カーネルのうち 2 つは、Basalt（MIT、Copyright (c) 2026
-Jesús Gulfo。[third_party/basalt](third_party/basalt/README.md)）と [Infernix](https://github.com/Wallawalla47/Infernix)（Apache-2.0、
+量子化モデルは turboderp のもの。Qwen3.8-Flash-Next と Qwen4 のプロンプト用カーネルのうち 3 つは、Basalt（MIT、Copyright (c) 2026
+Jesús Gulfo。[third_party/basalt](third_party/basalt/README.md)）、[ninfer](https://github.com/Neroued/ninfer)（Apache-2.0、
+Neroued と ninfer のコントリビューター。[third_party/ninfer](third_party/ninfer/README.md)）、[Infernix](https://github.com/Wallawalla47/Infernix)（Apache-2.0、
 Ian Ranson と Infernix のコントリビューター。[third_party/infernix](third_party/infernix/README.md)）を元にしている。すべてに感謝する。
 
 ## 📄 ライセンス
