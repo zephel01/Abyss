@@ -43,7 +43,7 @@
     ./setup-deepseek.sh --model ornith35     Ornith-1.5-35B-A3B, the official Q4_K_M for an 8-16 GB GPU + 32 GB RAM
     ./setup-deepseek.sh --model cyber-tiel-35b  Cyber-Tiel-Coder-35B-A3B (peculiar-ragdoll's security / coding Ornith-35B):
                                              its UD-Q4_K_XL (22.7 GB; --quant UD-IQ3_XXS: 13.6 GB for a 16 GB GPU)
-    ./setup-deepseek.sh --model qwen4-35b    Qwen4-35B-A3B (BETA), unsloth's UD-Q4_K_XL (24.7 GB + the 11.5 GB n-gram table read
+    ./setup-deepseek.sh --model qwen4-35b    Qwen4-35B-A3B (BETA), unsloth's UD-Q4_K_XL (25.1 GB + the 11.5 GB n-gram table read
                                              from the SSD; ~25 GB of VRAM; --quant UD-IQ2_XXS: 11.9 GB + the table, ~12 GB)
     ./setup-deepseek.sh --model qwen4-35b-ggml  Qwen4-35B-A3B (BETA), ggml-org's Q4_K_M (32.9 GB, 3 shards, the table inside; --quant Q8_0)
     ./setup-deepseek.sh --model dark-frost-35b  Dark-Frost-35B (Blackfrost-AI's Qwen4-35B-A3B derivative, experimental; agree to the
@@ -1465,10 +1465,10 @@ MODELS = {
     # checked.  2026-12-04, RTX 5090, all in VRAM, 4K prompt + 512 greedy, decode median of 3: UD-Q4_K_XL 220.9 tok/s
     # (~25 GB of VRAM), UD-IQ2_XXS 240.5 (~12 GB); ggml-org's Q4_K_M 222.0 (~23 GB)
     "qwen4-35b": {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-Q4_K_XL", "quants": ("UD-Q4_K_XL", "UD-IQ2_XXS"),
-                  "revision": "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+                  "revision": "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda",
                   "files_by_quant": {
-                      "UD-Q4_K_XL": (("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144,
-                                      "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"),
+                      "UD-Q4_K_XL": (("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 25096552544,
+                                      "a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce"),
                                      ("engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file", 11520258240,
                                       "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b")),
                       "UD-IQ2_XXS": (("UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", 11876524128,
@@ -1476,7 +1476,7 @@ MODELS = {
                                      ("engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file", 11520258240,
                                       "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b"))},
                   "folder": "", "prefix_tmpl": "Qwen4-35B-A3B-{q}-", "model_name": "qwen4-35b-a3b", "prefix": "qwen4-35b",
-                  "title": "Qwen4-35B-A3B", "env": {}, "gb": 25, "gb_by_quant": {"UD-IQ2_XXS": 12},
+                  "title": "Qwen4-35B-A3B", "env": {}, "gb": 26, "gb_by_quant": {"UD-IQ2_XXS": 12},
                   "pack_args": ["--fast"], "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
     # the same model from ggml-org (llama.cpp's own conversion): three shards a quant since its 2026-12-07 re-upload (shard 1
     # the metadata only, shard 2 the n-gram table at IQ4_NL + most of the experts, shard 3 the rest), pinned to the commit
@@ -2677,9 +2677,16 @@ REVISIONS.update({r["repo"]: r["revision"] for m in MODELS.values() for r in (m.
                   if r.get("revision")})
 
 
+# files kept at an earlier commit than the rest of their repo.  unsloth's Dynamic v3.5 UD-IQ2_XXS (2026-12-28, 12.4 GB) is
+# further from Q8_0 than the 11.9 GB file it replaced: KL 0.204 against 0.171 (English, Japanese, code, Markdown; worse in each)
+FILE_REVISIONS = {("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf"):
+                  "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c"}
+
+
 def hf_file(repo: str, path: str) -> str:
-    """the download URL of a repo's file: at the commit REVISIONS pins for the repo, else main"""
-    return HF_FILE.replace("/main/", "/" + REVISIONS.get(repo, "main") + "/").format(repo=repo, path=path)
+    """the download URL of a repo's file: at the commit FILE_REVISIONS or REVISIONS pins, else main"""
+    rev = FILE_REVISIONS.get((repo, path)) or REVISIONS.get(repo, "main")
+    return HF_FILE.replace("/main/", "/" + rev + "/").format(repo=repo, path=path)
 
 
 def live_url(url: str, sha: str) -> str:
@@ -2774,17 +2781,22 @@ DFLASH_Q4_GB = 0.6   # (its VRAM: 0.50 GB loaded, measured, + the verify windows
 # the VRAM each Qwen4-35B-A3B file takes all in VRAM (measured, RTX 5090, 32K context); others: not on by default
 QWEN4_VRAM_GB = {"UD-Q4_K_XL": 25.0, "UD-IQ2_XXS": 12.0, "Q4_K_M": 23.0, "UD-IQ4_XS": 24.0, "Q4_K_M-Pro": 26.0, "IQ3_XXS": 19.0, "IQ2_S": 17.0, "IQ3_S": 20.0,
                  "AD-IQ4_XS": 26.0, "AD-IQ3_S": 23.0, "AD-IQ2_XXS": 16.0, "AD-Q4_K_M": 28.0}
-# files a repo replaced in place (same name and size, new bytes): the current SHA-256 -> the earlier ones, which setup
-# keeps with a note instead of failing (they still run).  unsloth's Qwen4-35B-A3B shard 1, 2026-12-07: Qwen's new MTP
-# block (blk.40, "Update MTP weights (1207)"); the rest of the file as before
+# files a repo replaced in place (same name, new bytes): the current SHA-256 -> the earlier ones, which setup
+# keeps with a note instead of failing (they still run).  unsloth's Qwen4-35B-A3B shard 1: 2026-12-07 Qwen's new MTP
+# block (blk.40, "Update MTP weights (1207)"), 2026-12-28 Dynamic v3.5 (new values and sizes: the head and token_embd
+# became Q8_0 in UD-Q4_K_XL)
 SUPERSEDED_SHA = {
-    "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6":
-        ("c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",),   # UD-Q4_K_XL
+    "a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce":                                    # UD-Q4_K_XL
+        ("df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+         "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
     "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b":
         ("514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295",),   # UD-IQ2_XXS
 }
-SUPERSEDED_NOTE = {k: "Qwen's MTP block before its 2026-12-07 update; the new one drafts faster, the answers are the same"
-                   for k in SUPERSEDED_SHA}
+SUPERSEDED_NOTE = {
+    "a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce":
+        "before Unsloth Dynamic v3.5 of 2026-12-28; the new file is closer to the unquantized model",
+    "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b":
+        "Qwen's MTP block before its 2026-12-07 update; the new one drafts faster, the answers are the same"}
 TOOL_TEMPLATES = ROOT / "ops" / "abyss-tools"
 MANAGED = ("abyss.sh", "common.sh")        # replaced when the template changes (the old one kept as .bak)
 ONCE = ("README.md", "README.ja.md")       # written only when missing: the user's own notes go there

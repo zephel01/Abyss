@@ -439,11 +439,15 @@ class InkDSparkStep(unittest.TestCase):
             self.assertTrue(all(len(f[2]) == 64 for f in files))
             self.assertTrue(files[0][0].startswith(g["prefix_tmpl"].format(q=quant)))
             self.assertEqual(g.get("gb_by_quant", {}).get(quant, g["gb"]), -(-sum(f[1] for f in files) // 10 ** 9))
-        # unsloth's shard 1 replaced in place on 2026-12-07 (Qwen's new MTP block): the earlier bytes still accepted
+        # unsloth's shard 1 replaced in place on 2026-12-07 (Qwen's new MTP block) and 2026-12-28 (Dynamic v3.5): the
+        # earlier bytes still accepted
         for quant in u["quants"]:
             (p1, s1, h1), _ = u["files_by_quant"][quant]
-            self.assertEqual(len(A.SUPERSEDED_SHA[h1]), 1)
-            self.assertNotEqual(A.SUPERSEDED_SHA[h1][0], h1)
+            self.assertEqual(len(set(A.SUPERSEDED_SHA[h1])), 2 if quant == "UD-Q4_K_XL" else 1)
+            self.assertNotIn(h1, A.SUPERSEDED_SHA[h1])
+            # (UD-IQ2_XXS stays at the commit before v3.5: the new file is further from Q8_0)
+            self.assertEqual("/%s/" % u["revision"] in A.hf_file(u["repo"], p1), quant == "UD-Q4_K_XL")
+            self.assertEqual(len(A.hf_file(u["repo"], p1).split("/resolve/")[1].split("/")[0]), 40)
         for m in (u, g):
             self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
             self.assertEqual(m["pack_args"], ["--fast"])

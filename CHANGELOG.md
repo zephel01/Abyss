@@ -7,8 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.326 - 2026-12-31
 
+**Qwen4-35B-A3B: setup installs unsloth's newer, more exact file, and Radeon cards get back the speed Hy4.1's support took. DeepSeek V4.1 Flash 1214 by ISTA gets a smaller file.**
+- AMD: Qwen4-35B-A3B with MTP on an AI PRO R9700, six prompts: 146.7 -> 150.5 tok/s, the same text. The Q1_0 case for Hy4.1 had made the experts' kernel heavier for every model. NVIDIA: the same answers and speed (RTX 5090).
+- Qwen4-35B-A3B (`--model qwen4-35b`): setup now installs unsloth's Dynamic v3.5 UD-Q4_K_XL of 2026-12-28 (25.1 GB), closer to the 8-bit file than the one before (KL 0.044 -> 0.040, four texts). RTX 5090: the same speed without
+  drafts and in reading prompts; with the DFlash 2 drafter 526 -> 502 tok/s over six answers (geometric mean), as the answers differ: an edit 983 -> 817, code 642 -> 669. A file from before stays in use, with a note. UD-IQ2_XXS stays
+  at the file before v3.5 (11.9 GB): the new one is further from the 8-bit file in all four texts (KL 0.171 -> 0.204).
+- Unsloth's v3.5 UD-IQ2_XXS, UD-IQ1_S and UD-IQ1_M did not start ("unresolved weights: blk.32.expert types 22/21/18"): experts whose gate and up are IQ2_S / IQ3_S, IQ1_S / IQ2_XS or IQ1_M / IQ2_XS now have a GPU kernel. UD-IQ2_XXS
+  was run on an RTX 5090 (the same score with a part of the experts on the CPU); the other two and AMD were compiled only.
 - DeepSeek V4.1 Flash 1214 by ISTA-DASLab (`--model v41-1214-ista-gsq`): `--quant IQ1_S` (104 GB + the Engram table) beside IQ1_M and IQ2_XXS, and `--engram mxfp8` for any of the three: unsloth's
   lossless Engram table (202.8 GB) instead of IQ4_NL (110.6 GB). The engine reads its rows as published; pack and config get their own names (`pack-mxfp8`, `-mxfp8`). A download of a separate file
   checks the free disk space first and stops when the disk is full (#95, by @nickles-lee).

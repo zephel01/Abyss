@@ -1441,7 +1441,7 @@ draft step ahead), so it gains nothing.
 
 Measured on an RTX 5090 (all in VRAM, a 4K prompt then 512 greedy tokens, decode, median of 3 runs):
 
-| file | size | VRAM | decode tok/s | prompt tok/s |
+| file (the uploads of 2026-12-04) | size | VRAM | decode tok/s | prompt tok/s |
 | --- | --- | --- | --- | --- |
 | unsloth UD-Q4_K_XL + table | 24.7 + 11.5 GB | ~25 GB | 220.9 | ~3,600 |
 | unsloth UD-IQ2_XXS + table | 11.9 + 11.5 GB | ~12 GB | 240.5 | ~3,800 |
@@ -1570,7 +1570,7 @@ Where they part, the cause is an expert choice: two experts near rank 8 with rou
 English and Japanese chat answers are right on all three files.
 
 ```sh
-./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (24.7 GB) + the table (11.5 GB)
+./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL (25.1 GB) + the table (11.5 GB)
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS (11.9 GB) + the table
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M (32.9 GB, 3 shards)
 ./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS (20.5 GB + its 11.5 GB table)

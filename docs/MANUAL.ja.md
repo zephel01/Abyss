@@ -1349,7 +1349,7 @@ GPU がユニファイドメモリではない。`STRATA_Q4X_PLE_RAM=1` で強�
 
 測定: RTX 5090（全部 VRAM、4K プロンプトのあと greedy で 512 トークン、decode、3 回の中央値）
 
-| ファイル | サイズ | VRAM | decode tok/s | プロンプト tok/s |
+| ファイル（2026-12-04 のもの） | サイズ | VRAM | decode tok/s | プロンプト tok/s |
 | --- | --- | --- | --- | --- |
 | unsloth UD-Q4_K_XL + テーブル | 24.7 + 11.5 GB | 約 25 GB | 220.9 | 約 3,600 |
 | unsloth UD-IQ2_XXS + テーブル | 11.9 + 11.5 GB | 約 12 GB | 240.5 | 約 3,800 |
@@ -1473,7 +1473,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 英語と日本語のチャットは、3 つのファイルすべてで正しく答えます。
 
 ```sh
-./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL（24.7 GB）+ テーブル（11.5 GB）
+./setup-deepseek.sh --model qwen4-35b --download-model                       # UD-Q4_K_XL（25.1 GB）+ テーブル（11.5 GB）
 ./setup-deepseek.sh --model qwen4-35b --quant UD-IQ2_XXS --download-model    # UD-IQ2_XXS（11.9 GB）+ テーブル
 ./setup-deepseek.sh --model qwen4-35b-ggml --download-model                  # ggml-org Q4_K_M（32.9 GB、3 分割）
 ./setup-deepseek.sh --model dark-frost-35b --download-model                  # Dark-Frost-35B UD-IQ4_XS（20.5 GB + 自前のテーブル 11.5 GB）
