@@ -14,6 +14,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#if defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -79,14 +84,24 @@ int selftest(const std::string& dir) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const std::string path = dir + "/ple_reader_selftest-" + std::to_string(stamp) + ".bin";
     if (!make_table(path, N)) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return 2; }
-    ng::PleReader probe;
-    std::string probe_err;
-    if (!probe.open(path, HEADER, N, 1, 0, probe_err, false)) {
-        if (probe_err.find("DirectFile: cannot open") != std::string::npos) {
-            std::printf("ple_reader selftest: SKIPPED - DirectFile/O_DIRECT unavailable (%s)\n", probe_err.c_str());
+#if defined(__linux__)
+    // Only a refused O_DIRECT open is an environmental skip; permission/EMFILE/other open failures are failures.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECT);
+    if (fd < 0) {
+        if (errno == EINVAL) {
+            std::printf("ple_reader selftest: SKIPPED - O_DIRECT unavailable (%s)\n", std::strerror(errno));
             std::filesystem::remove(path);
             return 77;
         }
+        std::fprintf(stderr, "FAIL ple_reader_test: cannot open synthetic table: %s\n", std::strerror(errno));
+        std::filesystem::remove(path);
+        return 1;
+    }
+    ::close(fd);
+#endif
+    ng::PleReader probe;
+    std::string probe_err;
+    if (!probe.open(path, HEADER, N, 1, 0, probe_err, false)) {
         std::fprintf(stderr, "FAIL ple_reader_test: probe open: %s\n", probe_err.c_str());
         std::filesystem::remove(path);
         return 1;
