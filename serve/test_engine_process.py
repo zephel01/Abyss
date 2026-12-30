@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import os
-import stat
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,9 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # the fake engine: READY, then GEN -> T lines and DONE; QUIT ends it (exit 0) unless FAKE_MODE=ignore-quit;
 # STOP ends the request at the next token (FAKE_MODE=hang-after-stop: it goes silent instead); FAKE_MODE=no-ready
-# never says READY.  Every line it gets is appended to FAKE_LOG.
-FAKE_ENGINE = r"""#!/usr/bin/env python3
-import os, queue, sys, threading, time
+# never says READY; FAKE_MODE=eof-after-ready exits just after READY. Every line it gets is appended to FAKE_LOG.
+FAKE_ENGINE = r"""import os, queue, sys, threading, time
 mode = os.environ.get("FAKE_MODE", "")
 log = open(os.environ["FAKE_LOG"], "a")
 if mode == "no-ready":
@@ -43,6 +43,8 @@ if mode == "warm-fault":   # (#66) the warm-up's GPU fault while STRATA_GLM_WARM
         sys.exit(1)
 print("INFO engine=fake kv=1", flush=True)
 print("READY 4096 stop", flush=True)
+if mode == "eof-after-ready":
+    sys.exit(0)
 box = queue.Queue()
 def reader():
     for line in sys.stdin:
@@ -80,8 +82,7 @@ while True:
 """
 
 # the fake vision encoder: READY, then no answer to ENC
-FAKE_VISION = r"""#!/usr/bin/env python3
-import sys, time
+FAKE_VISION = r"""import sys, time
 print("READY", flush=True)
 for line in sys.stdin:
     time.sleep(30)
@@ -90,43 +91,93 @@ for line in sys.stdin:
 
 def script(dir: Path, name: str, text: str) -> str:
     p = dir / name
-    p.write_text(text)
-    p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    p.write_text(text, encoding="utf-8")
     return str(p)
 
 
-@unittest.skipIf(os.name == "nt", "the fake engine is a #! script")
+class FakeChildren:
+    """Run fake scripts through the current Python and reap every child they start."""
+    def __init__(self, script: str):
+        self.script = script
+        self.commands = []
+        self.processes = []
+        self._real_popen = subprocess.Popen
+        self._patch = mock.patch.object(S.subprocess, "Popen", new=self._popen)
+        self._started = False
+
+    def start(self):
+        self._patch.start()
+        self._started = True
+
+    def _popen(self, argv, *args, **kwargs):
+        argv = list(argv)
+        fake = bool(argv) and os.fspath(argv[0]) == self.script
+        if fake:
+            argv = [sys.executable, self.script, *argv[1:]]
+            self.commands.append(argv)
+        child = self._real_popen(argv, *args, **kwargs)
+        if fake:
+            self.processes.append(child)
+        return child
+
+    def reap(self):
+        try:
+            for child in self.processes:
+                if child.poll() is None:
+                    try:
+                        child.kill()
+                    except OSError:
+                        pass
+            for child in self.processes:
+                child.wait(timeout=10)
+                for stream in (child.stdin, child.stdout, child.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+        finally:
+            if self._started:
+                self._patch.stop()
+                self._started = False
+        if any(child.poll() is None for child in self.processes):
+            raise AssertionError("a fake engine child is still running")
+
+
 class FakeEngineTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fake-engine-"))
-        self.exe = script(self.tmp, "fake-strata", FAKE_ENGINE)
+        self._tmp = tempfile.TemporaryDirectory(prefix="fake engine ")
+        self.tmp = Path(self._tmp.name)
+        self.exe = script(self.tmp, "fake strata.py", FAKE_ENGINE)
+        self.children = FakeChildren(self.exe)
+        self.children.start()
         self.log = self.tmp / "lines.txt"
-        self.log.write_text("")
+        self.log.write_text("", encoding="utf-8")
         self.patches = [mock.patch.object(S, "wait_gpu_release", lambda pid, timeout=60.0: None),
                         mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "cache")})]   # (run markers)
         for p in self.patches:
             p.start()
 
     def tearDown(self):
-        for p in self.patches:
-            p.stop()
-        for e in getattr(self, "engines", []):
-            try:
-                e.proc.kill()
-            except OSError:
-                pass
+        try:
+            self.children.reap()
+        finally:
+            for p in self.patches:
+                p.stop()
+            self._tmp.cleanup()
 
     def engine(self, mode="", **env):
-        e = StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "m" / "pack.txt")], env={**os.environ, "FAKE_MODE": mode, "FAKE_LOG": str(self.log),
-                                                                                 **{k: str(v) for k, v in env.items()}})
-        self.engines = getattr(self, "engines", []) + [e]
-        return e
+        return StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "m" / "pack.txt")],
+                            env={**os.environ, "FAKE_MODE": mode, "FAKE_LOG": str(self.log),
+                                 **{k: str(v) for k, v in env.items()}})
 
     def lines(self) -> list[str]:
         return self.log.read_text().split()
 
     def test_ready_and_a_request(self):
         e = self.engine()
+        self.assertIn(" ", self.exe)
+        self.assertEqual(self.children.commands[0][:3], [sys.executable, self.exe, "--serve"])
         self.assertEqual((e.max_context, e.can_stop, e.info["engine"]), (4096, True, "fake"))
         self.assertEqual(list(e.generate([1, 2], 3, {}, threading.Event())), [100, 101, 102])
         self.assertEqual(e.last["finish"], "stop")
@@ -181,6 +232,24 @@ class FakeEngineTests(unittest.TestCase):
         e.restart()
         self.assertLess(time.monotonic() - t0, 10)
         self.assertTrue(e.alive())
+
+    def test_eof_marks_the_engine_as_ended(self):
+        e = self.engine("eof-after-ready")
+        for _ in range(100):
+            if getattr(e, "ended", False):
+                break
+            time.sleep(0.02)
+        self.assertTrue(getattr(e, "ended", False), "stdout EOF did not mark the engine as ended")
+        self.assertEqual(e.proc.wait(timeout=5), 0)
+        self.assertFalse(e.alive())
+
+    def test_quit_reaps_the_child_and_releases_the_tempdir(self):
+        e = self.engine()
+        child = e.proc
+        e.close()
+        self.assertEqual(child.wait(timeout=5), 0)
+        self._tmp.cleanup()
+        self.assertFalse(self.tmp.exists())
 
     def test_close_kills_an_engine_that_ignores_quit(self):
         e = self.engine("ignore-quit")
@@ -262,21 +331,29 @@ class FakeEngineTests(unittest.TestCase):
         self.assertEqual(e.spawn[1][-2:], ["--max-context", "8192"])
 
 
-@unittest.skipIf(os.name == "nt", "the fake encoder is a #! script")
 class VisionTimeout(unittest.TestCase):
     def test_an_encoder_that_never_answers(self):
-        tmp = Path(tempfile.mkdtemp(prefix="fake-vision-"))
-        exe = script(tmp, "fake-vision", FAKE_VISION)
-        v = Vision({"exe": exe, "mmproj": "x", "model": "y"}, start=False)
-        bmp = "data:image/bmp;base64," + __import__("base64").b64encode(b"BM" + bytes(60)).decode()
-        with mock.patch.dict(os.environ, {"STRATA_VISION_ENCODE_S": "1"}):
-            t0 = time.monotonic()
-            with self.assertRaises(ValueError) as cm:
-                v.encode(bmp)
-        self.assertIn("did not answer", str(cm.exception))
-        self.assertLess(time.monotonic() - t0, 15)
-        self.assertIsNone(v.proc)                          # ended: the next picture starts it again
-        v.close()
+        with tempfile.TemporaryDirectory(prefix="fake vision ") as tmp_name:
+            tmp = Path(tmp_name)
+            exe = script(tmp, "fake vision.py", FAKE_VISION)
+            children = FakeChildren(exe)
+            children.start()
+            try:
+                v = Vision({"exe": exe, "mmproj": "x", "model": "y"}, start=False)
+                self.addCleanup(shutil.rmtree, v.dir)
+                bmp = "data:image/bmp;base64," + __import__("base64").b64encode(b"BM" + bytes(60)).decode()
+                with mock.patch.dict(os.environ, {"STRATA_VISION_ENCODE_S": "1"}):
+                    t0 = time.monotonic()
+                    with self.assertRaises(ValueError) as cm:
+                        v.encode(bmp)
+                self.assertIn("did not answer", str(cm.exception))
+                self.assertLess(time.monotonic() - t0, 15)
+                self.assertIsNone(v.proc)                  # ended: the next picture starts it again
+                v.close()
+                self.assertEqual(children.commands[0][:2], [sys.executable, exe])
+                self.assertTrue(all(child.poll() is not None for child in children.processes))
+            finally:
+                children.reap()
 
 
 class ServerEnv(unittest.TestCase):
