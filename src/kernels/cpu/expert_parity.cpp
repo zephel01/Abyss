@@ -94,6 +94,13 @@ int main(int argc, char** argv) {
 
     int bad = 0;
 
+    // The pack is a required input: a missing pack fails regardless of ISA support.
+    if (std::FILE* f = std::fopen(path, "rb")) std::fclose(f);
+    else {
+        std::fprintf(stderr, "cannot read expert %lld (layer %lld) from %s\n", expert, layer, path);
+        return 2;
+    }
+
     // ---- the CPU must be able to run the kernel, and the report must say WHICH feature is missing
     const cpu::CpuFeatures feat = cpu::cpu_features();
     std::printf("  %-44s %s\n", "AVX512 F/BW/VL/VNNI/VBMI",

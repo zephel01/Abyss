@@ -63,6 +63,12 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "usage: pool_test [--selftest] [--file P] [--layer N]\n"); return 2; }
     }
 
+    if (std::FILE* f = std::fopen(path, "rb")) std::fclose(f);
+    else {
+        std::fprintf(stderr, "cannot read expert 0 of layer %lld from %s\n", layer, path);
+        return 2;
+    }
+
     const cpu::CpuFeatures feat = cpu::cpu_features();
     if (!feat.usable()) {
         std::printf("  CPU lacks %s - the VNNI path cannot run here; pool test SKIPPED, not passed.\n",

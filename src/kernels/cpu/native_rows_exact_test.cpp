@@ -183,6 +183,11 @@ int main() {
         std::printf("native_rows_exact_test: %d FAILED\n", failures);
         return 1;
     }
+    if (native_cases == 0) {
+        std::printf("native_rows_exact_test: 0 native kernels (ISA unavailable), %d portable split cases; portable split identical\n",
+                    split_cases);
+        return 0;
+    }
     std::printf("native_rows_exact_test: %d native kernels, %d portable split cases, all identical\n", native_cases, split_cases);
     return 0;
 }
