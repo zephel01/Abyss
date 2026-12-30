@@ -7322,6 +7322,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         os.ids = xq_all ? M.row_tok + r0 + a : nullptr;
                     };
 #endif
+#if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
+                    // nemochonk: ReLU^2 and the down's activations in the up product's write-back (STRATA_NC_RELU2_ACT=0: three passes)
+                    static const bool relu2_env = [] { const char* v = getenv("STRATA_NC_RELU2_ACT"); return v == nullptr || std::atoi(v) != 0; }();
+                    const bool relu2_1 = relu2_env && g.nc && !own_gu && own_split && own_dn && f4 == 0 && !nvl && !wide && nff % 128 == 0 &&
+                                         g.lim_exp(il) == Glm5Geometry::kRelu2Limit && !own::needs_sums(Ly.d_type) && !own_down_tail(Ly.d_type, g);
+#else
+                    [[maybe_unused]] constexpr bool relu2_1 = false;
+#endif
                     if (own_gu) {
 #if defined(STRATA_MOE_OWN)
                         xq_set();
@@ -7343,7 +7351,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 std::exit(1);
                             }
                         } else {
+                            if (relu2_1) {   // (h's activations straight into Hq)
+                                os.relu2_act = M.Hq;
+                                os.act_rows = nrows;
+                            }
                             S->oq->down(os, Ly.gu_type, nff, E, 0, s);
+                            os.relu2_act = nullptr;
                             if (!g.nc) {   // (nemochonk: no up rows - swiglu_rows reads the gate half alone)
                                 os.dst = GU + nff;
                                 S->oq->down(os, Ly.up_type, nff, E, up_off, s);
@@ -7352,7 +7365,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         if (nvl && f4 == 0)
                             gb::nv_scale_rows(GU, M.ids, M.pos, T * K, r0 + a, r0 + a + nrows, 2 * nff, 2 * nff,
                                               Ly.nv_scale, s);
-                        if (f4 == 0) gb::swiglu_rows(GU, GU, nrows, nff, g.lim_exp(il), s, 2 * nff);
+                        if (f4 == 0 && !relu2_1) gb::swiglu_rows(GU, GU, nrows, nff, g.lim_exp(il), s, 2 * nff);
 #endif
                     } else if (glu) {
                         S->mq->run_glu(gu, g.lim_exp(il), s);   // (h in each row's first n_ff floats, as below)
@@ -7394,7 +7407,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                             } else
                                 zero_tails<<<i1 - i0, 128, 0, s>>>(const_cast<uint8_t*>(wbase) + (size_t) i0 * stride, stride,
                                                                    dn_end, dn_over, d_bounds + i0);
-                        } else
+                        } else if (!relu2_1)
                             own::quantize(GU, nullptr, wide ? M.Xq : M.Hq, nff, gu_ld, nrows, s, own::needs_sums(Ly.d_type));
                         S->mark("x_quant", s);
                         os.xq = wide ? M.Xq : M.Hq;

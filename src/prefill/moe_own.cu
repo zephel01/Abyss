@@ -154,6 +154,8 @@ struct KArgs {
     int tmax;               // the shape's TC: an expert's last tile holds up to this many (tok_tiles)
     float limit;
     int half;               // down (CUDA): dst is FP16
+    uint8_t* aq;            // Set::relu2_act: its int8 plane and its scales
+    float* ad;
 };
 
 #if !defined(__HIPCC__)
@@ -486,6 +488,39 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
 
     // the write-back: acc[f][j][k] is row (k < 2 ? g : g + 8) of fragment f, token j * 8 + 2 t + (k & 1)
     const int ntok = b1 - b0;   // (b1: the tile's end)
+    if constexpr (!GLU && !HALF)
+        if (a.aq != nullptr) {   // (Set::relu2_act: a warp's 32 rows are one block of the next product's activations)
+            const int blk = rt * NW + wp;   // the block; quant_kernel's word order in its 128
+            uint8_t* const q0 = a.aq + (int64_t) (blk >> 2) * 128 + (blk & 3) * 8 + (g & 3);
+#pragma unroll
+            for (int j = 0; j < NG; ++j) {
+                if (j >= ng) break;
+#pragma unroll
+                for (int o = 0; o < 2; ++o) {
+                    const int tok = j * 8 + 2 * t + o;
+                    float v[4], amax = 0.0f;   // rows g, g + 8, g + 16, g + 24
+#pragma unroll
+                    for (int m = 0; m < 4; ++m) {
+                        const float y = fmaxf(16.0f * tanhf(acc[m >> 1][j][(m & 1) * 2 + o] * 0.0625f), 0.0f);
+                        v[m] = y * y;
+                        amax = fmaxf(amax, fabsf(v[m]));
+                    }
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 4));
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 8));
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 16));
+                    if (tok >= ntok) continue;
+                    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+                    const int64_t r = b0 + tok - a.row0;
+#pragma unroll
+                    for (int m = 0; m < 4; ++m) {
+                        const int wd = (g >> 2) + 2 * m;
+                        q0[r * a.w_rows + (wd & 3) * 32 + (wd >> 2) * 4] = (uint8_t) (__float2int_rn(v[m] * inv) & 255);
+                    }
+                    if (g == 0) a.ad[r * (a.w_rows / 32) + blk] = amax / 127.0f;
+                }
+            }
+            return;
+        }
 #pragma unroll
     for (int j = 0; j < NG; ++j)
 #pragma unroll
@@ -1635,6 +1670,8 @@ void Context::down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t 
     a.Kw = (int) n_ff;
     a.limit = 0.0f;
     a.half = s.half ? 1 : 0;
+    a.aq = (uint8_t*) s.relu2_act;
+    a.ad = s.relu2_act != nullptr ? (float*) (a.aq + s.act_rows * n_embd) : nullptr;
     run<false>(s, type, a, tiles_, (cudaStream_t) stream);
 }
 
