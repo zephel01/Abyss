@@ -550,7 +550,7 @@ so it can be run again at any time:
 | `--nvcc PATH` | the CUDA compiler to build with (a CUDA 12 one for a V100) |
 | `--gpus 0,1`, `--gpus all` | split the layers across several GPUs (see "Several GPUs"); builds for every GPU's architecture |
 | `--download-model`, `--yes` | download without asking; the defaults for every question |
-| `--rewrite-config` | write `abyss-<name>.json` again (otherwise an existing one is kept; a DSpark drafter it named stays on, and so do its server settings: port, host, API key, MCP servers) |
+| `--rewrite-config` | write `abyss-<name>.json` again (otherwise an existing one is kept; an automatic pack-path mismatch updates pack-derived paths, including a pack-owned vision vocabulary, and engine library paths while preserving the other settings. A DSpark drafter it named stays on, and so do its server settings: port, host, API key, MCP servers) |
 | `--dspark`, `--no-dspark` | download DeepSeek's DSpark drafter (6.9 GB, to `../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF`) and turn it on in the config; turn it off (the file stays). One GPU only. `--model inkling2mini`: its drafter (unsloth's `dspark-Inkling-2-Mini-Q8_0_Old.gguf` or the newer-layout `dspark-Inkling-2-Mini-Q8_0.gguf`; see `STRATA_INK_DSPARK`) is not downloaded - when it is on disk the engine loads it if the experts fit beside it (`STRATA_INK_DSPARK`), `--no-dspark` writes `STRATA_INK_DSPARK=0` |
 | `--uncensor`, `--no-uncensor` | DeepSeek V4.1 1017 / 1214: write the shipped run-time refusal-direction edit (`data/abl/dsv41-1017.abl` or `dsv41-1214.abl`, by the model's base; 82 KB) into the config as `"uncensor"`, or take it out. Requests switch it (`"uncensor": false` runs without it). Other models: make one with `--abl-build` ([UNCENSOR](UNCENSOR.md)) |
 | `--tools-only` | only create / update Abyss-tools |
@@ -1273,9 +1273,10 @@ this setup was tested with:
   counted): under 80%, the experts that do not fit are read from the SSD at every token and a smaller quant suits the
   PC better. A download larger than the free disk space stops before it starts.
 - At the pinned commit (2026-12-18, headers only): UD-IQ3_XXS (395 GB), UD-IQ3_S (424 GB), UD-Q2_K_XL (335 GB),
-  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB) and Q8_0 (515 GB) pass the check; UD-Q8_K_XL (Engram table in FP8,
-  `F8_E4M3`) and BF16 (Engram rows of 512 bytes; the engine reads up to 272) are refused. None of them has been run:
-  their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
+  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB), Q8_0 (515 GB) and UD-Q8_K_XL (508 GB) pass the header check. Original
+  single-file MXFP8 is accepted from v1.3.326; the packer requires exact 264-byte physical rows and refuses ambiguous
+  type-43 tables. BF16 (Engram rows of 512 bytes; the engine reads up to 272) is still refused.
+  None of them has been run: their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
 - A run again without the network uses the checked file list kept beside the files (`.abyss-quant.json`).
   `tools/hf_quants.py --model v41-1214-ud` prints the list and every set's types without setting anything up.
 

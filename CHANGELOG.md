@@ -9,6 +9,11 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+- DeepSeek V4.1 Flash 1214 by ISTA-DASLab (`--model v41-1214-ista-gsq`): `--quant IQ1_S` (104 GB + the Engram table) beside IQ1_M and IQ2_XXS, and `--engram mxfp8` for any of the three: unsloth's
+  lossless Engram table (202.8 GB) instead of IQ4_NL (110.6 GB). The engine reads its rows as published; pack and config get their own names (`pack-mxfp8`, `-mxfp8`). A download of a separate file
+  checks the free disk space first and stops when the disk is full (#95, by @nickles-lee).
+- By the author, RX 9070 XT 16 GB + 64 GB RAM, IQ1_S at 256K: 33.0 tok/s with IQ4_NL, 33.6 with MXFP8, no clear winner; the two tables' top tokens agree at 97.2% of 1,023 positions. IQ2_XXS with
+  MXFP8 is not run.
 - Images: when the model cannot lend `abyss-vision` its GPU memory (or its measurement at the start fails), the encoder is no longer started. It has no CPU path: the server said "runs on the CPU"
   while the encoder stayed on the GPU for as long as the server ran. A request with a picture now gets a 400 with the reason; text is unaffected. `strata-vision` and `"resident": true` behave as before
   (#93, #94, by @sh-Tx2Lym; checked on an RX 9070 XT by the author and on an RTX 5090 here).

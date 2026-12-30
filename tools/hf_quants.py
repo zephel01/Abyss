@@ -286,6 +286,8 @@ def check_deepseek41(tensors: dict) -> list[tuple[str, str, str]]:
         if name in DS41_NOT_IN_PACK or name.endswith(DS41_NOT_IN_PACK_SUFFIX):
             continue
         if name.endswith(DS41_ENGRAM):
+            if t == 43 and name.endswith("per_layer_token_embd.weight") and dims[:1] == [ENGRAM_DIM]:
+                continue        # MXFP8 candidate: iq_pack.py requires the exact single-file 264-byte layout
             blk, size = ROW_TYPES.get(t, (0, 0))
             row = ENGRAM_DIM // blk * size if blk and ENGRAM_DIM % blk == 0 else 0
             if t == 24 and dims[:1] == [264]:

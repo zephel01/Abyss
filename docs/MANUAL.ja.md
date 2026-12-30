@@ -548,7 +548,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--nvcc PATH` | ビルドに使う CUDA コンパイラ（V100 には CUDA 12 のもの） |
 | `--gpus 0,1`, `--gpus all` | 複数の GPU に層を分けて載せる（下の「複数の GPU」）。全 GPU のアーキテクチャをまとめてビルドする |
 | `--download-model`, `--yes` | 確認せずにダウンロード、すべての質問に既定値で答える |
-| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
+| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。pack のパスが変わる自動更新では、pack 関連のパス（pack 内の vision vocabulary を含む）とエンジンのライブラリパスを更新し、ほかの設定は残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
 | `--dspark`, `--no-dspark` | DeepSeek の DSpark ドラフトモデル（6.9 GB、`../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF` へ）をダウンロードして設定でオンにする / 設定でオフにする（ファイルは残す）。GPU 1 枚のときだけ。`--model inkling2mini` では drafter（unsloth の `dspark-Inkling-2-Mini-Q8_0_Old.gguf`、または新しい形の `dspark-Inkling-2-Mini-Q8_0.gguf`。`STRATA_INK_DSPARK` を参照）はダウンロードしない。ファイルがあれば、expert が横に収まるときエンジンが読み込む（`STRATA_INK_DSPARK`）。`--no-dspark` は `STRATA_INK_DSPARK=0` を書く |
 | `--uncensor`、`--no-uncensor` | DeepSeek V4.1 の 1017 / 1214：同梱の実行時の拒否方向の編集ファイル（元の重みに合わせて `data/abl/dsv41-1017.abl` か `dsv41-1214.abl`、82 KB）を設定の `"uncensor"` に書き込む／外す。リクエストごとに入り切りできる（`"uncensor": false` で外す）。ほかのモデルは `--abl-build` で作る（[UNCENSOR](UNCENSOR.ja.md)） |
 | `--tools-only` | Abyss-tools だけを作る / 更新する |
@@ -1191,9 +1191,9 @@ LDLQ GGUF を入れる（[まとめてセットアップ](#まとめてセット
   読むので数えない）。80% 未満だと、載らないエキスパートをトークンごとに SSD から読むので遅く、小さい量子化の方が合う。
   空き容量より大きいダウンロードは始める前に止まる。
 - 固定コミットでの結果（2026-12-18、ヘッダのみ）: UD-IQ3_XXS（395 GB）、UD-IQ3_S（424 GB）、UD-Q2_K_XL（335 GB）、
-  UD-Q3_K_XL（491 GB）、UD-Q4_K_XL（507 GB）、Q8_0（515 GB）は確認を通る。UD-Q8_K_XL（Engram テーブルが FP8、
-  `F8_E4M3`）と BF16（Engram の 1 行が 512 バイト。エンジンが読めるのは 272 まで）は断られる。どれも実際には動かして
-  いない。Engram テーブルを除いた重みは 200〜306 GB で、確認済みの 3 つは 122〜165 GB。
+  UD-Q3_K_XL（491 GB）、UD-Q4_K_XL（507 GB）、Q8_0（515 GB）、UD-Q8_K_XL（508 GB）は確認を通る。元の MXFP8
+  Engram 行は v1.3.326 から受理する（単一テンソルで物理行が正確に 264 バイトの場合のみ）。BF16（Engram の 1 行が 512 バイト。エンジンが読めるのは 272 まで）は引き続き断る。
+  どれも実際には動かしていない。Engram テーブルを除いた重みは 200〜306 GB で、確認済みの 3 つは 122〜165 GB。
 - ネットワーク無しでもう一度実行すると、ファイルの横に残した確認済みの一覧（`.abyss-quant.json`）を使う。
   `tools/hf_quants.py --model v41-1214-ud` は、何もセットアップせずに一覧と各セットの型を表示する。
 

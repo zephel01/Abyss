@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -473,6 +474,9 @@ def download(url, dst: Path, what=None):
                 break
         except OSError as e:
             progress()
+            if e.errno == errno.ENOSPC:
+                fail(f"not enough disk space for {dst.name} in {dst.parent}",
+                     "free some space or choose a larger disk and run it again")
             hf_refused(url, e)
             warn(f"download interrupted ({e}); retrying in 10 s ...")
             time.sleep(10)
