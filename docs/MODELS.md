@@ -534,6 +534,7 @@ at 30K / 62K / 125K; `--context` up to 262,144, needles at 251K pass), NVIDIA, o
 `strata-vision`, up to 2,116 image tokens a picture; [SETTINGS](SETTINGS.md#images-on-nemochonk-nano); against
 llama.cpp with the same image rows, KL 0.0005-0.0014 over its greedy continuations of six picture prompts; the
 other files checked through the server); MTP drafts opt-in (`STRATA_NC_MTP=1`; from v1.3.282 code and short answers +12-14%, long prose and Japanese within 2% of plain decode).
+From v1.3.323 on an RTX 5090 + Ryzen 9 9950X, UD-Q4_K_XL through the server: 199 tok/s of text (149 in v1.3.322; 203 with drafts), prompts 7,290 / 13,610 / 15,430 tok/s at 4K / 16K / 32K (4,950 / 6,910 / 7,370).
 From v1.3.286 zephel01's Q6_K-MXFP4 is the recommended file: ~10% faster than UD-Q4_K_XL, a little further from the
 original (KL 0.0034 against 0.0014); take UD-Q4_K_XL for the closest file. Measured on an RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
 Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the

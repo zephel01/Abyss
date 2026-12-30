@@ -7,7 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.323 - 2026-12-30
+
+**Mistral 5 Nano (NemoChonk-Nano) reads long prompts twice as fast and writes 34% faster (NVIDIA RTX 50 series); DeepSeek V4.1 Flash 1214 from ISTA-DASLab's GSQ-RCO files.**
+- Mistral 5 Nano UD-Q4_K_XL (unsloth), RTX 5090 + Ryzen 9 9950X, through the server, without drafts, tok/s: prompts 4K 4,950 -> 7,290, 16K 6,910 -> 13,610, 32K 7,370 -> 15,430; text
+  generation (six answers of 256 tokens) 149 -> 199. With the opt-in MTP drafts (`STRATA_NC_MTP=1`) generation is 203.
+- Prompts: the GDP layers' recurrence and the sparse attention on tensor cores (`STRATA_NC_GDP_TC`, `STRATA_NC_DSA_ROW`), the projections in int8 (`STRATA_PROJ_I8`), a residual write and the next reads in one launch
+  (`STRATA_NC_FUSE`). Generation: the MoE beside the mixer on a second GPU stream (`STRATA_NC_FORK`), a 2-bit head that picks the rows the Q8_0 head scores (`STRATA_NC_HEAD2`), only the columns ReLU^2 leaves non-zero in the
+  experts' down product (`STRATA_NC_SPARSE`; MXFP4 experts). Each has a switch, in docs/MANUAL.
+- Answers can differ in wording from v1.3.322's (other rounding). Against the reference the distance is unchanged within the spread of the runs: KL 0.0054, 0.0053 - 0.0056 before; a passphrase hidden in a 4K, 16K and 32K
+  prompt was found each time. Greedy answers of Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5-35B, Nemotron Cascade-3 and GigaChat4 were identical to v1.3.322's.
+- Measured with unsloth's UD-Q4_K_XL only; the other Nano files were not timed. AMD: compiled, not run. Parts are adapted from Basalt (MIT, `third_party/basalt`).
 
 **DeepSeek V4.1 Flash 1214: ISTA-DASLab's GSQ-RCO GGUFs in the setup (`--model v41-1214-ista-gsq`; PR #92, thanks to @nickles-lee).**
 - [ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
