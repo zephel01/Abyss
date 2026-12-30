@@ -54,13 +54,38 @@ for line in sys.stdin:
     if mode == "encode-timeout":
         time.sleep(30)
         continue
-    if mode == "encode-err":
-        print("ERR synthetic encoder error", flush=True)
-        continue
     _, image, out = line.split()
     Path(out).write_bytes(b"synthetic embeddings")
     print("OK 3", flush=True)
 """
+
+
+class _BrokenStdin:
+    def write(self, text):
+        raise BrokenPipeError("synthetic broken pipe")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class _BrokenProcess:
+    def __init__(self):
+        self.stdin = _BrokenStdin()
+        self.killed = False
+        self.waited = False
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return -9
 
 
 def image(tag: int = 0) -> str:
@@ -72,7 +97,6 @@ class Controls:
     def __init__(self):
         self.calls = []
         self.lend_error = None
-        self.reclaim_failures = 0
         self.fail_reclaim = False
 
     def lend(self):
@@ -82,9 +106,7 @@ class Controls:
 
     def reclaim(self):
         self.calls.append("VRECLAIM")
-        if self.fail_reclaim or self.reclaim_failures > 0:
-            if self.reclaim_failures > 0:
-                self.reclaim_failures -= 1
+        if self.fail_reclaim:
             raise ValueError("synthetic reclaim refusal")
 
 
@@ -235,6 +257,30 @@ class VisionLifecycle(unittest.TestCase):
         self.assertIsNone(vision.proc)
         self.assertFalse(vision.owed)
         self.assertEqual(len(self.procs), 2)
+        self.assert_all_stopped()
+
+    def test_broken_pipe_cleans_up_and_retries(self):
+        controls = Controls()
+        vision = self.vision(controls)
+        controls.lend()
+        broken = _BrokenProcess()
+        vision.proc = broken
+        with self.assertRaisesRegex(ValueError, "vision encoder stopped"):
+            vision.encode(image(7))
+        self.assertIsNone(vision.proc)
+        self.assertTrue(broken.killed)
+        self.assertTrue(broken.waited)
+        self.assertFalse(vision.owed)
+        self.assertEqual(controls.calls, ["VLEND", "VRECLAIM"])
+
+        vision.env["FAKE_VISION_MODE"] = "ok"
+        with vision.active():
+            _, rows = vision.encode(image(8))
+        self.assertEqual(rows, 3)
+        self.assertIsNone(vision.proc)
+        self.assertFalse(vision.owed)
+        self.assertEqual(controls.calls, ["VLEND", "VRECLAIM", "VLEND", "VRECLAIM"])
+        self.assertEqual(len(self.procs), 1)
         self.assert_all_stopped()
 
     def test_failed_reclaim_blocks_another_loan_until_retry(self):
