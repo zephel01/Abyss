@@ -394,6 +394,25 @@ class VisionTimeout(unittest.TestCase):
             finally:
                 children.reap()
 
+    def test_active_stop_reaps_the_child(self):
+        with tempfile.TemporaryDirectory(prefix="fake vision stop ") as tmp_name:
+            tmp = Path(tmp_name)
+            exe = script(tmp, "fake vision stop.py", FAKE_VISION)
+            children = FakeChildren(exe)
+            children.start()
+            try:
+                v = Vision({"exe": exe, "mmproj": "x", "model": "y"}, start=True)
+                self.addCleanup(shutil.rmtree, v.dir)
+                child = v.proc
+                t0 = time.monotonic()
+                v._stop()
+                self.assertIsNone(v.proc)
+                children.assert_exited(child)
+                self.assertIsNotNone(child.returncode)
+                self.assertLess(time.monotonic() - t0, 20)
+            finally:
+                children.reap()
+
 
 class ServerEnv(unittest.TestCase):
     def test_bad_numbers_are_dropped_and_the_late_keys_arrive(self):
