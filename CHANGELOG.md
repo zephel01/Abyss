@@ -7,6 +7,25 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.324 - 2026-12-30
+
+**DeepSeek V4.1 Flash 1214: ISTA-DASLab IQ1_S and unsloth's original MXFP8 Engram table, for every ISTA 1214 quant.**
+- `v41-1214-ista-gsq` adds `--quant IQ1_S` (103.84 GB backbone, 52 Q1_0 / type-41 expert tensors) beside IQ1_M and
+  IQ2_XXS. `--engram mxfp8` selects the pinned 202.8 GB lossless checkpoint table instead of the default 110.6 GB
+  IQ4_NL table, for any of the three quants. The download is shared; `pack-mxfp8` and the default `-mxfp8` config name
+  keep an existing IQ4_NL pack and config separate.
+- The packer writes `format mxfp8 264` and checks the physical row extent. The engine reads unsloth's original eight
+  `[E8M0 scale][32 E4M3 codes]` blocks as well as the existing `row264` and ggml layouts; plain F8_E4M3 tensors
+  elsewhere are unchanged. The header check accepts these Engram tables (UD-Q8_K_XL remains unrun); BF16 remains
+  refused. Original and byte-reordered tables produced byte-identical teacher-forced dumps on IQ1_S and IQ1_M.
+  IQ2_XXS uses the same shared path but was not rerun with MXFP8.
+- IQ1_S on an RX 9070 XT 16 GB, tuned 64 GB RAM tier, text-only and without a mirror: 256K steady decode over three
+  interleaved runs was 33.03 ± 0.58 tok/s (IQ4_NL) and 33.57 ± 0.72 (MXFP8); 5.9K-token prompts were 1,397 ± 21.5 and
+  1,342 ± 37.0 tok/s. Single 1M runs were 31.4 / 1,231 and 31.7 / 1,274 tok/s (steady / prompt), so there is no
+  consistent throughput winner. The candidates' direct top-token agreement was 97.165% over 1,023 positions; NLL and
+  perplexity against the local official IQ2_XS reference were effectively tied. Native vision was not in this base and
+  was not tested.
+
 ## v1.3.323 - 2026-12-30
 
 **Mistral 5 Nano (NemoChonk-Nano) reads long prompts twice as fast and writes 34% faster (NVIDIA RTX 50 series); DeepSeek V4.1 Flash 1214 from ISTA-DASLab's GSQ-RCO files.**

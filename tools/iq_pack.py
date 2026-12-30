@@ -901,8 +901,9 @@ def write_engram(out, g, model: Model) -> int:
     """deepseek41: what the engine needs to read the Engram rows from the GGUF (worklog 2026-10-18_deepseek41-spec.md
     section 3): engram.txt (the row format, each table's absolute offset and row count, the primes and multipliers)
     and the token map as raw uint32 (engram_token_map.u32; the engine's GGUF reader keeps only an array's first
-    items).  Layouts: ds4's (e4m3 + e8m0 rows of 264 bytes), llama.cpp's converter (Q8_0 rows of 256, a table a layer)
-    and llama.cpp PR 30817's (unsloth: deepseek41.ple.* keys, one per_layer_token_embd table)."""
+    items).  Layouts: ds4's (e4m3 + e8m0 rows of 264 bytes), unsloth's original MXFP8 rows (8 scale/code blocks,
+    also 264 bytes), llama.cpp's converter (Q8_0 rows of 256, a table a layer) and llama.cpp PR 30817's
+    (unsloth: deepseek41.ple.* keys, one per_layer_token_embd table)."""
     m = g.metadata
     p = "deepseek41.engram."
     llama = "deepseek41.block_count" in m
@@ -984,7 +985,14 @@ def write_engram(out, g, model: Model) -> int:
         rows = int(t.shape[1]) - base[k]
         if one:
             rows = min(rows, need) if k == 0 else rows
-        if llama or t.type_name != "I8":   # any ggml row type (Q8_0 in the PR's converter, Q2_K in mrfakename's Q2_K,
+        mxfp8 = t.type_id == 43 and name == "per_layer_token_embd.weight" and int(t.shape[0]) == 256
+        if mxfp8:   # unsloth's checkpoint table: 8 x [E8M0 scale][32 E4M3 values], 264 physical bytes a row
+            rb = 264
+            fmt = "mxfp8 264"
+            end = gg.data_start + t.offset + (base[k] + need) * rb
+            ok = rows >= need and end <= pathlib.Path(path).stat().st_size
+            ok = ok and (llama or rows == int(m[p + "rows"][k]))
+        elif llama or t.type_name != "I8":   # any ggml row type (Q8_0 in the PR's converter, Q2_K in mrfakename's Q2_K,
             # IQ4_NL in unsloth's); the engine decodes with ggml's to_float
             rb = t.expected_bytes() // max(int(t.shape[1]), 1) if t.expected_bytes() else 0
             ok = int(t.shape[0]) == 256 and rows >= need and rb > 0 and rb <= 272

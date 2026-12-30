@@ -1273,9 +1273,9 @@ this setup was tested with:
   counted): under 80%, the experts that do not fit are read from the SSD at every token and a smaller quant suits the
   PC better. A download larger than the free disk space stops before it starts.
 - At the pinned commit (2026-12-18, headers only): UD-IQ3_XXS (395 GB), UD-IQ3_S (424 GB), UD-Q2_K_XL (335 GB),
-  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB) and Q8_0 (515 GB) pass the check; UD-Q8_K_XL (Engram table in FP8,
-  `F8_E4M3`) and BF16 (Engram rows of 512 bytes; the engine reads up to 272) are refused. None of them has been run:
-  their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
+  UD-Q3_K_XL (491 GB), UD-Q4_K_XL (507 GB), Q8_0 (515 GB) and UD-Q8_K_XL (508 GB) pass the check. Original MXFP8
+  Engram rows are accepted from v1.3.324; BF16 (Engram rows of 512 bytes; the engine reads up to 272) is still refused.
+  None of them has been run: their weights are 200-306 GB without the Engram table, against 122-165 GB for the verified three.
 - A run again without the network uses the checked file list kept beside the files (`.abyss-quant.json`).
   `tools/hf_quants.py --model v41-1214-ud` prints the list and every set's types without setting anything up.
 

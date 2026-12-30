@@ -17,7 +17,9 @@
                                              Engram table read from the SSD; --quant IQ2_XXS / IQ2_XS / Q2_K-Fast;
                                              --dspark: Lucebox's 1214 DSpark drafter, BETA)
     ./setup-deepseek.sh --model v41-1214-ista-gsq  DeepSeek V4.1 Flash 1214: ISTA-DASLab's GSQ-RCO IQ1_M (232 GB, 121 GB
-                                             without the separate Engram file; --quant IQ2_XXS; IQ1_S omitted: Q1_0 experts)
+                                             without the separate Engram file; --quant IQ1_S / IQ2_XXS; IQ1_S is 104 GB backbone +
+                                             the Engram, with Q1_0 experts; --engram mxfp8: the 202.8 GB checkpoint table
+                                             instead of the default 110.6 GB IQ4_NL, for every quant)
     ./setup-deepseek.sh --model v41-1214-ud  DeepSeek V4.1 Flash 1214: unsloth's UD-IQ1_M (250 GB, 140 GB without the Engram
                                              table; --quant UD-IQ1_S / UD-IQ2_XXS; --dspark as above, BETA;
                                              --quant list: every set of the repo, --quant <one of them> sets it
@@ -1048,13 +1050,18 @@ MODELS = {
                      "gb": 121, "gb_by_quant": {"IQ2_XXS": 138, "IQ2_XS": 182, "Q2_K-Fast": 193}},
     # ISTA-DASLab's DeepSeek V4.1 Flash 1214 GSQ-RCO GGUFs (MIT; 2026-12-22): root-level 5-shard backbones
     # (shard 1 metadata, shards 2-5 weights) plus one separate IQ4_NL Engram file (110.6 GB, identical for every quant).
-    # Unlike the 1017 layout the Engram file is not numbered as shard 6; iq_pack.py takes it with --engram (engram_file).
-    # IQ1_M is 121.04 GB + Engram, IQ2_XXS 138.81 GB + Engram; IQ1_S is left out (52 Q1_0 expert tensors, type 41:
-    # the engine reads the type since v1.3.322, not checked with this model).  Pinned 2026-12-29.
+    # --engram mxfp8 selects unsloth's pinned 202.8 GB checkpoint table instead, for every quant.  Unlike the 1017
+    # layout the Engram file is not numbered as shard 6; iq_pack.py takes it with --engram (engram_file).
+    # IQ1_M is 121.04 GB + Engram, IQ1_S 103.84 GB + Engram (52 Q1_0 expert tensors, type 41; the engine reads the
+    # type since v1.3.322, now checked with this model), IQ2_XXS 138.81 GB + Engram.  Pinned 2026-12-30.
     "v41-1214-ista-gsq": {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "quant": "IQ1_M",
-                          "quants": ("IQ1_M", "IQ2_XXS"),
+                          "quants": ("IQ1_M", "IQ1_S", "IQ2_XXS"),
                           "revision": "02631ea947c2548e52b520d72a8fe63d43804bf5",
                           "engram_file": "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+                          "engram_mxfp8": {"repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+                                           "revision": "931179adaf9343a371ad5db25364c5e49b3a7cde",
+                                           "file": ("engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file", 202758032592,
+                                                    "74c016d8a6e0a60c42691bf811750b8de39001e46262bd93334d692270ebbb80")},
                           "files_by_quant": {
         "IQ1_M": (
             ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005.gguf", 5779749,
@@ -1067,6 +1074,19 @@ MODELS = {
              "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"),
             ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00005-of-00005.gguf", 2359809152,
              "9d989b9513fee606692b72cbcd64ea443d99fec89cd634074c1beaa5f35fa105"),
+            ("DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf", 110595290720,
+             "ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a")),
+        "IQ1_S": (
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00001-of-00005.gguf", 5779749,
+             "ff517301221edbf118db71da53ac416d99e2b0de1222eab9d75d633e1b44e3f2"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00002-of-00005.gguf", 20674880256,
+             "57b587cdfea6fcb396cd8935a9accc7d696a062d7cf8c90e1861d28b364a806e"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00003-of-00005.gguf", 19119145088,
+             "5579211f9f7efe8cbdeac62a7ddf322b614a2600f0dffb8a740be216036e30fe"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00004-of-00005.gguf", 39443632000,
+             "888a290b3c3462187c3bd5ea44bc19c90c54f9e8decd8ebe8dad27ce1ec2e564"),
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00005-of-00005.gguf", 24596993728,
+             "d7b32ac2e780d6fe4ccd9785c41d380df6c7b003d7d737f4f72c301152a15db8"),
             ("DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf", 110595290720,
              "ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a")),
         "IQ2_XXS": (
@@ -1088,7 +1108,7 @@ MODELS = {
                           "prefix": "dsv41-1214-ista-gsq", "title": "DeepSeek V4.1 Flash 1214 GSQ-RCO (ISTA-DASLab)",
                           "env": {"STRATA_GLM_DISK_READERS": "8", "STRATA_GLM_TAIL_SKIP": "4",
                                   "STRATA_GLM_TAIL_SKIP_DISK": "1", "STRATA_GLM_ROUTE_AFFINITY_RAM": "0.08"},
-                          "gb": 121, "gb_by_quant": {"IQ2_XXS": 139}},
+                          "gb": 121, "gb_by_quant": {"IQ1_S": 104, "IQ2_XXS": 139}},
     # unsloth's DeepSeek V4.1 Flash 1214 Dynamic GGUFs (2026-12-14): the llama.cpp layout of 1017's UD quants, which run on
     # the v41 path.  The last shard is the Engram table alone - IQ4_NL (110.6 GB) for UD-IQ1_S / UD-IQ1_M (the same file:
     # setup links it from a quant set up before), Q5_K (135.2 GB) for UD-IQ2_XXS; the rest 122.4 / 139.8 / 165.3 GB.
@@ -2431,11 +2451,31 @@ MODELS = {
 HF_FILE = "https://huggingface.co/{repo}/resolve/main/{path}"
 
 
-def iq_pack_args(model: dict, mdir: Path) -> list[str]:
+def engram_option(model: dict, choice: str | None) -> dict | None:
+    """The non-default Engram descriptor selected by --engram; None for the default IQ4_NL table."""
+    if not choice or choice == "iq4nl":
+        return None
+    opt = model.get("engram_" + choice)
+    if not opt:
+        raise ValueError(f"--engram {choice} is not available for {model['title']}")
+    return opt
+
+
+def engram_files(model: dict, files, opt: dict | None) -> list:
+    """The quant's files without the default separate Engram tuple when an alternative table is selected."""
+    if not opt:
+        return list(files)
+    default = Path(model["engram_file"]).name
+    return [f for f in files if Path(f[0]).name != default]
+
+
+def iq_pack_args(model: dict, mdir: Path, engram_path: Path | None = None) -> list[str]:
     """tools/iq_pack.py options after --out: the model's pack_args and, where the Engram table is a separate GGUF,
     --engram <its path> (ISTA-DASLab's 1214 layout; its file is not numbered as a backbone shard)."""
     args = list(model.get("pack_args", ["--compat-bf16"]))
-    if model.get("engram_file"):
+    if engram_path is not None:
+        args += ["--engram", str(engram_path)]
+    elif model.get("engram_file"):
         args += ["--engram", str(mdir / Path(model["engram_file"]).name)]
     return args
 
@@ -3319,6 +3359,15 @@ SERVER_KEYS = ("port", "host", "api_key", "allow_shutdown", "reasoning_effort", 
                "mcp", "mcp_servers", "mcpServers", "parallel")
 
 
+def config_pack_differs(cfg: Path, pack: Path) -> bool:
+    """Whether an existing run config names a different pack (so a new Engram selection cannot keep a stale one)."""
+    try:
+        args = json.loads(cfg.read_text(encoding="utf-8")).get("args") or []
+        return args[args.index("--glm-pack") + 1] != str(pack)
+    except (OSError, ValueError, TypeError, IndexError):
+        return False
+
+
 def write_config(name: str, pack: Path, ctx: int, port: int | None, rewrite: bool, gpus=None,
                  extra: dict | None = None, model: dict | None = None) -> tuple[Path, Path]:
     """port None: the existing config's (--rewrite-config), else 8082; a port given wins."""
@@ -4194,8 +4243,8 @@ def choose_quant(a, key: str, gpus) -> str:
 def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | None = None, rev: str | None = None) -> Path:
     """A file of the model's repo beside the GGUF (unsloth's MTP/ block, the mmproj): size and SHA-256 from Hugging
     Face's file list (or `known`, a pinned entry's (path, size, sha256) - downloaded at the pinned commit), checked
-    after the download like the model's files.  A pinned one already in a plain mirror of the repo (the folder above the
-    quant's), or checked beside another quant or model in the data folder, is linked, not fetched again.  rev: the
+    after the download like the model's files.  A pinned one already in a plain mirror of its own or the source repo,
+    or checked beside another quant or model in the data folder, is linked, not fetched again.  rev: the
     commit to fetch it at when the repo's own files are not pinned (Ternary Bonsai's mmproj).  Returns where it is."""
     if known:
         got = [known]
@@ -4206,8 +4255,14 @@ def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | Non
         S.fail(f"{repo} has no {path}", "check the repo on https://huggingface.co/" + repo)
     _, size, sha = got[0]
     dst = mdir / path
-    if known and not dst.exists() and (mdir.parent / path).is_file() and (mdir.parent / path).stat().st_size == size:
-        link_file(mdir.parent / path, dst)
+    if known and not dst.exists():
+        mirrors = [mdir.parent / path]
+        if len(mdir.parents) > 2:
+            mirrors.append(mdir.parents[2] / repo / path)   # a plain mirror of the source repo, not only the model's
+        for src in mirrors:
+            if src.is_file() and src.stat().st_size == size:
+                link_file(src, dst)
+                break
     if known and sha and not dst.exists() and len(mdir.parents) > 2:
         # the same pinned file set up before beside another quant or model (Loyal 6GB and both CHiPS files borrow one
         # NextN block) and checked there: linked, not fetched again
@@ -4593,6 +4648,8 @@ def main() -> int:
                     "not), and nothing else is done; v4: a folder of " + REPO + " (default UD-Q2_K_XL, the tested one), or zephel01's 16G64G / 32G64G / 32G96G; v41: 132G "
                     "(default, speed) or 139G (quality); ornith: IQ3_XXS-B, 24G64G, 32G128G (Ornith-1.5-397B) or 16G64G (Ornith-1.5-397B on a 16 GB GPU); ornith35: Q4_K_M (default), Q5_K_M, Q6_K or Q8_0; cyber-tiel-35b: UD-Q4_K_XL (default) or UD-IQ3_XXS; qwen4-35b: UD-Q4_K_XL (default) or UD-IQ2_XXS; qwen4-35b-ggml: Q4_K_M (default) or Q8_0; dark-frost-35b: UD-IQ4_XS; langcohesive-35b: Q4_K_M-Pro; qwen4-35b-gsq: IQ3_XXS (default), IQ2_S or IQ3_S; laguna: UD-IQ4_XS; inkling2mini: UD-Q4_K_XL (default) or UD-IQ3_XXS; inkling2mini-abl: Mix-16G (default) or Mix-12G; inkling2mini-3d: Q4_K_M (default) or Q8_0; inkling2mini-gsq: IQ3_S; inkling2mini-unc: AD-Q4_K; inkling2mini-cyber: IQ4_NL (default), AP-Q3_K_XL, Q6_K or Q8_0; inkling2mini-unbound: Q5_K_M (default) or Q4_K_M; inkling2mini-huihui: IQ4_NL; inkling2mini-huihui-gsq: IQ3_S; inkling2mini-ora: 2.6bpw (default) or 2.4bpw; inkling2mini-jp: UD-Q4_K_XL (default) or UD-Q3_K_XL; inkling2mini-dsflash: Q4_K_M (default) or Q6_K; inkling2small: IQ2_XXS-mix; ling32air: Q4_K_M (default) or IQ3_XS; qwen38-27b: any file of unsloth/Qwen3.8-27B-GGUF (UD-IQ1_S .. UD-Q8_K_XL, Q4_0, Q4_1, Q8_0, BF16; default UD-Q4_K_XL); orcacyber-nano: Mix-13G (default) or Mix-15.7G; orcasaq2-cyber-unc: SAQ2; qwen38-27b-cyber: Q4_K_M (default) or Q8_0; cyber-ornith-9b: i1-Q4_K_M (default) or i1-Q6_K; bonsai27b: PTQ1_0 (default, with the MTP block) or Q2_0; loyal6gb: TQ1_0; loyal6gb-chips: TQ1_0 (default, every weight ternary) or Q8_0-edits; qwen35-9b-qsa / ornith-9b-qsa / mimo-9b / mimo-9b-qsa: Q4_K_M (default) or Q8_0; sensenova-loop-9b: Q4_K_M (default), Q3_K_M, Q4_0 or Q8_0; qwen38: 12G32G, 16G64G or 24G64G; glm: 32G96G or 32G128G; memt-flash: 32G96G; memt-nano: Q4_K_M; hy4: 32G96G; hy41: IQ2_M; hy41-gsq: IQ2_S (default), IQ2_XXS, Q2_K_XL or Q3_K_S; xing41: 32G96G; raon: Q4_K_M; hymt3: Q4_K_M (default) or Q8_0; giga4: Q4_K_M; ernie55: IQ2_XXS; gemma4: UD-Q4_K_XL (default), Q8_0 or any UD file of unsloth/gemma-4-26B-A4B-it-GGUF (UD-IQ2_XXS .. UD-Q8_K_XL); muse-glimmer: UD-Q4_K_XL (default) or Q8_0; muse-glimmer-meta: INT4-Q4_K; muse-glimmer-unc: Q4_K_M (default) or IQ4_XS; muse-glimmer-chips: UD-Q4_K_XL; muse-glimmer-abl: Mix-18G (default) or Mix-12G; muse-glimmer-gsq: IQ3_XXS (default), IQ2_XS, IQ2_S or IQ3_S; muse-glimmer-ora: 3.1bpw (default) or 2.5bpw; muse-glimmer-huihui: UD-Q4_K_XL (default) or Q8_0; muse-glimmer-heretic: Q4_K_M (default) or IQ4_XS; muse-glimmer-lucid: INT4-Q4_K (default) or Q4_K_M; llmjp42-8b: Q4_K_M (default) or BF16; cascade3: IQ4_NL (default), Q4_0 or Q5_0; nemochonk-nano / nemochonk-nano-unc: IQ2_XXS (default) or Q4_K_M; nemochonk-nano-ggml: IQ2_M (default) or MXFP4; nemochonk-nano-lms: MXFP4_MOE; nemochonk-nano-ud: UD-Q4_K_XL; nemochonk-nano-q6: Q6_K-MXFP4; nemochonk-nano-q4: Q4_K-MXFP4.  Without it, the PC-size file that suits this PC's VRAM + RAM is "
                     "proposed (and taken with --yes; a file set up before is kept); v4 keeps UD-Q2_K_XL and names the one that suits")
+    ap.add_argument("--engram", choices=("iq4nl", "mxfp8"), help="(v41-1214-ista-gsq) the separate Engram table: "
+                    "iq4nl (default, 110.6 GB) or mxfp8 (unsloth's lossless checkpoint table, 202.8 GB), for every quant")
     ap.add_argument("--name", help="the model's name in abyss-<name>.json / run-abyss-<name>.sh (default dsv4-<quant>, "
                                    "dsv41-<quant>)")
     ap.add_argument("--data-dir", default=str(ROOT.parent / "Abyss-data"), help="where the models go (default: Abyss-data beside Abyss)")
@@ -4668,6 +4725,10 @@ def main() -> int:
         if not any_found or not any_found["files"]:
             ap.error(f"--model {a.model} has the quants {', '.join(model['quants'])}" +
                      (f"; {model['repo']} has {', '.join(any_found['names'])} (--quant list)" if any_found else ""))
+    try:
+        engram_opt = engram_option(model, a.engram)
+    except ValueError as e:
+        ap.error(str(e))
     if a.dspark and a.model not in ("v4", *DSPARK_1214_KEYS):
         ap.error("--dspark: the DSpark drafter is set up for DeepSeek V4 and V4.1 1214 only (V4.1 1017: docs/deepseek41/README.md)")
     if (a.dflash or a.no_dflash) and a.model not in ("qwen38", "qwen38-27b", "orcacyber-nano", "cascade3") + QWEN4_KEYS + MUSE_KEYS:
@@ -4739,7 +4800,7 @@ def main() -> int:
         model = {**model, **model["quant_repo"][quant]}   # (another repo's file at its pinned commit)
     repo = model["repo"]
     name = a.name or model["prefix"] + "-" + quant.lower().removeprefix("ud-") + \
-        ("-norepair" if model.get("repair_lora") and a.no_repair else "")
+        ("-norepair" if model.get("repair_lora") and a.no_repair else "") + ("-" + a.engram if engram_opt else "")
     mdir = data / "models" / repo / quant
     if any_found:   # (a set of the repo this setup was not tested with: checked from its headers before anything else)
         S.ok(f"RAM {S.ram_gb():.0f} GB")
@@ -4996,6 +5057,7 @@ def main() -> int:
         quant_files(quant, repo, (model.get("quant_folders") or {}).get(quant, model.get("folder")),
                     model.get("prefix_file", "") if quant not in (model.get("quant_folders") or {})
                     else model["prefix_file"].rstrip(".") + "-")
+    files = engram_files(model, files, engram_opt)
     groups = [(repo, mdir, files)] if not model.get("ja_overlay") else []
     if model.get("ja_overlay"):
         files = ja_overlay_step(a, data, model, quant, mdir)
@@ -5010,6 +5072,11 @@ def main() -> int:
         groups.insert(0, (bm["repo"], bdir, bfiles))
     if groups:
         fetch_files(a, data, groups)
+    engram_path = None
+    if engram_opt:
+        engram_rel, engram_size, engram_sha = engram_opt["file"]
+        engram_path = side_file(a, engram_opt["repo"], engram_rel, mdir, f"the {a.engram} Engram table",
+                                known=(engram_rel, engram_size, engram_sha), rev=engram_opt["revision"])
     if model.get("base"):
         overlay_links(mdir, Path(files[0][0]).name, bdir, bfiles)
     if model.get("repair_lora") and not a.no_repair:
@@ -5030,8 +5097,11 @@ def main() -> int:
         mtp = borrowed_mtp(a, MIMO9_MTP_REPO, MIMO9_MTP, mdir, model["title"])
 
     S.step(5, "the pack")
-    pack = mdir / ("pack-dsv4" if a.model == "v4" else "pack")
-    pack_args = iq_pack_args(model, mdir)
+    pack_name = "pack-dsv4" if a.model == "v4" else "pack"
+    if engram_opt:
+        pack_name += "-" + a.engram
+    pack = mdir / pack_name
+    pack_args = iq_pack_args(model, mdir, engram_path)
     if model.get("tq1_repack"):   # (the TQ1_0 tensors as PTQ1_0, the engine's kernels' form: the file the pack names)
         first_rp = tq1_repack_step(mdir / Path(files[0][0]).name)
     stale = a.model in NEMOCHONK_KEYS and pack_source_differs(pack, Path(files[0][0]).name)
@@ -5056,7 +5126,8 @@ def main() -> int:
 
     S.step(6, "the run config")
     cfg_path = ROOT / f"abyss-{name}.json"
-    fresh = a.rewrite_config or not cfg_path.exists()
+    rewrite = a.rewrite_config or config_pack_differs(cfg_path, pack)
+    fresh = rewrite or not cfg_path.exists()
     had = None
     if cfg_path.exists():
         try:
@@ -5103,7 +5174,7 @@ def main() -> int:
         extra.setdefault("env", {})["STRATA_GLM_MTP_GGUF"] = str(mtp)
     # (one card named with --gpu goes into the config too: without "gpu" the server leaves the choice to CUDA's own
     # order, which need not be nvidia-smi's - on a PC with two cards --gpu 1 could run on the other one)
-    cfg, _ = write_config(name, pack, ctx, a.port, a.rewrite_config,
+    cfg, _ = write_config(name, pack, ctx, a.port, rewrite,
                           gpus if (len(gpus) > 1 or a.gpu is not None) and backend == "cuda" else None, extra or None, model)
 
     if a.uncensor or a.no_uncensor:

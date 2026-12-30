@@ -4377,7 +4377,7 @@ class Ista1214Engram(unittest.TestCase):
     def test_entry(self):
         m = A.MODELS[self.KEY]
         self.assertEqual((m["repo"], m["revision"]), (self.REPO, "02631ea947c2548e52b520d72a8fe63d43804bf5"))
-        self.assertEqual((m["quant"], m["quants"]), ("IQ1_M", ("IQ1_M", "IQ2_XXS")))
+        self.assertEqual((m["quant"], m["quants"]), ("IQ1_M", ("IQ1_M", "IQ1_S", "IQ2_XXS")))
         self.assertEqual((m["prefix"], m["model_name"]),
                          ("dsv41-1214-ista-gsq", "deepseek-v4.1-flash-1214-ista-gsq-rco"))
         self.assertIn(self.KEY, A.V41_KEYS)
@@ -4398,6 +4398,18 @@ class Ista1214Engram(unittest.TestCase):
                  "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"),
                 ("00005-of-00005.gguf", 2359809152,
                  "9d989b9513fee606692b72cbcd64ea443d99fec89cd634074c1beaa5f35fa105"),
+            ],
+            "IQ1_S": [
+                ("00001-of-00005.gguf", 5779749,
+                 "ff517301221edbf118db71da53ac416d99e2b0de1222eab9d75d633e1b44e3f2"),
+                ("00002-of-00005.gguf", 20674880256,
+                 "57b587cdfea6fcb396cd8935a9accc7d696a062d7cf8c90e1861d28b364a806e"),
+                ("00003-of-00005.gguf", 19119145088,
+                 "5579211f9f7efe8cbdeac62a7ddf322b614a2600f0dffb8a740be216036e30fe"),
+                ("00004-of-00005.gguf", 39443632000,
+                 "888a290b3c3462187c3bd5ea44bc19c90c54f9e8decd8ebe8dad27ce1ec2e564"),
+                ("00005-of-00005.gguf", 24596993728,
+                 "d7b32ac2e780d6fe4ccd9785c41d380df6c7b003d7d737f4f72c301152a15db8"),
             ],
             "IQ2_XXS": [
                 ("00001-of-00005.gguf", 5779751,
@@ -4423,7 +4435,7 @@ class Ista1214Engram(unittest.TestCase):
             self.assertEqual(Path(files[-1][0]).name, m["engram_file"])
             self.assertEqual(files[-1][1:], eng[1:])
             self.assertEqual(files[-1][2], eng[2])
-        self.assertEqual(m["gb_by_quant"], {"IQ2_XXS": 139})
+        self.assertEqual(m["gb_by_quant"], {"IQ1_S": 104, "IQ2_XXS": 139})
 
     def test_does_not_link_as_shard6_and_packs_with_engram_arg(self):
         m = A.MODELS[self.KEY]
@@ -4444,11 +4456,66 @@ class Ista1214Engram(unittest.TestCase):
             self.assertNotIn("pack_args", m)
         self.assertEqual(A.iq_pack_args(A.MODELS["v41-1214-gsq"], Path("/x")), ["--compat-bf16"])
 
+    def test_mxfp8_option_applies_to_every_quant(self):
+        m = A.MODELS[self.KEY]
+        opt = A.engram_option(m, "mxfp8")
+        self.assertEqual(opt["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        self.assertEqual(opt["revision"], "931179adaf9343a371ad5db25364c5e49b3a7cde")
+        self.assertEqual(opt["file"], (
+            "engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file", 202758032592,
+            "74c016d8a6e0a60c42691bf811750b8de39001e46262bd93334d692270ebbb80"))
+        self.assertIsNone(A.engram_option(m, None))
+        self.assertIsNone(A.engram_option(m, "iq4nl"))
+        for q in m["quants"]:
+            files = m["files_by_quant"][q]
+            self.assertEqual(len(A.engram_files(m, files, None)), 6)
+            selected = A.engram_files(m, files, opt)
+            self.assertEqual(len(selected), 5)
+            self.assertEqual(selected, list(files[:-1]))
+            with tempfile.TemporaryDirectory() as d:
+                mdir = Path(d)
+                alternate = mdir / opt["file"][0]
+                self.assertEqual(A.iq_pack_args(m, mdir, alternate),
+                                 ["--compat-bf16", "--engram", str(alternate)])
+        with self.assertRaisesRegex(ValueError, "--engram mxfp8"):
+            A.engram_option(A.MODELS["v41-1214-gsq"], "mxfp8")
+
+    def test_mxfp8_side_file_uses_the_source_repo_mirror(self):
+        m = A.MODELS[self.KEY]
+        opt = m["engram_mxfp8"]
+        rel = opt["file"][0]
+        body = b"GGUF"
+        sha = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models"
+            mirror = models / opt["repo"] / rel
+            mirror.parent.mkdir(parents=True)
+            mirror.write_bytes(body)   # a plain mirror: no .sha256 sidecar required
+            mdir = models / self.REPO / "IQ1_S"
+            a = Namespace(download_model=False, yes=False)
+            with mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "download") as dl, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, opt["repo"], rel, mdir, "table", (rel, len(body), sha), opt["revision"])
+            dl.assert_not_called()
+            self.assertTrue(os.path.samefile(got, mirror))
+
+    def test_a_config_naming_another_pack_is_rewritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-test.json"
+            pack = Path(d) / "pack"
+            other = Path(d) / "pack-mxfp8"
+            self.assertFalse(A.config_pack_differs(cfg, pack))
+            cfg.write_text(json.dumps({"args": ["--glm-pack", str(pack), "--max-context", "262144"]}))
+            self.assertFalse(A.config_pack_differs(cfg, pack))
+            self.assertTrue(A.config_pack_differs(cfg, other))
+            cfg.write_text("not json")
+            self.assertFalse(A.config_pack_differs(cfg, other))
+
     def test_second_quant_shares_the_checked_engram(self):
         m = A.MODELS[self.KEY]
         with tempfile.TemporaryDirectory() as d:
             data = Path(d)
-            q1, q2 = (data / "models" / self.REPO / q for q in ("IQ1_M", "IQ2_XXS"))
+            q1 = data / "models" / self.REPO / "IQ1_M"
             q1.mkdir(parents=True)
             eng = m["engram_file"]
             src = q1 / eng
@@ -4457,16 +4524,18 @@ class Ista1214Engram(unittest.TestCase):
             import hashlib
             sha = hashlib.sha256(b"GGUF").hexdigest()
             (q1 / (eng + ".sha256")).write_text(f"{sha} {st.st_size} {int(st.st_mtime)}")
-            f = [(p, st.st_size if Path(p).name == eng else 4, sha) for p, _, _ in m["files_by_quant"]["IQ2_XXS"]]
-            with mock.patch.object(A, "verified", return_value=True), \
-                    mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
-                    mock.patch.object(A.S, "fail", side_effect=SystemExit):
-                self.assertTrue(any(A.same_file_linked(data / "models" / r, q2, f[-1])
-                                    for r in (self.REPO, *A.SAME_BYTES_REPOS.get(self.REPO, ()))))
-            self.assertTrue(os.path.samefile(src, q2 / eng))
-            self.assertEqual(len(m["files_by_quant"]["IQ1_M"]), 6)
-            self.assertEqual(Path(m["files_by_quant"]["IQ1_M"][-1][0]).name, eng)
-            self.assertEqual(Path(m["files_by_quant"]["IQ2_XXS"][-1][0]).name, eng)
+            for q2_name in ("IQ1_S", "IQ2_XXS"):
+                q2 = data / "models" / self.REPO / q2_name
+                f = [(p, st.st_size if Path(p).name == eng else 4, sha)
+                     for p, _, _ in m["files_by_quant"][q2_name]]
+                with mock.patch.object(A, "verified", return_value=True), \
+                        mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
+                        mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                    self.assertTrue(any(A.same_file_linked(data / "models" / r, q2, f[-1])
+                                        for r in (self.REPO, *A.SAME_BYTES_REPOS.get(self.REPO, ()))))
+                self.assertTrue(os.path.samefile(src, q2 / eng))
+                self.assertEqual(len(m["files_by_quant"][q2_name]), 6)
+                self.assertEqual(Path(m["files_by_quant"][q2_name][-1][0]).name, eng)
 
     def test_fetch_files_checks_the_six_real_paths_without_a_shard6_alias(self):
         m = A.MODELS[self.KEY]

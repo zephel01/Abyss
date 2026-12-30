@@ -63,23 +63,40 @@ Other people's 1214 GGUFs:
 ```bash
 ./setup-deepseek.sh --model v41-1214-gsq --download-model            # AtomicChat GSQ-RCO IQ1_M (231 GB)
 ./setup-deepseek.sh --model v41-1214-gsq --download-model --dspark   # + Lucebox's 1214 DSpark drafter (4.9 GB)
-./setup-deepseek.sh --model v41-1214-ista-gsq --download-model       # ISTA-DASLab GSQ-RCO IQ1_M (232 GB; --quant IQ2_XXS)
+./setup-deepseek.sh --model v41-1214-ista-gsq --download-model       # ISTA-DASLab GSQ-RCO IQ1_M (232 GB; --quant IQ1_S / IQ2_XXS)
+./setup-deepseek.sh --model v41-1214-ista-gsq --download-model --engram mxfp8  # any quant + the 202.8 GB checkpoint Engram
 ```
 
 - **ISTA-DASLab 1214 GSQ-RCO** ([ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF),
-  revision `02631ea9`, MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB Engram file), `--quant IQ2_XXS`
-  (138.8 GB + the same Engram). Its 1214 layout differs from the 1017 repo: five backbone shards named `of-00005`
-  plus a separate `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`; setup downloads the Engram once per repo (the second
-  quant hard-links the checked file) and passes `--engram` to the packer instead of making a shard-6 link. `IQ1_S` is not
-  offered: its 52 `Q1_0` (type 41) expert tensors have not been checked with DeepSeek V4.1 yet.
-  Checked on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier, the mirrored tuned config with lazy vision (256K
-  unless noted; steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s
-  (512K 28.4 / 1,140; 1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842).
-  Image smoke returned `Red` for both. On a 1,023-position local mixed-language/code log-probability probe against
-  the current official IQ2_XS, `IQ1_M` measured KL 0.214 / NLL 1.613 and `IQ2_XXS` KL 0.173 / NLL 1.574
-  (IQ2_XS reference NLL 1.525); matched AtomicChat IQ1_M/IQ2_XXS controls measured KL 0.244/1.620 and 0.178/1.579.
-  The 64 GB pool in these runs gives 28 slots/layer for IQ1_M and 24 for IQ2_XXS at 256K; the prompt path decodes
-  IQ1_M experts to FP16 once each as the engine logs.
+  revision `02631ea9`, MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB IQ4_NL Engram), `--quant IQ1_S`
+  (103.84 GB + the same Engram; its 52 `Q1_0` / type-41 expert tensors are supported) and `IQ2_XXS` (138.8 GB + the
+  same Engram). `--engram mxfp8` selects [unsloth's pinned 202.8 GB checkpoint table](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md)
+  for any of the three quants instead (307 / 324 / 342 GB total for IQ1_S / IQ1_M / IQ2_XXS); IQ4_NL stays the default.
+  The selected table is downloaded once and shared by the quant folders. The 1214 layout has five backbone shards named
+  `of-00005` plus a separate Engram file, passed to the packer with `--engram` instead of a shard-6 link. MXFP8 uses
+  `pack-mxfp8` and a `-mxfp8` config name so an existing IQ4_NL pack or config is not reused.
+  Earlier mirrored tuned checks with lazy vision on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier (256K unless
+  noted; steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s (512K 28.4
+  / 1,140; 1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842). Image smoke returned
+  `Red` for both. On a 1,023-position local mixed-language/code log-probability probe against the current official
+  IQ2_XS, `IQ1_M` measured KL 0.214 / NLL 1.613 and `IQ2_XXS` KL 0.173 / NLL 1.574 (IQ2_XS reference NLL 1.525);
+  matched AtomicChat IQ1_M/IQ2_XXS controls measured KL 0.244/1.620 and 0.178/1.579.
+  **IQ1_S, checked 2026-12-30 on `origin/main`, text-only and without a mirror** (the same GPU and tuned 64 GB tier;
+  native vision was not in this base and was not tested):
+
+  | Engram | 256K steady, 3 runs | 256K thinking, 3 runs | 256K 5.9K prompt, 3 runs | 1M steady | 1M 5.9K prompt |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | IQ4_NL | 33.03 ± 0.58 tok/s | 29.53 ± 1.79 tok/s | 1,397 ± 21.5 tok/s | 31.4 tok/s | 1,231 tok/s |
+  | MXFP8 | 33.57 ± 0.72 tok/s | 29.77 ± 1.54 tok/s | 1,342 ± 37.0 tok/s | 31.7 tok/s | 1,274 tok/s |
+
+  Load was 16.02 / 16.03 s at 256K and 16.012 s for both at 1M. Steady decode is within run-to-run variation and the
+  prompt runs favor different tables at 256K and 1M, so these measurements show no consistent throughput winner. On
+  the 1,023-position probe, NLL was 1.78373 / 1.78461 and top-1 64.03% / 64.61% for IQ4_NL / MXFP8 against the official
+  reference; the two candidates returned the same top token at 97.165% of positions. Reference agreement is not
+  checkpoint fidelity: unsloth documents MXFP8 as lossless (RMSE 0 versus BF16) and IQ4_NL at RMSE 0.0762, and
+  [ISTA's evaluation used MXFP8 upcast to BF16](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/discussions/4).
+  Original-layout MXFP8 and the byte-reordered `row264` arrangement produced byte-identical full-vocabulary dumps on
+  IQ1_S and IQ1_M; IQ2_XXS keeps the earlier IQ4_NL results above and was not rerun with MXFP8.
 - **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
   (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
   `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in
@@ -221,7 +238,7 @@ the 139G and Maya-XS: 7.4% and 2.5% refused. ([UNCENSOR](../UNCENSOR.md))
 
 | repository | reads (no change needed) | does not read yet |
 | --- | --- | --- |
-| [unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q3_K_XL, UD-Q4_K_XL, Q8_0 | BF16 and UD-Q8_K_XL (their Engram tables, BF16 / MXFP8: swap in the `engram/` folder's Q8_0 table) |
+| [unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) | UD-IQ1_S, UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-IQ3_S, UD-Q3_K_XL, UD-Q4_K_XL, Q8_0, UD-Q8_K_XL (header-checked, not run), the `engram/` MXFP8 table in its original 264-byte layout | BF16 Engram tables (512-byte rows) |
 | [AtomicChat GSQ-RCO](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) / [Uncensored](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF) | IQ1_M, IQ2_XXS, IQ2_XS, Q2_K-Fast, the Engram-Q2_K / Q3_K sets | - |
 | [AtomicChat](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF) | AD-IQ1_M, AD-IQ2_XS, AD-Q2_K, AD-Q3_K, AD-MXFP4, Atomic-IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_M | - |
 | [ggml-org](https://huggingface.co/ggml-org/DeepSeek-V4.1-Flash-1214-GGUF) | Q2_K_S, Q2_K | - |
@@ -247,8 +264,8 @@ unsloth's other quants (UD-IQ1_M 250 GB up to UD-Q8_K_XL 508 GB) and Project May
 [Maya-S](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF) (178 GB, its Engram tables in a
 separate file) use the PR 30817 layout too; they should pack the same way but are untested. Their layout keeps both
 Engram tables in one `per_layer_token_embd.weight` and folds the Engram q / k norm weights into one `engram_gate`;
-unsloth's `engram/` folder offers the tables in MXFP8 / Q6_K / Q5_K / IQ4_NL (the pack points at whichever file it
-was made from).
+unsloth's `engram/` folder offers the tables in MXFP8 / Q6_K / Q5_K / IQ4_NL. The packer accepts original MXFP8 as
+`format mxfp8 264` (BF16 rows remain unsupported) and points `engram.txt` at whichever file the pack was made from.
 
 **unsloth's re-upload of 2026-10-28** (revision `85f81fb970add013033f25e94006713ca2c0aaf2`; v1.3.77). unsloth
 replaced UD-IQ2_XXS / UD-IQ1_M / UD-IQ1_S with new quants, clearly better at the same sizes. AI PRO R9700 + Radeon
