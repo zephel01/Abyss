@@ -155,6 +155,7 @@ int main(int argc, char** argv) {
         std::vector<float> lg;
         require(model.forward(std::vector<int32_t>(tokens12.begin(), tokens12.begin() + (long) t), lg, err),
                 "12-token forward: " + err);
+        require(lg.size() == V, "12-token logit width");
         require(strata::core::numeric_compare::has_nonzero(lg), "12-token logits are all zero");
         worst12 = std::max(worst12, max_abs(lg.data(), oracle12.data() + V * (t - 1), V));
         if (t >= T)
@@ -172,6 +173,7 @@ int main(int argc, char** argv) {
     double worst_cont = 0.0;
     for (size_t t = T; t < T12; ++t) {
         require(model.forward({tokens12[t]}, cont, err), "continuation forward: " + err);
+        require(cont.size() == V, "continuation logit width");
         require(strata::core::numeric_compare::has_nonzero(cont), "continuation logits are all zero");
         worst_cont = std::max(worst_cont, max_abs(cont.data(), oracle12.data() + V * t, V));
     }
@@ -188,6 +190,10 @@ int main(int argc, char** argv) {
     require(model.forward(seqB, runB, err), "state B: " + err);
     model.reset();
     require(model.forward(prompt, runA2, err), "state A2: " + err);
+    require(runA1.size() == V && runB.size() == V && runA2.size() == V, "state logit width");
+    require(strata::core::numeric_compare::has_nonzero(runA1), "state A1 logits are all zero");
+    require(strata::core::numeric_compare::has_nonzero(runB), "state B logits are all zero");
+    require(strata::core::numeric_compare::has_nonzero(runA2), "state A2 logits are all zero");
     require(runA1 == runA2, "state determinism: A-after-B differs bitwise from A (max "
                                 + std::to_string(max_abs(runA1, runA2)) + ")");
 

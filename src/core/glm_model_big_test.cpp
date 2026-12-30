@@ -145,6 +145,10 @@ int main(int argc, char** argv) {
         require(model.forward(b, bb, err), "B: " + err);
         model.reset();
         require(model.forward(a, a2, err), "A2: " + err);
+        require(a1.size() == V && bb.size() == V && a2.size() == V, "state logit width");
+        require(strata::core::numeric_compare::has_nonzero(a1), "A1 logits are all zero");
+        require(strata::core::numeric_compare::has_nonzero(bb), "B logits are all zero");
+        require(strata::core::numeric_compare::has_nonzero(a2), "A2 logits are all zero");
         require(a1 == a2, "state determinism: A-after-B differs bitwise");
     }
 
