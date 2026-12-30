@@ -27,6 +27,7 @@
 #include "strata/kernels/glm_batch.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/nemochonk_gdp_tc.hpp"
 #include "strata/kernels/nemochonk_gdp_chunk.hpp"
 #include "strata/kernels/prompt_flash_attn.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
@@ -311,7 +312,13 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
         mark("nc_gdp_proj");
         q35::conv_rows(B.proj, tn, C, Ly.conv[0], g.d_conv, Ly.gdn_conv, B.conv, s);
         mark("nc_gdp_conv");
-        if (B.chunk != nullptr) {
+        // STRATA_NC_GDP_TC (default 1, sm_90+): the recurrence's products in BF16 on the tensor cores, in the chunks' scratch
+        static const bool tc_on = [] { const char* v = getenv("STRATA_NC_GDP_TC"); return v == nullptr || std::atoi(v) != 0; }();
+        const size_t cb = B.chunk == nullptr ? 0 : 4 * nk::gdp_chunk_floats(H, R, gdp_chunk_env(), std::min(tn, gdp_group_env()));
+        if (tc_on && B.chunk != nullptr &&
+            nk::gdp_tc(B.conv, C, B.beta, B.alpha, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min, B.gate, Ly.ssm_norm, g.norm_eps, H, R,
+                       tn, B.chunk, cb, Ly.gdn_state, B.y, s)) {
+        } else if (B.chunk != nullptr) {
             if (!nk::gdp_chunked((cublasHandle_t) io.blas, B.conv, C, B.beta, B.alpha, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min,
                                  B.gate, Ly.ssm_norm, g.norm_eps, H, R, tn, gdp_chunk_env(),
                                  std::min(tn, gdp_group_env()), B.chunk, Ly.gdn_state, B.y, s)) {

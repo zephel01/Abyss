@@ -331,6 +331,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/raon_fast.cu
                           src/kernels/cuda/nemochonk_fast.cu
                           src/kernels/cuda/fp4_sparse_down.cu
+                          src/kernels/cuda/nemochonk_gdp_tc.cu
                           src/kernels/cuda/nemotron_fast.cu
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
@@ -1361,6 +1362,10 @@ if(STRATA_NATIVE_EXPERTS)
       target_include_directories(fp4_sparse_down_test PRIVATE ${_strata_gpu_include_directories})
       target_link_libraries(fp4_sparse_down_test PRIVATE strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
       add_test(NAME fp4_sparse_down_test COMMAND fp4_sparse_down_test)
+      add_executable(nemochonk_gdp_tc_test tests/nemochonk_gdp_tc_test.cu)
+      target_include_directories(nemochonk_gdp_tc_test PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(nemochonk_gdp_tc_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME nemochonk_gdp_tc_test COMMAND nemochonk_gdp_tc_test)
     endif()
     if(STRATA_BUILD_TESTS AND STRATA_GGML)
       # the fused gate/up + SwiGLU product against the plain product + the SwiGLU kernel, bit for bit (synthetic
