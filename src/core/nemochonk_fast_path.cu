@@ -507,6 +507,13 @@ bool Glm5Model::nc_fork_on() {
     }
     return true;
 }
+// STRATA_NC_FORK_EARLY (default 1): the router, the latent projection and the route on the second stream as well, so the
+// mixer starts right behind the residual's read.  (Q4_K projections: mvn's packing scratch is one stream's)
+bool Glm5Model::nc_fork_early(int il) const {
+    static const bool env = [] { const char* v = getenv("STRATA_NC_FORK_EARLY"); return v == nullptr || std::atoi(v) != 0; }();
+    const auto& Ly = fast_->L[(size_t) il];
+    return env && Ly.router_type != 12 && Ly.nc_lat_down.type != 12;
+}
 void Glm5Model::nc_fork_begin() {
     FastState* F = fast_;
     cudaEventRecord(F->nc_ev_fork, F->cs);
@@ -536,9 +543,20 @@ bool Glm5Model::nc_moe_fork(int il, std::string& err) {
     gf::MvJob j[2];
     j[0] = {Ly.router, scq_in, sc, F->rlog, nullptr, 1.0f, Ly.router_type, E, g.n_expert};
     j[1] = {Ly.nc_lat_down.q, scq_in, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
-    if (!gf::mv(j, 2, s)) { err = "nemochonk: the router / latent projections"; return false; }
+    const bool early = nc_fork_early(il);
+    if (early) nc_fork_begin();
+    bool mok;
+    {
+        strata::kernels::PdlOff first(early);   // (behind the fork's event)
+        mok = gf::mv(j, 2, F->cs);
+    }
+    if (!mok) {
+        if (early) nc_fork_end();
+        err = "nemochonk: the router / latent projections";
+        return false;
+    }
     nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
-    nc_fork_begin();
+    if (!early) nc_fork_begin();
     const bool ok = nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err, 1);
     nc_fork_end();
     return ok;

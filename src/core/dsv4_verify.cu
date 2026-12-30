@@ -2828,9 +2828,9 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             if (!wrows || V->route_sync == nullptr || Ly.nv_scale != nullptr) return;
             const bool lane = nc_lane(il, true);
             static const int promote_min = [] { const char* v = getenv("STRATA_GLM_PROMOTE_MIN"); return v ? std::max(0, std::atoi(v)) : 0; }();
-            gf::quantize_q8_1(lat, (void*) latq, X * T, s);
+            gf::quantize_q8_1(lat, (void*) latq, X * T, F->cs);
             routed = gf::moe_route_cols(V->rlog, (size_t) NE, Ly.router_bias, NE, g.n_exp_used, g.w_scale, g.norm_w != 0, il, lat,
-                                        (size_t) X, V->md.data(), T, V->route_sync, s, fast_skip_from(il),
+                                        (size_t) X, V->md.data(), T, V->route_sync, F->cs, fast_skip_from(il),
                                         lane ? F->cpu_plan : 0ull, promote_min, 0, g.gating, nullptr, fast_skip_w(il),
                                         F->tail_skip_disk ? 1 : 0, false);
             if (routed) F->expected += T;
@@ -2842,12 +2842,23 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             gf::MvJob j[2];
             j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
-            if (!glm_mvn(j, 2, T, s)) { err = "nemochonk verify: the router / latent projections"; return false; }
+            const bool early = nc_fork_early(il);
+            if (early) nc_fork_begin();
+            bool mok;
+            {
+                strata::kernels::PdlOff first(early);   // (behind the fork's event)
+                mok = glm_mvn(j, 2, T, F->cs);
+            }
+            if (!mok) {
+                if (early) nc_fork_end();
+                err = "nemochonk verify: the router / latent projections";
+                return false;
+            }
             routes();
             for (int t = 0; t < T && !routed; ++t)
                 nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
                              T - 1 - t);
-            nc_fork_begin();
+            if (!early) nc_fork_begin();
             experts(F->cs);
             products(F->cs);
             nc_fork_end();

@@ -1255,6 +1255,7 @@ public:
     bool nc_head2(const void* xq, int T, float* y, cudaStream_t s);   // false: the whole head instead
     bool nc_fork_on();             // the second stream made, STRATA_NC_FORK
     bool nc_moe_fork(int il, std::string& err);   // the router, the route on cs; the experts to moe_down on nc_side
+    bool nc_fork_early(int il) const;   // the route on the side stream too
     void nc_fork_begin();          // F->cs <-> nc_side, behind the work so far ...
     void nc_fork_end();            // ... and back
     void nc_fork_join();           // cs waits for nc_side's work
