@@ -34,6 +34,55 @@ jobs:
       - name: Installer and tools tests
         run: '"$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tools -p "test_*.py"'
 
+  textual-web-smoke:
+    # Textual and its dependencies come only from third_party/wheels.  The web smoke uses the runner's browser,
+    # a loopback fake server and a disposable profile; neither job needs the production Python environment.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bundled Textual wheels in an isolated venv
+        run: |
+          python -m venv "$RUNNER_TEMP/textual-web-venv"
+          "$RUNNER_TEMP/textual-web-venv/bin/python" -m pip install --quiet --no-index --find-links=third_party/wheels textual
+          "$RUNNER_TEMP/textual-web-venv/bin/python" -c 'from importlib.metadata import version; print("Textual", version("textual"))'
+      - name: Textual screen classes actually run
+        run: |
+          "$RUNNER_TEMP/textual-web-venv/bin/python" -B - <<'PY'
+          import unittest
+          from tools import test_setup_tui as setup
+          from tools import test_setup_dash as dash
+          from tools import test_abyss_terminal as terminal
+
+          classes = (setup.Screen, dash.Boxes, dash.Screen, dash.Loading, dash.Start, terminal.Screen)
+          total_run = total_skipped = 0
+          for cls in classes:
+              name = f"{cls.__module__}.{cls.__name__}"
+              if getattr(cls, "__unittest_skip__", False):
+                  raise SystemExit(f"{name} is skipped; the bundled Textual import failed")
+              result = unittest.TextTestRunner(verbosity=1).run(
+                  unittest.defaultTestLoader.loadTestsFromTestCase(cls))
+              allowed = {"tools.test_abyss_terminal.Screen.test_screenshots"} if cls is terminal.Screen else set()
+              unexpected = [test.id() for test, _ in result.skipped if test.id() not in allowed]
+              executed = result.testsRun - len(result.skipped)
+              print(f"{name}: {executed} executed, {len(result.skipped)} skipped")
+              if not executed or result.failures or result.errors or unexpected:
+                  raise SystemExit(f"{name} did not pass cleanly; unexpected skips: {unexpected}")
+              total_run += executed
+              total_skipped += len(result.skipped)
+          print(f"Textual total: {total_run} executed, {total_skipped} skipped")
+          PY
+      - name: Headless web smoke
+        env:
+          ABYSS_WEB_SMOKE: "1"
+        run: |
+          browser="$(command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          test -n "$browser"
+          ABYSS_BROWSER_BIN="$browser" "$RUNNER_TEMP/textual-web-venv/bin/python" -B -m unittest serve.test_web_browser -v
+
   gguf-oracle:
     # tools/gguf_io.py against llama.cpp's gguf-py (the writer the published packs were made with): the same bytes for
     # the same calls, the same dequantized bits.  The one test that takes gguf-py (STRATA_GGUF_PY), at the commit the
