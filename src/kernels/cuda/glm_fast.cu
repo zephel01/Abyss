@@ -1374,6 +1374,9 @@ __device__ __forceinline__ float row_dot_t(const uint8_t* row, const block_q8_1*
     return warp_sum(s);
 }
 
+// Q1_0 = false: without that type's case (moe_gate_up_kernel on AMD: the case alone took the kernel from 192 to 216
+// vector registers, fewer waves at once, 41 -> 53 us a launch on an AI PRO R9700)
+template<bool Q1_0 = true>
 __device__ __forceinline__ float any_row_dot(int type, const void* w, int row, const void* xq, const float* xf,
                                              int n_in, int lane) {
     switch (type) {
@@ -1382,8 +1385,12 @@ __device__ __forceinline__ float any_row_dot(int type, const void* w, int row, c
         case kTypeQ8F: return row_dot_q8_0f((const uint8_t*) w + (size_t) row * (n_in / 32) * 34, xf, n_in, lane);
 #define GF_CASE(T) case T: return row_dot<T>((const uint8_t*) w + (size_t) row * rbytes<T>(n_in), (const block_q8_1*) xq, n_in, lane);
         GF_CASE(12) GF_CASE(13) GF_CASE(14) GF_CASE(8) GF_CASE(16) GF_CASE(18) GF_CASE(19) GF_CASE(23) GF_CASE(10) GF_CASE(11)
-        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(41) GF_CASE(2) GF_CASE(3) GF_CASE(143)
+        GF_CASE(17) GF_CASE(22) GF_CASE(21) GF_CASE(29) GF_CASE(20) GF_CASE(7) GF_CASE(42) GF_CASE(2) GF_CASE(3) GF_CASE(143)
 #undef GF_CASE
+        case 41:
+            if constexpr (Q1_0)
+                return row_dot<41>((const uint8_t*) w + (size_t) row * rbytes<41>(n_in), (const block_q8_1*) xq, n_in, lane);
+            return 0.0f;
         default: return 0.0f;
     }
 }
@@ -5309,7 +5316,12 @@ moe_gate_up_kernel(MoeDev d, int k, int n_embd, int n_ff, float limit,
         const int per = (n_embd + n_chunks - 1) / n_chunks;
         const int r1 = min(n_embd, (chunk + 1) * per);
         for (int r = chunk * per + warp; r < r1; r += NW) {
-            const float v = any_row_dot(sh_type, sh_down, r, sh_hq, nullptr, n_ff_sh, lane);
+#if defined(STRATA_USE_HIP)
+            constexpr bool kShQ1_0 = TG == 41;   // (a Q1_0 shared expert beside other experts' types: gate_up_impl refuses it)
+#else
+            constexpr bool kShQ1_0 = true;
+#endif
+            const float v = any_row_dot<kShQ1_0>(sh_type, sh_down, r, sh_hq, nullptr, n_ff_sh, lane);
             if (lane == 0) sh_out[r] = v;
         }
         return;
@@ -7662,6 +7674,13 @@ bool gate_up_mixed(int gu_type, int up_type, const MoeDev& d, int k, int n_embd,
 void gate_up_impl(int gu_type, const MoeDev& d, int k, int n_embd, int n_ff, float limit, const void* xq, void* hq,
                   const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out, cudaStream_t s,
                   const MoeCols& mc, int up_type = -1) {
+#if defined(STRATA_USE_HIP)
+    if (sh_down != nullptr && sh_type == 41 && gu_type != 41) {   // (moe_gate_up_kernel's kShQ1_0: no model has this)
+        std::fprintf(stderr, "glm_fast moe_gate_up: a Q1_0 shared expert beside experts of type %d: not on AMD\n", gu_type);
+        g_launch_errors.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+#endif
     if (up_type >= 0 && up_type != gu_type) {
         gate_up_mixed(gu_type, up_type, d, k, n_embd, n_ff, limit, xq, hq, sh_down, sh_type, sh_hq, n_ff_sh, sh_out, s,
                       mc);
