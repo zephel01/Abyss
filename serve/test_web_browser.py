@@ -65,6 +65,7 @@ class FakeWebServer(ThreadingHTTPServer):
         self.outside_prefix = []
         self.completions = 0
         self.resume_from = []
+        self.resume_ids = []
         self.cancel_ids = []
         self.cancel_event = threading.Event()
         self.done_event = threading.Event()
@@ -231,6 +232,7 @@ class FakeWebHandler(BaseHTTPRequestHandler):
     def _resume(self) -> None:
         query = parse_qs(urlsplit(self.path).query)
         self.server.resume_from.append(query.get("from", [None])[0])
+        self.server.resume_ids.append(query.get("id", [None])[0])
         if len(self.server.resume_from) == 1:
             self._json(503, {"error": {"message": "fake retry"}})
             return
@@ -346,13 +348,27 @@ class WebBrowserSmoke(unittest.TestCase):
     def run_smoke(self, scenario: str):
         # Keep the driver inside the runner closure so it shares check() and waitFor().
         smoke_js = COMMON_JS.replace("  // __DRIVER__", DRIVERS[scenario])
-        with tempfile.TemporaryDirectory(prefix=".web-smoke-", dir=ROOT) as temporary:
+        with tempfile.TemporaryDirectory(prefix=".web-smoke-") as temporary:
             server = FakeWebServer(scenario, smoke_js)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            env = dict(os.environ, HOME=temporary, XDG_CONFIG_HOME=temporary + "/config",
-                       XDG_CACHE_HOME=temporary + "/cache", NO_PROXY="127.0.0.1,localhost",
-                       no_proxy="127.0.0.1,localhost")
+            # Pass only the environment a headless browser needs; the caller's profile and tokens stay out.
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": temporary,
+                "TMPDIR": temporary,
+                "XDG_CONFIG_HOME": temporary + "/config",
+                "XDG_CACHE_HOME": temporary + "/cache",
+                "XDG_RUNTIME_DIR": temporary + "/run",
+                "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "LC_ALL": os.environ.get("LC_ALL", ""),
+                "TZ": os.environ.get("TZ", "UTC"),
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+            (Path(temporary) / "run").mkdir(mode=0o700)
+            # The CI runner's unprivileged browser package may not start its sandbox; the smoke page is local,
+            # static and isolated in a disposable profile.  Users running locally can use the same flag only here.
             command = [
                 BROWSER, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
                 "--disable-background-networking", "--disable-component-update", "--disable-default-apps",
@@ -405,6 +421,7 @@ class WebBrowserSmoke(unittest.TestCase):
     def test_disconnect_reconnects_from_the_last_chunk(self):
         _, server = self.run_smoke("disconnect")
         self.assertEqual(server.resume_from, ["1", "1"])
+        self.assertEqual(server.resume_ids, ["job-disconnect", "job-disconnect"])
 
     def test_http_and_stream_errors(self):
         _, server = self.run_smoke("errors")

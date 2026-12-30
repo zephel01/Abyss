@@ -79,7 +79,7 @@ jobs:
         env:
           ABYSS_WEB_SMOKE: "1"
         run: |
-          browser="$(command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          browser="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
           test -n "$browser"
           ABYSS_BROWSER_BIN="$browser" "$RUNNER_TEMP/textual-web-venv/bin/python" -B -m unittest serve.test_web_browser -v
 
