@@ -12,6 +12,10 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
+// (MSVC's /arch:AVX512 defines no __AVX512VNNI__, its intrinsics compile all the same; the caller asks cpu_avx512_ok())
+#if defined(__AVX512BW__) && (defined(__AVX512VNNI__) || (defined(_MSC_VER) && !defined(__clang__)))
+#define FP4_COL_VNNI 1
+#endif
 
 namespace strata::kernels::cpu {
 namespace {
@@ -59,7 +63,7 @@ void fp4_colmajor_rows(const uint8_t* w, int n_embd, int n, const void* const* a
             alignas(64) float sum[64] = {};
             for (int part = 0; part < 8; ++part) {
                 alignas(64) float acc[64] = {};
-#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+#if defined(FP4_COL_VNNI)
                 __m512 A[4] = {_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps()};
                 const __m512i tab = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*) kVal)), lo4 = _mm512_set1_epi8(15);
 #endif
@@ -69,7 +73,7 @@ void fp4_colmajor_rows(const uint8_t* w, int n_embd, int n, const void* const* a
                     const uint8_t* G = w + (size_t) g * gb;
                     const uint8_t* C = G + n_embd + (c0 >> 1);
                     const float d = v.d[g];
-#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+#if defined(FP4_COL_VNNI)
                     __m512i I[4] = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
                     if (g + 2 < ng)
                         for (uint32_t pm = mask[g + 2]; pm; pm &= pm - 1)
@@ -123,7 +127,7 @@ void fp4_colmajor_rows(const uint8_t* w, int n_embd, int n, const void* const* a
                     for (int i = 0; i < 64; ++i) acc[i] = std::fma(e8m0_half(G[c0 + i]) * d, (float) I[i], acc[i]);
 #endif
                 }
-#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+#if defined(FP4_COL_VNNI)
                 alignas(64) float a4[4][16];
                 for (int k = 0; k < 4; ++k) _mm512_store_ps(a4[k], A[k]);
                 for (int l = 0; l < 4; ++l)

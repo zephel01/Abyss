@@ -1189,6 +1189,7 @@ if(STRATA_NATIVE_EXPERTS)
     set_source_files_properties(src/kernels/cpu/iq_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(src/kernels/cpu/lane_q81_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
     set_source_files_properties(src/kernels/cpu/lane_q81.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+    set_source_files_properties(src/kernels/cpu/fp4_colmajor.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:precise")
   else()
     # (no VNNI / VBMI needed - cpu_avx512bw_ok() is enough to run them; no FP contraction: their sums must take
     # ggml-cpu's float steps exactly, see iq_avx512.cpp)

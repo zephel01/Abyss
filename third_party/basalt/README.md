@@ -7,3 +7,6 @@ Basalt (MIT, Copyright (c) 2026 Jesús Gulfo). Adapted in Abyss, changed as each
 - `src/core/hy4_dfly.cu`: the DFly2.1 forward follows `src/models/hy4flash/dfly.cpp`
 - `src/kernels/cuda/nemochonk_gdp_tc.cu` from `src/models/mistral5/kernels/gdp_scan_tc.cu`
 - `src/kernels/cuda/fp4_sparse_down.cu` from `src/kernels/cuda/mxfp4_down_sparse.cuh`
+- `src/kernels/cpu/fp4_colmajor.cpp`: the column-major layout and the idea of `src/kernels/cpu/mxfp4_avx512.cpp`
+- `src/kernels/cuda/glm_fast.cu` (the 2-bit head): the copy's fit and tile layout from `include/basalt/kernels/head_proxy.cuh`, the histogram's cutoff from `src/kernels/cuda/mx_vhead.cu`
+- `src/core/nemochonk_fast_path.cu`: the order of work of the MoE on a second stream follows Basalt's mistral5 session
