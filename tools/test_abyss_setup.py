@@ -419,6 +419,23 @@ class InkDSparkStep(unittest.TestCase):
         path, size, sha = A.MODELS["qwen38-27b-cyber"]["mtp_file"]
         self.assertEqual((path, size, len(sha)), ("mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf", 1680272000, 64))
 
+    def test_minicpmo55_is_pinned(self):
+        # (--model minicpmo55: the maker's plain GGUFs - not the LCO-* ones, whose experts are packed for its own runtime -
+        # at one commit; the language model only, the maker's sampling)
+        m = A.MODELS["minicpmo55"]
+        self.assertEqual((m["repo"], m["quant"], m["quants"]),
+                         ("openbmb/MiniCPM-o-5_5-gguf", "Q4_K_M", ("Q4_K_M", "mix_q3gud_im", "Q8_0")))
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        for quant in m["quants"]:
+            (path, size, sha), = m["files_by_quant"][quant]
+            self.assertEqual(path, "MiniCPM-o-5_5-%s.gguf" % quant)
+            self.assertEqual(m["prefix_tmpl"].format(q=quant), path[:-len("gguf")])
+            self.assertEqual((m["gb_by_quant"].get(quant, m["gb"]), len(sha)), (-(-size // 10 ** 9), 64))
+        self.assertEqual(m["sampling"], {"temperature": 0.6, "top_p": 0.95, "top_k": 20})
+        self.assertTrue(m["text_only"])
+        self.assertIn("enable_thinking is defined and enable_thinking is true",   # (thinking off unless asked)
+                      m["chat_template"].read_text(encoding="utf-8"))
+
     def test_qwen4_35b_is_pinned_in_both_layouts(self):
         # (--model qwen4-35b: unsloth's shard 1 of a quant's folder plus the engram/ table file in place of shard 2;
         # --model qwen4-35b-ggml: ggml-org's one file with the table inside; both packed --fast for the qwen4exp path)

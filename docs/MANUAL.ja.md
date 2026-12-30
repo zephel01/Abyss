@@ -129,6 +129,11 @@ RTX 5090、32K、512 トークン、greedy、各 1 回で decode（コード / �
   （`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`、1.68 GB、コミット固定）も GGUF の横に入れて下書きに使う: 102.8 / 116.0 tok/s
   （23.8 GB）、Q8_0 は 79.2 / 93.1（30.1 GB）。採用率 71〜74%、出力は使わないときと同じ。30 問中 30 問、
   拒否 0。ただし思考が長い（平均 5,003 トークン、5 問は 8K まで使った）。
+- `minicpmo55`: OpenBMB の MiniCPM-o 5.5（Apache-2.0。Qwen3.5-MoE、35B-A3B）。Q4_K_M（既定）、`--quant mix_q3gud_im`、
+  `--quant Q8_0`。文章とツールのみで、画像・音声・読み上げのファイルは使いません。思考は、リクエストで頼んだとき
+  （`reasoning_effort` か `enable_thinking: true`）だけ動きます。mix_q3gud_im のファイルに入っているチャットテンプレートは
+  古く、常に思考するため、セットアップが配布元の現行のものに置き換えます。`LCO-*` のファイルは配布元の専用エンジン向けで、
+  読めません。
 - `cyber-tiel-35b`: peculiar-ragdoll の Cyber-Tiel-Coder-35B-A3B（MIT。huihui の abliterated Ornith-1.5-35B-A3B をセキュリティと
   コード向けに追加学習したもの。GGUF に独自のチャットテンプレート）。UD-Q4_K_XL（22.7 GB）か `--quant UD-IQ3_XXS`（13.6 GB、
   16 GB の GPU 向け）。unsloth 製のファイルは `ssm_alpha` / `ssm_beta` を F32 のまま持っていて、エンジンは v1.3.243 から
@@ -145,6 +150,8 @@ RTX 5090、32K、512 トークン、greedy、各 1 回で decode（コード / �
 ./setup-deepseek.sh --model qwen38-27b-cyber --download-model                  # Qwen3.8-27B-Uncensored-Cyber-Q4_K_M（19.0 GB）
 ./setup-deepseek.sh --model cyber-tiel-35b --download-model                    # Cyber-Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL（22.7 GB）
 ./setup-deepseek.sh --model cyber-tiel-35b --quant UD-IQ3_XXS --download-model # UD-IQ3_XXS（13.6 GB）
+./setup-deepseek.sh --model minicpmo55 --download-model                        # MiniCPM-o-5_5-Q4_K_M（21.2 GB）
+./setup-deepseek.sh --model minicpmo55 --quant mix_q3gud_im --download-model   # MiniCPM-o-5_5-mix_q3gud_im（15.5 GB）
 ./setup-deepseek.sh --model cyber-ornith-9b --download-model                   # Cyber-Ornith-1.5-9B-OBLITERATED.i1-Q4_K_M（5.6 GB）
 ```
 

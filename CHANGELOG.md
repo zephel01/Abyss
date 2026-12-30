@@ -7,6 +7,12 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+- **MiniCPM-o 5.5** by OpenBMB (`--model minicpmo55`, Apache-2.0, 35B-A3B): Q4_K_M (21.2 GB), `--quant mix_q3gud_im` (15.5 GB) or Q8_0 (36.9 GB). Text and tools only: no pictures, sound or speech yet. RTX 5090: Q4_K_M 316-318 tok/s
+  for text and code, mix_q3gud_im 323-330 (the same answers with 10 GB of VRAM for the experts), Q8_0 246-264 with a part of it in RAM.
+- Its thinking is off unless a request asks for it, as its maker set it; the server reads the answer accordingly. The mix_q3gud_im file carries an older chat template that always thinks, so setup puts the current one in the pack.
+
 ## v1.3.326 - 2026-12-31
 
 **Qwen4-35B-A3B: setup installs unsloth's newer, more exact file, and Radeon cards get back the speed Hy4.1's support took. DeepSeek V4.1 Flash 1214 by ISTA gets a smaller file.**

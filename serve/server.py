@@ -2825,8 +2825,9 @@ class Service:
             kwargs.pop("effort_raw", None)   # (a forced call does not think at any level, Inkling's "minimal" too)
         if self.default_effort and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
             kwargs = {**kwargs, **effort_kwargs(self.default_effort)}   # the run config's thinking level
-        if getattr(self.template, "gemma4", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
-            # Gemma 4: no level is its template's default, thinking off (the prompt ends with a closed, empty channel);
+        if (getattr(self.template, "gemma4", False) or getattr(self.template, "minicpmo", False)) and \
+                "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:
+            # Gemma 4, MiniCPM-o 5.5: no level is its template's default, thinking off (the prompt ends with a closed, empty block);
             # chat_template_kwargs {"enable_thinking": true} turns it on (openai_to_messages' _think_on)
             kwargs["enable_thinking"] = bool(given.get("_think_on")) and force is None
         if getattr(self.template, "hymt", False) and "reasoning_effort" not in kwargs and "enable_thinking" not in kwargs:

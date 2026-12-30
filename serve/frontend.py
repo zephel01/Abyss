@@ -176,6 +176,10 @@ class ChatTemplate:
         # off ends the prompt with an empty, closed channel.  Calls: <|tool_call>call:NAME{key:value,..}<tool_call|>
         # (strings between <|"|> marks), the results <|tool_response>response:NAME{..}<tool_response|> in the same turn
         self.gemma4 = "<|turn>" in self.source and "<turn|>" in self.source and "<|channel>" in self.source
+        # OpenBMB MiniCPM-o 5.5: Qwen3.5's ChatML turns and tool calls, but thinking is OFF unless enable_thinking is true
+        # (the prompt then ends with an empty, closed think block); there are no effort levels
+        self.minicpmo = ("enable_thinking is defined and enable_thinking is true" in self.source and
+                         "<|tts_bos|>" in self.source and "<|im_start|>" in self.source)
         # Qwen4: reasoning_effort xhigh / high / low / off (high when absent) in a system line "Reasoning effort is set
         # to ..."; it raises on enable_thinking false with an effort other than off, so the server's levels map to one
         # effort and enable_thinking is not passed
@@ -316,6 +320,12 @@ class ChatTemplate:
             if tools:   # (the template reads OpenAI's form, {"type": "function", "function": {...}})
                 tools = [t if t.get("type") == "function" and "function" in t else {"type": "function", "function": t}
                          for t in tools]
+        elif self.minicpmo:   # (thinking on or off, off when the request names neither; any level but none turns it on)
+            kwargs.pop("effort_raw", None)
+            level = kwargs.pop("reasoning_effort", None)
+            et = kwargs.pop("enable_thinking", None)
+            kwargs["enable_thinking"] = et is not False and level != "none" and (et is True or level is not None)
+            off = False   # (the template closes its own think block)
         elif self.ernie:   # (ERNIE 5.5: low / medium / high; the server's max is its high)
             raw = kwargs.pop("effort_raw", None)
             level = kwargs.pop("reasoning_effort", None)
@@ -802,7 +812,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     for k, v in (req.get("chat_template_kwargs") or {}).items():
         if k in ("enable_thinking", "reasoning") and not v:   # (GigaChat4's card: "reasoning": false)
             kwargs = {"enable_thinking": False}
-        elif k == "enable_thinking" and v is True:   # (Gemma 4 thinks only when asked: Service.prepare reads it)
+        elif k == "enable_thinking" and v is True:   # (Gemma 4, MiniCPM-o think only when asked: Service.prepare reads it)
             kwargs["_think_on"] = True
         elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))

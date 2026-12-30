@@ -129,6 +129,11 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
   NextN file (`mtp-Qwen3.8-27B-Uncensored-Cyber-Q4_0.gguf`, 1.68 GB, pinned) beside the GGUF and drafts with it: 102.8 /
   116.0 tok/s (23.8 GB), Q8_0 79.2 / 93.1 (30.1 GB), 71-74% of the drafts accepted, the same output as without.
   30 of 30, no refusals, but it thinks long: 5,003 tokens on average, 5 answers ran to 8K.
+- `minicpmo55`: OpenBMB's MiniCPM-o 5.5 (Apache-2.0; Qwen3.5-MoE, 35B-A3B): Q4_K_M (default), `--quant mix_q3gud_im`
+  or `--quant Q8_0`. Text and tools only: the picture, sound and speech files are not used. Thinking is off unless a
+  request asks for it (`reasoning_effort` or `enable_thinking: true`). Setup puts the maker's current chat template in
+  every pack, as the mix_q3gud_im file carries an older one that always thinks. The repo's `LCO-*` files are for the
+  maker's own runtime and are not read.
 - `cyber-tiel-35b`: peculiar-ragdoll's Cyber-Tiel-Coder-35B-A3B (MIT; a security / coding fine-tune of huihui's
   abliterated Ornith-1.5-35B-A3B, its own chat template in the GGUF), UD-Q4_K_XL (22.7 GB) or `--quant UD-IQ3_XXS`
   (13.6 GB, a 16 GB GPU). Its unsloth-made files keep `ssm_alpha` / `ssm_beta` in F32, which the engine reads from
@@ -144,6 +149,8 @@ Three more security models (v1.3.243), each file pinned to the commit checked (s
 ./setup-deepseek.sh --model qwen38-27b-cyber --download-model                  # Qwen3.8-27B-Uncensored-Cyber-Q4_K_M (19.0 GB)
 ./setup-deepseek.sh --model cyber-tiel-35b --download-model                    # Cyber-Tiel-Coder-35B-A3B-MTP-UD-Q4_K_XL (22.7 GB)
 ./setup-deepseek.sh --model cyber-tiel-35b --quant UD-IQ3_XXS --download-model # UD-IQ3_XXS (13.6 GB)
+./setup-deepseek.sh --model minicpmo55 --download-model                        # MiniCPM-o-5_5-Q4_K_M (21.2 GB)
+./setup-deepseek.sh --model minicpmo55 --quant mix_q3gud_im --download-model   # MiniCPM-o-5_5-mix_q3gud_im (15.5 GB)
 ./setup-deepseek.sh --model cyber-ornith-9b --download-model                   # Cyber-Ornith-1.5-9B-OBLITERATED.i1-Q4_K_M (5.6 GB)
 ```
 
