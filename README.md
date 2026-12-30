@@ -104,7 +104,8 @@ RTX 5090 + 123 GB RAM, a 4K prompt + 512 tokens: decode 21.7 tok/s, prompts ~90 
 
 - The sizes are targets, not speed guarantees. A larger PC runs a smaller file faster; a smaller PC runs a larger one
   too, reading the experts that do not fit from the SSD (slower).
-- Not sure? On 16 GB + 64 GB start with Qwen3.8-Flash-Next (the fastest there); on 32 GB + 96 GB with GLM-5.3-Flash or
+- Not sure? With 16 GB VRAM and 64 GB RAM, start with Qwen3.8-Flash-Next (the fastest there). With 16 GB VRAM and
+  96 GB RAM, start with DeepSeek V4.1 Flash 1214 (ISTA IQ1_M). With 32 GB VRAM and 96 GB RAM, try GLM-5.3-Flash or
   DeepSeek V4 0731.
 - Without `--model` the setup installs DeepSeek V4 Flash 0731 from unsloth's `UD-Q2_K_XL` (96.8 GB), the file the
   performance table below was measured with. Every file that loads, ours and others': [Supported models](#-supported-models).

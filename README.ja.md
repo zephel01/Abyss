@@ -102,8 +102,8 @@ RTX 5090 + RAM 123 GB、4K のプロンプト + 512 トークン: decode 21.7 to
 
 - 大きさは目安で、速さの保証ではありません。大きい PC なら小さいファイルがもっと速く動きます。小さい PC でも大きい
   ファイルは動きます（入りきらないエキスパートを SSD から読むので遅くなります）。
-- 迷ったら：16 GB + 64 GB なら Qwen3.8-Flash-Next（その大きさで一番速い）、32 GB + 96 GB なら GLM-5.3-Flash か
-  DeepSeek V4 0731。
+- 迷ったら：VRAM 16 GB・RAM 64 GB なら Qwen3.8-Flash-Next（この構成で一番速い）、VRAM 16 GB・RAM 96 GB なら
+  DeepSeek V4.1 Flash 1214（ISTA IQ1_M）から。VRAM 32 GB・RAM 96 GB なら GLM-5.3-Flash か DeepSeek V4 0731。
 - `--model` を付けないと、DeepSeek V4 Flash 0731 の unsloth `UD-Q2_K_XL`（96.8 GB、下の性能表を測ったファイル）が入ります。
   自作以外も含めて読み込めるファイルの一覧は[対応モデル](#-対応モデル)。
 
