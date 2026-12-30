@@ -1,8 +1,9 @@
 # Model evaluation and reference benchmarks per GPU
 
-A guide to picking a model file and to the speed to expect on your PC. Every number was measured with Abyss and
-carries its Abyss version or date. Speeds are tok/s (from ms a token: 1000 / ms). "not measured" means nobody measured
-it, "–" means it does not apply. A setting that changes the answers (lossy) has its KL next to it.
+A guide to picking a model file and to the speed to expect on your PC. Figures from model cards are attributed to
+the card that published them.
+Speeds are tok/s (from ms a token: 1000 / ms). "not measured" means nobody measured it, "–" means it does not apply.
+A setting that changes the answers (lossy) has its KL next to it.
 
 日本語: [MODELS.ja.md](MODELS.ja.md)
 
@@ -16,6 +17,9 @@ it, "–" means it does not apply. A setting that changes the answers (lossy) ha
 | Ornith KL | KL against llama.cpp (its CPU backend) on the same GGUF. llama.cpp's own CPU and HIP backends differ by 0.027-0.029 |
 | swe-bench | our own coding tasks (llmbench). **60 tasks x 5** (resolved rate and pass@1), **L7 = 16 hard tasks** (x 3 or x 1), **6 tasks** for speed (t003 / t010 / t018 / t025 / t030 / t036, sampled, +-5% run to run), **8 tasks** for V4.1 (from 2026-10-23, greedy). tok/s end to end through the server |
 | one token at a time | decode without drafts (or n-gram drafts only); slower than swe-bench |
+| KL / top-token agreement | KL measures the difference between next-token probability distributions; top-token agreement counts positions where both runs predict the same most likely token. Compare results only when the reference and evaluation setup match. The [Abyss `--bench` check](BENCH.md#the-quality-check) compares a run with known-good output from the same model file |
+| task recovery | the mean of the quant's benchmark scores divided by the base model's mean, expressed as a percentage. Differences near 100% can fall within run-to-run variation |
+| relative RMSE | RMS error after dequantizing divided by the reference's RMS. This measures a specific tensor or table. For example, [unsloth's 1214 Engram guide](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md) reports a median per-row relative RMSE of 0.0762 for its IQ4_NL table vs BF16. That value applies to unsloth's table, not ISTA's |
 
 Test PC: a Ryzen AI Max+ 395 (Radeon 8060S, 94 GB RAM) with an RTX 5090 32 GB or an AI PRO R9700 32 GB on OCuLink (PCIe
 Gen4 x4). The model SSD went from an ORICO (~3.4 GB/s) to a Lexar NM790 (~6.7 GB/s) on the night of 2026-10-23. V4.1's
@@ -81,6 +85,26 @@ sequences, 2026-10-27): exact routing 48.5-53.4 ms a token (~19 tok/s, ~20 ms of
 V4.1 DSpark drafter (Lucebox's `deepseek41-dflash-draft`, DSpark-draft-Q2K-Q4K, 4.92 GB, ~1.67 GB of VRAM, opt-in,
 v1.3.53): the answers do not change. On the R9700 with the NM790, swe 8 tasks +16-19% (UD-IQ1_S: 40.0 ->
 47.5, 2026-10-24). No gain on an ORICO-class SSD (2026-10-23).
+
+### DeepSeek V4.1 Flash 1214 (BETA)
+
+The [ISTA-DASLab model card](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) compares the quants
+with DeepSeek's released base model (FP8 dense weights, FP4 routed experts) on AIME25 (16 runs), GPQA-Diamond (3 runs)
+and LiveCodeBench v6 (3 runs), at reasoning effort 50, temperature 1.0 and top-p 1.0. The differences between the base,
+IQ1_M and IQ2_XXS are within run-to-run variation. ISTA ran the quants in llama.cpp with the checkpoint's MXFP8 Engram
+upcast to BF16 and the base in vLLM; it didn't repeat the benchmarks with the downloadable IQ4_NL Engram.
+
+The Abyss probe uses the downloadable IQ4_NL Engram and measures agreement with the official IQ2_XS quant on 1,023
+positions of mixed-language text and code. Its reference is another quant, not the original checkpoint.
+
+| file | size | model-card task average / recovery | Abyss probe: KL / top-token agreement vs official IQ2_XS |
+| --- | ---: | --- | --- |
+| DeepSeek's released base | — | 93.83 / 100% | — |
+| `IQ1_S` (`--quant IQ1_S`) | 214.4 GB | 92.81 / 98.9% | KL not measured / 64.03% |
+| `IQ1_M` (`--model v41-1214-ista-gsq`) | 231.6 GB | 94.00 / 100.2% | 0.214 / 83.97% |
+| `IQ2_XXS` (`--quant IQ2_XXS`) | 249.4 GB | 93.52 / 99.7% | 0.173 / 84.07% |
+
+See [ISTA setup and timings](deepseek41/README.md#ista-daslab-1214-gsq-rco).
 
 ### GLM-5.3-Flash
 

@@ -40,28 +40,35 @@ thinking and tool calls, all on your own machine.
 
 ## 🖥️ Pick a model for your PC
 
-Our own GGUFs on Hugging Face, one repo per PC size (the name ends with `<GPU GB>G<RAM GB>G`), each measured in Abyss
-on the PC size it is named for. Every one is set up with one command (below).
+GGUFs tested in Abyss, grouped by GPU memory and total system RAM.
 
-| Your GPU (VRAM) | Your RAM | Model on Hugging Face | Download | Set up with `./setup-deepseek.sh` |
-| --- | --- | --- | ---: | --- |
-| 12 GB | 32 GB | [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) | 67.5 GB | `--model qwen38 --quant 12G32G` |
-| 16 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) | 86.9 GB | `--model qwen38` |
-| 16 GB | 64 GB | [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF) | 51.7 GB | `--model ornith` |
-| 16 GB | 64 GB | [Ornith-1.5-397B-IQ2_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-16G64G-GGUF) | 110.6 GB | `--model ornith --quant 16G64G` (~9 tok/s, the 122B above is ~5x faster) |
-| 16 GB | 64 GB | [Qwen3.5-122B-A10B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF) | 51.4 GB | `--model qwen35` |
-| 16 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ1_S-16G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ1_S-16G64G-GGUF) | 61.7 GB | `--quant 16G64G` |
-| 24 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF) | 93.7 GB | `--model qwen38 --quant 24G64G` |
-| 24-32 GB | 64 GB | [Ornith-1.5-122B-IQ4_XS-24G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ4_XS-24G64G-GGUF) | 68.9 GB | `--model ornith --quant 24G64G` |
-| 32 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G-GGUF) | 72.0 GB | `--quant 32G64G` |
-| 32 GB | 96 GB | [DeepSeek-V4-Flash-0731-IQ2_M-32G96G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_M-32G96G-GGUF) | 96.8 GB | `--quant 32G96G` |
-| 32 GB | 96 GB | [GLM-5.3-Flash-IQ2_XS-32G96G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF) | 94.1 GB | `--model glm` |
-| 32 GB | 96 GB | [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) (beta) | 96.5 GB | `--model hydra` |
-| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF) | 275.8 GB | `--model v41` |
-| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF) | 207.1 GB | by hand: [docs/deepseek41](docs/deepseek41/README.md) |
-| 32 GB | 128 GB | [GLM-5.3-Flash-IQ3_XXS-32G128G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF) | 127.9 GB | `--model glm --quant 32G128G` |
-| 32 GB | 128 GB | [Ornith-1.5-397B-IQ2_XXS-32G128G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-32G128G-GGUF) | 114.2 GB | `--model ornith --quant 32G128G` |
-| DGX Spark | 128 GB unified | [Qwen3.8](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-DGX-Spark-GGUF) · [GLM-5.3-Flash](https://huggingface.co/zephel01/GLM-5.3-Flash-DGX-Spark-GGUF) · [V4 0731](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-DGX-Spark-GGUF) (DGX-Spark) | 86.9-96.8 GB | [docs/DGX-SPARK](docs/DGX-SPARK.md) |
+| Your GPU (VRAM) | Your RAM | Model on Hugging Face | Download | Set up with `./setup-deepseek.sh` | Model-card results |
+| --- | --- | --- | ---: | --- | --- |
+| 12 GB | 32 GB | [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) | 67.5 GB | `--model qwen38 --quant 12G32G` | KL 0.339 vs NVFP4 |
+| 16 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) | 86.9 GB | `--model qwen38` | KL 0.083 vs NVFP4 |
+| 16 GB | 64 GB | [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF) | 51.7 GB | `--model ornith` | KL 0.138 vs BF16 |
+| 16 GB | 64 GB | [Ornith-1.5-397B-IQ2_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-16G64G-GGUF) | 110.6 GB | `--model ornith --quant 16G64G` (~9 tok/s, the 122B above is ~5x faster) | KL 0.1823 vs Q8_0 |
+| 16 GB | 64 GB | [Qwen3.5-122B-A10B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF) | 51.4 GB | `--model qwen35` | KL 0.0349 vs BF16 |
+| 16 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ1_S-16G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ1_S-16G64G-GGUF) | 61.7 GB | `--quant 16G64G` | KL 0.407 vs unsloth UD-Q8_K_XL |
+| 16 GB | 96 GB | [ISTA-DASLab DeepSeek-V4.1-Flash-1214-GSQ-RCO IQ1_M](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) | 231.6 GB | `--model v41-1214-ista-gsq` | Benchmark average 94.00 vs base 93.83 (within run-to-run variation; tested with BF16 Engram instead of the downloadable IQ4_NL) |
+| 24 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF) | 93.7 GB | `--model qwen38 --quant 24G64G` | KL 0.068 vs NVFP4 |
+| 24-32 GB | 64 GB | [Ornith-1.5-122B-IQ4_XS-24G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ4_XS-24G64G-GGUF) | 68.9 GB | `--model ornith --quant 24G64G` | KL 0.061 vs BF16 |
+| 32 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G-GGUF) | 72.0 GB | `--quant 32G64G` | KL 0.314 vs unsloth UD-Q8_K_XL |
+| 32 GB | 96 GB | [DeepSeek-V4-Flash-0731-IQ2_M-32G96G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_M-32G96G-GGUF) | 96.8 GB | `--quant 32G96G` | KL 0.150 vs unsloth UD-Q8_K_XL |
+| 32 GB | 96 GB | [GLM-5.3-Flash-IQ2_XS-32G96G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF) | 94.1 GB | `--model glm` | KL 0.2534 vs unsloth UD-Q4_K_XL |
+| 32 GB | 96 GB | [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) (beta) | 96.5 GB | `--model hydra` | KL 0.381 vs Perplexity FP8 |
+| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF) | 275.8 GB | `--model v41` | KL 0.194 (132G) / 0.182 (139G) vs 1017 checkpoint (top-256) |
+| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF) | 207.1 GB | by hand: [docs/deepseek41](docs/deepseek41/README.md) | KL 0.383 vs 1017 checkpoint (top-256) |
+| 32 GB | 128 GB | [GLM-5.3-Flash-IQ3_XXS-32G128G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF) | 127.9 GB | `--model glm --quant 32G128G` | KL 0.1367 vs unsloth UD-Q4_K_XL |
+| 32 GB | 128 GB | [Ornith-1.5-397B-IQ2_XXS-32G128G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-32G128G-GGUF) | 114.2 GB | `--model ornith --quant 32G128G` | KL 0.1655 vs Q8_0 |
+| DGX Spark | 128 GB unified | [Qwen3.8](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-DGX-Spark-GGUF) · [GLM-5.3-Flash](https://huggingface.co/zephel01/GLM-5.3-Flash-DGX-Spark-GGUF) · [V4 0731](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-DGX-Spark-GGUF) (DGX-Spark) | 86.9-96.8 GB | [docs/DGX-SPARK](docs/DGX-SPARK.md) | Qwen3.8: KL 0.083 vs NVFP4; GLM: 0.2534 vs unsloth UD-Q4_K_XL; V4: 0.150 vs unsloth UD-Q8_K_XL |
+
+Lower KL means the model's next-token probabilities are closer to the reference. Compare KL values only when the
+reference and evaluation setup match. The linked cards give the test details; see [metric definitions](docs/MODELS.md#how-it-is-measured).
+
+**ISTA IQ1_M on 16 GB VRAM / 96 GB RAM.** With an RX 9070 XT, 93 GiB of system RAM and a 64 GB pinned RAM tier,
+Abyss decoded at 29.9 tok/s and processed a 5.9K-token prompt at 1,226 tok/s with the context limit set to 256K.
+Experts that don't fit in memory stream from the SSD. See [ISTA setup and timings](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco).
 
 An official file that Abyss runs well on a small GPU: **Ornith-1.5-35B-A3B** ([ornith-ai's Q4_K_M](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF), 21.7 GB, `--model ornith35`), for an 8-16 GB GPU + 32 GB RAM.
 RTX 5090 capped at 8 / 12 / 16 GB, 4K prompt + 512 tokens: decode 156 / 209 / 262 tok/s against llama.cpp's 106 / 133 / 173
@@ -97,8 +104,9 @@ RTX 5090 + 123 GB RAM, a 4K prompt + 512 tokens: decode 21.7 tok/s, prompts ~90 
 
 - The sizes are targets, not speed guarantees. A larger PC runs a smaller file faster; a smaller PC runs a larger one
   too, reading the experts that do not fit from the SSD (slower).
-- Not sure? On 16 GB + 64 GB start with Qwen3.8-Flash-Next (the fastest there); on 32 GB + 96 GB with GLM-5.3-Flash or
-  DeepSeek V4 0731. Each model card has its quality (KL), speed and real-use checks, and a table of its sibling sizes.
+- Not sure? With 16 GB VRAM and 64 GB RAM, start with Qwen3.8-Flash-Next (the fastest there). With 16 GB VRAM and
+  96 GB RAM, start with DeepSeek V4.1 Flash 1214 (ISTA IQ1_M). With 32 GB VRAM and 96 GB RAM, try GLM-5.3-Flash or
+  DeepSeek V4 0731.
 - Without `--model` the setup installs DeepSeek V4 Flash 0731 from unsloth's `UD-Q2_K_XL` (96.8 GB), the file the
   performance table below was measured with. Every file that loads, ours and others': [Supported models](#-supported-models).
 
@@ -368,7 +376,7 @@ instead of 3.6 s.
 | | orcarouter's abliterated [Mix-256G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1017-abliterated-GGUF) (uncensored; its Engram shard is byte for byte unsloth's UD-IQ1_S shard 5) | 236 GB + Engram | measured on an AI PRO R9700: KL 0.083 (the best V4.1 measured), swe-bench 8 tasks 22.4 tok/s with the tail skip (SSD-bound on 94 GB of RAM) |
 | DeepSeek V4.1 Flash 1214 (BETA, v1.3.266) | zephel01's own [LDLQ 132G / 139G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF), made from DeepSeek's weights (`--model v41-1214`, v1.3.268; `--quant 139G`) | 276 / 283 GB (141 / 148 + the Engram table) | runs: the same checks, 41-60 / 35-58 tok/s decode; KL 0.196 / 0.182, the best measured ([docs](docs/deepseek41/README.md)) |
 | | AtomicChat [GSQ-RCO IQ1_M](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) (`--model v41-1214-gsq`; `--quant IQ2_XXS / IQ2_XS / Q2_K-Fast`) | 231 GB (121 + the Engram table on the SSD) | runs: RTX 5090 + 121 GB, the drafter on: Japanese, code, parallel tool calls, the 8K needle; 52-60 tok/s decode; KL 0.340 (unsloth UD-IQ1_M 0.197, [docs](docs/deepseek41/README.md)) |
-| | ISTA-DASLab [GSQ-RCO IQ1_S / IQ1_M / IQ2_XXS](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) (`--model v41-1214-ista-gsq`; `--quant IQ1_S / IQ1_M / IQ2_XXS`; `--engram mxfp8` for the 202.8 GB checkpoint table) | 214 / 232 / 249 GB with IQ4_NL (+92 GB with MXFP8) | RX 9070 XT 16 GB + 64 GB RAM: IQ1_S text-only/no-mirror 33.0 tok/s steady and 1,397 tok/s 5.9K prompt at 256K; MXFP8 shows no consistent throughput win. IQ1_M 29.9 and IQ2_XXS 28.0 in the mirrored tuned vision setup; 512K/1M work too ([docs](docs/deepseek41/README.md)) |
+| | ISTA-DASLab [GSQ-RCO IQ1_S / IQ1_M / IQ2_XXS](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) (`--model v41-1214-ista-gsq`; `--quant IQ1_S / IQ1_M / IQ2_XXS`; `--engram mxfp8` for the 202.8 GB checkpoint table) | 214 / 232 / 249 GB with IQ4_NL (+92 GB with MXFP8) | RX 9070 XT 16 GB + 64 GB RAM: IQ1_S text-only/no-mirror 33.0 tok/s steady and 1,397 tok/s 5.9K prompt at 256K; MXFP8 shows no consistent throughput win. IQ1_M 29.9 and IQ2_XXS 28.0 in the mirrored tuned vision setup; 512K/1M work too ([docs](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco)) |
 | | the Lucebox 1214 DSpark drafter, DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf (`--dspark`) | 4.9 GB | runs (drafts accepted 73-83%) |
 | | unsloth [UD-IQ1_M](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) (`--model v41-1214-ud`, v1.3.267; `--quant UD-IQ1_S / UD-IQ2_XXS`) | 250 GB (140 + the Engram table) | runs: the same checks, 51.6 tok/s decode; KL 0.197 ([docs](docs/deepseek41/README.md)) |
 | | orcarouter [abliterated Mix-128G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF) (`--model v41-1214-abl`, v1.3.267; gated, refusals removed) | 225 GB (114 + the Engram table) | runs: the same checks, 48-70 tok/s decode; the card measures KL 0.437 vs its unquantized model - for trying, not relying on |
