@@ -1,7 +1,7 @@
 # Model evaluation and reference benchmarks per GPU
 
-A guide to picking a model file and to the speed to expect on your PC. Abyss-measured numbers carry their Abyss
-version or date; figures copied from a model card are labelled **card** and keep the card's own metric and reference.
+A guide to picking a model file and to the speed to expect on your PC. Figures from model cards are attributed to
+the card that published them.
 Speeds are tok/s (from ms a token: 1000 / ms). "not measured" means nobody measured it, "–" means it does not apply.
 A setting that changes the answers (lossy) has its KL next to it.
 
@@ -17,9 +17,9 @@ A setting that changes the answers (lossy) has its KL next to it.
 | Ornith KL | KL against llama.cpp (its CPU backend) on the same GGUF. llama.cpp's own CPU and HIP backends differ by 0.027-0.029 |
 | swe-bench | our own coding tasks (llmbench). **60 tasks x 5** (resolved rate and pass@1), **L7 = 16 hard tasks** (x 3 or x 1), **6 tasks** for speed (t003 / t010 / t018 / t025 / t030 / t036, sampled, +-5% run to run), **8 tasks** for V4.1 (from 2026-10-23, greedy). tok/s end to end through the server |
 | one token at a time | decode without drafts (or n-gram drafts only); slower than swe-bench |
-| model-card quality | copied from the linked model card, with its metric name, reference and sample size (for example KL vs NVFP4 or task recovery vs the base). It is not an Abyss measurement and is not comparable across different references or probes |
-| task recovery | a model-card benchmark average relative to the base model: mean of the listed task scores divided by the base's mean. ISTA's 1214 card uses AIME25 / GPQA-Diamond / LiveCodeBench v6. Near 100% can be within benchmark noise, and the setup (sampling, effort, engine, Engram table) is part of the number |
-| relative RMSE | dequantized tensor/table RMS error divided by the reference's RMS, often a median over sampled rows. It describes that tensor or table only, not whole-model quality, and belongs only to the exact file measured (for example, unsloth's 1214 Engram IQ4_NL is 0.0762 vs BF16, MXFP8 0; another repo's IQ4_NL file is not implicitly the same file) |
+| KL / top-token agreement | KL measures the difference between next-token probability distributions; top-token agreement counts positions where both runs predict the same most likely token. Compare results only when the reference and evaluation setup match. The [Abyss `--bench` check](BENCH.md#the-quality-check) compares a run with known-good output from the same model file |
+| task recovery | the mean of the quant's benchmark scores divided by the base model's mean, expressed as a percentage. Differences near 100% can fall within run-to-run variation |
+| relative RMSE | RMS error after dequantizing divided by the reference's RMS. This measures a specific tensor or table. For example, [unsloth's 1214 Engram guide](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md) reports a median per-row relative RMSE of 0.0762 for its IQ4_NL table vs BF16. That value applies to unsloth's table, not ISTA's |
 
 Test PC: a Ryzen AI Max+ 395 (Radeon 8060S, 94 GB RAM) with an RTX 5090 32 GB or an AI PRO R9700 32 GB on OCuLink (PCIe
 Gen4 x4). The model SSD went from an ORICO (~3.4 GB/s) to a Lexar NM790 (~6.7 GB/s) on the night of 2026-10-23. V4.1's
@@ -88,25 +88,23 @@ v1.3.53): the answers do not change. On the R9700 with the NM790, swe 8 tasks +1
 
 ### DeepSeek V4.1 Flash 1214 (BETA)
 
-The [ISTA-DASLab GSQ-RCO GGUFs](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) keep their
-**card** quality and Abyss's local probe separate in the table below. The card compares the quant with DeepSeek's released
-base model (FP8 dense weights, FP4 routed experts) on AIME25 (16 runs), GPQA-Diamond (3 runs) and LiveCodeBench v6
-(3 runs), at reasoning effort 50 and the base model's sampling (temperature 1.0, top p 1.0). The local probe is the
-1,023-position mixed-language/code comparison against the official IQ2_XS log-probabilities, run in Abyss on the shipped
-file.
+The [ISTA-DASLab model card](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) compares the quants
+with DeepSeek's released base model (FP8 dense weights, FP4 routed experts) on AIME25 (16 runs), GPQA-Diamond (3 runs)
+and LiveCodeBench v6 (3 runs), at reasoning effort 50, temperature 1.0 and top-p 1.0. The differences between the base,
+IQ1_M and IQ2_XXS are within run-to-run variation. ISTA ran the quants in llama.cpp with the checkpoint's MXFP8 Engram
+upcast to BF16 and the base in vLLM; it didn't repeat the benchmarks with the downloadable IQ4_NL Engram.
 
-| file | size | card task average / recovery | Abyss probe: KL / same top token vs official IQ2_XS |
+The Abyss probe uses the downloadable IQ4_NL Engram and measures agreement with the official IQ2_XS quant on 1,023
+positions of mixed-language text and code. Its reference is another quant, not the original checkpoint.
+
+| file | size | model-card task average / recovery | Abyss probe: KL / top-token agreement vs official IQ2_XS |
 | --- | ---: | --- | --- |
-| `IQ1_S` (card only: its `Q1_0` experts are not in this line's setup) | 214.4 GB | 92.81 / 98.9% | not measured here |
-| `IQ1_M` ([card](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF); `--model v41-1214-ista-gsq`) | 231.6 GB | 94.00 / **100.2%** | 0.214 / 83.97% |
+| DeepSeek's released base | — | 93.83 / 100% | — |
+| `IQ1_S` (not offered by Abyss setup) | 214.4 GB | 92.81 / 98.9% | not measured |
+| `IQ1_M` (`--model v41-1214-ista-gsq`) | 231.6 GB | 94.00 / 100.2% | 0.214 / 83.97% |
 | `IQ2_XXS` (`--quant IQ2_XXS`) | 249.4 GB | 93.52 / 99.7% | 0.173 / 84.07% |
 
-The card's task recovery is not checkpoint fidelity measured on the shipped file: its evaluation ran in llama.cpp with
-the checkpoint's MXFP8 Engram table upcast to BF16, and the card says the benchmarks were not repeated with the shipped
-IQ4_NL table. The Abyss probe uses the shipped IQ4_NL Engram and reports **agreement with official IQ2_XS**, not distance
-from the unquantized 1214 checkpoint. The two columns must not be compared as one score. The `IQ1_M` timings in the
-README are on an RX 9070 XT 16 GB + 93 GiB PC with a 64 GB pinned RAM tier (`STRATA_GLM_RAM_GB=64`); 96 GB is total PC
-memory in the recommendation row, not a 96 GB pinned tier. See [docs/deepseek41/README.md](deepseek41/README.md#ista-daslab-1214-gsq-rco).
+See [ISTA setup and timings](deepseek41/README.md#ista-daslab-1214-gsq-rco).
 
 ### GLM-5.3-Flash
 

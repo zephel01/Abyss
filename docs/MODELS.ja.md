@@ -1,8 +1,8 @@
 # モデル評価と GPU 別の参考ベンチマーク
 
-どのモデルファイルを選ぶか、手元の PC でどのくらいの速さが出るかの目安です。Abyss で測った数値には Abyss のバージョンか
-日付を書いています。モデルカードから写した値は **card** と書き、カード自身の指標と基準を保ちます。速さは tok/s（ms/token からの
-換算は 1000 ÷ ms）。「未計測」は測っていない、「–」は該当なしです。答えが変わる（lossy な）設定には、その KL を横に書いています。
+どのモデルファイルを選ぶか、手元の PC でどのくらいの速さが出るかの目安です。モデルカードから引用した値には出典を示します。
+速さは tok/s（ms/token からの換算は 1000 ÷ ms）。「未計測」は測っていない、「–」は該当なしです。
+答えが変わる（lossy な）設定には、その KL を横に書いています。
 
 English: [MODELS.md](MODELS.md)
 
@@ -16,9 +16,9 @@ English: [MODELS.md](MODELS.md)
 | Ornith の KL | 同じ GGUF の llama.cpp（CPU バックエンド）に対する KL。llama.cpp 自身の CPU と HIP の差が 0.027〜0.029 |
 | swe-bench | 自前のコーディング問題（llmbench）。**60 問 × 5 回**（解決率と pass@1）、**L7 = 難問 16 問**（× 3 または × 1）、速さを見る **6 問**（t003 / t010 / t018 / t025 / t030 / t036、サンプリングあり、±5% 揺れる）、V4.1 用の **8 問**（2026-10-23〜、greedy）。tok/s はサーバー経由の通しの値 |
 | 1 トークンずつ | ドラフトなし（または n-gram のみ）の生成の速さ。swe-bench より遅く出る |
-| モデルカードの品質 | リンクしたモデルカードから、指標名・基準・サンプル数とともに写した値（KL 対 NVFP4、ベースに対するタスク回復率など）。Abyss の測定ではなく、基準や評価文が違う値同士は比べられない |
-| タスク回復率 | モデルカードのベースモデルに対するベンチマーク平均の比: 対象タスクの平均 ÷ ベースの平均。ISTA の 1214 カードは AIME25 / GPQA-Diamond / LiveCodeBench v6。100% 前後はベンチマークの揺れの範囲内で、サンプリング・effort・エンジン・Engram 表も数値の一部 |
-| 相対 RMSE | 逆量子化したテンソル／表の RMS 誤差 ÷ 基準の RMS。ふつうはサンプル行の中央値。そのテンソルや表だけの値で、モデル全体の品質ではない。測ったそのファイルにだけ当てはまる（例: unsloth の 1214 Engram IQ4_NL は BF16 比 0.0762、MXFP8 は 0。別リポジトリの IQ4_NL が同じファイルとは限らない） |
+| KL / 最上位トークンの一致率 | KL は次のトークンの確率分布の差、一致率は最も確率の高いトークンが同じ位置の割合。比較できるのは基準と評価条件が同じ場合に限る。[Abyss の `--bench` の品質チェック](BENCH.ja.md#品質チェック)では、同じモデルファイルを使った正常な実行の結果と照合する |
+| タスク回復率 | 量子化版のベンチマーク平均をベースモデルの平均で割った百分率。100% に近い場合、差は試行間のばらつきに収まることがある |
+| 相対 RMSE | 逆量子化後の RMS 誤差を基準の RMS で割った値。特定のテンソルや表の誤差を表す。たとえば [unsloth の 1214 Engram ガイド](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md)では、IQ4_NL 表の BF16 に対する行ごとの相対 RMSE の中央値は 0.0762。この値は unsloth の表に限ったもので、ISTA の表には当てはまらない |
 
 試験機: Ryzen AI Max+ 395（Radeon 8060S、RAM 94 GB）に、OCuLink（PCIe Gen4 x4）で RTX 5090 32 GB か AI PRO R9700 32 GB を
 つないだもの。モデルの SSD は 2026-10-23 夜に ORICO（約 3.4 GB/s）から Lexar NM790（約 6.7 GB/s）に替えた。V4.1 は SSD の速さで
@@ -84,24 +84,23 @@ V4.1 の DSpark ドラフトモデル（Lucebox の `deepseek41-dflash-draft`、
 
 ### DeepSeek V4.1 Flash 1214（BETA）
 
-[ISTA-DASLab の GSQ-RCO GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) の
-**カード**品質と Abyss のローカルプローブは別物として下の表に並べています。カードは DeepSeek の公開ベースモデル（dense は
-FP8、routed experts は FP4）と比べ、AIME25（16 回）、GPQA-Diamond（3 回）、LiveCodeBench v6（3 回）を reasoning effort 50、
-ベース推奨のサンプリング（temperature 1.0、top p 1.0）で測った値です。ローカルプローブは、同梱ファイルを Abyss で走らせ、
-公式 IQ2_XS の log-prob と比べた 1,023 位置の混在言語・コードの比較です。
+[ISTA-DASLab のモデルカード](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)では、
+量子化版を DeepSeek の公開ベースモデル（dense は FP8、routed experts は FP4）と比較しています。AIME25（16 回）、
+GPQA-Diamond（3 回）、LiveCodeBench v6（3 回）を reasoning effort 50、temperature 1.0、top-p 1.0 で評価しました。
+ベースと IQ1_M、IQ2_XXS の差は試行間のばらつきの範囲内です。量子化版はチェックポイントの MXFP8 Engram を BF16 に変換して
+llama.cpp で、ベースは vLLM で評価しています。配布版の IQ4_NL Engram での再評価は行っていません。
 
-| ファイル | サイズ | カードのタスク平均 / 回復率 | Abyss プローブ: KL / 公式 IQ2_XS に対する top token 一致 |
+Abyss の測定では配布版の IQ4_NL Engram を使い、複数言語の文章とコードの計 1,023 位置で公式 IQ2_XS との一致を調べています。
+この比較の基準は量子化前のチェックポイントではなく、IQ2_XS 量子化版です。
+
+| ファイル | サイズ | モデルカードのタスク平均 / 回復率 | Abyss: 公式 IQ2_XS に対する KL / 最上位トークンの一致率 |
 | --- | ---: | --- | --- |
-| `IQ1_S`（カードのみ。この系統のセットアップは `Q1_0` エキスパートに未対応） | 214.4 GB | 92.81 / 98.9% | ここでは未計測 |
-| `IQ1_M`（[カード](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)。`--model v41-1214-ista-gsq`） | 231.6 GB | 94.00 / **100.2%** | 0.214 / 83.97% |
+| DeepSeek の公開ベースモデル | — | 93.83 / 100% | — |
+| `IQ1_S`（Abyss のセットアップの対象外） | 214.4 GB | 92.81 / 98.9% | 未計測 |
+| `IQ1_M`（`--model v41-1214-ista-gsq`） | 231.6 GB | 94.00 / 100.2% | 0.214 / 83.97% |
 | `IQ2_XXS`（`--quant IQ2_XXS`） | 249.4 GB | 93.52 / 99.7% | 0.173 / 84.07% |
 
-カードのタスク回復率は、同梱ファイルで測ったチェックポイントへの忠実度ではありません。評価は llama.cpp で、チェックポイントの
-MXFP8 Engram 表を BF16 に上げて行っており、カード自身が同梱の IQ4_NL 表では再評価していないと書いています。Abyss のプローブは
-同梱の IQ4_NL Engram を使い、**公式 IQ2_XS との一致**を示します。量子化前の 1214 チェックポイントからの近さではありません。
-2 つの列を 1 つの点数として比べてはいけません。README の `IQ1_M` の速度は RX 9070 XT 16 GB + 93 GiB の PC、RAM 層 64 GB 固定
-（`STRATA_GLM_RAM_GB=64`）での値です。おすすめ表の 96 GB は PC 全体のメモリで、RAM 層を 96 GB 固定した意味ではありません。
-詳しくは [docs/deepseek41/README.md](deepseek41/README.md#ista-daslab-1214-gsq-rco) を参照してください。
+詳しくは [ISTA のセットアップと測定結果](deepseek41/README.md#ista-daslab-1214-gsq-rco) を参照してください。
 
 ### GLM-5.3-Flash
 

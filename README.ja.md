@@ -39,33 +39,35 @@ Abyss は、大きな MoE（Mixture of Experts）モデルを PC 1 台で動か�
 
 ## 🖥️ PC に合うモデルを選ぶ
 
-Hugging Face で公開している自作の GGUF です。PC の大きさごとに 1 つのリポジトリで（名前の最後が `<GPU の GB>G<RAM の GB>G`）、
-どれもその大きさの PC の設定で Abyss で計測しています。どれもコマンド 1 つでセットアップできます（下）。
+Abyss で動作を確認した GGUF を、GPU の VRAM と PC 全体の RAM の容量別にまとめています。
 
-| GPU（VRAM） | RAM | Hugging Face のモデル | ダウンロード | `./setup-deepseek.sh` のオプション | 公開品質（モデルカードより） |
+| GPU（VRAM） | RAM | Hugging Face のモデル | ダウンロード | `./setup-deepseek.sh` のオプション | モデルカードの評価結果 |
 | --- | --- | --- | ---: | --- | --- |
-| 12 GB | 32 GB | [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) | 67.5 GB | `--model qwen38 --quant 12G32G` | KL 0.339（NVFP4 比）、top token 一致 78.5%、日本語 KL 0.553（10×1,023） |
-| 16 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) | 86.9 GB | `--model qwen38` | KL 0.083（NVFP4 比）、top token 一致 89.3%、日本語 KL 0.176（10×1,023） |
-| 16 GB | 64 GB | [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF) | 51.7 GB | `--model ornith` | KL 0.138（BF16 比）、top token 一致 81.3%（8×1,024） |
-| 16 GB | 64 GB | [Ornith-1.5-397B-IQ2_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-16G64G-GGUF) | 110.6 GB | `--model ornith --quant 16G64G`（約 9 tok/s。上の 122B のほうが約 5 倍速い） | KL 0.1823（Q8_0 比）、top token 一致 78.4%（8×1,024） |
-| 16 GB | 64 GB | [Qwen3.5-122B-A10B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF) | 51.4 GB | `--model qwen35` | KL 0.0349（BF16 比）、top token 一致 89.3%（8×1,024） |
-| 16 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ1_S-16G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ1_S-16G64G-GGUF) | 61.7 GB | `--quant 16G64G` | KL 0.407（unsloth UD-Q8_K_XL 比）、top token 一致 73.7%（12×1,024） |
-| 16 GB | 96 GB | [ISTA-DASLab DeepSeek-V4.1-Flash-1214-GSQ-RCO IQ1_M](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) | 231.6 GB（本体 121.0 + Engram 110.6） | `--model v41-1214-ista-gsq`（既定は IQ1_M） | タスク平均 94.00、ベース 93.83 → 回復率 100.2%（AIME25 / GPQA-Diamond / LiveCodeBench v6。評価は BF16 Engram で行い、同梱の IQ4_NL 表ではない） |
-| 24 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF) | 93.7 GB | `--model qwen38 --quant 24G64G` | KL 0.068（NVFP4 比）、top token 一致 90.3%、日本語 KL 0.146（10×1,023） |
-| 24〜32 GB | 64 GB | [Ornith-1.5-122B-IQ4_XS-24G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ4_XS-24G64G-GGUF) | 68.9 GB | `--model ornith --quant 24G64G` | KL 0.061（BF16 比）、top token 一致 85.7%（8×1,024） |
-| 32 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G-GGUF) | 72.0 GB | `--quant 32G64G` | KL 0.314（unsloth UD-Q8_K_XL 比）、top token 一致 76.9%（12×1,024） |
-| 32 GB | 96 GB | [DeepSeek-V4-Flash-0731-IQ2_M-32G96G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_M-32G96G-GGUF) | 96.8 GB | `--quant 32G96G` | KL 0.150（unsloth UD-Q8_K_XL 比）、top token 一致 84.1%（12×1,024） |
-| 32 GB | 96 GB | [GLM-5.3-Flash-IQ2_XS-32G96G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF) | 94.1 GB | `--model glm` | KL 0.2534（unsloth UD-Q4_K_XL 比）、top token 一致 77.3%（14×1,024） |
-| 32 GB | 96 GB | [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) （beta） | 96.5 GB | `--model hydra` | KL 0.381（Perplexity FP8 比）、top token 一致 83.9%（8×1,024） |
-| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF) | 275.8 GB | `--model v41` | KL 0.194（132G）/ 0.182（139G）（量子化前の 1017 比）、top token 一致 81.1% / 81.6%（8×1,023） |
-| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF) | 207.1 GB | 手動: [docs/deepseek41](docs/deepseek41/README.md) | KL 0.383（量子化前の 1017 比）、top token 一致 75.2%、難しめのコーディング 10 問中 8 問（8×1,023） |
-| 32 GB | 128 GB | [GLM-5.3-Flash-IQ3_XXS-32G128G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF) | 127.9 GB | `--model glm --quant 32G128G` | KL 0.1367（unsloth UD-Q4_K_XL 比）、top token 一致 84.9%（10×1,024。S1 の 14 系列とは別の実行） |
-| 32 GB | 128 GB | [Ornith-1.5-397B-IQ2_XXS-32G128G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-32G128G-GGUF) | 114.2 GB | `--model ornith --quant 32G128G` | KL 0.1655（Q8_0 比）、top token 一致 79.1%（8×1,024） |
-| DGX Spark | 共有メモリ 128 GB | [Qwen3.8](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-DGX-Spark-GGUF) · [GLM-5.3-Flash](https://huggingface.co/zephel01/GLM-5.3-Flash-DGX-Spark-GGUF) · [V4 0731](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-DGX-Spark-GGUF)（DGX-Spark） | 86.9〜96.8 GB | [docs/DGX-SPARK](docs/DGX-SPARK.ja.md) | Qwen3.8: KL 0.083（NVFP4 比）、GLM S1: KL 0.2534（UD-Q4_K_XL 比）、V4 L97: KL 0.150（UD-Q8_K_XL 比）（各カード） |
+| 12 GB | 32 GB | [Qwen3.8-Flash-Next-E448-IQ2_M-12G32G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-E448-IQ2_M-12G32G-GGUF) | 67.5 GB | `--model qwen38 --quant 12G32G` | KL 0.339（NVFP4 比） |
+| 16 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-16G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-16G64G-GGUF) | 86.9 GB | `--model qwen38` | KL 0.083（NVFP4 比） |
+| 16 GB | 64 GB | [Ornith-1.5-122B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ3_XXS-16G64G-GGUF) | 51.7 GB | `--model ornith` | KL 0.138（BF16 比） |
+| 16 GB | 64 GB | [Ornith-1.5-397B-IQ2_XXS-16G64G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-16G64G-GGUF) | 110.6 GB | `--model ornith --quant 16G64G`（約 9 tok/s。上の 122B のほうが約 5 倍速い） | KL 0.1823（Q8_0 比） |
+| 16 GB | 64 GB | [Qwen3.5-122B-A10B-IQ3_XXS-16G64G](https://huggingface.co/zephel01/Qwen3.5-122B-A10B-IQ3_XXS-16G64G-GGUF) | 51.4 GB | `--model qwen35` | KL 0.0349（BF16 比） |
+| 16 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ1_S-16G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ1_S-16G64G-GGUF) | 61.7 GB | `--quant 16G64G` | KL 0.407（unsloth UD-Q8_K_XL 比） |
+| 16 GB | 96 GB | [ISTA-DASLab DeepSeek-V4.1-Flash-1214-GSQ-RCO IQ1_M](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) | 231.6 GB | `--model v41-1214-ista-gsq` | ベンチマーク平均 94.00（ベースは 93.83）。差は試行間のばらつきの範囲内。評価には配布版の IQ4_NL ではなく BF16 の Engram を使用 |
+| 24 GB | 64 GB | [Qwen3.8-Flash-Next-IQ3_M-24G64G](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-IQ3_M-24G64G-GGUF) | 93.7 GB | `--model qwen38 --quant 24G64G` | KL 0.068（NVFP4 比） |
+| 24〜32 GB | 64 GB | [Ornith-1.5-122B-IQ4_XS-24G64G](https://huggingface.co/zephel01/Ornith-1.5-122B-IQ4_XS-24G64G-GGUF) | 68.9 GB | `--model ornith --quant 24G64G` | KL 0.061（BF16 比） |
+| 32 GB | 64 GB | [DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_XXS-32G64G-GGUF) | 72.0 GB | `--quant 32G64G` | KL 0.314（unsloth UD-Q8_K_XL 比） |
+| 32 GB | 96 GB | [DeepSeek-V4-Flash-0731-IQ2_M-32G96G](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-IQ2_M-32G96G-GGUF) | 96.8 GB | `--quant 32G96G` | KL 0.150（unsloth UD-Q8_K_XL 比） |
+| 32 GB | 96 GB | [GLM-5.3-Flash-IQ2_XS-32G96G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ2_XS-32G96G-GGUF) | 94.1 GB | `--model glm` | KL 0.2534（unsloth UD-Q4_K_XL 比） |
+| 32 GB | 96 GB | [Hydra-1-Flash-IQ2_XXS-32G96G](https://huggingface.co/zephel01/Hydra-1-Flash-IQ2_XXS-32G96G-GGUF) （beta） | 96.5 GB | `--model hydra` | KL 0.381（Perplexity FP8 比） |
+| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-IQ2_XXS-32G96G-GGUF) | 275.8 GB | `--model v41` | KL 0.194（132G）/ 0.182（139G）、1017 のチェックポイント比（上位 256 トークン） |
+| 32 GB | 96 GB | [DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1017-E256-IQ2_XXS-32G96G-GGUF) | 207.1 GB | 手動: [docs/deepseek41](docs/deepseek41/README.md) | KL 0.383（1017 のチェックポイント比、上位 256 トークン） |
+| 32 GB | 128 GB | [GLM-5.3-Flash-IQ3_XXS-32G128G](https://huggingface.co/zephel01/GLM-5.3-Flash-IQ3_XXS-32G128G-GGUF) | 127.9 GB | `--model glm --quant 32G128G` | KL 0.1367（unsloth UD-Q4_K_XL 比） |
+| 32 GB | 128 GB | [Ornith-1.5-397B-IQ2_XXS-32G128G](https://huggingface.co/zephel01/Ornith-1.5-397B-IQ2_XXS-32G128G-GGUF) | 114.2 GB | `--model ornith --quant 32G128G` | KL 0.1655（Q8_0 比） |
+| DGX Spark | 共有メモリ 128 GB | [Qwen3.8](https://huggingface.co/zephel01/Qwen3.8-Flash-Next-DGX-Spark-GGUF) · [GLM-5.3-Flash](https://huggingface.co/zephel01/GLM-5.3-Flash-DGX-Spark-GGUF) · [V4 0731](https://huggingface.co/zephel01/DeepSeek-V4-Flash-0731-DGX-Spark-GGUF)（DGX-Spark） | 86.9〜96.8 GB | [docs/DGX-SPARK](docs/DGX-SPARK.ja.md) | Qwen3.8: KL 0.083（NVFP4 比）、GLM: 0.2534（unsloth UD-Q4_K_XL 比）、V4: 0.150（unsloth UD-Q8_K_XL 比） |
 
-品質の列は各モデルカードから写した値で、Abyss の測定ではありません。基準モデル、評価文、系列数が行ごとに違うので、同じ定義の中だけで比べてください。読み方は [品質と忠実度](#quality-fidelity) を参照してください。
+KL が小さいほど、次のトークンの確率分布が比較の基準に近いことを示します。比較するのは、基準と評価条件が同じ場合に限ります。
+評価条件は各モデルカードに、指標の意味は [測り方](docs/MODELS.ja.md#測り方) にあります。
 
-**16 GB + 96 GB の行。** RAM はほかの行と同じく **PC 全体のメモリ**です。ISTA IQ1_M の Abyss 測定は、RX 9070 XT 16 GB + 93 GiB の PC で **RAM 層を 64 GB 固定**（`STRATA_GLM_RAM_GB=64`）にして行ったもので、96 GB を RAM 層に固定した測定ではありません: 256K で生成 29.9 tok/s（思考 26.9）、5.9K トークンのプロンプト 1,226 tok/s（ミラー・チューニング・遅延ビジョンの構成）。231.6 GB のファイルは VRAM + RAM には収まらず、残りのエキスパートは SSD から読みます。カードの回復率 100.2% はチェックポイントの BF16 Engram 表で測った値で、同梱の IQ4_NL 表ではありません。そのため、この回復率と、ローカルの IQ4_NL 一致プローブは別の測定です。詳しくは [ISTA-DASLab 1214](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco) を参照してください。
+**VRAM 16 GB・RAM 96 GB で動かす ISTA IQ1_M。** RX 9070 XT、システム RAM 93 GiB の PC で、RAM 層を 64 GB に固定して
+Abyss で計測しました。コンテキスト上限を 256K に設定し、生成は 29.9 tok/s、5.9K トークンのプロンプト処理は 1,226 tok/s でした。
+メモリに収まらないエキスパートは SSD から読み込みます。詳しくは [ISTA のセットアップと測定結果](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco) を参照してください。
 
 小さい GPU で Abyss がよく効く公式のファイル：**Ornith-1.5-35B-A3B**（[ornith-ai の Q4_K_M](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF)、21.7 GB、`--model ornith35`）。GPU 8〜16 GB + RAM 32 GB 向けです。
 RTX 5090 を 8 / 12 / 16 GB に制限し、4K のプロンプト + 512 トークンで、生成 156 / 209 / 262 tok/s（llama.cpp は同じ VRAM で `--n-cpu-moe` を一番よくして 106 / 133 / 173）、
@@ -101,34 +103,9 @@ RTX 5090 + RAM 123 GB、4K のプロンプト + 512 トークン: decode 21.7 to
 - 大きさは目安で、速さの保証ではありません。大きい PC なら小さいファイルがもっと速く動きます。小さい PC でも大きい
   ファイルは動きます（入りきらないエキスパートを SSD から読むので遅くなります）。
 - 迷ったら：16 GB + 64 GB なら Qwen3.8-Flash-Next（その大きさで一番速い）、32 GB + 96 GB なら GLM-5.3-Flash か
-  DeepSeek V4 0731。16 GB + 96 GB で大きなモデルを動かすなら、上の ISTA IQ1_M の行も見てください。各モデルカードに
-  そのカード自身の品質指標（KL、top token 一致、タスク回復率）、速さ、実用チェックの結果と、ほかの大きさの一覧があります。
+  DeepSeek V4 0731。
 - `--model` を付けないと、DeepSeek V4 Flash 0731 の unsloth `UD-Q2_K_XL`（96.8 GB、下の性能表を測ったファイル）が入ります。
   自作以外も含めて読み込めるファイルの一覧は[対応モデル](#-対応モデル)。
-
-<a id="quality-fidelity"></a>
-
-### 品質と忠実度: 数値の読み方
-
-**まずモデルカードが一次情報です。** 品質の数値は、基準モデル、評価文、サンプル数とセットで初めて意味を持ちます。上の表は
-各カードの指標をそのまま写したもので、共通の尺度に直したものではありません。Abyss のローカル計測は別物として扱います。
-エンジンの確認やファイル同士の比較には使えますが、そのままカードの忠実度の値にはなりません。
-
-| 指標 | 何を答えるか | 答えてくれないこと |
-| --- | --- | --- |
-| KL / top token 一致 | あるファイルの次トークン分布や 1 位トークンが、**名前を付けた基準**（量子化前、BF16、NVFP4、別の量子化など）にどれだけ近いか。KL は小さいほど、一致率は高いほど近い | 基準、評価文、系列長が違うと比べられない。別の量子化との一致は、元のチェックポイントへの忠実度ではない |
-| 相対 RMSE | **特定のテンソルや表**がどれだけ変わったか。逆量子化後の RMS 誤差を基準の RMS で割り、ふつうはサンプルした行の中央値 | モデル全体の品質点ではない。別リポジトリのファイルには移せない。たとえば [unsloth の 1214 Engram ガイド](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/blob/main/engram/README.md) が BF16 比 0.0762 と書くのは **unsloth の** IQ4_NL 表（MXFP8 は 0）。ISTA の IQ4_NL Engram は別ファイルで、SHA-256 も違う |
-| タスク回復率 | 公開ベースモデルに対するベンチマーク平均の比（ISTA は AIME25 / GPQA-Diamond / LiveCodeBench v6 のタスク平均 ÷ ベースの平均） | この大きさではベンチマークの揺れの範囲内。サンプリング、reasoning effort、実行エンジンに依存する。その条件でのモデル全体の成績で、1 個のテンソルの話ではない |
-| Abyss のプローブ | 固定した文章で、名前を付けた基準に対する top token 一致や KL を Abyss で測る。たとえば RX 9070 XT の ISTA IQ1_M は、公式 IQ2_XS に対し 1,023 個の混在言語・コード位置で top token 一致 83.97%、KL 0.214 | 公式 IQ2_XS との一致であって、元のチェックポイントとの忠実度ではない。同梱の IQ4_NL Engram を使い、カードの点数に使われた BF16 表とは違う |
-
-ISTA の[モデルカード](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)では、IQ1_M のタスク平均が
-94.00、公開ベースが 93.83 で、**回復率 100.2%** です（IQ2_XXS は 93.52、99.7%）。カードの評価は llama.cpp で、チェックポイントの
-MXFP8 Engram 表を BF16 に上げて行ったもので、同梱の IQ4_NL 表は使っていません。同梱ファイルとの一致と、元のチェックポイントへの
-忠実度は、このように別のものです。
-
-Abyss の `--bench` が行うチェックもまた別の数値です。既知の正常な実行に対して `bench/ref/<model>` の 512 トークンを採点し、
-KL が 0 に近いことをエンジンの確認として見ます。量子化の品質点ではありません。[docs/BENCH.ja.md](docs/BENCH.ja.md#品質チェック) と
-[指標の定義](docs/MODELS.ja.md#測り方) を参照してください。
 
 ## 🚀 クイックスタート
 
@@ -361,9 +338,6 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 
 ## 📦 対応モデル
 
-下の表でモデルカードの値を引く行は **card** と書き、**Abyss** はローカルのプローブ値です。両者は置き換えられません。
-[品質と忠実度](#quality-fidelity) を参照してください。
-
 | モデル | GGUF / 量子化 | サイズ | 状態 |
 | --- | --- | ---: | --- |
 | DeepSeek V4 Flash 0731 | unsloth [UD-Q2_K_XL](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF)（セットアップの既定） | 96.8 GB | 計測済み、swe-bench 60問中59問解決 |
@@ -385,7 +359,7 @@ v1.3.225 から、長い文脈の生成の attention がテンソルコアで動
 | | orcarouter の abliterated [Mix-256G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1017-abliterated-GGUF)（制限解除版。Engram の shard は unsloth の UD-IQ1_S の shard 5 とバイト単位で同じ） | 236 GB + Engram | AI PRO R9700 で計測済み: KL 0.083（V4.1 で測った中で最良）、swe-bench 8 問で tail skip あり 22.4 tok/s（RAM 94 GB では SSD 待ちで頭打ち） |
 | DeepSeek V4.1 Flash 1214（ベータ、v1.3.266） | zephel01 の自作 [LDLQ 132G / 139G](https://huggingface.co/zephel01/DeepSeek-V4.1-Flash-1214-IQ2_XXS-32G96G-GGUF)。DeepSeek の元の重みから作ったもの（`--model v41-1214`、v1.3.268。`--quant 139G`） | 276 / 283 GB（141 / 148 GB + Engram の表） | 動作確認済み（同じ確認）。生成 41〜60 / 35〜58 tok/s、KL 0.196 / 0.182 で測った中で最良（[docs](docs/deepseek41/README.md)） |
 | | AtomicChat の [GSQ-RCO IQ1_M](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)（`--model v41-1214-gsq`、`--quant IQ2_XXS / IQ2_XS / Q2_K-Fast`） | 231 GB（121 GB + SSD に置く Engram の表） | 動作確認済み: RTX 5090 + 121 GB、ドラフトあり。日本語、コード、並列のツール呼び出し、8K の needle。生成 52〜60 tok/s。KL 0.340（unsloth UD-IQ1_M は 0.197、[docs](docs/deepseek41/README.md)） |
-| | ISTA-DASLab の [GSQ-RCO IQ1_M / IQ2_XXS](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)（`--model v41-1214-ista-gsq`、`--quant IQ2_XXS`） | 232 / 249 GB（121 / 139 GB + 共通の Engram の表） | **card:** タスク回復率 100.2%（IQ1_M）/ 99.7%（IQ2_XXS）。AIME25 / GPQA-Diamond / LiveCodeBench v6 の平均をベースと比べた値（評価は BF16 Engram 表で、同梱の IQ4_NL 表ではない）。**Abyss:** RX 9070 XT 16 GB + 93 GiB の PC、RAM 層 64 GB 固定、ミラー・調整・ビジョン構成: 256K で IQ1_M 生成 29.9 tok/s（思考 26.9）、5.9K プロンプト 1,226 tok/s、IQ2_XXS は 28.0 / 25.2、914 tok/s。512K / 1M も動作。公式 IQ2_XS に対する 1,023 位置のローカルプローブ: IQ1_M は KL 0.214 / top token 一致 83.97%、IQ2_XXS は KL 0.173 / 84.07%（一致であって、チェックポイントへの忠実度ではない）（[docs](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco)） |
+| | ISTA-DASLab の [GSQ-RCO IQ1_M / IQ2_XXS](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)（`--model v41-1214-ista-gsq`、`--quant IQ2_XXS`） | 232 / 249 GB（121 / 139 GB + 共通の Engram の表） | RX 9070 XT 16 GB、RAM 層 64 GB 固定、コンテキスト上限 256K で、生成 29.9 / 28.0 tok/s、5.9K トークンのプロンプト処理 1,226 / 914 tok/s。512K / 1M でも動作確認済み（[詳細](docs/deepseek41/README.md#ista-daslab-1214-gsq-rco)） |
 | | Lucebox の 1214 用 DSpark ドラフトモデル DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf（`--dspark`） | 4.9 GB | 動作確認済み（下書きの採用率 73〜83%） |
 | | unsloth の [UD-IQ1_M](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF)（`--model v41-1214-ud`、v1.3.267。`--quant UD-IQ1_S / UD-IQ2_XXS`） | 250 GB（140 GB + Engram の表） | 動作確認済み（同じ確認）。生成 51.6 tok/s、KL 0.197（[docs](docs/deepseek41/README.md)） |
 | | orcarouter の [abliterated Mix-128G](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1214-abliterated-GGUF)（`--model v41-1214-abl`、v1.3.267。gated、拒否を外したモデル） | 225 GB（114 GB + Engram の表） | 動作確認済み（同じ確認）。生成 48〜70 tok/s。作者の測定で KL 0.437 と崩れが大きく、お試し用 |

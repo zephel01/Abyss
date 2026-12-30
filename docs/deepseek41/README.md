@@ -66,7 +66,7 @@ Other people's 1214 GGUFs:
 ./setup-deepseek.sh --model v41-1214-ista-gsq --download-model       # ISTA-DASLab GSQ-RCO IQ1_M (232 GB; --quant IQ2_XXS)
 ```
 
-### ISTA-DASLab 1214 GSQ-RCO
+<a id="ista-daslab-1214-gsq-rco"></a>
 
 - **ISTA-DASLab 1214 GSQ-RCO** ([ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF),
   revision `02631ea9`, MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB Engram file), `--quant IQ2_XXS`
@@ -74,8 +74,9 @@ Other people's 1214 GGUFs:
   plus a separate `DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`; setup downloads the Engram once per repo (the second
   quant hard-links the checked file) and passes `--engram` to the packer instead of making a shard-6 link. `IQ1_S` is not
   offered: its 52 `Q1_0` (type 41) expert tensors have not been checked with DeepSeek V4.1 yet.
-  Checked on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier, the mirrored tuned config with lazy vision (256K
-  unless noted; steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s
+  Checked on an RX 9070 XT 16 GB + Ryzen 7 9700X with 93 GiB system RAM and a 64 GB pinned tier
+  (`STRATA_GLM_RAM_GB=64`). The mirrored, tuned config used lazy vision and a 256K context limit unless noted
+  (steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s
   (512K 28.4 / 1,140; 1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842).
   Image smoke returned `Red` for both. On a 1,023-position local mixed-language/code log-probability probe against
   the current official IQ2_XS, `IQ1_M` measured KL 0.214 / NLL 1.613 and `IQ2_XXS` KL 0.173 / NLL 1.574
@@ -83,23 +84,7 @@ Other people's 1214 GGUFs:
   The 64 GB pool in these runs gives 28 slots/layer for IQ1_M and 24 for IQ2_XXS at 256K; the prompt path decodes
   IQ1_M experts to FP16 once each as the engine logs.
 
-  **Card quality (published):** the [model card](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
-  compares the quants with DeepSeek's released base model (FP8 dense weights, FP4 routed experts) on AIME25 (16 runs),
-  GPQA-Diamond (3 runs) and LiveCodeBench v6 (3 runs), at reasoning effort 50 and sampling temperature 1.0 / top p 1.0:
-
-  | GGUF | card task average | card recovery |
-  | --- | ---: | ---: |
-  | DeepSeek's released base | 93.83 | 100.0% |
-  | `IQ1_S` (card only; not supported by this line's setup) | 92.81 | 98.9% |
-  | `IQ1_M` | 94.00 | **100.2%** |
-  | `IQ2_XXS` | 93.52 | 99.7% |
-
-  The card says its evaluation ran in llama.cpp with the checkpoint's MXFP8 Engram table upcast to BF16; the benchmarks
-  were not repeated with the shipped IQ4_NL table. **The local Abyss probe above is not that evaluation**: it uses IQ4_NL
-  and measures agreement with official IQ2_XS, not fidelity to the unquantized 1214 checkpoint. On that probe, the
-  same-top-token rates are `IQ1_M` 83.97% and `IQ2_XXS` 84.07%. Do not compare card recovery with local KL or same-top
-  agreement as one scale. The card's task averages differ by 0.2 and 0.3 points for IQ1_M and IQ2_XXS, within its own
-  benchmark noise.
+  See [ISTA benchmark results and probe methodology](../MODELS.md#deepseek-v41-flash-1214-beta).
 - **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
   (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
   `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in
