@@ -14,6 +14,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   checks the free disk space first and stops when the disk is full (#95, by @nickles-lee).
 - By the author, RX 9070 XT 16 GB + 64 GB RAM, IQ1_S at 256K: 33.0 tok/s with IQ4_NL, 33.6 with MXFP8, no clear winner; the two tables' top tokens agree at 97.2% of 1,023 positions. IQ2_XXS with
   MXFP8 is not run.
+- The same files on an RTX 5090 + 192 GB RAM (IQ4_NL), without / with the DSpark drafter: IQ1_S 91.7 / 107.5 tok/s, IQ1_M 82.1 / 95.5. IQ1_S predicts text a little worse (perplexity 3.99 against
+  3.68 on 12,000 tokens of English, code and Japanese).
 - Images: when the model cannot lend `abyss-vision` its GPU memory (or its measurement at the start fails), the encoder is no longer started. It has no CPU path: the server said "runs on the CPU"
   while the encoder stayed on the GPU for as long as the server ran. A request with a picture now gets a 400 with the reason; text is unaffected. `strata-vision` and `"resident": true` behave as before
   (#93, #94, by @sh-Tx2Lym; checked on an RX 9070 XT by the author and on an RTX 5090 here).

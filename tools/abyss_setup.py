@@ -3369,9 +3369,10 @@ def config_pack_differs(cfg: Path, pack: Path) -> bool:
         return False
 
 
-def config_rewrite_mode(cfg: Path, pack: Path, explicit: bool) -> tuple[bool, bool, bool]:
-    """(write, fresh, preserve-user) for an explicit rewrite or an automatic pack-path mismatch."""
-    differs = config_pack_differs(cfg, pack)
+def config_rewrite_mode(cfg: Path, pack: Path, explicit: bool, auto: bool) -> tuple[bool, bool, bool]:
+    """(write, fresh, preserve-user) for an explicit rewrite or an automatic pack-path mismatch.
+    auto: only a model with a choice of Engram tables; elsewhere a pack path edited by hand is the user's."""
+    differs = auto and config_pack_differs(cfg, pack)
     return explicit or differs, explicit or not cfg.exists(), differs and not explicit
 
 
@@ -5182,7 +5183,8 @@ def main() -> int:
 
     S.step(6, "the run config")
     cfg_path = ROOT / f"abyss-{name}.json"
-    rewrite, fresh, preserve_user = config_rewrite_mode(cfg_path, pack, a.rewrite_config)
+    rewrite, fresh, preserve_user = config_rewrite_mode(cfg_path, pack, a.rewrite_config,
+                                                        bool(model.get("engram_mxfp8")))
     had = None
     if cfg_path.exists():
         try:

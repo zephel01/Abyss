@@ -75,10 +75,20 @@ Other people's 1214 GGUFs:
   The selected table is downloaded once and shared by the quant folders. The 1214 layout has five backbone shards named
   `of-00005` plus a separate Engram file, passed to the packer with `--engram` instead of a shard-6 link. MXFP8 uses
   `pack-mxfp8` and a `-mxfp8` config name so an existing IQ4_NL pack or config is not reused. The packer accepts
-  only the exact single-tensor 264-byte physical layout and refuses ambiguous type-43 files. An automatic pack-name
-  mismatch updates pack-derived paths, including a pack-owned vision vocabulary, and engine library paths while
-  preserving the existing context, sampling, vision settings, environment, and custom config keys. Side-file downloads
+  only the exact single-tensor 264-byte physical layout and refuses ambiguous type-43 files. For this model
+  a config that names another pack gets its pack-derived paths, including a pack-owned vision vocabulary, and engine library paths
+  updated and keeps its context, sampling, vision settings, environment, and custom keys. Side-file downloads
   check free space first and stop immediately on ENOSPC.
+  **RTX 5090 + Ryzen 9 9950X, 192 GB RAM, IQ4_NL Engram, 64K context** (2026-12-30, geometric mean of six answers of up to 256
+  tokens, two runs; the drafter is Lucebox's 1214 DSpark; NLL over 11,999 tokens of our own English, code and Japanese):
+
+  | quant | decode | decode with DSpark | 4.8K prompt | NLL / perplexity | top-1 |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | IQ1_S | 91.7 tok/s | 107.5 tok/s | 2,360 tok/s | 1.385 / 3.99 | 67.7% |
+  | IQ1_M | 82.1 tok/s | 95.5 tok/s | 2,090 tok/s | 1.303 / 3.68 | 69.5% |
+
+  Both found the needle in the 4.8K prompt. MXFP8 was not run on this PC.
+
   Earlier mirrored tuned checks with lazy vision on an RX 9070 XT 16 GB + Ryzen 7 9700X, 64 GB RAM tier (256K unless
   noted; steady 256-token decode / thinking / 5.9K-token prompt): `IQ1_M` 29.9 / 26.9 tok/s and 1,226 tok/s (512K 28.4
   / 1,140; 1M 27.9 / 1,108), `IQ2_XXS` 28.0 / 25.2 and 914 tok/s (512K 28.6 / 909; 1M 27.5 / 842). Image smoke returned

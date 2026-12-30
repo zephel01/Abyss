@@ -548,7 +548,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--nvcc PATH` | ビルドに使う CUDA コンパイラ（V100 には CUDA 12 のもの） |
 | `--gpus 0,1`, `--gpus all` | 複数の GPU に層を分けて載せる（下の「複数の GPU」）。全 GPU のアーキテクチャをまとめてビルドする |
 | `--download-model`, `--yes` | 確認せずにダウンロード、すべての質問に既定値で答える |
-| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。pack のパスが変わる自動更新では、pack 関連のパス（pack 内の vision vocabulary を含む）とエンジンのライブラリパスを更新し、ほかの設定は残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
+| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。Engram 表を選べるモデル `v41-1214-ista-gsq` だけは、設定の pack のパスが違うと、pack 関連のパス（pack 内の vision vocabulary を含む）とエンジンのライブラリパスを更新し、ほかの設定は残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
 | `--dspark`, `--no-dspark` | DeepSeek の DSpark ドラフトモデル（6.9 GB、`../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF` へ）をダウンロードして設定でオンにする / 設定でオフにする（ファイルは残す）。GPU 1 枚のときだけ。`--model inkling2mini` では drafter（unsloth の `dspark-Inkling-2-Mini-Q8_0_Old.gguf`、または新しい形の `dspark-Inkling-2-Mini-Q8_0.gguf`。`STRATA_INK_DSPARK` を参照）はダウンロードしない。ファイルがあれば、expert が横に収まるときエンジンが読み込む（`STRATA_INK_DSPARK`）。`--no-dspark` は `STRATA_INK_DSPARK=0` を書く |
 | `--uncensor`、`--no-uncensor` | DeepSeek V4.1 の 1017 / 1214：同梱の実行時の拒否方向の編集ファイル（元の重みに合わせて `data/abl/dsv41-1017.abl` か `dsv41-1214.abl`、82 KB）を設定の `"uncensor"` に書き込む／外す。リクエストごとに入り切りできる（`"uncensor": false` で外す）。ほかのモデルは `--abl-build` で作る（[UNCENSOR](UNCENSOR.ja.md)） |
 | `--tools-only` | Abyss-tools だけを作る / 更新する |

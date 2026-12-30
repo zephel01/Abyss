@@ -4638,13 +4638,16 @@ class Ista1214Engram(unittest.TestCase):
             cfg = Path(d) / "abyss-test.json"
             pack = Path(d) / "pack"
             other = Path(d) / "pack-mxfp8"
-            self.assertEqual(A.config_rewrite_mode(cfg, pack, False), (False, True, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False, True), (False, True, False))
             cfg.write_text(json.dumps({"args": ["--glm-pack", str(pack)]}), encoding="utf-8")
-            self.assertEqual(A.config_rewrite_mode(cfg, pack, False), (False, False, False))
-            self.assertEqual(A.config_rewrite_mode(cfg, other, False), (True, False, True))
-            self.assertEqual(A.config_rewrite_mode(cfg, other, True), (True, True, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False, True), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, True), (True, False, True))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, True, True), (True, True, False))
+            # another model: a pack path edited by hand stays, --rewrite-config still writes
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, False), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, True, False), (True, True, False))
             cfg.write_text("not json", encoding="utf-8")
-            self.assertEqual(A.config_rewrite_mode(cfg, other, False), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, True), (False, False, False))
 
     def test_preserve_user_with_invalid_config_writes_full_config(self):
         with tempfile.TemporaryDirectory() as d:
