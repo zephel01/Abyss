@@ -115,8 +115,10 @@ class ParallelEngineTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="fake parallel ")
         self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
         self.exe = script(self.tmp, "fake strata parallel.py", FAKE)
         self.children = FakeChildren(self.exe)
+        self.addCleanup(self.children.reap)
         self.children.start()
         self.log = self.tmp / "lines.txt"
         self.log.write_text("", encoding="utf-8")
@@ -124,16 +126,9 @@ class ParallelEngineTests(unittest.TestCase):
                         mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "cache")})]
         for x in self.patches:
             x.start()
+            self.addCleanup(x.stop)
         self.e = StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "pack.txt")],
                               env={**os.environ, "FAKE_LOG": str(self.log)})
-
-    def tearDown(self):
-        try:
-            self.children.reap()
-        finally:
-            for x in self.patches:
-                x.stop()
-            self._tmp.cleanup()
 
     def test_two_requests_side_by_side(self):
         self.assertIn(" ", self.exe)

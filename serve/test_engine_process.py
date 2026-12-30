@@ -148,8 +148,10 @@ class FakeEngineTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="fake engine ")
         self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
         self.exe = script(self.tmp, "fake strata.py", FAKE_ENGINE)
         self.children = FakeChildren(self.exe)
+        self.addCleanup(self.children.reap)
         self.children.start()
         self.log = self.tmp / "lines.txt"
         self.log.write_text("", encoding="utf-8")
@@ -157,14 +159,7 @@ class FakeEngineTests(unittest.TestCase):
                         mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "cache")})]   # (run markers)
         for p in self.patches:
             p.start()
-
-    def tearDown(self):
-        try:
-            self.children.reap()
-        finally:
-            for p in self.patches:
-                p.stop()
-            self._tmp.cleanup()
+            self.addCleanup(p.stop)
 
     def engine(self, mode="", **env):
         return StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "m" / "pack.txt")],
@@ -269,6 +264,7 @@ class FakeEngineTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 30)
         self.assertIn("STOP", self.lines())
         self.assertFalse(e.alive(), "the silent engine should have been ended")
+        self.assertIsNotNone(e.proc.poll(), "the silent engine process should have exited")
 
     def test_a_cancelled_request_drains_to_done(self):
         e = self.engine()
