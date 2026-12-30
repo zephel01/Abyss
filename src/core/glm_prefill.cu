@@ -1709,6 +1709,11 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
                    3 * E * (int64_t) g.n_ff_exp * std::max(1, g.n_shared) + 4096;
     }
     // the other delta-net models with experts: room for a layer's projections as int8 (proj_i8; their FP16 copies are not kept)
+    if (wc_elems == 0 && has_moe && g.nc && proj_i8_env() != 0 && i8t::ok()) {
+        const int64_t gdp = (int64_t) g.nc_conv_ch() + 2 * (int64_t) g.nc_gdp_heads * g.nc_gdp_v,
+                      att = (int64_t) g.head_dim * (2 * (int64_t) g.n_head + 2 * (int64_t) g.attn_head_kv);
+        wc_elems = E * std::max(gdp, att) / 2 / 64 * 67 + 65536;
+    }
     if (wc_elems == 0 && has_moe && g.qwen35() && proj_i8_env() != 0 && i8t::ok()) {
         const int64_t gdn = (int64_t) g.ssm_conv_dim() + 2 * (int64_t) g.ssm_inner,
                       att = (int64_t) g.head_dim * (3 * (int64_t) g.n_head + 2 * (int64_t) g.attn_head_kv);
@@ -2127,9 +2132,9 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
 #if defined(STRATA_MOE_OWN)
     // STRATA_PREFILL_Q8D (default on; 0: cuBLAS's FP16 products): off too where it would be asked for nothing
     if (static const bool q8_env = [] { const char* v = getenv("STRATA_PREFILL_Q8D"); return v == nullptr || std::atoi(v) != 0; }();
-        q8_env && g.qwen35() && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
+        q8_env && (g.qwen35() || g.nc) && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
         bool any = has_moe && S->wc_elems > 0 && proj_i8_env() != 0 && i8t::ok();   // (proj_i8's activations)
-        for (int il = l0_; il < l1_; ++il) {
+        for (int il = l0_; il < l1_ && !g.nc; ++il) {
             const auto& Ly = fast_->L[(size_t) il];
             any = any || (Ly.recr ? q8d_type(Ly.qkv.type, g) || q8d_type(Ly.zg.type, g) || q8d_type(Ly.ssm_o.type, g)
                                   : q8d_type(Ly.aq.type, g) || q8d_type(Ly.out.type, g)) ||
@@ -3998,7 +4003,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // a layer and chunk (i8_tile.hpp), in the room of their FP16 copies.  1: not Q8_0 weights, 2: those too
     const int pi8 = proj_i8_env();
     const auto proj_i8 = [&](const WSlot& w, int64_t N, int64_t Kd) -> const void* {
-        if (pi8 == 0 || !g.qwen35() || S->wc == nullptr || T <= S->sub || T < 1024 || N < 1024 || N * Kd < (1 << 20) || w.q == nullptr ||
+        if (pi8 == 0 || !(g.qwen35() || g.nc) || S->wc == nullptr || T <= S->sub || T < 1024 || N < 1024 || N * Kd < (1 << 20) || w.q == nullptr ||
             (w.type == 8 && pi8 < 2) || w.type == gf::kTypeBF16 || w.type == gf::kTypeF32 || w.type == strata::kernels::exl3::kTypeEXL3 ||
             S->q8_xq == nullptr || Kd > S->q8_kmax || !i8t::usable(N, Kd) || !i8t::ok())
             return nullptr;
@@ -4016,18 +4021,19 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         S->wc_used += need;
         return d;
     };
+    const auto gemm_i8 = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        const void* W = proj_i8(w, N, Kd);
+        if (W == nullptr) return false;
+        for (int t0 = 0; t0 < Tn; t0 += S->q8_rows) {   // (q8_rows: a multiple of 128)
+            const int n = std::min(S->q8_rows, Tn - t0);
+            i8t::pack_x(X16 + (size_t) t0 * ldx, n, Kd, ldx, S->q8_xq, s);
+            i8t::gemm(W, N, Kd, S->q8_xq, n, Y + (size_t) t0 * ldy, ldy, s, true);
+        }
+        return true;
+    };
     const auto hgemm_q = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn,
                              float beta) {
-        if (beta == 0.0f) {
-            if (const void* W = proj_i8(w, N, Kd)) {
-                for (int t0 = 0; t0 < Tn; t0 += S->q8_rows) {   // (q8_rows: a multiple of 128)
-                    const int n = std::min(S->q8_rows, Tn - t0);
-                    i8t::pack_x(X16 + (size_t) t0 * ldx, n, Kd, ldx, S->q8_xq, s);
-                    i8t::gemm(W, N, Kd, S->q8_xq, n, Y + (size_t) t0 * ldy, ldy, s, true);
-                }
-                return;
-            }
-        }
+        if (beta == 0.0f && gemm_i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) return;
 #if defined(STRATA_USE_HIP)
         if (!S->lt_tried) {
             S->lt_tried = true;
@@ -5694,7 +5700,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 // nemochonk (nemochonk_prefill.cu): the GDP / MQA layer over the sub-batch's rows, the indexer's
                 // choice for the rows past idx_top_k positions
                 if ((t0 & 4095) == 0 && t0 > 0) progress_beat();
-                if (!nc_prompt_mixer(il, p0 + t0, tn, xs, x16, mixer, skip_output, hy4_io(S, (size_t) S->T * E), err))
+                Hy4PromptIo nc_io = hy4_io(S, (size_t) S->T * E);
+                nc_io.i8 = gemm_i8;
+                if (!nc_prompt_mixer(il, p0 + t0, tn, xs, x16, mixer, skip_output, nc_io, err))
                     return false;
             } else if (g.giga) {
                 // giga (giga_prefill.cu): the delta-net / MLA layer over the sub-batch's rows, the indexer's choice

@@ -1068,6 +1068,8 @@ public:
         // STRATA_GLM_PREFILL_PROF: the prompt path's phase marks (an event on the stream, name = the phase just ended)
         void (*mark)(void* ctx, const char* name, void* stream) = nullptr;
         void* mark_ctx = nullptr;
+        // STRATA_PROJ_I8: Y[t][N] = X16[t][K] . W[N][K]^T over the layer's int8 weights (i8_tile.hpp); false: not taken
+        std::function<bool(const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn)> i8;
     };
     bool hy4_prompt_ok(std::string& why) const;
     /// a chunk of T tokens: {the rows kept across its layers, a layer's scratch} in bytes

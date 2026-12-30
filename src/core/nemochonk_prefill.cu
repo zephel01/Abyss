@@ -290,7 +290,10 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     const auto mark = [&](const char* nm) {
         if (io.mark != nullptr) io.mark(io.mark_ctx, nm, (void*) s);
     };
@@ -401,10 +404,10 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
                 const int64_t pa = p0 + r_sel + a;
                 if (dsa_gemm) {
                     const float one = 1.0f, zero = 0.0f;
-                    hgemm.ok = cublasGemmEx((cublasHandle_t) io.blas, CUBLAS_OP_T, CUBLAS_OP_N, (int) (pa + gn), gn * IH, IK,
+                    fgemm.ok = cublasGemmEx((cublasHandle_t) io.blas, CUBLAS_OP_T, CUBLAS_OP_N, (int) (pa + gn), gn * IH, IK,
                                             &one, Ly.nc_keys, CUDA_R_16F, IK, B.iq16 + (size_t) a * IQ, CUDA_R_16F, IK,
                                             &zero, raw, CUDA_R_32F, (int) ld, CUBLAS_COMPUTE_32F,
-                                            CUBLAS_GEMM_DEFAULT_TENSOR_OP) == CUBLAS_STATUS_SUCCESS && hgemm.ok;
+                                            CUBLAS_GEMM_DEFAULT_TENSOR_OP) == CUBLAS_STATUS_SUCCESS && fgemm.ok;
                     nk::idx_combine_rows(raw, ld, B.iw + (size_t) a * IH, isc, IH, pa, gn, nc_psc_, ld, s);
                 } else {
                     nk::idx_score_rows(B.iq + (size_t) a * IQ, B.iw + (size_t) a * IH, isc, Ly.nc_keys, IH, IK, pa, gn,
@@ -431,7 +434,7 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
             mark("nc_mqa_out");
         }
     }
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed";
         return false;
     }
