@@ -13,6 +13,8 @@ Qwen3.8-Flash-Next (2026-11-10): the verify window's dense GEMVs were gf::mvn - 
 mv() splits a small Q8_0 matrix four warps a row - so the windows parted from spec=0 at tokens 7 / 29; mvn_mv since."""
 import argparse
 import json
+import math
+import re
 import os
 import subprocess
 import sys
@@ -65,6 +67,79 @@ def first_diff(x, y):
     return min(len(x), len(y)) if j is None and len(x) != len(y) else j
 
 
+def _done_info(done):
+    """Return the numeric DONE fields, or a diagnostic for an unsuccessful/malformed terminal line."""
+    if isinstance(done, (list, tuple)):
+        done = " ".join(str(part) for part in done)
+    if not isinstance(done, str) or not done.strip():
+        return None, "EOF before DONE/ERR"
+    fields = done.strip().split()
+    if fields[0] == "ERR":
+        return None, "ERR" + (": " + " ".join(fields[1:]) if len(fields) > 1 else "")
+    if fields[0] != "DONE":
+        return None, "malformed completion terminal"
+    if len(fields) < 6:
+        return None, "malformed DONE: expected generated, prompt, timing and finish fields"
+    if any(not re.fullmatch(r"[0-9]+", value) for value in fields[1:3] + fields[6:]):
+        return None, "malformed DONE integer field"
+    if fields[5] not in ("stop", "length", "cancel"):
+        return None, "malformed DONE finish field"
+    if (not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[3])
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[4])):
+        return None, "malformed DONE timing field"
+    try:
+        generated, prompt = int(fields[1]), int(fields[2])
+        prompt_ms, decode_ms = float(fields[3]), float(fields[4])
+        optional = [int(value) for value in fields[6:]]
+    except (ValueError, OverflowError):
+        return None, "malformed DONE numeric field"
+    if (not math.isfinite(prompt_ms) or not math.isfinite(decode_ms)
+            or prompt_ms < 0 or decode_ms < 0 or any(value < 0 for value in optional)):
+        return None, "malformed DONE numeric field"
+    return {"generated": generated, "prompt": prompt, "prompt_ms": prompt_ms,
+            "decode_ms": decode_ms, "finish": fields[5]}, None
+
+
+def completion_error(completion):
+    """Validate one completion without looking at the other side of a comparison."""
+    if not isinstance(completion, dict):
+        return "missing or malformed completion"
+    tokens = completion.get("tokens")
+    if not isinstance(tokens, (list, tuple)) or any(
+            isinstance(token, bool) or not isinstance(token, int) or token < 0 for token in tokens):
+        return "malformed token stream"
+    if completion.get("parse_error"):
+        return str(completion["parse_error"])
+    info, error = _done_info(completion.get("done"))
+    if error:
+        return error
+    if info["generated"] != len(tokens):
+        return (f"DONE generated count {info['generated']} does not match "
+                f"{len(tokens)} streamed tokens")
+    if completion.get("err"):
+        return "completion marked as failed"
+    if info["finish"] == "cancel":
+        return "cancelled completion is not parity"
+    return None
+
+
+def compare_completions(candidate, reference):
+    """Return (first token difference, diagnostic); a diagnostic always forbids a parity claim."""
+    errors = []
+    if candidate is None or reference is None:
+        missing = "candidate and reference" if candidate is None and reference is None else \
+            ("candidate" if candidate is None else "reference")
+        errors.append(f"one-sided comparison: missing {missing}")
+    for side, completion in (("candidate", candidate), ("reference", reference)):
+        if completion is not None:
+            error = completion_error(completion)
+            if error:
+                errors.append(f"{side}: {error}")
+    if errors:
+        return None, "; ".join(errors)
+    return first_diff(candidate["tokens"], reference["tokens"]), None
+
+
 def run_engine(exe, args, cwd, env, ids, reps, max_new, log):
     p = subprocess.Popen([exe, "--serve", *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open(log, "w"), text=True, bufsize=1)
@@ -77,15 +152,31 @@ def run_engine(exe, args, cwd, env, ids, reps, max_new, log):
     def gen(i, k=""):
         p.stdin.write(f"GEN {max_new} temperature=0 {k}{','.join(map(str, i))}\n")
         p.stdin.flush()
-        toks, done = [], []
+        toks, done, parse_error = [], "", None
         for line in p.stdout:
-            if line.startswith("T "):
-                toks.append(int(line.split()[1]))
-            elif line.startswith("DONE") or line.startswith("ERR"):
-                done = line.split()
+            fields = line.split()
+            if fields and fields[0] == "T":
+                if len(fields) != 2:
+                    parse_error = "malformed T line"
+                    continue
+                if not fields[1].isascii() or not fields[1].isdigit():
+                    parse_error = "malformed T token id"
+                    continue
+                toks.append(int(fields[1]))
+            elif fields and (fields[0].startswith("DONE") or fields[0].startswith("ERR")):
+                done = line.strip()
                 break
-        dms = float(done[4]) if done and done[0] == "DONE" and len(done) > 4 else 0.0
-        return {"tokens": toks, "tps": round(len(toks) / dms * 1000, 2) if dms else 0.0, "err": done[:1] != ["DONE"]}
+        else:
+            parse_error = "EOF before DONE/ERR"
+        result = {"tokens": toks, "done": done, "tps": 0.0, "err": False}
+        if parse_error:
+            result["parse_error"] = parse_error
+        info, _ = _done_info(done)
+        if info:
+            dms = info["decode_ms"]
+            result["tps"] = round(len(toks) / dms * 1000, 2) if dms else 0.0
+        result["err"] = bool(completion_error(result))
+        return result
 
     out = {k: {"on": [], "ref": None} for k in ids}
     for _ in range(reps):
@@ -116,12 +207,22 @@ def main():
     ap.add_argument("--log-dir", default="/tmp")
     ap.add_argument("--out")
     a = ap.parse_args()
+    prompt_keys = [k for k in a.prompts.split(",") if k]
+    if a.max_new <= 0:
+        print("no meaningful comparisons: --max-new must be positive", file=sys.stderr)
+        return 1
+    if a.reps <= 0:
+        print("no meaningful comparisons: --reps must be positive", file=sys.stderr)
+        return 1
+    if not prompt_keys:
+        print("no meaningful comparisons: zero prompts", file=sys.stderr)
+        return 1
     cfg = json.loads(Path(a.config).read_text())
     tdir = Path(cfg["tokenizer"])
     tok = ST.Tokenizer.from_dir(tdir)
     tpl = ChatTemplate(tdir / "chat_template.jinja")
     ids = {}
-    for k in a.prompts.split(","):
+    for k in prompt_keys:
         if k.startswith("ids:"):
             ids[Path(k[4:]).stem] = [int(x) for x in Path(k[4:]).read_text().replace(",", " ").split()]
         else:
@@ -141,32 +242,84 @@ def main():
         modes.append(("mtp", {"STRATA_Q4X_MTP": a.mtp}))
     if a.dflash:
         modes.append(("dflash", {"STRATA_Q4X_DFLASH": a.dflash}))
+    if not ids:
+        print("no meaningful comparisons: zero prompts", file=sys.stderr)
+        return 1
+    if not modes:
+        print("no meaningful comparisons: zero modes", file=sys.stderr)
+        return 1
     res = {}
     for name, extra in modes:
         log = str(Path(a.log_dir) / f"spec-exact-{name}.engine.log")
         res[name] = run_engine(a.exe or cfg["exe"], cfg["args"], cfg.get("cwd"), dict(base, **extra), ids, a.reps,
                                a.max_new, log)
     bad = 0
-    ref0 = {k: res[modes[0][0]][k]["ref"]["tokens"] for k in ids}
+    comparisons = 0
+    first_name = modes[0][0]
+
+    def result_for(name, k):
+        mode = res.get(name)
+        return mode.get(k) if isinstance(mode, dict) else None
+
+    def reference_for(name, k):
+        result = result_for(name, k)
+        return result.get("ref") if isinstance(result, dict) else None
+
+    def number(value):
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        return value if math.isfinite(value) else 0.0
+
+    ref0 = {k: reference_for(first_name, k) for k in ids}
     for name, _ in modes:
         for k in ids:
-            r = res[name][k]
-            ref = r["ref"]["tokens"]
+            result = result_for(name, k)
+            ref = result.get("ref") if isinstance(result, dict) else None
+            on = result.get("on") if isinstance(result, dict) else None
             notes = []
-            for n, o in enumerate(r["on"]):
-                j = first_diff(o["tokens"], ref)
-                if o["err"] or j is not None:
-                    bad += 1
-                    notes.append(f"rep {n}: {'ERR' if o['err'] else f'DIFF at {j}'}")
-            j = first_diff(ref, ref0[k])
-            if j is not None:
+            if not isinstance(on, (list, tuple)) or not on:
                 bad += 1
-                notes.append(f"spec=0 parts from {modes[0][0]}'s at {j}")
-            tps = sorted(o["tps"] for o in r["on"])
-            print(f"{name:6s} {k[:12]:12s} n={len(ref):4d}  {tps[len(tps) // 2]:7.2f} tok/s (spec=0 {r['ref']['tps']:.2f})"
+                notes.append("no candidate completions")
+                on = on if isinstance(on, (list, tuple)) else []
+            ref_error = completion_error(ref)
+            if ref_error:
+                bad += 1
+                notes.append(f"reference INVALID {ref_error}")
+            for n, candidate in enumerate(on):
+                if candidate is not None and ref is not None:
+                    comparisons += 1
+                j, error = compare_completions(candidate, ref)
+                if error:
+                    bad += 1
+                    notes.append(f"rep {n}: INVALID {error}")
+                elif j is not None:
+                    bad += 1
+                    notes.append(f"rep {n}: DIFF at {j}")
+            if name != first_name:
+                other = ref0.get(k)
+                if ref is not None and other is not None:
+                    comparisons += 1
+                j, error = compare_completions(ref, other)
+                if error:
+                    bad += 1
+                    notes.append(f"spec=0 INVALID {error}")
+                elif j is not None:
+                    bad += 1
+                    notes.append(f"spec=0 parts from {first_name}'s at {j}")
+            tps = sorted(number(candidate.get("tps", 0.0)) for candidate in on if isinstance(candidate, dict))
+            median = tps[len(tps) // 2] if tps else 0.0
+            ref_tps = number(ref.get("tps", 0.0)) if isinstance(ref, dict) else 0.0
+            ref_tokens = ref.get("tokens", []) if isinstance(ref, dict) else []
+            n_tokens = len(ref_tokens) if isinstance(ref_tokens, (list, tuple)) else 0
+            print(f"{name:6s} {k[:12]:12s} n={n_tokens:4d}  {median:7.2f} tok/s (spec=0 {ref_tps:.2f})"
                   f"  {'same' if not notes else '; '.join(notes)}", flush=True)
     if a.out:
         Path(a.out).write_text(json.dumps(res))
+    if not comparisons:
+        print("no meaningful comparisons (zero modes/reps/prompts or one-sided diagnostics)")
+        return 1
     print("all answers equal the token path's" if bad == 0 else f"{bad} answers differ")
     return 1 if bad else 0
 
