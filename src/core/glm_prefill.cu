@@ -1346,7 +1346,7 @@ static std::pair<int64_t, int64_t> weight_scratch(const Glm5Geometry& g, bool ha
     int64_t w16 = std::max<int64_t>((int64_t) g.d_inner() * E, (int64_t) 2048 * E);
     if (deq) w16 = std::max<int64_t>(w16, ((int64_t) 2 * g.n_ff_exp + kDqRows) * E);
     // nemochonk's MXFP4 downs, held as 32-column groups, back to rows as many experts at once (STRATA_NC_ROWS_AT_ONCE)
-    if (g.nc) {
+    if (g.nc && !g.nh) {
         static const int n = [] { const char* v = getenv("STRATA_NC_ROWS_AT_ONCE"); return v != nullptr && v[0] ? std::clamp(std::atoi(v), 1, 512) : 32; }();
         w16 = std::max<int64_t>(w16, (int64_t) n * g.exp_dim() * g.n_ff_exp * 17 / 64);
     }
@@ -1714,7 +1714,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
                    3 * E * (int64_t) g.n_ff_exp * std::max(1, g.n_shared) + 4096;
     }
     // the other delta-net models with experts: room for a layer's projections as int8 (proj_i8; their FP16 copies are not kept)
-    if (wc_elems == 0 && has_moe && g.nc && proj_i8_env() != 0 && i8t::ok()) {
+    if (wc_elems == 0 && has_moe && g.nc && !g.nh && proj_i8_env() != 0 && i8t::ok()) {
         const int64_t gdp = (int64_t) g.nc_conv_ch() + 2 * (int64_t) g.nc_gdp_heads * g.nc_gdp_v,
                       att = (int64_t) g.head_dim * (2 * (int64_t) g.n_head + 2 * (int64_t) g.attn_head_kv);
         const int64_t ffn = 2 * (int64_t) std::max(g.n_ff_shexp, g.n_ff_dense);   // (the layer's shared expert or dense FFN beside)
@@ -2138,7 +2138,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
 #if defined(STRATA_MOE_OWN)
     // STRATA_PREFILL_Q8D (default on; 0: cuBLAS's FP16 products): off too where it would be asked for nothing
     if (static const bool q8_env = [] { const char* v = getenv("STRATA_PREFILL_Q8D"); return v == nullptr || std::atoi(v) != 0; }();
-        q8_env && (g.qwen35() || g.nc) && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
+        q8_env && (g.qwen35() || (g.nc && !g.nh)) && S->q8_xq == nullptr && strata::prefill::q8d::available()) {
         bool any = has_moe && S->wc_elems > 0 && proj_i8_env() != 0 && i8t::ok();   // (proj_i8's activations)
         for (int il = l0_; il < l1_ && !g.nc; ++il) {
             const auto& Ly = fast_->L[(size_t) il];
@@ -4009,7 +4009,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // a layer and chunk (i8_tile.hpp), in the room of their FP16 copies.  1: not Q8_0 weights, 2: those too
     const int pi8 = proj_i8_env();
     const auto proj_i8 = [&](const WSlot& w, int64_t N, int64_t Kd) -> const void* {
-        if (pi8 == 0 || !(g.qwen35() || g.nc) || S->wc == nullptr || T <= S->sub || T < 1024 || N < 1024 || N * Kd < (1 << 20) || w.q == nullptr ||
+        if (pi8 == 0 || !(g.qwen35() || (g.nc && !g.nh)) || S->wc == nullptr || T <= S->sub || T < 1024 || N < 1024 || N * Kd < (1 << 20) || w.q == nullptr ||
             (w.type == 8 && pi8 < 2) || w.type == gf::kTypeBF16 || w.type == gf::kTypeF32 || w.type == strata::kernels::exl3::kTypeEXL3 ||
             S->q8_xq == nullptr || Kd > S->q8_kmax || !i8t::usable(N, Kd) || !i8t::ok())
             return nullptr;
@@ -7325,7 +7325,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
 #if defined(STRATA_MOE_OWN) && !defined(STRATA_USE_HIP)
                     // nemochonk: ReLU^2 and the down's activations in the up product's write-back (STRATA_NC_RELU2_ACT=0: three passes)
                     static const bool relu2_env = [] { const char* v = getenv("STRATA_NC_RELU2_ACT"); return v == nullptr || std::atoi(v) != 0; }();
-                    const bool relu2_1 = relu2_env && g.nc && !own_gu && own_split && own_dn && f4 == 0 && !nvl && !wide && nff % 128 == 0 &&
+                    const bool relu2_1 = relu2_env && g.nc && !g.nh && !own_gu && own_split && own_dn && f4 == 0 && !nvl && !wide && nff % 128 == 0 &&
                                          g.lim_exp(il) == Glm5Geometry::kRelu2Limit && !own::needs_sums(Ly.d_type) && !own_down_tail(Ly.d_type, g);
 #else
                     [[maybe_unused]] constexpr bool relu2_1 = false;
@@ -7788,7 +7788,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     const int n_pc = (npre + PrefillState::kPreEv - 1) / PrefillState::kPreEv;
                     for (int k = 0; k < n_pc;) {
                         int k1 = k + 1;
-                        if (g.nc && join)
+                        if (g.nc && !g.nh && join)
                             for (int q = n_pc; q > k + 1 && k1 == k + 1; --q)   // (the copies land in order: the last one landed)
                                 if (cudaEventQuery(S->ev_pdone[(size_t) q - 1]) == cudaSuccess) k1 = q;
                         const int k0 = k * PrefillState::kPreEv, cnt = std::min(k1 * PrefillState::kPreEv, npre) - k0;
