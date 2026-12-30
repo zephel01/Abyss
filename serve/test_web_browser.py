@@ -201,13 +201,14 @@ class FakeWebHandler(BaseHTTPRequestHandler):
         try:
             body = json.loads(body or b"{}")
         except (json.JSONDecodeError, UnicodeDecodeError):
+            self.server.completion_bodies.append({"__invalid_json__": body.decode("utf-8", "replace")})
             self._json(400, {"error": {"message": "invalid JSON request"}})
             return
+        self.server.completion_bodies.append(body)
         if (not isinstance(body, dict) or body.get("model") != "smoke-model"
                 or not isinstance(body.get("messages"), list) or not body["messages"]):
             self._json(400, {"error": {"message": "invalid smoke completion request"}})
             return
-        self.server.completion_bodies.append(body)
         if body.get("stream") is not True:
             # Mirror the server's non-streaming path: a plain JSON message, never SSE.
             self._json(200, {"id": "job-nonstream", "choices": [{"message": {"role": "assistant",
@@ -370,6 +371,14 @@ class WebBrowserSmoke(unittest.TestCase):
     def run_smoke(self, scenario: str):
         # Keep the driver inside the runner closure so it shares check() and waitFor().
         smoke_js = COMMON_JS.replace("  // __DRIVER__", DRIVERS[scenario])
+        expected_messages = {
+            "stream": [{"role": "user", "content": XSS}],
+            "cancel_retry": [{"role": "user", "content": "cancel"}],
+            "disconnect": [{"role": "user", "content": "disconnect"}],
+            "errors": [{"role": "user", "content": "http"}],
+            "prefix": [{"role": "user", "content": "prefix"}],
+        }
+        expected_requests = {"stream": 1, "cancel_retry": 2, "disconnect": 1, "errors": 2, "prefix": 1}
         short_root = "/tmp" if os.name != "nt" and Path("/tmp").is_dir() else None
         with tempfile.TemporaryDirectory(prefix=".web-smoke-", dir=short_root) as temporary:
             server = FakeWebServer(scenario, smoke_js)
@@ -400,6 +409,7 @@ class WebBrowserSmoke(unittest.TestCase):
                 "--user-data-dir=" + temporary + "/profile", "--dump-dom",
                 f"http://127.0.0.1:{server.server_address[1]}{PREFIX}",
             ]
+            stderr = ""
             try:
                 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                            encoding="utf-8", errors="replace", env=env, start_new_session=True)
@@ -408,34 +418,39 @@ class WebBrowserSmoke(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
-                        process.communicate(timeout=5)
+                        stdout, stderr = process.communicate(timeout=5)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
-                        process.communicate()
-                    self.fail("Chromium smoke test timed out")
+                        stdout, stderr = process.communicate()
+                    detail = (stderr or "").strip()[-2000:]
+                    self.fail("Chromium smoke test timed out" + (f": {detail}" if detail else ""))
+                if process.returncode != 0:
+                    detail = (stderr or "").strip()[-2000:]
+                    self.fail(f"Chromium exited {process.returncode}" + (f": {detail}" if detail else ""))
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join(5)
-            match = re.search(r'<pre id="web-smoke-result">(.*?)</pre>', stdout, re.DOTALL)
+            detail = (stderr or "").strip()[-2000:]
+            match = re.search(r'<pre id="web-smoke-result">(.*?)</pre>', stdout or "", re.DOTALL)
             if not match:
-                detail = (stderr or "").strip()[-2000:]
                 self.fail(f"Chromium exited {process.returncode} without a smoke result" +
                           (f": {detail}" if detail else ""))
             try:
                 result = json.loads(html.unescape(match.group(1)))
             except json.JSONDecodeError as error:
-                self.fail(f"invalid browser smoke result: {error}")
+                self.fail(f"invalid browser smoke result: {error}" + (f": {detail}" if detail else ""))
             if not result.get("ok"):
-                self.fail("browser smoke failed: " + (result.get("error") or "unknown error")[:4000])
+                self.fail("browser smoke failed: " + (result.get("error") or "unknown error")[:4000] +
+                          (f": {detail}" if detail else ""))
             self.assertEqual(server.outside_prefix, [], "a browser request escaped the path prefix")
-            self.assertTrue(server.completion_bodies, "no completion request was recorded")
+            self.assertEqual(len(server.completion_bodies), expected_requests[scenario],
+                             "unexpected number of completion requests")
             for body in server.completion_bodies:
                 self.assertEqual(body.get("model"), "smoke-model")
                 self.assertIs(body.get("stream"), True)
                 self.assertIs(body.get("strata_resume"), True)
-                self.assertIsInstance(body.get("messages"), list)
-                self.assertTrue(body["messages"])
+                self.assertEqual(body.get("messages"), expected_messages[scenario])
             return result, server
 
     def test_stream_boundaries_and_safe_message_rendering(self):
