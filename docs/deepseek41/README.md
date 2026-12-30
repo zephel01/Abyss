@@ -66,6 +66,8 @@ Other people's 1214 GGUFs:
 ./setup-deepseek.sh --model v41-1214-ista-gsq --download-model       # ISTA-DASLab GSQ-RCO IQ1_M (232 GB; --quant IQ2_XXS)
 ```
 
+### ISTA-DASLab 1214 GSQ-RCO
+
 - **ISTA-DASLab 1214 GSQ-RCO** ([ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF),
   revision `02631ea9`, MIT): `IQ1_M` by default (121.0 GB backbone + the 110.6 GB Engram file), `--quant IQ2_XXS`
   (138.8 GB + the same Engram). Its 1214 layout differs from the 1017 repo: five backbone shards named `of-00005`
@@ -80,6 +82,24 @@ Other people's 1214 GGUFs:
   (IQ2_XS reference NLL 1.525); matched AtomicChat IQ1_M/IQ2_XXS controls measured KL 0.244/1.620 and 0.178/1.579.
   The 64 GB pool in these runs gives 28 slots/layer for IQ1_M and 24 for IQ2_XXS at 256K; the prompt path decodes
   IQ1_M experts to FP16 once each as the engine logs.
+
+  **Card quality (published):** the [model card](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+  compares the quants with DeepSeek's released base model (FP8 dense weights, FP4 routed experts) on AIME25 (16 runs),
+  GPQA-Diamond (3 runs) and LiveCodeBench v6 (3 runs), at reasoning effort 50 and sampling temperature 1.0 / top p 1.0:
+
+  | GGUF | card task average | card recovery |
+  | --- | ---: | ---: |
+  | DeepSeek's released base | 93.83 | 100.0% |
+  | `IQ1_S` (card only; not supported by this line's setup) | 92.81 | 98.9% |
+  | `IQ1_M` | 94.00 | **100.2%** |
+  | `IQ2_XXS` | 93.52 | 99.7% |
+
+  The card says its evaluation ran in llama.cpp with the checkpoint's MXFP8 Engram table upcast to BF16; the benchmarks
+  were not repeated with the shipped IQ4_NL table. **The local Abyss probe above is not that evaluation**: it uses IQ4_NL
+  and measures agreement with official IQ2_XS, not fidelity to the unquantized 1214 checkpoint. On that probe, the
+  same-top-token rates are `IQ1_M` 83.97% and `IQ2_XXS` 84.07%. Do not compare card recovery with local KL or same-top
+  agreement as one scale. The card's task averages differ by 0.2 and 0.3 points for IQ1_M and IQ2_XXS, within its own
+  benchmark noise.
 - **The model:** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
   (revision `1b395217`). `IQ1_M` by default (121 GB + the 110.6 GB IQ4_NL Engram table, which is read from the SSD);
   `--quant IQ2_XXS` / `IQ2_XS` / `Q2_K-Fast` (138 / 182 / 193 GB + the same table). The Engram shard is the same file in
