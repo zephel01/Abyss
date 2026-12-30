@@ -991,7 +991,8 @@ bool Glm5Model::nc_mtp_step(int64_t p, const int* tok_dev, const float* h, float
     const WSlot& ow = ws_map_.at("output.weight");
     gf::MvJob o = {ow.q, F->head_xq, F->head_x, F->mtp_logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
     if (ow.type == 0) o.w = ow.f32;
-    if (!gf::mv(&o, 1, s)) { err = "nemochonk mtp: the head"; return false; }
+    // (the 2-bit copy's logits outside the best rows are close, not exact: only the confidence's softmax reads them)
+    if (!(ow.type != 0 && nc_head2(F->head_xq, 1, F->mtp_logits, s)) && !gf::mv(&o, 1, s)) { err = "nemochonk mtp: the head"; return false; }
     gf::argmax(F->mtp_logits, g.n_vocab, F->mtp_tok, s);
     q35::top_prob(F->mtp_logits, g.n_vocab, F->mtp_tok, conf_out, s);
     cudaMemcpyAsync(tok_out, F->mtp_tok, sizeof(int), cudaMemcpyDeviceToDevice, s);
