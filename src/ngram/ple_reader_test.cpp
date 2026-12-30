@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -75,8 +76,22 @@ bool check_rows(ng::PleReader& rd, const std::vector<uint32_t>& rows, uint32_t n
 
 int selftest(const std::string& dir) {
     const uint32_t N = 500000;                          // 45 MB: large enough for thousands of distinct pages
-    const std::string path = dir + "/ple_reader_selftest.bin";
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::string path = dir + "/ple_reader_selftest-" + std::to_string(stamp) + ".bin";
     if (!make_table(path, N)) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return 2; }
+    ng::PleReader probe;
+    std::string probe_err;
+    if (!probe.open(path, HEADER, N, 1, 0, probe_err, false)) {
+        if (probe_err.find("DirectFile: cannot open") != std::string::npos) {
+            std::printf("ple_reader selftest: SKIPPED - DirectFile/O_DIRECT unavailable (%s)\n", probe_err.c_str());
+            std::filesystem::remove(path);
+            return 77;
+        }
+        std::fprintf(stderr, "FAIL ple_reader_test: probe open: %s\n", probe_err.c_str());
+        std::filesystem::remove(path);
+        return 1;
+    }
+    probe.close();
     std::mt19937 rng(7);
     for (bool thr : {false, true})
     for (uint64_t cache : {0ull, 4096ull}) {

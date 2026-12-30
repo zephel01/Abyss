@@ -1456,6 +1456,7 @@ if(STRATA_BUILD_TESTS)
   # Host-only policy checks: no CUDA/HIP headers, device queries or allocations.
   add_executable(glm_memory_test tests/glm_memory_test.cpp)
   add_test(NAME glm_memory_test COMMAND glm_memory_test)
+  set_tests_properties(glm_memory_test PROPERTIES ENVIRONMENT "STRATA_GLM_UMA_OTHERS_GB=16")
 
   # CPU-only cgroup/cache-complement policy seams; no CUDA runtime or device queries.
   add_executable(expert_source_plan_test tests/core/expert_source_plan_test.cpp src/core/expert_source_plan.cpp)
@@ -1473,10 +1474,14 @@ if(STRATA_BUILD_TESTS)
   set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)
 
   # The n-gram table read straight from the SSD: CPU and a temporary synthetic file only.
-  add_executable(ple_reader_test src/ngram/ple_reader_test.cpp src/ngram/ple_reader.cpp src/kernels/ngram.cpp src/platform/direct_file.cpp)
-  target_include_directories(ple_reader_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(ple_reader_test PRIVATE Threads::Threads strata_warnings)
-  add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
+  # direct_file.cpp's POSIX path uses O_DIRECT, which macOS does not provide; guard like direct_file_async_test.
+  if(NOT APPLE)
+    add_executable(ple_reader_test src/ngram/ple_reader_test.cpp src/ngram/ple_reader.cpp src/kernels/ngram.cpp src/platform/direct_file.cpp)
+    target_include_directories(ple_reader_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(ple_reader_test PRIVATE Threads::Threads strata_warnings)
+    add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
+    set_tests_properties(ple_reader_selftest PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
 
   if(STRATA_X86)   # (the VNNI kernel against itself: refuses a CPU without it, so not built where it never runs)
     add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
