@@ -15,7 +15,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 - Prompts: the GDP layers' recurrence and the sparse attention on tensor cores (`STRATA_NC_GDP_TC`, `STRATA_NC_DSA_ROW`), the projections in int8 (`STRATA_PROJ_I8`), a residual write and the next reads in one launch
   (`STRATA_NC_FUSE`). Generation: the MoE beside the mixer on a second GPU stream (`STRATA_NC_FORK`), a 2-bit head that picks the rows the Q8_0 head scores (`STRATA_NC_HEAD2`), only the columns ReLU^2 leaves non-zero in the
   experts' down product (`STRATA_NC_SPARSE`; MXFP4 experts). Each has a switch, in docs/MANUAL.
-- Answers can differ in wording from v1.3.322's (other rounding). Against the reference the distance is unchanged within the spread of the runs: KL 0.0054, 0.0053 - 0.0056 before; a passphrase hidden in a 4K, 16K and 32K
+- Answers can differ in wording from v1.3.322's (other rounding). Against the token path with the whole head (599 positions after 11,600 tokens), KL 0.0027 -> 0.0054, the same top token
+  97.2% -> 97.3%, perplexity 5.232 -> 5.239 (the reference 5.243). Most of the added KL is the 2-bit head's scores for unlikely tokens: `STRATA_NC_HEAD2=0` gave 0.0029. A passphrase hidden in a 4K, 16K and 32K
   prompt was found each time. Greedy answers of Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5-35B, Nemotron Cascade-3 and GigaChat4 were identical to v1.3.322's.
 - Measured with unsloth's UD-Q4_K_XL only; the other Nano files were not timed. AMD: compiled, not run. Parts are adapted from Basalt (MIT, `third_party/basalt`).
 
