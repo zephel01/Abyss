@@ -7410,6 +7410,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 if (hb[j + od.n] == hb[j]) continue;
                                 strata::kernels::fp4s::to_rows(wbase + (size_t) j * stride + Ly.down_off, stride, S->w16, Ly.dn_bytes, od.n, (int) E,
                                                                (int) nff, d_bounds + j, s);
+                                S->mark("x_rows", s);
                                 S->oq->down(od, Ly.d_type, E, nff, 0, s);
                             }
                         } else

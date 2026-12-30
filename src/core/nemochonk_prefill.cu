@@ -28,6 +28,7 @@
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
 #include "strata/kernels/nemochonk_gdp_tc.hpp"
+#include "strata/kernels/qsa_row_attn.hpp"
 #include "strata/kernels/nemochonk_gdp_chunk.hpp"
 #include "strata/kernels/prompt_flash_attn.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
@@ -420,6 +421,11 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
             for (int a = 0; a < n_sel; a += kSelRows) {
                 const int gn = std::min(kSelRows, n_sel - a);
                 const size_t r = (size_t) (r_sel + a);
+                // STRATA_NC_DSA_ROW (default 1): FP16 products on the tensor cores (qsa_row_attn.hpp)
+                static const bool row_tc = [] { const char* v = getenv("STRATA_NC_DSA_ROW"); return v == nullptr || std::atoi(v) != 0; }();
+                if (row_tc && strata::kernels::qsa_row_attn16(B.q + r * HD, Ly.kc, Ly.vc, B.sel + (size_t) a * K, nc_psteps_, K, gn, NH,
+                                                              g.attn_head_kv, HDm, scale, B.ao + r * HD, s))
+                    continue;
                 if (!q35::attn_decode_rows(B.q + r * HD, Ly.kc, Ly.vc, B.sel + (size_t) a * K, K, nc_psteps_, gn, K, NH,
                                            g.attn_head_kv, HDm, scale, B.part, B.ao + r * HD, s, 0, 0, true)) {
                     err = "nemochonk: the prompt's selected attention does not run this shape";

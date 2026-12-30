@@ -28,4 +28,9 @@ bool qsa_row_attn_first();
 bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
                   int rows, int n_head, int n_head_kv, int head_dim, float scale, float* out, cudaStream_t s);
 
+/// ... for 16 query heads a KV head (NemoChonk): RTX 50 - the 8-head kernel, two blocks over the same cells; AMD gfx12 -
+/// qsa_row_attn's own. A call of its own: qsa_row_attn_ok's callers keep their kernels for that shape.
+bool qsa_row_attn16(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
+                    int rows, int n_head, int n_head_kv, int head_dim, float scale, float* out, cudaStream_t s);
+
 }  // namespace strata::kernels

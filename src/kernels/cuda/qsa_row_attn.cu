@@ -283,14 +283,14 @@ static_assert(NWARP * 8 * OSTRIDE * 4 <= 8 * ROWB + NWARP * TILEB);
 __global__ void __launch_bounds__(THREADS, 2)
 qsa_row_attn8_kernel(const float* __restrict__ q, const uint16_t* __restrict__ kc, const uint16_t* __restrict__ vc,
                      const int32_t* __restrict__ ids, const int32_t* __restrict__ steps, int cap, int n_head_kv,
-                     float scale_log2, float* __restrict__ out) {
+                     float scale_log2, float* __restrict__ out, int share) {   // share: blocks (8 query heads each) a KV head
 #if STRATA_RA_SM80
     constexpr int G = 8;
     extern __shared__ __align__(16) unsigned char raw[];
     Smem8& S = *reinterpret_cast<Smem8*>(raw);
-    const int kvh = blockIdx.x, qi = blockIdx.y, n_head = n_head_kv * G;
-    q += ((size_t) qi * n_head + kvh * G) * HD;
-    out += ((size_t) qi * n_head + kvh * G) * HD;
+    const int unit = blockIdx.x, kvh = unit / share, qi = blockIdx.y, n_head = n_head_kv * share * G;
+    q += ((size_t) qi * n_head + unit * G) * HD;
+    out += ((size_t) qi * n_head + unit * G) * HD;
     ids += (size_t) qi * cap;
     const int n = steps[(size_t) qi * 4 + 3];
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5, gid = lane >> 2, lid = lane & 3;
@@ -680,13 +680,29 @@ bool qsa_row_attn(const float* q, const uint16_t* kc, const uint16_t* vc, const 
     if (n_head == 12 * n_head_kv && ready<12>())
         qsa_row_attn_kernel<12><<<grid, THREADS, sizeof(Smem), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
     else if (n_head == 8 * n_head_kv && ready<8>())
-        qsa_row_attn8_kernel<<<grid, THREADS, sizeof(Smem8), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out);
+        qsa_row_attn8_kernel<<<grid, THREADS, sizeof(Smem8), s>>>(q, kc, vc, ids, steps, cap, n_head_kv, sl2, out, 1);
     else
         return false;
 #endif
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) std::fprintf(stderr, "qsa_row_attn: %s\n", cudaGetErrorString(e));
     return e == cudaSuccess;
+}
+
+bool qsa_row_attn16(const float* q, const uint16_t* kc, const uint16_t* vc, const int32_t* ids, const int32_t* steps, int cap,
+                    int rows, int n_head, int n_head_kv, int head_dim, float scale, float* out, cudaStream_t s) {
+    if (n_head != 16 * n_head_kv || head_dim != HD || cap <= 0) return false;
+#if defined(__HIPCC__)
+    return qsa_row_attn(q, kc, vc, ids, steps, cap, rows, n_head, n_head_kv, head_dim, scale, out, s);
+#else
+    if (rows <= 0) return true;
+    if (!qsa_row_attn_first() || !ready<8>()) return false;
+    qsa_row_attn8_kernel<<<dim3((unsigned) n_head_kv * 2, (unsigned) rows), THREADS, sizeof(Smem8), s>>>(
+        q, kc, vc, ids, steps, cap, n_head_kv, scale * 1.4426950408889634f, out, 2);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) std::fprintf(stderr, "qsa_row_attn16: %s\n", cudaGetErrorString(e));
+    return e == cudaSuccess;
+#endif
 }
 
 }  // namespace strata::kernels
