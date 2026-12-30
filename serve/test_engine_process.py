@@ -140,8 +140,13 @@ class FakeChildren:
             if self._started:
                 self._patch.stop()
                 self._started = False
-        if any(child.poll() is None for child in self.processes):
-            raise AssertionError("a fake engine child is still running")
+
+    def assert_exited(self, child=None):
+        """Check production reaped its child before teardown cleanup can hide a leak."""
+        targets = [child] if child is not None else self.processes
+        for process in targets:
+            if process.poll() is None:
+                raise AssertionError("a fake engine child is still running")
 
 
 class FakeEngineTests(unittest.TestCase):
@@ -243,6 +248,7 @@ class FakeEngineTests(unittest.TestCase):
         child = e.proc
         e.close()
         self.assertEqual(child.wait(timeout=5), 0)
+        self.children.assert_exited(child)
         self._tmp.cleanup()
         self.assertFalse(self.tmp.exists())
 
@@ -275,13 +281,18 @@ class FakeEngineTests(unittest.TestCase):
         self.assertTrue(e.alive())
         self.assertEqual(list(e.generate([1], 1, {}, threading.Event())), [100])
 
-    def test_no_ready_within_the_limit_fails_the_start(self):
+    def test_no_ready_within_the_limit_reaps_the_child_and_releases_tempdir(self):
         with mock.patch.dict(os.environ, {"STRATA_ENGINE_START_S": "1"}):
             t0 = time.monotonic()
             with self.assertRaises(RuntimeError) as cm:
                 self.engine("no-ready")
         self.assertIn("STRATA_ENGINE_START_S", str(cm.exception))
         self.assertLess(time.monotonic() - t0, 10)
+        child = self.children.processes[-1]
+        self.assertIsNotNone(child.poll(), "the failed startup left its child running")
+        self.children.assert_exited(child)
+        self._tmp.cleanup()
+        self.assertFalse(self.tmp.exists(), "the failed startup left its temporary directory")
 
     def test_a_warm_up_gpu_fault_starts_the_engine_again_with_more_vram_free(self):   # #66
         e = self.engine("warm-fault", STRATA_GLM_RESERVE_MB=3072, FAKE_FAULTS=1)

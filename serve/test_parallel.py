@@ -22,6 +22,9 @@ from serve.server import EngineGate, StrataEngine  # noqa: E402
 # requests, then "@r DONE"; STOP <r> ends r ("cancel"); BIAS -> BIASOK; QUIT ends it.  Lines it gets go to FAKE_LOG.
 FAKE = r"""import os, sys, threading, time
 log = open(os.environ["FAKE_LOG"], "a")
+if os.environ.get("FAKE_NO_READY"):
+    time.sleep(30)
+    sys.exit(0)
 print("READY 4096 stop par=4", flush=True)
 reqs, stop, lock = {}, set(), threading.Lock()
 def reader():
@@ -107,8 +110,13 @@ class FakeChildren:
             if self._started:
                 self._patch.stop()
                 self._started = False
-        if any(child.poll() is None for child in self.processes):
-            raise AssertionError("a fake engine child is still running")
+
+    def assert_exited(self, child=None):
+        """Check production reaped its child before teardown cleanup can hide a leak."""
+        targets = [child] if child is not None else self.processes
+        for process in targets:
+            if process.poll() is None:
+                raise AssertionError("a fake engine child is still running")
 
 
 class ParallelEngineTests(unittest.TestCase):
@@ -187,8 +195,21 @@ class ParallelEngineTests(unittest.TestCase):
         child = self.e.proc
         self.e.close()
         self.assertEqual(child.wait(timeout=5), 0)
+        self.children.assert_exited(child)
         self._tmp.cleanup()
         self.assertFalse(self.tmp.exists())
+
+    def test_start_failure_reaps_the_child(self):
+        with mock.patch.dict(os.environ, {"STRATA_ENGINE_START_S": "1"}):
+            t0 = time.monotonic()
+            with self.assertRaises(RuntimeError) as cm:
+                StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "pack.txt")],
+                             env={**os.environ, "FAKE_LOG": str(self.log), "FAKE_NO_READY": "1"})
+        self.assertIn("STRATA_ENGINE_START_S", str(cm.exception))
+        self.assertLess(time.monotonic() - t0, 10)
+        child = self.children.processes[-1]
+        self.assertIsNotNone(child.poll(), "the failed parallel startup left its child running")
+        self.children.assert_exited(child)
 
 
 class ConfigTests(unittest.TestCase):
