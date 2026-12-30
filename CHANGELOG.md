@@ -29,6 +29,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   consistent throughput winner. The candidates' direct top-token agreement was 97.165% over 1,023 positions; NLL and
   perplexity against the local official IQ2_XS reference were effectively tied. Native vision (PR #91) was not in the original
   `7918e02` base and was not tested on this branch.
+- Images: when the model cannot lend `abyss-vision` its GPU memory (or its measurement at the start fails), the encoder is no longer started. It has no CPU path: the server said "runs on the CPU"
+  while the encoder stayed on the GPU for as long as the server ran. A request with a picture now gets a 400 with the reason; text is unaffected. `strata-vision` and `"resident": true` behave as before
+  (#93, #94, by @sh-Tx2Lym; checked on an RX 9070 XT by the author and on an RTX 5090 here).
 
 ## v1.3.325 - 2026-12-30
 

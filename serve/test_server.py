@@ -2241,6 +2241,19 @@ class TestCarryEmbeddings(unittest.TestCase):
         self.assertEqual(seen, ["req-1.sve"])
 
 
+class VisionOff(unittest.TestCase):
+    """abyss-vision has no CPU path: refused the model's GPU memory it is not started, and a picture says why."""
+
+    def test_only_abyss_vision_without_the_gpu_is_off(self):
+        from serve.server import vision_off
+        ours, llama = "/x/build/abyss-vision", "/x/build-vision/bin/strata-vision"
+        self.assertIn("GPU only", vision_off({"exe": ours, "gpu": False}))
+        self.assertIn("GPU only", vision_off({"exe": ours + ".exe"}))
+        self.assertIsNone(vision_off({"exe": ours, "gpu": True}))
+        self.assertIsNone(vision_off({"exe": ours, "gpu": False, "resident": True}))
+        self.assertIsNone(vision_off({"exe": llama, "gpu": False}))
+
+
 class VisionFootprint(unittest.TestCase):
     """The on-demand encoder's measurement: a failed or malformed one, or a damaged vision-memory.json, is no
     measurement (the encoder runs on the CPU), never a server that does not start."""
