@@ -174,26 +174,44 @@ __global__ void __launch_bounds__(WARPS * 32, 3) down_kernel(const Args a) {
 __global__ void __launch_bounds__(256) to_rows_kernel(const uint8_t* __restrict__ w, size_t stride, uint8_t* __restrict__ dst,
                                                       size_t dst_stride, int E, int ng, const int* __restrict__ bounds) {
     __shared__ __align__(16) uint8_t sm[64][272];
+    __shared__ __align__(16) uint8_t raw[16][32][32], sc[16][64];   // [group][column][byte: two rows], the scales
     const int seg = blockIdx.x % (ng / 16), chunk = blockIdx.x / (ng / 16), e = blockIdx.y;
     if (bounds[e + 1] == bounds[e]) return;   // (no rows this chunk: never read)
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int tid = threadIdx.x;
     const uint8_t* wd = w + (size_t) e * stride;
-    const size_t cs = (size_t) E / 2;
+    const size_t cs = (size_t) E / 2, gs = (size_t) E * 17;
 #pragma unroll
-    for (int j = 0; j < 2; ++j) {
-        const int gi = warp + 8 * j;
-        const uint8_t* G = wd + (size_t) (seg * 16 + gi) * E * 17;
-        const uint8_t* C = G + E + chunk * 32 + lane;
-        uint8_t *lo = sm[lane] + gi * 17, *hi = sm[lane + 32] + gi * 17;
-        lo[0] = __ldg(G + chunk * 64 + lane);
-        hi[0] = __ldg(G + chunk * 64 + 32 + lane);
+    for (int u = tid; u < 1024; u += 256) {
+        const int g = u >> 6, c = (u >> 1) & 31, h = (u & 1) * 16;
+        *(uint4*) &raw[g][c][h] = __ldg((const uint4*) (wd + (size_t) (seg * 16 + g) * gs + E + (size_t) c * cs + chunk * 32 + h));
+    }
+    if (tid < 64) {
+        const int g = tid >> 2, h = (tid & 3) * 16;
+        *(uint4*) &sc[g][h] = __ldg((const uint4*) (wd + (size_t) (seg * 16 + g) * gs + chunk * 64 + h));
+    }
+    __syncthreads();
 #pragma unroll
-        for (int i = 0; i < 16; ++i) {
-            const uint32_t a = __ldg(C + (size_t) i * cs), b = __ldg(C + (size_t) (i + 16) * cs);
-            lo[1 + i] = (uint8_t) ((a & 15u) | (b & 15u) << 4);
-            hi[1 + i] = (uint8_t) (a >> 4 | (b & 0xF0u));
+    for (int u = tid; u < 512; u += 256) {   // four columns' bytes (and the four 16 on) of four lanes -> four bytes of eight rows
+        const int g = u >> 5, l = ((u >> 2) & 7) * 4, q = (u & 3) * 4;
+        uint32_t lo[4], hi[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t a = *(const uint32_t*) &raw[g][q + i][l], b = *(const uint32_t*) &raw[g][q + i + 16][l];
+            lo[i] = (a & 0x0F0F0F0Fu) | (b & 0x0F0F0F0Fu) << 4;
+            hi[i] = (a >> 4 & 0x0F0F0F0Fu) | (b & 0xF0F0F0F0u);
+        }
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            uint8_t *dl = sm[l + r] + g * 17 + 1 + q, *dh = sm[l + r + 32] + g * 17 + 1 + q;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                dl[i] = (uint8_t) (lo[i] >> (8 * r));
+                dh[i] = (uint8_t) (hi[i] >> (8 * r));
+            }
         }
     }
+#pragma unroll
+    for (int u = tid; u < 1024; u += 256) sm[u & 63][(u >> 6) * 17] = sc[u >> 6][u & 63];
     __syncthreads();
     uint8_t* d = dst + (size_t) e * dst_stride + (size_t) chunk * 64 * ng * 17 + (size_t) seg * 272;
     for (int u = threadIdx.x; u < 64 * 17; u += 256)

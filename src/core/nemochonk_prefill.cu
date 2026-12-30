@@ -458,7 +458,10 @@ bool Glm5Model::nc_prompt_dense(int il, int tn, const uint16_t* x16, float* ffn,
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, FF = g.n_ff_dense;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     if (nc_prompt_bytes(g, (size_t) tn) > io.uni_bytes) {
         err = "nemochonk: the prompt's sub-batch does not fit its scratch";
         return false;
@@ -468,7 +471,7 @@ bool Glm5Model::nc_prompt_dense(int il, int tn, const uint16_t* x16, float* ffn,
     hgemm(Ly.ffn_up, FF, E, x16, E, B.up, FF, tn);
     gb::swiglu_f16(B.up, B.up, B.h16, (int64_t) tn * FF, Glm5Geometry::kRelu2Limit, s);   // (ReLU^2 of up alone)
     hgemm(Ly.ffn_down, E, FF, B.h16, FF, ffn, E, tn);
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed (the dense FFN)";
         return false;
     }
@@ -482,7 +485,10 @@ bool Glm5Model::nc_prompt_moe_pre(int il, int T, int sub, const float* R, float*
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, X = g.exp_dim(), FS = g.n_ff_shexp;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     sub = std::max(1, std::min(sub, T));
     if (nc_prompt_bytes(g, (size_t) sub) > io.uni_bytes) {
         err = "nemochonk: the prompt's sub-batch does not fit its scratch";
@@ -501,7 +507,7 @@ bool Glm5Model::nc_prompt_moe_pre(int il, int T, int sub, const float* R, float*
         gb::swiglu_f16(B.h, B.h, B.h16, (int64_t) tn * FS, Glm5Geometry::kRelu2Limit, s);
         hgemm(Ly.nc_sh_down, E, FS, B.h16, FS, sh + (size_t) t0 * E, E, tn);
     }
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed (the latent / shared expert)";
         return false;
     }

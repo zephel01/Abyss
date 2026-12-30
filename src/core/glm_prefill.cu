@@ -1712,7 +1712,8 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     if (wc_elems == 0 && has_moe && g.nc && proj_i8_env() != 0 && i8t::ok()) {
         const int64_t gdp = (int64_t) g.nc_conv_ch() + 2 * (int64_t) g.nc_gdp_heads * g.nc_gdp_v,
                       att = (int64_t) g.head_dim * (2 * (int64_t) g.n_head + 2 * (int64_t) g.attn_head_kv);
-        wc_elems = E * std::max(gdp, att) / 2 / 64 * 67 + 65536;
+        const int64_t ffn = 2 * (int64_t) std::max(g.n_ff_shexp, g.n_ff_dense);   // (the layer's shared expert or dense FFN beside)
+        wc_elems = E * (std::max(gdp, att) + ffn) / 2 / 64 * 67 + 131072;
     }
     if (wc_elems == 0 && has_moe && g.qwen35() && proj_i8_env() != 0 && i8t::ok()) {
         const int64_t gdn = (int64_t) g.ssm_conv_dim() + 2 * (int64_t) g.ssm_inner,
@@ -6200,8 +6201,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (Ly.nc_ffn == 1) {
                 for (int t0 = 0; t0 < T; t0 += S->sub) {
                     const int tn = std::min(S->sub, T - t0);
+                    Hy4PromptIo nc_io = hy4_io(S, (size_t) S->T * E);
+                    nc_io.i8 = gemm_i8;
                     if (!nc_prompt_dense(il, tn, S->x16 + (size_t) t0 * E, S->ffn + (size_t) t0 * E,
-                                         hy4_io(S, (size_t) S->T * E), err))
+                                         nc_io, err))
                         return false;
                 }
                 S->mark("dense_ffn", s);
@@ -6415,7 +6418,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (!nh_prompt_shared(il, T, S->sub, S->mixer, hy4_io(S, (size_t) S->T * E), err)) return false;
             S->mark("shexp", s);
         } else if (g.nc) {
-            if (!nc_prompt_moe_pre(il, T, S->sub, S->R, S->mixer, hy4_io(S, (size_t) S->T * E), err)) return false;
+            Hy4PromptIo nc_io = hy4_io(S, (size_t) S->T * E);
+            nc_io.i8 = gemm_i8;
+            if (!nc_prompt_moe_pre(il, T, S->sub, S->R, S->mixer, nc_io, err)) return false;
             S->mark("shexp", s);
         }
         const int E_res = E;
@@ -7412,6 +7417,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                                                (int) nff, d_bounds + j, s);
                                 S->mark("x_rows", s);
                                 S->oq->down(od, Ly.d_type, E, nff, 0, s);
+                                S->mark("x_down", s);
                             }
                         } else
                             S->oq->down(os, Ly.d_type, E, nff, Ly.down_off, s);
