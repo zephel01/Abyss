@@ -148,6 +148,9 @@ int main(int argc, char** argv) {
         model.reset();
         require(model.forward(a, a2, err), "A2: " + err);
         require(a1.size() == V && bb.size() == V && a2.size() == V, "state logit width");
+        require(strata::core::numeric_compare::all_finite(a1), "A1 non-finite logits");
+        require(strata::core::numeric_compare::all_finite(bb), "B non-finite logits");
+        require(strata::core::numeric_compare::all_finite(a2), "A2 non-finite logits");
         require(strata::core::numeric_compare::has_nonzero(a1), "A1 logits are all zero");
         require(strata::core::numeric_compare::has_nonzero(bb), "B logits are all zero");
         require(strata::core::numeric_compare::has_nonzero(a2), "A2 logits are all zero");

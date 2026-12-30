@@ -32,7 +32,9 @@ int main() {
           "infinities are refused");
     check(!all_finite(std::vector<float>{0.0f, nan}), "all_finite rejects NaN");
     check(!has_nonzero(std::vector<float>{0.0f, -0.0f}), "zero-only output is detected as unwritten");
-    check(has_nonzero(std::vector<float>{0.0f, 1.0f}), "nonzero output is detected");
+    check(!has_nonzero(std::vector<float>{0.0f, nan}), "NaN is not accepted as nonzero output");
+    check(!has_nonzero(std::vector<float>{inf, 1.0f}), "infinity is not accepted as nonzero output");
+    check(has_nonzero(std::vector<float>{0.0f, 1.0f}), "nonzero finite output is detected");
     const float bad[2] = {0.0f, nan};
     check(!max_abs_checked(bad, bad, 2).ok, "pointer comparison rejects NaN");
     if (failures) {

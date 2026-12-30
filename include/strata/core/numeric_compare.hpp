@@ -41,13 +41,21 @@ inline bool all_finite(const std::vector<float>& a) {
 }
 
 inline bool has_nonzero(const std::vector<float>& a) {
-    for (float v : a) if (v != 0.0f) return true;
-    return false;
+    bool any = false;
+    for (float v : a) {
+        if (!std::isfinite(v)) return false;
+        if (v != 0.0f) any = true;
+    }
+    return any;
 }
 
 inline bool has_nonzero(const float* a, size_t n) {
-    for (size_t i = 0; i < n; ++i) if (a[i] != 0.0f) return true;
-    return false;
+    bool any = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(a[i])) return false;
+        if (a[i] != 0.0f) any = true;
+    }
+    return any;
 }
 
 }  // namespace strata::core::numeric_compare
