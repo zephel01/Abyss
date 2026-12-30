@@ -72,7 +72,11 @@ void hc_write_rows(float* R, int ldr, const float* M, const float* w, const floa
 /// [T][heads x 64].
 void gdp_scan(const float* mixed, int C, const float* beta_raw, const float* alpha_raw, const float* dt_bias,
               const float* ssm_a, float decay_min, const float* gate_raw, const float* norm_w, float eps, int heads,
-              int steps, int T, float* state, float* y, cudaStream_t s);
+              int steps, int T, float* state, float* y, cudaStream_t s, int bstride = 0, float* save = nullptr);
+/// (bstride: the floats between two rows of beta_raw and of alpha_raw, 0: contiguous rows; save: the state after row 0)
+/// conv_silu_step over T rows [T][C] in order (the same sums), save: the conv state after row 0
+void conv_silu_steps(float* conv_state, const float* x, const float* kW, int C, int d_conv, int T, float* out, float* save,
+                     cudaStream_t s);
 // ---- the chunked GDP (the prompt path): gdp_scan's rows in chunks of c tokens, each chunk in closed form - batched
 // GEMMs with these kernels between them (nemochonk_gdp_chunk.hpp's gdp_chunked runs them in order)
 constexpr int kGdpChunkMax = 64;   // a chunk's tokens (c), at most

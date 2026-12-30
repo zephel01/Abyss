@@ -237,10 +237,12 @@ bool Glm5Model::nc_alloc(std::string& err) {
     }
     cudaMemset(nc_buf_, 0, c.total * 4);
     if (nc_sp_part_ == nullptr) {   // (STRATA_NC_SPARSE's partial rows and counters, a window of 8 columns)
-        const size_t pb = (size_t) 8 * g.n_exp_used * g.exp_dim() * 4, cb = (size_t) 8 * (g.exp_dim() / 64 + 1) * 4;
-        if (cudaMalloc((void**) &nc_sp_part_, pb + cb) != cudaSuccess) { err = "nemochonk: the experts' partial rows"; return false; }
+        const size_t pb = (size_t) 8 * g.n_exp_used * g.exp_dim() * 4, cb = ((size_t) 8 * (g.exp_dim() / 64 + 1) * 4 + 255) & ~(size_t) 255,
+                     hb = (size_t) 8 * g.nc_conv_ch() * 4;
+        if (cudaMalloc((void**) &nc_sp_part_, pb + cb + hb) != cudaSuccess) { err = "nemochonk: the experts' partial rows"; return false; }
         cudaMemset(nc_sp_part_, 0, pb + cb);
         nc_sp_cnt_ = (unsigned*) ((char*) nc_sp_part_ + pb);
+        nc_win_h_ = (float*) ((char*) nc_sp_part_ + pb + cb);
     }
     // STRATA_NC_HEAD2 (default 1): 2 bits a weight beside a Q8_0 head (251 MB for 819), read instead of it each token
     static const bool head2 = [] { const char* v = getenv("STRATA_NC_HEAD2"); return v == nullptr || std::atoi(v) != 0; }();
@@ -727,6 +729,23 @@ bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* f
     gf::MvJob up = {Ly.nc_lat_up.q, ylq_in, ylr, ffn, sh_out, 1.0f, Ly.nc_lat_up.type, X, E};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
     if (F->prof_on) F->mark(win ? "vn_moe_out" : "nc_moe_out");
+    return true;
+}
+
+// nc_moe_up over a window's columns: the norm and the q8_1 in one launch (ylr [T][X], ylq [T] rows), a GEMV a column
+bool Glm5Model::nc_moe_up_rows(int il, const float* yl, float* ylr, void* ylq, const float* sh_out, float* ffn, int T,
+                               std::string& err) {
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = fast_->cs;
+    const auto& Ly = fast_->L[(size_t) il];
+    const int E = g.n_embd, X = g.exp_dim();
+    nk::rms_q8(yl, Ly.nc_routed_norm, g.norm_eps, X, T, ylr, ylq, s);
+    for (int t = 0; t < T; ++t) {
+        gf::MvJob up = {Ly.nc_lat_up.q, (const uint8_t*) ylq + (size_t) t * (X / 32) * 36, ylr + (size_t) t * X,
+                        ffn + (size_t) t * E, sh_out + (size_t) t * E, 1.0f, Ly.nc_lat_up.type, X, E};
+        if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
+    }
+    if (fast_->prof_on) fast_->mark("vn_moe_out");
     return true;
 }
 

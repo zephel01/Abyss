@@ -2753,8 +2753,13 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
     const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
     const bool fork = merge && nc_fork_on();   // (nc_moe_fork's order: the routes, then the experts beside the mixer)
+    // STRATA_NC_WIN_ROWS (default 1): the columns' conv, GDP, route and norm launches as one each - the same sums; the
+    // rewind's snapshots are the states after the first column (always kept), written by the same launches
+    static const bool rows_env = [] { const char* v = getenv("STRATA_NC_WIN_ROWS"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool wrows = rows_env && merge && T > 1 && nc_win_h_ != nullptr && g.d_conv >= 2 && g.d_conv <= 9;
+    nc_win_rows_ = wrows;
     int li = 0;
-    for (int il = l0_; il < l1_; ++il) {
+    for (int il = l0_; il < l1_ && !wrows; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) continue;
         cudaMemcpyAsync(V->q35_snap + (size_t) li * state_n, Ly.gdn_state, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
@@ -2817,6 +2822,20 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                               nullptr, yl, (size_t) X, q, Ly.nv_scale);
             if (F->prof_on) F->mark("vn_down");
         };
+        // the columns' routes in one launch (nc_moe_route's arguments)
+        bool routed = false;
+        const auto routes = [&] {
+            if (!wrows || V->route_sync == nullptr || Ly.nv_scale != nullptr) return;
+            const bool lane = nc_lane(il, true);
+            static const int promote_min = [] { const char* v = getenv("STRATA_GLM_PROMOTE_MIN"); return v ? std::max(0, std::atoi(v)) : 0; }();
+            gf::quantize_q8_1(lat, (void*) latq, X * T, s);
+            routed = gf::moe_route_cols(V->rlog, (size_t) NE, Ly.router_bias, NE, g.n_exp_used, g.w_scale, g.norm_w != 0, il, lat,
+                                        (size_t) X, V->md.data(), T, V->route_sync, s, fast_skip_from(il),
+                                        lane ? F->cpu_plan : 0ull, promote_min, 0, g.gating, nullptr, fast_skip_w(il),
+                                        F->tail_skip_disk ? 1 : 0, false);
+            if (routed) F->expected += T;
+            if (F->prof_on) F->mark("vn_route");
+        };
         const bool forked = fork && Ly.nc_ffn == 2;
         if (forked) {
             if (sq && !fuse) gf::quantize_q8_1(sc, scq, T * E, s);
@@ -2824,7 +2843,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
             if (!glm_mvn(j, 2, T, s)) { err = "nemochonk verify: the router / latent projections"; return false; }
-            for (int t = 0; t < T; ++t)
+            routes();
+            for (int t = 0; t < T && !routed; ++t)
                 nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
                              T - 1 - t);
             nc_fork_begin();
@@ -2846,7 +2866,12 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                 if (i != 3) j[i].ys = C;
             if (!glm_mvn(j, 6, T, s)) { err = "nemochonk verify: the GDP projections"; return false; }
             if (F->prof_on) F->mark("vn_gdp_mv");
-            for (int t = 0; t < T; ++t) {
+            if (wrows) {
+                nk::conv_silu_steps(Ly.gdn_conv, proj, Ly.conv[0], C, g.d_conv, T, nc_win_h_, V->q35_csnap + (size_t) li * conv_n, s);
+                nk::gdp_scan(nc_win_h_, C, ba, ba + (size_t) H * R, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min, V->q35_z, Ly.ssm_norm,
+                             g.norm_eps, H, R, T, Ly.gdn_state, V->q35_y, s, C, V->q35_snap + (size_t) li * state_n);
+            }
+            for (int t = 0; t < T && !wrows; ++t) {
                 q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
                 nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                              g.nc_decay_min, V->q35_z + (size_t) t * DI, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state,
@@ -2929,7 +2954,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             // columns (moe_gate_up_cols / moe_down_cols: a column's blocks as its own launch's), or a column at a time
             // when the columns share a scratch set (a fetch would land on another column's experts)
             // (the CPU lane's share of the columns: queued by the routes - win_more - and answered together)
-            for (int t = 0; t < T && own && !forked; ++t)
+            if (own && !forked) routes();
+            for (int t = 0; t < T && own && !forked && !routed; ++t)
                 nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
                              T - 1 - t);
             if (!glm_mvn(&sd, 1, T, s)) { err = "nemochonk verify: the shared expert's down"; return false; }
@@ -2963,6 +2989,9 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                     for (int t = 0; t < T; ++t) gf::moe_cpu_wait(V->md[(size_t) t], X, yl + (size_t) t * X, s, 1, g.n_exp_used);
                 }
                 if (F->prof_on) F->mark("vn_cpu_wait");
+                if (wrows && quant(Ly.nc_lat_up.type)) {   // (lat / latq: read last by the routes and the up product)
+                    if (!nc_moe_up_rows(il, yl, lat, (void*) latq, V->sh_out, V->ffn, T, err)) return false;
+                } else
                 for (int t = 0; t < T; ++t)
                     if (!nc_moe_up(il, yl + (size_t) t * X, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err, true)) return false;
             }
@@ -2995,7 +3024,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     return true;
 }
 
-// nemochonk: the GDP states and conv rows back to as before the window, then the kept columns replayed from their
+// nemochonk: the GDP states and conv rows back to as before the window (STRATA_NC_WIN_ROWS: as after its first column,
+// which is always kept), then the other kept columns replayed from their
 // projections (the token path's conv_silu_step / gdp_step in order) - the MQA layers' K / V and key rows past the
 // kept columns are written over before they are read
 void Glm5Model::verify_rewind_nc(int kept) {
@@ -3014,7 +3044,7 @@ void Glm5Model::verify_rewind_nc(int kept) {
         cudaMemcpyAsync(Ly.gdn_conv, V->q35_csnap + (size_t) li * conv_n, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         const float* proj = V->q35_qkv + (size_t) li * TM * C;
         const float* ba = V->q35_rows + (size_t) li * TM * C;
-        for (int t = 0; t < kept; ++t) {   // (the output gate: any - only the state is kept)
+        for (int t = nc_win_rows_ ? 1 : 0; t < kept; ++t) {   // (the output gate: any - only the state is kept)
             q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
             nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                          g.nc_decay_min, V->q35_z, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state, V->q35_y, s);

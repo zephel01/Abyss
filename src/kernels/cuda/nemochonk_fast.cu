@@ -245,7 +245,9 @@ __global__ void __launch_bounds__(kGdpD) gdp_scan_kernel(const float* __restrict
                                                          const float* __restrict__ dt_bias, const float* __restrict__ ssm_a,
                                                          float decay_min, const float* __restrict__ gate_raw,
                                                          const float* __restrict__ norm_w, float eps, int H, int steps,
-                                                         int T, float* __restrict__ state, float* __restrict__ y) {
+                                                         int T, float* __restrict__ state, float* __restrict__ y, int bs,
+                                                         float* __restrict__ save) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
     constexpr int D = kGdpD, V = kGdpV, HALF = D / 2;
     __shared__ float sred[32];
     __shared__ float qs[D], ks[kGdpMaxSteps][D], part[2][V];
@@ -271,7 +273,7 @@ __global__ void __launch_bounds__(kGdpD) gdp_scan_kernel(const float* __restrict
         __syncthreads();
         float g;
         {
-            const float a = alpha_raw[(size_t) tok * H + h] + dtb;
+            const float a = alpha_raw[(size_t) tok * (bs ? bs : H) + h] + dtb;
             g = (a > 20.0f ? a : log1pf(expf(a))) * sa;
             if (decay_min < 0.0f) g = fminf(fmaxf(g, decay_min), 0.0f);
         }
@@ -279,7 +281,7 @@ __global__ void __launch_bounds__(kGdpD) gdp_scan_kernel(const float* __restrict
 #pragma unroll
         for (int j = 0; j < HALF; ++j) sr[j] = sr[j] * dec;
         const float* vbase = mx + (size_t) H * D * (1 + steps);
-        const float* br = beta_raw + (size_t) tok * H * steps;
+        const float* br = beta_raw + (size_t) tok * (bs ? bs : H * steps);
         for (int r = 0; r < steps; ++r) {
             float dot = 0.0f;
 #pragma unroll
@@ -305,10 +307,40 @@ __global__ void __launch_bounds__(kGdpD) gdp_scan_kernel(const float* __restrict
         const float ss = block_sum(o * o, sred);
         if (half == 0)
             y[(size_t) tok * H * V + (size_t) h * V + v] = o * rsqrtf(ss / (float) V + eps) * norm_w[(size_t) h * V + v];
+        if (tok == 0 && save != nullptr) {   // (a window's rewind: the state after its first row)
+            float* sv = save + ((size_t) h * V + v) * D + c0;
+#pragma unroll
+            for (int j = 0; j < HALF; ++j) sv[j] = sr[j];
+        }
         __syncthreads();   // (qs / ks / part are read before the next row writes them)
     }
 #pragma unroll
     for (int j = 0; j < HALF; ++j) row[j] = sr[j];
+}
+
+// qwen35_fast's conv_silu_step over T rows in order (a thread a channel, the same sums), save: the state after row 0
+__global__ void __launch_bounds__(256) conv_silu_steps_kernel(float* __restrict__ cs, const float* __restrict__ x,
+                                                              const float* __restrict__ kW, float* __restrict__ out, int C,
+                                                              int dc, int T, float* __restrict__ save) {
+    STRATA_PDL_ENTRY();   // (pdl.hpp: before any global access)
+    const int c = blockIdx.x * 256 + threadIdx.x;
+    if (c >= C) return;
+    float* st = cs + (size_t) c * (dc - 1);
+    const float* w = kW + (size_t) c * dc;
+    float v[8];
+    for (int i = 0; i < dc - 1; ++i) v[i] = st[i];
+    for (int t = 0; t < T; ++t) {
+        const float in = x[(size_t) t * C + c];
+        float acc = 0.0f;
+        for (int i = 0; i < dc - 1; ++i) acc += v[i] * w[i];
+        acc += in * w[dc - 1];
+        out[(size_t) t * C + c] = silu(acc);
+        for (int i = 0; i < dc - 2; ++i) v[i] = v[i + 1];
+        v[dc - 2] = in;
+        if (t == 0 && save != nullptr)
+            for (int i = 0; i < dc - 1; ++i) save[(size_t) c * (dc - 1) + i] = v[i];
+    }
+    for (int i = 0; i < dc - 1; ++i) st[i] = v[i];
 }
 
 // LayerNorm (ggml_norm: the mean, the variance of the centred values, 1 / sqrt(var + eps)) * w + b, a row a block
@@ -832,16 +864,27 @@ void hc_write_rows(float* R, int ldr, const float* M, const float* w, const floa
 
 void gdp_scan(const float* mixed, int C, const float* beta_raw, const float* alpha_raw, const float* dt_bias,
               const float* ssm_a, float decay_min, const float* gate_raw, const float* norm_w, float eps, int heads,
-              int steps, int T, float* state, float* y, cudaStream_t s) {
+              int steps, int T, float* state, float* y, cudaStream_t s, int bstride, float* save) {
     if (T <= 0) return;
     if (steps < 1 || steps > kGdpMaxSteps || heads < 1) {
         g_errors.fetch_add(1);
         std::fprintf(stderr, "nemochonk_fast gdp_scan: %d heads, %d steps\n", heads, steps);
         return;
     }
-    gdp_scan_kernel<<<heads, kGdpD, 0, s>>>(mixed, C, beta_raw, alpha_raw, dt_bias, ssm_a, decay_min, gate_raw, norm_w,
-                                            eps, heads, steps, T, state, y);
+    pdl_launch(gdp_scan_kernel, heads, kGdpD, 0, s, mixed, C, beta_raw, alpha_raw, dt_bias, ssm_a, decay_min, gate_raw, norm_w,
+               eps, heads, steps, T, state, y, bstride, save);
     check("gdp_scan");
+}
+
+void conv_silu_steps(float* conv_state, const float* x, const float* kW, int C, int d_conv, int T, float* out, float* save,
+                     cudaStream_t s) {
+    if (d_conv < 2 || d_conv > 9) {
+        g_errors.fetch_add(1);
+        std::fprintf(stderr, "nemochonk_fast conv_silu_steps: a conv of %d\n", d_conv);
+        return;
+    }
+    pdl_launch(conv_silu_steps_kernel, (C + 255) / 256, 256, 0, s, conv_state, x, kW, out, C, d_conv, T, save);
+    check("conv_silu_steps");
 }
 
 void idx_key_rows(const float* raw, const float* w, const float* b, float eps, int n, int T, uint16_t* keys,

@@ -1249,6 +1249,9 @@ public:
     bool nc_head2_made_ = false;
     float* nc_sp_part_ = nullptr;   // STRATA_NC_SPARSE: fp4_sparse_down's scratch
     unsigned* nc_sp_cnt_ = nullptr;
+    float* nc_win_h_ = nullptr;   // a verify window's conv rows [8][nc_conv_ch] (in nc_sp_part_'s block)
+    bool nc_win_rows_ = false;    // ... its GDP snapshots hold the states after the first column
+    bool nc_moe_up_rows(int il, const float* yl, float* ylr, void* ylq, const float* sh_out, float* ffn, int T, std::string& err);
     bool nc_head2(const void* xq, int T, float* y, cudaStream_t s);   // false: the whole head instead
     bool nc_fork_on();             // the second stream made, STRATA_NC_FORK
     bool nc_moe_fork(int il, std::string& err);   // the router, the route on cs; the experts to moe_down on nc_side
