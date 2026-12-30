@@ -14,6 +14,7 @@ mv() splits a small Q8_0 matrix four warps a row - so the windows parted from sp
 import argparse
 import json
 import math
+import re
 import os
 import subprocess
 import sys
@@ -79,8 +80,13 @@ def _done_info(done):
         return None, "malformed completion terminal"
     if len(fields) < 6:
         return None, "malformed DONE: expected generated, prompt, timing and finish fields"
-    if any(not value.isdigit() for value in fields[1:3] + fields[6:]):
+    if any(not re.fullmatch(r"[0-9]+", value) for value in fields[1:3] + fields[6:]):
         return None, "malformed DONE integer field"
+    if fields[5] not in ("stop", "length", "cancel"):
+        return None, "malformed DONE finish field"
+    if (not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[3])
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[4])):
+        return None, "malformed DONE timing field"
     try:
         generated, prompt = int(fields[1]), int(fields[2])
         prompt_ms, decode_ms = float(fields[3]), float(fields[4])
@@ -151,7 +157,7 @@ def run_engine(exe, args, cwd, env, ids, reps, max_new, log):
                 if len(fields) != 2:
                     parse_error = "malformed T line"
                     continue
-                if not fields[1].isdigit():
+                if not fields[1].isascii() or not fields[1].isdigit():
                     parse_error = "malformed T token id"
                     continue
                 toks.append(int(fields[1]))
@@ -200,6 +206,9 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     prompt_keys = [k for k in a.prompts.split(",") if k]
+    if a.max_new <= 0:
+        print("no meaningful comparisons: --max-new must be positive", file=sys.stderr)
+        return 1
     if a.reps <= 0:
         print("no meaningful comparisons: --reps must be positive", file=sys.stderr)
         return 1

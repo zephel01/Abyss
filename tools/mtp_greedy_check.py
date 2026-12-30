@@ -13,6 +13,7 @@ the window columns' expert weights; the answers parted at tokens 2-29, 1-3 witho
 import argparse
 import json
 import math
+import re
 import os
 import subprocess
 import sys
@@ -58,8 +59,13 @@ def _done_info(done):
         return None, "malformed completion terminal"
     if len(fields) < 6:
         return None, "malformed DONE: expected generated, prompt, timing and finish fields"
-    if any(not value.isdigit() for value in fields[1:3] + fields[6:]):
+    if any(not re.fullmatch(r"[0-9]+", value) for value in fields[1:3] + fields[6:]):
         return None, "malformed DONE integer field"
+    if fields[5] not in ("stop", "length", "cancel"):
+        return None, "malformed DONE finish field"
+    if (not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[3])
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[4])):
+        return None, "malformed DONE timing field"
     try:
         generated, prompt = int(fields[1]), int(fields[2])
         prompt_ms, decode_ms = float(fields[3]), float(fields[4])
@@ -130,7 +136,7 @@ def engine_run(exe, args, cwd, env, prompts_ids, max_new, label, ref=False):
                 if len(fields) != 2:
                     parse_error = "malformed T line"
                     continue
-                if not fields[1].isdigit():
+                if not fields[1].isascii() or not fields[1].isdigit():
                     parse_error = "malformed T token id"
                     continue
                 toks.append(int(fields[1]))
@@ -176,6 +182,9 @@ def main():
     ap.add_argument("--self", action="store_true",
                     help="no drafter-off engine: each run's answers against its own GEN spec=0 answers")
     a = ap.parse_args()
+    if a.max_new <= 0:
+        print("no meaningful comparisons: --max-new must be positive", file=sys.stderr)
+        return 1
     cfg = json.loads(Path(a.config).read_text())
     exe = a.exe or cfg["exe"]
     tdir = Path(cfg["tokenizer"])

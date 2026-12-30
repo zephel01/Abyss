@@ -175,6 +175,19 @@ class MainTests(unittest.TestCase):
         self.assertIn("zero modes", error)
         self.assertEqual(engine.call_count, 0)
 
+    def test_zero_max_new_is_failure(self):
+        rc, _, error, engine = self.run_main(["--max-new", "0", "--prompts", "code"], [])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("max-new", error)
+        self.assertEqual(engine.call_count, 0)
+
+    def test_cross_mode_spec_zero_difference_fails(self):
+        first = {"code": {"on": [completion()], "ref": completion()}}
+        second = {"code": {"on": [completion([99, 12, 13])], "ref": completion([99, 12, 13])}}
+        rc, output, _, _ = self.run_main(["--reps", "1", "--prompts", "code", "--mtp", "draft"], [first, second])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("spec=0 parts from none's at 0", output)
+
 
 class WireTests(unittest.TestCase):
     def run_wire(self, lines):
@@ -196,6 +209,10 @@ class WireTests(unittest.TestCase):
         ])["q"]
         self.assertIsNotNone(check.completion_error(result["on"][0]))
         self.assertIsNone(check.completion_error(result["ref"]))
+
+        result = self.run_wire(["READY\n", "T ²\n", "DONE 0 0 0 1 stop\n"])["q"]
+        self.assertIn("malformed T", result["on"][0]["parse_error"])
+        self.assertIsNotNone(check.completion_error(result["on"][0]))
 
 
 if __name__ == "__main__":

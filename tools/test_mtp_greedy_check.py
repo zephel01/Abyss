@@ -187,6 +187,12 @@ class MainTests(unittest.TestCase):
         self.assertIn("no meaningful comparisons", output)
         self.assertEqual(engine.call_count, 0)
 
+    def test_zero_max_new_is_failure(self):
+        rc, _, error, engine = self.run_main(["--max-new", "0"], [])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("max-new", error)
+        self.assertEqual(engine.call_count, 0)
+
 
 class WireTests(unittest.TestCase):
     def run_wire(self, lines):
@@ -206,6 +212,10 @@ class WireTests(unittest.TestCase):
         self.assertIsNotNone(check.completion_error(result))
 
         result = self.run_wire(["READY\n", "T\n", "DONE 0 0 0 1 stop\n"])
+        self.assertIn("malformed T", result["parse_error"])
+        self.assertIsNotNone(check.completion_error(result))
+
+        result = self.run_wire(["READY\n", "T ²\n", "DONE 0 0 0 1 stop\n"])
         self.assertIn("malformed T", result["parse_error"])
         self.assertIsNotNone(check.completion_error(result))
 
