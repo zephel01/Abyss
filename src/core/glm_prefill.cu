@@ -1345,6 +1345,11 @@ static std::pair<int64_t, int64_t> weight_scratch(const Glm5Geometry& g, bool ha
         w32 = std::max<int64_t>({w32, (int64_t) g.n_head * g.kv_lora * g.qk_nope, (int64_t) g.n_head * g.v_head * g.kv_lora});
     int64_t w16 = std::max<int64_t>((int64_t) g.d_inner() * E, (int64_t) 2048 * E);
     if (deq) w16 = std::max<int64_t>(w16, ((int64_t) 2 * g.n_ff_exp + kDqRows) * E);
+    // nemochonk's MXFP4 downs, held as 32-column groups, back to rows as many experts at once (STRATA_NC_ROWS_AT_ONCE)
+    if (g.nc) {
+        static const int n = [] { const char* v = getenv("STRATA_NC_ROWS_AT_ONCE"); return v != nullptr && v[0] ? std::clamp(std::atoi(v), 1, 512) : 32; }();
+        w16 = std::max<int64_t>(w16, (int64_t) n * g.exp_dim() * g.n_ff_exp * 17 / 64);
+    }
 #if defined(STRATA_USE_HIP)
     if (has_dsa)   // the MLA products' FP16 copy of wk_b / wv_b
         w16 = std::max<int64_t>({w16, (int64_t) g.n_head * g.kv_lora * g.qk_nope, (int64_t) g.n_head * g.v_head * g.kv_lora});
