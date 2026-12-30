@@ -807,6 +807,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # the unified-memory pool/RAM-tier sizing policy (host only)
   add_executable(glm_memory_test tests/glm_memory_test.cpp)
   add_test(NAME glm_memory_test COMMAND glm_memory_test)
+
   add_executable(glm_pack_test src/core/glm_pack_test.cpp)
   target_include_directories(glm_pack_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(glm_pack_test PRIVATE ${_strata_gpu_glm_libs} ${_strata_gpu_runtime_target})
@@ -1467,6 +1468,11 @@ if(STRATA_BUILD_TESTS)
     add_executable(dequant_bf16_test src/kernels/dequant_bf16_test.cpp)
     target_link_libraries(dequant_bf16_test PRIVATE strata_kernels strata_artifact ${_strata_gpu_runtime_target})
   endif()
+
+  # Host numeric comparison boundary checks (empty, unequal, NaN/infinity, zero-only output).
+  add_executable(numeric_compare_test tests/numeric_compare_test.cpp)
+  target_include_directories(numeric_compare_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME numeric_compare_test COMMAND numeric_compare_test)
 
   if(STRATA_X86)   # (the VNNI kernel against itself: refuses a CPU without it, so not built where it never runs)
     add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)

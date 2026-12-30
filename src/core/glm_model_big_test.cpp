@@ -17,6 +17,7 @@
 // Fixtures: the GGUF is generated into the build tree by glm_model_big_gen; the expectation
 // (vocab, T) float32 dump is committed at data/glm5-big-dumps/.
 #include "strata/core/glm_model.hpp"
+#include "strata/core/numeric_compare.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -42,9 +43,9 @@ size_t argmax(const std::vector<float>& v) {
 }
 
 double max_abs(const std::vector<float>& a, const std::vector<float>& b) {
-    double m = 0.0;
-    for (size_t i = 0; i < a.size() && i < b.size(); ++i) m = std::max(m, (double) std::fabs(a[i] - b[i]));
-    return m;
+    auto c = strata::core::numeric_compare::max_abs_checked(a, b);
+    require(c.ok, "max_abs: " + c.error);
+    return c.max_abs;
 }
 
 double kl(const std::vector<float>& a, const std::vector<float>& b) {
@@ -112,6 +113,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    require(strata::core::numeric_compare::has_nonzero(streamed), "streamed logits are all zero");
     if (dump_out) {
         FILE* f = std::fopen(dump_out, "wb");
         require(f != nullptr, "cannot write the streamed dump");
@@ -154,6 +156,7 @@ int main(int argc, char** argv) {
         require(std::fread(oracle.data(), sizeof(float), oracle.size(), f) == oracle.size(),
                 "short read on " + expect);
         std::fclose(f);
+        require(strata::core::numeric_compare::all_finite(oracle), "non-finite value in oracle dump");
     }
     std::vector<double> kls(T);
     std::vector<double> maxd(T);

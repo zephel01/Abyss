@@ -14,6 +14,7 @@
 //      greedy chain for the CURRENT dump - computed at run time from the dump's own columns,
 //      never a constant (a Phase-1 chain hardcoded here went stale when the oracle was repaired).
 #include "strata/core/glm_model.hpp"
+#include "strata/core/numeric_compare.hpp"
 
 #include <cuda_runtime.h>
 
@@ -40,19 +41,20 @@ std::vector<float> load_logits(const std::string& path, size_t vocab, size_t T) 
     require(f != nullptr, "cannot open " + path);
     require(std::fread(v.data(), sizeof(float), v.size(), f) == v.size(), "short read on " + path);
     std::fclose(f);
+    require(strata::core::numeric_compare::all_finite(v), "non-finite value in dump " + path);
     return v;
 }
 
 double max_abs(const std::vector<float>& a, const std::vector<float>& b) {
-    double m = 0.0;
-    for (size_t i = 0; i < a.size() && i < b.size(); ++i) m = std::max(m, (double) std::fabs(a[i] - b[i]));
-    return m;
+    auto c = strata::core::numeric_compare::max_abs_checked(a, b);
+    require(c.ok, "max_abs: " + c.error);
+    return c.max_abs;
 }
 
 double max_abs(const float* a, const float* b, size_t n) {
-    double m = 0.0;
-    for (size_t i = 0; i < n; ++i) m = std::max(m, (double) std::fabs(a[i] - b[i]));
-    return m;
+    auto c = strata::core::numeric_compare::max_abs_checked(a, b, n);
+    require(c.ok, "max_abs: " + c.error);
+    return c.max_abs;
 }
 
 size_t argmax(const std::vector<float>& v) {
@@ -94,6 +96,8 @@ int main(int argc, char** argv) {
     std::vector<float> batched;
     require(model.forward(prompt, batched, err), "batched forward: " + err);
     const std::vector<float> oracle_last(oracle.begin() + (long) V * (long) (T - 1), oracle.end());
+    require(strata::core::numeric_compare::has_nonzero(batched), "batched logits are all zero");
+    require(strata::core::numeric_compare::has_nonzero(oracle_last), "oracle last column is all zero");
     const double d_batched = max_abs(batched, oracle_last);
     require(d_batched < 2e-3, "batched logits diverge from ref/glm.py (" + std::to_string(d_batched) + ")");
 
@@ -103,12 +107,15 @@ int main(int argc, char** argv) {
         std::vector<float> pref;
         require(model.forward(std::vector<int32_t>(prompt.begin(), prompt.begin() + (long) t), pref, err),
                 "prefix forward: " + err);
-        const size_t am = argmax(pref);
         const float* col = oracle.data() + V * (t - 1);
-        const size_t om = argmax(std::vector<float>(col, col + V));
+        const std::vector<float> oracle_col(col, col + V);
+        auto cmp = strata::core::numeric_compare::max_abs_checked(pref, oracle_col);
+        require(cmp.ok, "prefix " + std::to_string(t) + ": " + cmp.error);
+        require(strata::core::numeric_compare::has_nonzero(pref), "prefix logits are all zero");
+        const size_t am = argmax(pref);
+        const size_t om = argmax(oracle_col);
         if (am != om)
-            std::fprintf(stderr, "dbg prefix %zu: argmax %zu vs %zu, maxdiff %.3e\n", t, am, om,
-                         max_abs(pref, std::vector<float>(col, col + V)));
+            std::fprintf(stderr, "dbg prefix %zu: argmax %zu vs %zu, maxdiff %.3e\n", t, am, om, cmp.max_abs);
         require(am == om, "prefix " + std::to_string(t) + " argmax differs from the oracle");
     }
 
@@ -120,6 +127,7 @@ int main(int argc, char** argv) {
         require(model.forward({tok}, one, err), "streamed forward: " + err);
         streamed = std::move(one);
     }
+    require(strata::core::numeric_compare::has_nonzero(streamed), "streamed logits are all zero");
     const double d_stream = max_abs(streamed, batched);
     require(d_stream < 1e-5, "streamed and batched logits differ (" + std::to_string(d_stream) + ")");
 
@@ -147,6 +155,7 @@ int main(int argc, char** argv) {
         std::vector<float> lg;
         require(model.forward(std::vector<int32_t>(tokens12.begin(), tokens12.begin() + (long) t), lg, err),
                 "12-token forward: " + err);
+        require(strata::core::numeric_compare::has_nonzero(lg), "12-token logits are all zero");
         worst12 = std::max(worst12, max_abs(lg.data(), oracle12.data() + V * (t - 1), V));
         if (t >= T)
             greedy.push_back((int32_t) argmax(lg));   // columns 8..11: the greedy chain
@@ -163,6 +172,7 @@ int main(int argc, char** argv) {
     double worst_cont = 0.0;
     for (size_t t = T; t < T12; ++t) {
         require(model.forward({tokens12[t]}, cont, err), "continuation forward: " + err);
+        require(strata::core::numeric_compare::has_nonzero(cont), "continuation logits are all zero");
         worst_cont = std::max(worst_cont, max_abs(cont.data(), oracle12.data() + V * t, V));
     }
     require(worst_cont < 2e-3, "continuation logits diverge from the oracle (" + std::to_string(worst_cont) + ")");
