@@ -3383,12 +3383,12 @@ bool Glm5Model::q4x_mix_cols(float* R, int T, const float* norm, const WSlot& do
                     return m > 0 ? d / m : d;
                 };
                 const auto q2 = host((const float*) xq, q1.size());
-                int far = 0, off = 0;
+                int most = 0, off = 0;
                 for (size_t k = 0; k < q1.size(); ++k)
                     if (k % 9 != 0)
-                        for (int b = 0; b < 4; ++b) { const int e = std::abs((int) ((const int8_t*) &q1[k])[b] - (int) ((const int8_t*) &q2[k])[b]); far = std::max(far, e); off += e != 0; }
+                        for (int b = 0; b < 4; ++b) { const int e = std::abs((int) ((const int8_t*) &q1[k])[b] - (int) ((const int8_t*) &q2[k])[b]); most = std::max(most, e); off += e != 0; }
                 std::fprintf(stderr, "hc_chain check slot %d T%d: R %.1e x %.1e inject %.1e q8 codes off %d of %d, by %d at most\n", a.slot, T,
-                             rel(R1, host(R, R1.size())), rel(x1, host(x, x1.size())), inj_out != nullptr ? rel(i1, host(inj_out, i1.size())) : 0.0, off, T * E, far);
+                             rel(R1, host(R, R1.size())), rel(x1, host(x, x1.size())), inj_out != nullptr ? rel(i1, host(inj_out, i1.size())) : 0.0, off, T * E, most);
                 return true;
             }
             if (!q35::hc_chain(a, s)) { err = "qwen4exp verify: the hyper-connection's launch"; return false; }
