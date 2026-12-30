@@ -145,8 +145,8 @@ class FakeChildren:
         """Check production reaped its child before teardown cleanup can hide a leak."""
         targets = [child] if child is not None else self.processes
         for process in targets:
-            if process.poll() is None:
-                raise AssertionError("a fake engine child is still running")
+            if process.returncode is None:
+                raise AssertionError("a fake engine child was not reaped by production")
 
 
 class FakeEngineTests(unittest.TestCase):
@@ -247,17 +247,19 @@ class FakeEngineTests(unittest.TestCase):
         e = self.engine()
         child = e.proc
         e.close()
-        self.assertEqual(child.wait(timeout=5), 0)
         self.children.assert_exited(child)
+        self.assertEqual(child.wait(timeout=5), 0)
         self._tmp.cleanup()
         self.assertFalse(self.tmp.exists())
 
     def test_close_kills_an_engine_that_ignores_quit(self):
         e = self.engine("ignore-quit")
+        child = e.proc
         with mock.patch.dict(os.environ, {"STRATA_ENGINE_QUIT_S": "1"}):
             t0 = time.monotonic()
             e.close()
-        self.assertIsNotNone(e.proc.wait(timeout=5))
+        self.children.assert_exited(child)
+        self.assertIsNotNone(child.wait(timeout=5))
         self.assertLess(time.monotonic() - t0, 10)
 
     def test_a_stopped_request_whose_engine_goes_silent_is_ended(self):
@@ -269,8 +271,8 @@ class FakeEngineTests(unittest.TestCase):
             gen.close()                                   # the consumer stops early: STOP, then the drain
         self.assertLess(time.monotonic() - t0, 30)
         self.assertIn("STOP", self.lines())
+        self.children.assert_exited(e.proc)
         self.assertFalse(e.alive(), "the silent engine should have been ended")
-        self.assertIsNotNone(e.proc.poll(), "the silent engine process should have exited")
 
     def test_a_cancelled_request_drains_to_done(self):
         e = self.engine()
@@ -289,7 +291,6 @@ class FakeEngineTests(unittest.TestCase):
         self.assertIn("STRATA_ENGINE_START_S", str(cm.exception))
         self.assertLess(time.monotonic() - t0, 10)
         child = self.children.processes[-1]
-        self.assertIsNotNone(child.poll(), "the failed startup left its child running")
         self.children.assert_exited(child)
         self._tmp.cleanup()
         self.assertFalse(self.tmp.exists(), "the failed startup left its temporary directory")

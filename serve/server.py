@@ -1442,6 +1442,10 @@ class StrataEngine:
         except Exception:
             print(f"[abyss] the engine did not end within {wait:.0f} s: stopped", flush=True)
             self.proc.kill()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                print("[abyss] the engine is still running after a forced stop", flush=True)
 
 
 class Vision:

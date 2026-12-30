@@ -115,8 +115,8 @@ class FakeChildren:
         """Check production reaped its child before teardown cleanup can hide a leak."""
         targets = [child] if child is not None else self.processes
         for process in targets:
-            if process.poll() is None:
-                raise AssertionError("a fake engine child is still running")
+            if process.returncode is None:
+                raise AssertionError("a fake engine child was not reaped by production")
 
 
 class ParallelEngineTests(unittest.TestCase):
@@ -194,8 +194,8 @@ class ParallelEngineTests(unittest.TestCase):
     def test_quit_reaps_the_child_and_releases_the_tempdir(self):
         child = self.e.proc
         self.e.close()
-        self.assertEqual(child.wait(timeout=5), 0)
         self.children.assert_exited(child)
+        self.assertEqual(child.wait(timeout=5), 0)
         self._tmp.cleanup()
         self.assertFalse(self.tmp.exists())
 
@@ -208,7 +208,6 @@ class ParallelEngineTests(unittest.TestCase):
         self.assertIn("STRATA_ENGINE_START_S", str(cm.exception))
         self.assertLess(time.monotonic() - t0, 10)
         child = self.children.processes[-1]
-        self.assertIsNotNone(child.poll(), "the failed parallel startup left its child running")
         self.children.assert_exited(child)
 
 
