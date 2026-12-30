@@ -249,6 +249,29 @@ float dot_q2_0(int n, const void* vx, const void* vy) {
     return sumf;
 }
 
+// Q1_0 (128 values, a sign bit each) against four Q8_0 blocks, as ggml's AVX2 dot sums them: eight lanes of four
+// values, the four Q8_0 blocks into a weight block's lanes (the first a product, the rest fused), then its scale fused
+float dot_q1_0(int n, const void* vx, const void* vy) {
+    const block_q1_0* x = (const block_q1_0*) vx;
+    const block_q8_0* y = (const block_q8_0*) vy;
+    Acc8 acc;
+    for (int i = 0; i < n / 128; ++i) {
+        float blk[8];
+        for (int k = 0; k < 4; ++k) {
+            const block_q8_0& b = y[4 * i + k];
+            const float d = h2f(b.d);
+            for (int l = 0; l < 8; ++l) {
+                int32_t s = 0;
+                for (int j = 4 * l; j < 4 * l + 4; ++j) s += (x[i].qs[4 * k + j / 8] >> (j % 8)) & 1 ? b.qs[j] : -b.qs[j];
+                blk[l] = k == 0 ? d * (float) s : std::fma(d, (float) s, blk[l]);
+            }
+        }
+        const float d0 = h2f(x[i].d);
+        for (int l = 0; l < 8; ++l) acc.a[l] = std::fma(d0, blk[l], acc.a[l]);
+    }
+    return acc.hsum();
+}
+
 // ---------------- 256-value formats against Q8_K
 inline void k4_scale_min(int j, const uint8_t* q, int& sc, int& m) {
     if (j < 4) { sc = q[j] & 63; m = q[j + 4] & 63; }
@@ -555,6 +578,7 @@ float dot(int type, int n, const void* w, const void* a) {
         case 39: return dot_kv_pairs<true>(n, w, a);
         case 40: return dot_nvfp4(n, w, a);
         case 42: return dot_q2_0(n, w, a);
+        case 41: return dot_q1_0(n, w, a);
         default: return NAN;
     }
 }

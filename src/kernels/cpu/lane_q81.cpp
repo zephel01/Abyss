@@ -564,6 +564,17 @@ float dw42(const uint8_t* row, int kbx, int iqs, const XB& x) {
     return half_of(&b->d) * x.d * (float) sumi;
 }
 
+// Q1_0: 128 sign bits and an f16 d (1: +d, 0: -d), a call a q8_1 block (iqs 0..3): the device's dw<41>
+float dw41(const uint8_t* row, int kbx, int iqs, const XB& x) {
+    const block_q1_0* b = (const block_q1_0*) row + kbx;
+    int sumi = 0;
+    for (int i = 0; i < 32; ++i) {
+        const int v = (int8_t) ((const uint8_t*) x.u)[i];
+        sumi += (b->qs[4 * iqs + i / 8] >> (i % 8)) & 1 ? v : -v;
+    }
+    return half_of(&b->d) * x.d * (float) sumi;
+}
+
 // PTQ1_0 (PrismML's Ternary Bonsai): 128 trits in 28 bytes - qs[24] (five a byte), qh[2] (four), f16 d; trit n of
 // byte q is ((uint8) (q 3^n) 3) >> 8, value - 1; qs[0..16) hold values 16 n + m, qs[16..24) 80 + 8 n + m, qh[h]
 // 120 + 2 n + h.  A call: q8_1 block iqs (values 32 iqs ..), the device's dw<143> (an exact integer sum, d d8 sum)
@@ -614,6 +625,7 @@ bool fmt_of(int t, Fmt& f) {
         case 3: f = {32, 1, 1, sizeof(block_q4_1)}; return true;
         case 30: f = {32, 1, 1, 64}; return true;
         case 42: f = {64, 2, 1, sizeof(block_q2_0)}; return true;
+        case 41: f = {128, 4, 1, sizeof(block_q1_0)}; return true;
         case 143: f = {128, 4, 1, 28}; return true;
         default: return false;
     }
@@ -645,6 +657,7 @@ float call(int t, const uint8_t* row, const XB* y, int kbx, int iqs) {
         case 3: return dw3(row, kbx, y[0]);
         case 30: return dw30(row, kbx, y[0]);
         case 42: return dw42(row, kbx, iqs, y[iqs]);
+        case 41: return dw41(row, kbx, iqs, y[iqs]);
         case 143: return dw143(row, kbx, iqs, y[iqs]);
         default: return 0.0f;
     }
@@ -822,7 +835,7 @@ bool lane_q81_dev_order(int t) noexcept {
     if (avx512 && lane_q81_vbmi_type(t)) return t != 19 && t != 29;
     if (avx2 && lane_q81_avx2_type(t))
         return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 22 || t == 23 || t == 39 || t == 6 ||
-               t == 42;
+               t == 42 || t == 41;
 #endif
     (void) t;
     return false;

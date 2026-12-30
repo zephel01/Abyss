@@ -1772,6 +1772,15 @@ class Vision:
             self.proc.kill()
 
 
+def vision_off(vcfg: dict) -> str | None:
+    """Why this encoder cannot run where the config (or a refused loan) puts it: abyss-vision has no CPU path - it
+    ignores a missing --gpu and would hold GPU memory the model has not lent for as long as the server runs.  None: it can run ("resident": true keeps it on the GPU by choice; strata-vision reads on the CPU)."""
+    if Path(vcfg["exe"]).name.startswith("abyss-vision") and not vcfg.get("gpu") and not vcfg.get("resident"):
+        return ("images are off on this server: abyss-vision runs on the GPU only, and the model has no GPU memory to "
+                "lend it here (\"resident\": true in the vision config keeps it on the GPU beside the model)")
+    return None
+
+
 def vision_lazy(cfg: dict, vcfg: dict | None) -> bool:
     """Whether the encoder starts per request and stops after it: explicit `lazy` wins; the native dsv41 encoder
     defaults to lazy on AMD/HIP cards unless the config explicitly asks for a resident encoder.  Other encoders
@@ -2251,6 +2260,7 @@ class Service:
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool | None = None):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
+        self.vision_off: str | None = None   # why a configured image encoder is not running (main())
         # a message's special-token text stays text (ContentGuard); a template that splits a turn's reasoning off at
         # its </think> still sees the marker in an assistant's content, and so do the model's own tags (ContentGuard)
         self.guard = ContentGuard(getattr(tokenizer, "special_tokens", None) or {},
@@ -2915,6 +2925,8 @@ class Service:
         self.embeddings.path = None
         if images:
             if self.vision is None:
+                if self.vision_off:
+                    raise ValueError(self.vision_off)
                 raise ValueError("this server was started without the vision encoder (run setup again and choose "
                                  "'vision'), so it cannot read images")
             # the template's image markers: GLM-5.3 writes <|begin_of_image|><|image|><|end_of_image|>, Qwen
@@ -5652,6 +5664,7 @@ def main() -> int:
         import strata_tokenizer as ST
         tok = ST.Tokenizer.from_dir(tpath)              # with the pack's own pre-tokenizer (GLM: glm4, #27)
     hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
+    off = None                                          # why a configured image encoder is not running
     if a.engine == "strata":
         if not cfg:
             ap.error("--engine strata needs --config")
@@ -5687,7 +5700,9 @@ def main() -> int:
                 engine_env = dict(env, STRATA_GLM_VISION_LEND_MB=str((fp[1] >> 20) + 1))
                 print(f"[abyss] images: the vision encoder needs {fp[1] / 2**30:.2f} GB on this GPU at up to {fp[0]} "
                       "image tokens", flush=True)
-        if vcfg and not on_demand and not lazy_vision:
+        if vcfg and not on_demand and (off := vision_off(vcfg)) is not None:
+            print(f"[abyss] {off}", flush=True)
+        elif vcfg and not on_demand and not lazy_vision:
             print("loading the vision encoder ...", flush=True)
             vision = Vision(vcfg, log=vlog, env=venv)
         print("loading the model (the first start takes a minute or two) ...", flush=True)
@@ -5704,10 +5719,14 @@ def main() -> int:
                 print(f"[abyss] images: the vision encoder starts when a picture arrives, in {lent / 2**30:.2f} GB "
                       "the model lends it", flush=True)
             else:   # the model's GPU memory is too small to lend that much (or an engine without lending)
-                print("[abyss] images: the model cannot lend the vision encoder its GPU memory here - the encoder "
-                      "runs on the CPU", flush=True)
-                vision = Vision(dict(vcfg, gpu=False), log=vlog, env=venv)
-        elif lazy_vision:
+                print("[abyss] images: the model cannot lend the vision encoder its GPU memory here", flush=True)
+                vcfg = dict(vcfg, gpu=False)
+                if (off := vision_off(vcfg)) is not None:
+                    print(f"[abyss] {off}", flush=True)
+                else:
+                    print("[abyss] images: the encoder runs on the CPU", flush=True)
+                    vision = Vision(vcfg, log=vlog, env=venv)
+        elif lazy_vision and vision_off(vcfg) is None:
             vision = Vision(vcfg, log=vlog, env=venv, start=False)
             print("[abyss] images: the vision encoder is lazy (starts with the first new picture, stops after the "
                   "request)", flush=True)
@@ -5735,6 +5754,7 @@ def main() -> int:
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=True if a.fit_max_tokens or cfg.get("fit_max_tokens") is True else
                   False if cfg.get("fit_max_tokens") is False else None)
+    svc.vision_off = off
     if cfg.get("reasoning_effort"):
         try:
             effort_kwargs(cfg["reasoning_effort"])

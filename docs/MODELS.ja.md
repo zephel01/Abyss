@@ -181,7 +181,7 @@ numpy の参照と、短いプロンプトで top-1 が一致（位置ごとの 
 
 Tencent の Hy4-flash の後継です（v1.3.297。Tencent Hy License 1.0）。構造・トークナイザー・チャットテンプレートは同じで重みだけが
 新しくなりました。セットアップは [Xylolabs/Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF) を
-コミット `0cfc1717` に固定します。NVIDIA、GPU 1 枚、ドラフターなし。画像も、Xylolabs の Hy4.1 用エンコーダー（`mmproj-Hy4.1-flash-BF16.gguf`、1.04 GB）で
+コミット `0cfc1717` に固定します。NVIDIA、GPU 1 枚、v1.3.322 から DFly2.1 の下書き役つき（下記）。画像も、Xylolabs の Hy4.1 用エンコーダー（`mmproj-Hy4.1-flash-BF16.gguf`、1.04 GB）で
 使えます。作りは Hy4 と同じですが重みが学習し直されているので、Hy4-flash のエンコーダーは代わりになりません。
 （新聞の見出しと日付、写真の説明を英語と日本語で確認）。ツール呼び出しも使えます（v1.3.297 から `hy4` でも）。
 
@@ -205,6 +205,20 @@ RAM 段 60 GB、思考なし:
 
 使用テストの差は誤差の範囲です。ただし、日本語の答えに英語の単語が混じる回数は、自作より多めです。KL の基準は BF16 の重みではなく、Engram の表を IQ4_NL にした Q8_0 です（どのファイルの表も同じ型）。
 日本語の部分はつながりのない Web の短文なので、この表の列どうしだけを比べてください。
+
+**下書き役と ISTA-DASLab の GSQ-RCO 版（v1.3.322）。** `./setup-deepseek.sh --model hy41-gsq --download-model` は
+[ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF)（コミット `3391f588`）から、選んだサイズのモデルと、
+全サイズ共通の Engram ファイル（126.7 GB、BF16、SSD から読む）を取得します。同じ配布元の DFly2.1 の下書き役（0.91 GB）は、これと `hy41` に入ります。残る
+トークンは本体のものです。RTX 5090 ＋ Ryzen 9 9950X（DDR5 2 チャンネル）、サーバー経由で 256 トークン、6 問の幾何平均。事実の問いは上の表と同じもので、下書きあり:
+
+| `--quant` | モデル | 生成 下書きなし → あり | プロンプト 4K / 32K | 日本語の事実、temp 0.9 / temp 0 | 暗証番号（3.3 万トークンまで） |
+| --- | --- | --- | --- | --- | --- |
+| `IQ2_XXS` | 44.4 GB | 66 → 121 tok/s | 2,720 / 3,140 tok/s | 198 中 183 / 99 中 90 | 7 中 7 |
+| `IQ2_S`（標準） | 54.1 GB | 62 → 99 tok/s | 2,500 / 3,060 tok/s | 198 中 183 / 99 中 95 | 7 中 7 |
+| `Q2_K_XL` | 58.9 GB | 73 → 89 tok/s | 2,640 / 3,530 tok/s | 198 中 187 / 99 中 97 | 7 中 7 |
+| `Q3_K_S` | 68.7 GB | 66 → 77 tok/s（5 問） | 2,610 / 3,710 tok/s | 198 中 188 / 99 中 92 | 7 中 7 |
+
+日本語の文章はコードより伸びが小さめです: 日本語 6 問（200 トークン、2 回）で 79 → 88 tok/s（`IQ2_XXS`）、68 → 72（`hy41`）。`hy41` のコードは 64 → 95。
 
 **orcarouter の abliterated（v1.3.298）。** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
 の `Mix-128G`（137.9 GB。うち 44.5 GB は SSD から読む Engram の表）をコミット `eaf181ff` に固定します。配布元が拒否を取り除いた版です。
@@ -503,6 +517,7 @@ CPU レーンで計算（既定でオン）、コンテキスト 131,072 トー�
 NVIDIA、GPU 1 枚です。v1.3.279 から、どのファイルも画像を読めます（unsloth の `mmproj-BF16.gguf` と `strata-vision`。
 画像 1 枚は画像トークン 2,116 個まで。[SETTINGS](SETTINGS.ja.md#nemochonk-nano-の画像)。同じ画像の行を与えた llama.cpp に
 対して、画像つきの 6 つのプロンプトの続きの KL は 0.0005～0.0014。ほかのファイルはサーバー経由で確認）。MTP のドラフトはオプトイン（`STRATA_NC_MTP=1`。v1.3.282 から、コードと短い回答は 12〜14% 速く、長い散文と日本語は下書きなしの 2% 以内）。v1.3.286 から推奨は zephel01 の Q6_K-MXFP4 です。UD-Q4_K_XL より約 1 割速く、元からのずれは少し大きくなります（KL 0.0034 と 0.0014）。
+v1.3.323 では、RTX 5090 + Ryzen 9 9950X、UD-Q4_K_XL、サーバー経由で、文章生成 199 tok/s（v1.3.322 は 149、下書きありは 203）、プロンプトは 4K / 16K / 32K で 7,290 / 13,610 / 15,430 tok/s（4,950 / 6,910 / 7,370）。
 元に最も近いものがほしいときは UD-Q4_K_XL を使ってください。測定はどれも RTX 5090（PCIe Gen4 x4）+ RAM 121 GB、RAM 層 60 GB。以前の確認として、Mistral の重みから我々が作った
 BF16 + MXFP4 の変換（59.9 GB、Hugging Face には未公開）を同じファイルの llama.cpp と比べて、位置ごとの KL 0.00059（4,590 位置）、
 1 位のトークンの一致 98.9%。ほかのファイルは読み込めますが、十分には測っていません。

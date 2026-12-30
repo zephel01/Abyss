@@ -548,7 +548,7 @@ zephel01 のファイルを知らせるだけ。`--quant` を付ければいつ�
 | `--nvcc PATH` | ビルドに使う CUDA コンパイラ（V100 には CUDA 12 のもの） |
 | `--gpus 0,1`, `--gpus all` | 複数の GPU に層を分けて載せる（下の「複数の GPU」）。全 GPU のアーキテクチャをまとめてビルドする |
 | `--download-model`, `--yes` | 確認せずにダウンロード、すべての質問に既定値で答える |
-| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
+| `--rewrite-config` | `abyss-<名前>.json` を書き直す（なければ既存のものを残す。Engram 表を選べるモデル `v41-1214-ista-gsq` だけは、設定の pack のパスが違うと、pack 関連のパス（pack 内の vision vocabulary を含む）とエンジンのライブラリパスを更新し、ほかの設定は残す。書いてあった DSpark ドラフトモデルはそのまま使い、ポート、ホスト、API キー、MCP サーバーなどサーバーの設定も残す） |
 | `--dspark`, `--no-dspark` | DeepSeek の DSpark ドラフトモデル（6.9 GB、`../Abyss-data/models/bleysg/DeepSeek-V4-Flash-DSpark-drafter-GGUF` へ）をダウンロードして設定でオンにする / 設定でオフにする（ファイルは残す）。GPU 1 枚のときだけ。`--model inkling2mini` では drafter（unsloth の `dspark-Inkling-2-Mini-Q8_0_Old.gguf`、または新しい形の `dspark-Inkling-2-Mini-Q8_0.gguf`。`STRATA_INK_DSPARK` を参照）はダウンロードしない。ファイルがあれば、expert が横に収まるときエンジンが読み込む（`STRATA_INK_DSPARK`）。`--no-dspark` は `STRATA_INK_DSPARK=0` を書く |
 | `--uncensor`、`--no-uncensor` | DeepSeek V4.1 の 1017 / 1214：同梱の実行時の拒否方向の編集ファイル（元の重みに合わせて `data/abl/dsv41-1017.abl` か `dsv41-1214.abl`、82 KB）を設定の `"uncensor"` に書き込む／外す。リクエストごとに入り切りできる（`"uncensor": false` で外す）。ほかのモデルは `--abl-build` で作る（[UNCENSOR](UNCENSOR.ja.md)） |
 | `--tools-only` | Abyss-tools だけを作る / 更新する |
@@ -1191,9 +1191,9 @@ LDLQ GGUF を入れる（[まとめてセットアップ](#まとめてセット
   読むので数えない）。80% 未満だと、載らないエキスパートをトークンごとに SSD から読むので遅く、小さい量子化の方が合う。
   空き容量より大きいダウンロードは始める前に止まる。
 - 固定コミットでの結果（2026-12-18、ヘッダのみ）: UD-IQ3_XXS（395 GB）、UD-IQ3_S（424 GB）、UD-Q2_K_XL（335 GB）、
-  UD-Q3_K_XL（491 GB）、UD-Q4_K_XL（507 GB）、Q8_0（515 GB）は確認を通る。UD-Q8_K_XL（Engram テーブルが FP8、
-  `F8_E4M3`）と BF16（Engram の 1 行が 512 バイト。エンジンが読めるのは 272 まで）は断られる。どれも実際には動かして
-  いない。Engram テーブルを除いた重みは 200〜306 GB で、確認済みの 3 つは 122〜165 GB。
+  UD-Q3_K_XL（491 GB）、UD-Q4_K_XL（507 GB）、Q8_0（515 GB）、UD-Q8_K_XL（508 GB）は確認を通る。元の MXFP8
+  Engram 行は v1.3.326 から受理する（単一テンソルで物理行が正確に 264 バイトの場合のみ）。BF16（Engram の 1 行が 512 バイト。エンジンが読めるのは 272 まで）は引き続き断る。
+  どれも実際には動かしていない。Engram テーブルを除いた重みは 200〜306 GB で、確認済みの 3 つは 122〜165 GB。
 - ネットワーク無しでもう一度実行すると、ファイルの横に残した確認済みの一覧（`.abyss-quant.json`）を使う。
   `tools/hf_quants.py --model v41-1214-ud` は、何もセットアップせずに一覧と各セットの型を表示する。
 
@@ -1424,6 +1424,12 @@ unsloth のファイルに入っているブロックは、2026-12-07 から Qwe
 （含まれないトークンは下書きされません。どのトークンも検証窓が決めるのは同じです）。ヘッドの 24.8 万行は、
 1 回 0.7〜1.2 ms の下書きのうち約 0.26 ms です（RTX 5090）。Qwen3.8-Flash-Next の `draft_vocab.bin`（10.6 万 id、同じトークナイザー）が使えます。
 ブロックの attention はキャッシュの全位置を読みます（密。checkpoint の QSA インデクサーは使いません）。
+
+`STRATA_Q4X_MTP_PREFIX=<行数>` / `STRATA_Q4X_MTP_PREFIX_BACK=<トークン数>`: 直近の `<トークン数>`（既定 32）にその行より後ろの
+トークンがなければ、下書きは出力層の先頭 `<行数>` 行だけを計算し、あれば全部を計算する（語彙の後ろのほうに単語が多い言語でも
+下書きが減らない）。どちらでもトークンを決めるのは検証の窓。AMD の既定は 131072 行（248,320 トークンの語彙）、NVIDIA は未測定なのでオフ。
+`0`: 常に全部。`STRATA_Q4X_MTP_VOCAB` を使うときは働かない。Radeon AI PRO R9700、サーバー経由で 300 トークン（greedy、同じ文章）:
+英語とコードは +3〜+5%、日本語・中国語・韓国語・ロシア語・アラビア語・タイ語・ドイツ語・フランス語・ベトナム語は同じか最大 1% 速い。
 
 測定: RTX 5090（greedy で 512 トークン、decode、1 つのジョブで 5 ラウンド交互に測った中央値。4K プロンプトは
 `STRATA_DETERMINISTIC=1`。どの列も同じトークン、md5）。MTP+v は Qwen3.8-Flash-Next の `draft_vocab.bin` つき:
@@ -2117,10 +2123,15 @@ RTX 5090（Gen4 x4）+ RAM 段 60 GB、iGPU レーンなし、459 トークン�
 
 `./setup-deepseek.sh --model hy41`（Xylolabs の IQ2_M、91.9 GB）は、[Hy4-flash](#hy4-flashベータ) と同じ設定で `abyss-hy41-iq2_m.json` を
 書きます: 文脈 65,536、temperature 0.9、top_p 1.0、`STRATA_GLM_RAM_GB` = RAM − 34 GB。エンジンの経路と `STRATA_HY4_*` の設定も
-Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚、ドラフトなし。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
+Hy4-flash のものです。画像も同じように聞かれ、Hy4.1 用のエンコーダーを使います。NVIDIA だけ、GPU 1 枚。v1.3.322 から
+DFly2.1 の下書き役が 1 ステップに最大 7 トークンを下書きします（セットアップがモデルの隣に取得、0.91 GB。`STRATA_HY4_DFLY`）。計測した値: [MODELS](MODELS.ja.md#hy41-flashベータ)。
 
 `--model hy41-abl`（v1.3.298）は、orcarouter の abliterated `Mix-128G`（137.9 GB。ゲート付きなので、先にリポジトリのページで条件に同意）です。設定と画像の
-エンコーダーは同じで、`abyss-hy41-abl-mix-128g.json` を書きます。`hy41` より遅く、58〜60 に対して 32〜37 tok/s です。
+エンコーダーは同じで、`abyss-hy41-abl-mix-128g.json` を書きます。`hy41` より遅く、58〜60 に対して 32〜37 tok/s です。下書き役は
+入れません（この重みでは未計測）。
+
+`--model hy41-gsq`（v1.3.322）は、ISTA-DASLab の GSQ-RCO 版 GGUF です。`--quant` は `IQ2_S`（標準）、`IQ2_XXS`、`Q2_K_XL`、`Q3_K_S`。モデルは 44〜69 GB で、別に
+126.7 GB の Engram ファイル（BF16、4 サイズ共通、SSD から読む）があります。設定、下書き役、画像のエンコーダーは同じです。
 
 ## Raon-1 mini（ベータ、v1.3.211）
 
@@ -2906,6 +2917,11 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_Q4X_PLE_RAM` | 自動 | `qwen4exp`（Qwen4-35B-A3B、Qwen3.8-Flash-Next）: `1` で PLE 表全体を読み込み時にページロックした RAM に載せ、行は全部そこから取る（1 層目の前で SSD の読みを待たない。トークンは同じ）。`0` でこれまでどおり SSD から読む（v1.3.252）。自動: MemAvailable が表 + `STRATA_GLM_RAM_HEADROOM_GB` + ルーティングされるエキスパート全部 以上あり、表 + エキスパートが RAM の 73% 以内で、ユニファイドメモリでなければオン。RTX 5090、Qwen4-35B-A3B UD-Q4_K_XL: 11.5 GB をピン留め、読み込み約 2.6 秒、n-gram +6〜11%、DFlash 2 +5〜16%、4K プロンプト 約 3,400 → 約 4,700 tok/s。Qwen3.8-Flash-Next 16G64G: 表の入った shard が 51.3 GB（47.8 GiB）なので、RAM 123.5 GiB の機械ではオフのまま。強制オンで 28.8 GB をピン留め（7 秒）、コード +3.9%（1 回）。HIP（v1.3.254、`STRATA_HIP_PATH` のビット 32）: バッファは GPU に登録せず `mlock` でページロックする。読むのは CPU だけで、登録すると MMU の無効化（コンパクション、ページキャッシュの圧迫）で GPU が decode の途中で数秒止まった（AI PRO R9700 で実行のおよそ 3 回に 1 回） |
 | `STRATA_Q4X_PLE_PREFETCH` | on | Qwen3.8-Flash-Next で MTP ドラフターを使うとき: 検証窓の PLE 表の行（1 トークン 16 回の SSD 読み）を、ドラフターがそのトークンを出した時点で行キャッシュに先読みする（窓が使う 1 下書き分前、v1.3.87）。RTX 5090、ISTA IQ3_S: 窓の行の待ち 0.8〜1.1 ms → 0.1〜0.25 ms、ドラフターあり +3%。`0` で窓の開始時に読む |
 | `STRATA_Q4X_HC_FUSE` | on（NVIDIA）、off（HIP） | Qwen3.8-Flash-Next: 1 トークンの hyper-connection の混合（97 回）を 5 回ではなく 2 回の起動で行う。結果は同じビット（v1.3.86。`hc4_fused_parity` で確認）。RTX 5090、ISTA IQ3_S: 混合 2.98 → 2.21 ms/トークン、1 トークンずつの経路 +8%。v1.3.87 から MTP の検証窓も（1 窓 97 回の混合が 2 列で 2.6 → 1.8 ms、5 列で 5.5 → 2.6 ms。ドラフターあり +8%）。`0` で 5 回の起動、`2` でトークンは融合・窓は 5 回（比較用） |
+| `STRATA_Q4X_HEAD_COLS` | 1 | RTX 50 系での Qwen4-35B-A3B：下書きの確認で、ルーター・経路の決定・共有エキスパート（gate、up、活性化）を1回の起動にまとめます。エキスパートがすべて VRAM にあるときは、経路を1ブロックで決めます。計算結果は `0`（1つずつ起動）と完全に同じで、`STRATA_ROUNDING` の選択とは関係ありません |
+| `STRATA_ROUNDING` | fast | 計算の丸めの選択。`fast`：いちばん速い計算を使います（以前の版と丸めが変わる場合があります）。`compat`：v1.3.323 と同じ丸めにします。更新しても greedy の回答の文面が変わりませんが、速度も v1.3.323 並みです。どちらかがより正確ということはなく、測った品質は同じでした。今の対象は Qwen4-35B-A3B のデコードです（`STRATA_Q4X_GDN_CHAIN` と `STRATA_Q4X_HC_CHAIN`。個別に指定した場合はそちらが優先） |
+| `STRATA_Q4X_GDN_CHAIN` | on（NVIDIA RTX 50 シリーズ、SM 64 以上） | Qwen4-35B-A3B のデコード：delta-net の層の射影、畳み込み、再帰、出力を 1 回の起動で計算します。1 トークンでも、8 トークンまでの下書きの窓でも同じです。射影は Q8_0 か Q4_K / Q5_K / Q6_K。別々の起動とは丸めが変わりますが、下書きの有無で結果は変わりません。`0`：別々の起動 |
+| `STRATA_Q4X_HC_CHAIN` | on（NVIDIA RTX 50 シリーズ。コピーの後に VRAM が 1 GiB 残るとき） | Qwen4-35B-A3B のデコード：hyper-connection の読み込みをそれぞれ 1 回の起動で行います。Q8_0 の行列を並べ替えたコピーを使います（VRAM +364 MB、値は同じ）。`0`：使わない（コピーも作りません）、`1`：空き VRAM が少なくても使う |
+| `STRATA_Q4X_DFLASH_HEAD2` | on | DFlash 2 の下書き（Qwen4-35B-A3B）を、Q8_0 / Q6_K の出力ヘッドの 2 ビットのコピーで選び、上位の行だけ元のヘッドで採点し直します。変わるのは下書きだけで、モデルが採用するトークンは変わりません。`0`：ヘッド全体 |
 | `STRATA_Q4X_GDN_FUSE` | on（NVIDIA。HIP は v1.3.254 から、`STRATA_HIP_PATH` のビット 2） | `qwen4exp`（Qwen3.8-Flash-Next、Qwen4）: delta-net 層の中間（q / k の L2 norm とゲート、再帰、ゲート付き出力 norm とその q8_1）を 4 回ではなく 1 回の起動で行う。1 トークンずつの経路と MTP の検証窓の両方（窓はゲートの後の 3 回を 1 回に）。結果は同じビット（`gdn_core_parity`）。RTX 5090: 36 層で単体 0.44 → 0.33 ms/トークン、decode は約 +1%（bench の揺れの範囲）。`0` で別々の起動 |
 | `STRATA_Q4X_HC_CLUSTER` | オン（NVIDIA sm_90 以降） | `qwen4exp`: hyper-connection の combine + norm（`hc4_combine_norm`、1 トークン約 80 回）を、ストリームごとに 1 ブロックではなく n_embd / 256 ブロックのクラスタで行う。norm の和は分散共有メモリ経由で元と同じ順に読むので結果は同じビット（Qwen4-35B-A3B: 1 回 約 6.1 -> 約 3.5 us）。`0` でストリームごとに 1 ブロック |
 | `STRATA_Q4X_TOPP_FAST` | オン | `qwen4exp` のドラフタ（MTP、DFlash 2）: ドラフトの最大確率を 1 ブロックではなく 8 ブロックで計算する（部分和は同じものを同じ順に足すので同じビット。RTX 5090 で 1 回 約 41 -> 約 13 us）。`0` で 1 ブロック |
@@ -2914,7 +2930,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_Q35_QSA_PICK` | 未設定 | 上の QSA 経路のテスト用（通常は使わない）: `recent` は indexer の選択の代わりに直近 512 ブロック（スライディング窓）、`first` は先頭のブロックを使う。 |
 | `STRATA_Q4X_QSA_BATCH` | on | Qwen3.8-Flash-Next のプロンプト: QSA 層の attention のうち、先頭 2,051 セルより後の行を 64 行まとめて 1 回の起動で行う（各行は自分の選んだセルを KV キャッシュから直接読む）。従来は 1 行ごとにセルのコピーと attention の起動。サブバッチの indexer キーも 1 行 1 回ではなく 2 回の起動で追加する。結果は同じビット（`qsa_rows_parity` で両方を確認）。RTX 5090、ISTA IQ3_S: QSA 段 2,000 → 346 ms（bench のプロンプト 12,353 トークン）、8K プロンプト 1,555 → 2,360 tok/s（+52%）、32K 1,710 → 3,015 tok/s（+76%）、2K +5%。`0` で 1 行ずつ。HIP でも v1.3.263 から on（#72、sh-Tx2Lym さんの RX 9070 XT、v1.3.262、`--kv int8`、256K：Flash-Next の 5K / 78K プロンプト 794 → 969 / 1,038 → 1,431 tok/s、Qwen4 は `STRATA_Q35_ATTN=1` も付けて 2,017 → 2,879 / 1,676 → 2,697。有無で md5 一致、生成速度は変わらない）。Qwen4（qwen4exp、KV ヘッドあたり query ヘッド 8）は、グループの attention の一括処理が `STRATA_Q35_ATTN=1` のときだけ（生成側の attention も従来のカーネルになる）。指定しなければ indexer キーだけ一括 |
 | `STRATA_Q4X_QSA_SHARE=0` | オン（CUDA） | Qwen4-35B-A3B のプロンプト: 連続する 8 行が、選んだセルの K / V をテンソルコアで 1 回だけ読む（各行が見るのは自分の選んだセルだけ）。FP16 の KV のみ。`0`: 1 行ずつ。`STRATA_Q4X_QSA_QLO=1` は query の FP16 の下位も使い、`STRATA_Q4X_QSA_SPLIT=1..8` は 1 組を分けるブロック数 |
-| `STRATA_Q4X_QSA_ROW` | KV ヘッド 1 本に query ヘッド 12 本のときオン（CUDA） | Qwen3.8-Flash-Next のプロンプト: 各行が、自分の選んだセルだけをテンソルコアで計算する。FP16 の KV のみ。`STRATA_Q4X_QSA_SHARE` がオンのときだけ働く。`0`: テンソルコアを使わず 64〜256 行ずつ。`1`: query ヘッド 8 本（Qwen4-35B-A3B）でも、共有読みの代わりに使う |
+| `STRATA_Q4X_QSA_ROW` | KV ヘッド 1 本に query ヘッド 12 本のときオン（CUDA）。8 本では RTX 50 のときオン | Qwen3.8-Flash-Next のプロンプト: 各行が、自分の選んだセルだけをテンソルコアで計算する。FP16 の KV のみ。`STRATA_Q4X_QSA_SHARE` がオンのときだけ働く。`0`: テンソルコアを使わず 64〜256 行ずつ。`1`: RTX 50 より前のカードの query ヘッド 8 本（Qwen4-35B-A3B）でも、共有読みの代わりに使う |
 | `STRATA_Q4X_HC_MIX=0` | オン（CUDA は Ampere 以降、AMD は RDNA4） | `qwen4exp` のプロンプトで、hyper-connection の up の行列が Q8_0 以外のとき（Qwen3.8-Flash-Next は BF16）: up の積、ゲート、混合を 1 回の起動で行う。`0`: cuBLAS の積のあとに混合 |
 | `STRATA_QSA_SCORES_WMMA=0` | オン（AMD、RDNA4） | AMD での `qwen4exp` のプロンプト: QSA のブロックの点数を行列演算器で計算する（R9700、32K のコンテキスト、256 行で 1.33 → 0.31 ms）。`0`: FP32 のカーネル |
 | `STRATA_QSA_TOPK_PAR=0` | オン | `qwen4exp` のプロンプト: QSA のブロックの上位選択で、各桁を 256 スレッドで探す。`0`: 1 スレッドで探す。選ぶセルはどちらも同じ |
@@ -2922,7 +2938,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_Q35_GDN_TC=0` | オン（CUDA、Ampere 以降） | delta-net のプロンプトで 32 行以上のとき（Qwen4-35B、Qwen3.8、Ornith-1.5）: 再帰計算をテンソルコアで、32 行ずつまとめて行う。FP16 の積を 3 回に分け、誤差は FP32 と同じ水準（足す順番は変わる。Strata から移植、MIT）。VRAM を約 15 MB 使う。`0`: `STRATA_Q35_GDN_ROWS` の FP32 カーネル。`2` / `4`: value ヘッドあたりのブロック数（既定は、全部が GPU に同時に載るなら 4、載らなければ 2） |
 | `STRATA_Q35_GDN_CHUNK=0` | オン（RTX 50 シリーズ） | Qwen4・Flash-Next・Ornith とその仲間: プロンプトの delta-net 層（畳み込み・正規化・再帰計算・最後の正規化）を 16 行ずつ BF16 でまとめて計算する（Basalt から移植、`third_party/basalt`）。RTX 5090 でプロンプトの読み込みが 4〜8% 速い。`0` と以前の世代のカード: 段階ごとに計算し、再帰計算は `STRATA_Q35_GDN_TC`。`STRATA_Q35_GDN_STRIPE=8/16/32/64`: 1 ブロックが受け持つ状態の列数（既定はカードに合わせる） |
 | `STRATA_DENSE_I8=0` | オン（RTX 50 シリーズ） | 密なモデル（Qwen3.8-27B・Muse-Glimmer・llm-jp など、FFN を int8 のテンソルコアで計算するもの）: プロンプトの FFN と射影を、層とチャンクごとに重みを先に int8 へ展開してから計算する（目盛りは重みの 1 行に 1 つ、入力の 128 個に 1 つ）。RTX 5090 でプロンプトの読み込みが 1.25〜1.7 倍、VRAM は Qwen3.8-27B で約 50 MB 増える。`2`: FFN だけ、`3`: 射影だけ。`0`・Q8_0 の重み・以前の世代のカード: 保存された形の重みのまま計算する。`STRATA_DENSE_I8_MIN`（1024）: この方式を使うチャンクの最小トークン数。約 1,000 未満では展開の手間のほうが大きい |
-| `STRATA_PROJ_I8` | `2`（RTX 50 シリーズ） | Qwen4・Flash-Next・Ornith など、delta-net 層と専門家を持つモデル: プロンプトの射影の大きな積を、層とチャンクごとに一度 int8 へ展開した重みで計算する（重みも入力も 128 個ごとに目盛り 1 つ）。ミキサーの 1 回分より長いチャンクで有効。RTX 5090 でプロンプトの読み込みが 4〜24% 速い。Ornith-1.5-35B では、プロンプトの間だけ専門家のプールから約 35 MB 多く借りる。`1`: Q8_0 の重みを除く。`0` と以前の世代のカード: これまでどおり |
+| `STRATA_PROJ_I8` | `2`（RTX 50 シリーズ） | Qwen4・Flash-Next・Ornith など、delta-net 層と専門家を持つモデルと、NemoChonk（Mistral 5 Nano）: プロンプトの射影の大きな積を、層とチャンクごとに一度 int8 へ展開した重みで計算する（重みも入力も 128 個ごとに目盛り 1 つ）。ミキサーの 1 回分より長いチャンクで有効。RTX 5090 でプロンプトの読み込みが 4〜24% 速い。Ornith-1.5-35B では、プロンプトの間だけ専門家のプールから約 35 MB 多く借りる。`1`: Q8_0 の重みを除く。`0` と以前の世代のカード: これまでどおり |
 | `STRATA_Q35_GDN_ROWS=0` | オン（CUDA） | delta-net のプロンプトで 32 行以上のとき: 再帰計算を、状態の行を分けて 1 段に 4 行ずつ進める（FP32、足す順番が変わる）。`0`: 1 トークンずつの経路のカーネル。`STRATA_Q35_PREP_F64=1`: q / k のノルムを以前のように FP64 で足す（こちらは AMD でも有効） |
 | `STRATA_GLM_KDA_ROWS=0` | オン（CUDA） | GLM-5.3-Flash のプロンプトで、サブバッチが 32 行以上のとき: KDA 層の再帰計算を、列とキーの次元を分けて 1 段に 4 行ずつ進める（FP32、足す順番が変わる。`kda_rows_parity`）。RTX 5090: 1 層の 2,048 行が 3.15 -> 1.57 ms。`0`: 1 段に 1 行 |
 | `STRATA_Q4X_WCACHE=0` | オン（CUDA） | qwen4exp のプロンプトで、層のミキサーと hyper-connection の重みを FP16 に広げるのを、サブバッチごとではなく層ごとに 1 回にする（約 85 MB 多く借りる） |
@@ -2956,7 +2972,7 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_GLM_TAIL_SKIP` / `_W` | オフ | ルートの r 位より下（または確率の割合が閾値より下）で VRAM にないエキスパートを計算しない。CPU レーンが遅い環境で速くなるが、答えが変わる（KL 0.01〜0.02 程度） |
 | `STRATA_GLM_ROUTE_AFFINITY` | オフ | `<a>`: VRAM にあるエキスパートの選択スコアに +a する（重みはルーターの値のまま）。僅差なら GPU にあるエキスパートが選ばれる（Maya #252 から。v1.3.36）。答えが変わる。GLM-5.3-Flash Maya-S-v2、RTX 5090 で `0.04` が 1 トークン 14.1 ms（既定 15.4、−9%）、VRAM のヒット 56 → 69%、nll 1.631（既定 1.635、既定のロジットに対する KL 0.043）。`0.08` は −13% だが nll が悪化し始める（1.641〜1.651）。hash ルーティングの層は対象外 |
 | `STRATA_GLM_ROUTE_AFFINITY_RAM` | オフ | `<a>`: RAM 層のエキスパートにも同じく +a（VRAM にあるものは大きい方）。SSD の層がある構成で、SSD にしかないエキスパートを避ける（v1.3.37 で計測）。DeepSeek V4.1 の tail skip 設定、8 本の評価用シーケンスで、`0.08` が 1 トークン −8〜12%（SSD の読み −22%）、KL 0.2406 → 0.2438、ppl 9.76 → 9.81。`0.16` は −12〜20%、KL 0.2501 / ppl 9.89 |
-| `STRATA_GLM_ROUTE_PROF` | オフ | `1`: route kernel が 43,000 ルートごとに段ごとの SM サイクルを出力する（診断用、NVIDIA） |
+| `STRATA_GLM_ROUTE_PROF` | オフ | `1`: route kernel が 43,000 ルートごとに段ごとの SM サイクルを出力する（診断用。AMD は検証の窓の分を終了時に 1 回） |
 | `STRATA_GLM_TAIL_SKIP_DISK` | オフ | `1`: 上の省略を、SSD にしかないエキスパートだけに限る（v1.3.29）。`STRATA_GLM_TAIL_SKIP=3` と合わせて DeepSeek V4.1 の速度設定: 1 トークン 56.6 → 34.2 ms、KL 0.229 → 0.240。`=4`（5〜6 位だけ）なら、AI PRO R9700 + レーンの UD-IQ2_XXS で 1 トークン 48.5〜53.4 → 39.8 ms、KL +0.007（`=3` は 38.6 ms、+0.020。2026-10-27）で、こちらの方が釣り合いが良い。全エキスパートが VRAM + RAM に載るなら何も変わらない |
 | `STRATA_GLM_RAM_FILL` | `STRATA_GLM_TAIL_SKIP_DISK=1` のとき 2、それ以外は 0 | トークンごとに、SSD にしかないエキスパートのうちルートに選ばれた回数が多いものを、この数まで背景で RAM 層に読む（issue #8: SSD 限定の省略は、飛ばしたエキスパートを計算しないので読まれることがなく、ずっと SSD に残って飛ばされ続けていた。会話を通して 1 トークン 16〜25 個）。RAM 層のより使われないエキスパートより回数が `STRATA_GLM_RAM_FILL_MARGIN`（4）以上多いときは、その場所に読む。`0`: オフ。エンジンのログに回数が出る（`glm fast tail skip ... RAM fill`） |
 | `STRATA_GLM_DEFER` | オフ | expert deferral: 層の MoE のうち CPU レーン側の分を層の終わりで待たず、次の層の attention の後に（元の層の重みで）residual に足す。GPU がレーンを待たなくなる: RTX 5090 + Radeon 8060S で単発 1 トークン 10.9 → 9.5 ms、2 トークンの検証窓 14.4 → 13.1、tok/s +12〜15%。答えの変化は tail skip より大きい（Q8_0 参照に対する KL 0.08、オフなら 0.012。swe-bench L7 16 問 × 3: 107.2 tok/s、resolved 16 問中 13。オフなら 100.9、14）。層分割でも各 part の中で遅らせる（part の最後の層は自分の分を待つ）。AI PRO R9700 で iGPU レーンなし（v1.3.41、DeepSeek V4）: 1 トークンずつ 46.1〜46.5 → 53.0〜53.2 tok/s、CUDA 版の基準に対する KL 0.059（オフなら 0.0057。1 位のトークンの一致はオフの 97% に対して 90%） |
@@ -3063,10 +3079,19 @@ v1.3.249: 拒否の方向が深さで回るモデル（Qwen4-35B-A3B など）�
 | `STRATA_NC_CPU_LANE` | オン | NemoChonk-Nano のデコード: RAM 層のエキスパートを CPU で計算する（CPU レーン）。`0`: オフ。レーン以前と同じく PCIe 越しに GPU へ送る（測ったデコード、unsloth の UD-Q4_K_XL で 156〜159 tok/s はオンのとき） |
 | `STRATA_GEM4_MTP` | ファイルがあればオン | Gemma 4 26B-A4B（v1.3.316）: 配布元の MTP の下書きモデル（`mtp-*.gguf`、0.46 GB。本体のキーとバリューを読む 4 層）が最大 `STRATA_Q35_MTP_K` トークンを下書きし、検証窓が本体と突き合わせるので、残るトークンは本体のもの（全部が VRAM に載るとき、または `STRATA_DETERMINISTIC=1` では、greedy の出力はオンとオフで同じ）。未設定か `1`: モデルの隣の `mtp-*.gguf`（setup が取得する。すでに入れてある場合は `./setup-deepseek.sh --model gemma4` をもう一度）。パス: そのファイル。`0`: オフ（繰り返しの文は窓で写す）。NVIDIA。RTX 5090、UD-Q4_K_XL、サーバー経由で 400 トークン、なし → ありの tok/s: 日本語 209 → 275〜279、会話 209 → 334、コード 209 → 405、JSON 208 → 463、書き換え 204 → 678 |
 | `STRATA_GEM4_PREFILL` | `1` | Gemma 4 26B-A4B（v1.3.318）: プロンプトをまとめて読む（RTX 5090 で約 15,000〜17,000 tok/s）。`0` で 1 トークンずつ（約 200 tok/s）。画像入りのプロンプトはいつも 1 トークンずつ。`STRATA_GEM4_Q51_MMQ=0`: Q5_1 のエキスパートを int8 でなく FP16 で計算する（確認用） |
+| `STRATA_HY4_DFLY` | モデルの隣のファイル | Hy4.1-flash（v1.3.322）: DFly2.1 の下書き役（ISTA-DASLab の `dfly-Hy4.1-flash-Q8_0.gguf`）が本体のキャッシュを使って 1 ステップに最大 7 トークンを下書きし、検証窓が本体と突き合わせるので、残るトークンは本体のもの（窓の計算は 1 トークン版とビット単位で同じ。`STRATA_DETERMINISTIC=1` なら greedy の出力はオン / オフで同じ）。未設定か `1`: pack の親か、その上のディレクトリの `dfly-*.gguf`。パス: そのファイル。`0`: オフ。VRAM を 0.87 GB 使う。窓の幅は下書きの確信度と、計測した窓の時間で決める。NVIDIA。RTX 5090、256 トークン 6 問の平均、オフ → オン（tok/s）: GSQ-RCO IQ2_XXS 66 → 121、IQ2_S 62 → 99 |
+| `STRATA_HY4_DFLY_N` | 7 | DFly2.1 が 1 ステップに下書きする最大のトークン数（1〜7） |
+| `STRATA_HY4_WINDOW` | オン | Hy4-flash / Hy4.1-flash: 検証窓（繰り返しの多い文を窓で写し、下書きを確かめる）。`0`: 1 トークンずつ、下書きなし |
 | `STRATA_GIGA_MTP` | オン | GigaChat4-37B-A4B（v1.3.317）: モデルに内蔵の MTP 層（blk.32。専用の埋め込み表とヘッドを持つ MLA 1 層）が最大 `STRATA_Q35_MTP_K` トークンを下書きし、検証窓が本体と突き合わせるので、残るトークンは本体のもの（全部が VRAM に載るとき、または `STRATA_DETERMINISTIC=1` では、greedy の出力はオンとオフで同じ）。エンジンが GGUF から直接読むので、pack は作り直さなくてよい。64K コンテキストで VRAM を 376 MB 使う。`0`: オフ（繰り返しの文は窓で写す）。NVIDIA。RTX 5090、Q4_K_M、サーバー経由の 400 トークン、tok/s、オフ → オン: 日本語 220 → 247〜252、会話 220 → 276、コード 223 → 315、JSON 237 → 335、書き直し 308 → 358。6 種の平均は 16 GB に絞って 172 → 200、12 GB で 148 → 163 |
 | `STRATA_GIGA_NORM16`、`STRATA_IDX_SCORE32` | オン | GigaChat4 のゲート付き正規化と、疎な attention のインデクサの採点（GigaChat4 と、同じカーネルを使うモデル）を、ビットの同じ速いカーネルで計算する（v1.3.317）。`0`: 前のもの |
 | `STRATA_DS32_MTP` | オフ | Xing4.1-Preview、`1`（v1.3.317）: モデルに内蔵の MTP 層（blk.45。32G96G のファイルに入っている）が 1 トークンずつ下書きし（`STRATA_Q35_MTP_K`）、検証窓が本体と突き合わせるので、残るトークンは本体のもの（`STRATA_DETERMINISTIC=1` では greedy の出力はオンとオフで同じ）。**希望するときだけ**: RTX 5090 での 32G96G の速さは VRAM に無いエキスパートの読み出しで決まり、検証窓のトークンどうしはそれをほとんど共有しない。6 種の文章で +2〜3%、そのかわり VRAM 1.1 GB と RAM 3.3 GB を使う。NVIDIA |
 | `STRATA_DS32_MTP_SLOTS` | 64 | `STRATA_DS32_MTP=1` のとき、この層の 256 エキスパート（1 つ 12.8 MB）のうち VRAM に置く数（最近使ったもの） |
+| `STRATA_NC_FUSE` | オン | NemoChonk（Mistral 5 Nano）: 同じ行に続けてかける処理（残差の書き込みと次の読み出し、ReLU^2 や正規化とその丸め）を GPU の 1 回の実行にまとめる。デコードとプロンプトの両方。結果は同じビット。`0`: 別々に実行 |
+| `STRATA_NC_FORK` | オン | NemoChonk のデコード: MoE を 2 本目の GPU ストリームでミキサーと並べて動かす（`STRATA_NC_FORK_EARLY=0`: ルーターと射影は 1 本目のまま）。`0`: 1 本だけ。遅い |
+| `STRATA_NC_HEAD2` | オン | NemoChonk のデコード、出力ヘッドが Q8_0 のとき: 2 ビットに縮めたヘッドで候補を選び、その行だけ Q8_0 で採点する。VRAM を約 250 MB 多く使う。`0`: 毎トークン Q8_0 のヘッド全体を読む |
+| `STRATA_NC_SPARSE` | オン | NemoChonk のデコード、エキスパートが MXFP4 で、AVX-512 VNNI のある CPU と NVIDIA のカード: ReLU^2 のあと 0 でない列だけを down の積で読む。足す順序が変わるので末尾の桁は異なる。`0`: すべての列 |
+| `STRATA_NC_GDP_TC` | オン | NemoChonk のプロンプト（RTX 40 シリーズ以降）: GDP 層の漸化式を BF16 でテンソルコアで計算する。`0`: 厳密な逐次計算。遅い |
+| `STRATA_NC_DSA_ROW` | オン | NemoChonk のプロンプト: スパースアテンションの積を FP16 でテンソルコアで計算する。`0`: 以前のカーネル |
 | `STRATA_NC_MTP` | オフ | NemoChonk-Nano、`1`: MTP ブロック（blk.40）が次のトークンを下書きし、verify window がモデルと突き合わせるので、残るトークンはモデルのもの（`STRATA_DETERMINISTIC=1` では greedy の出力はオンとオフで同じ。このモードは CPU レーンをオフにする: unsloth の UD-Q4_K_XL、ggml-org の MXFP4、BF16 + MXFP4 の変換）。ブロックはエンジンが GGUF から読むので、pack は作り直さなくてよい。モデルのファイルにブロックがあればそれを（ggml-org、lmstudio-community）、なければ別ファイルを使う。unsloth の `mtp/mtp-…-BF16.gguf` は量子化のフォルダの隣から自動で見つかり、`STRATA_GLM_MTP_GGUF=<ファイル>` で指定もできる（ブロックのない AtomicChat のファイルにも）。下書きは 1 ステップに 1 トークン（`STRATA_Q35_MTP_K`）。**オプトイン。** v1.3.282 から、window の列も RAM 層のエキスパートを 1 トークンのときと同じく CPU レーンに任せる（それまでは PCIe 越しに取りに行き、1 トークンあたり 12 回の読み込みでデコードが半分になっていた）。また、下書きありの速さ（測った 1 ms あたりのトークン数）が下書きなしを下回る間は、ドラフターを休ませる（`STRATA_NC_MTP_GATE=0` で常に下書きする）。unsloth の UD-Q4_K_XL、RTX 5090（PCIe Gen4 x4）+ RAM 層 60 GB、CPU レーンあり、greedy、2 プロセスの中央値、オフ → 下書き 1 個（かっこ内は v1.3.280 の下書き 1 個）: 128 トークンでコード 159.5 → 178.9 tok/s（78.8）、散文 156.9 → 159.4（54.6）、日本語 159.1 → 181.6（57.5）。512 トークンでコード 152.2 → 156.9（69.9）、散文 150.9 → 150.3（63.1）、日本語 152.9 → 150.2（73.3）。8K のプロンプトの後の 128 トークンは 110.8 → 109.1（46.4）。下書きの 63〜75% は残る。下書き 2 個でも良くならない。コードと短い回答は速くなり、長い散文と日本語は下書きなしの 2% 以内。既定でオンにするほどの差ではなく、セットアップも unsloth の `mtp/` のファイルは取得しない。llama.cpp 自身のこのモデルの MTP の下書き（`--spec-type draft-mtp`、同じファイルと `mtp/` の GGUF、`-ncmoe 21`）は、下書きなし 82〜83 tok/s、あり 34〜40。CPU レーンがオンのときは、エキスパートをそのステップでの置き場所によって CPU か GPU で計算するので、僅差の候補が丸めで入れ替わり、長い greedy の回答が MTP オフのものと途中から分かれることがある。ブロックはエキスパートのプールを 1 層分使う。（pack の使用プロファイルを共有する実行を続けて比べてはいけない: プロファイルがプロンプトを覚えるので、後の実行が勝つ。） NemoChonk-Flash（v1.3.317）は ggml-org の `mtp-NemoChonk-Flash-422B-A24B-Preview-MXFP4.gguf`（9.4 GB）を `STRATA_GLM_MTP_GGUF` で読めますが、速くはなりません。なし 48〜50 tok/s、あり 47（RTX 5090、RAM 192 GB、IQ2_XXS） |
 | `STRATA_RAON_EFFORT` | auto | Raon-1（raon1）: 12/14/16/18/20 層の MoE 出力に足す推論量（reasoning effort）のベクトルの係数 alpha。`auto`: モデルのコードの決まりどおり、最後の `<think>` がすぐ閉じているプロンプト（思考オフ）は 0.1、それ以外は GGUF の既定の effort（high: 0.05）。GGUF の名前（`low` 0.3、`medium` 0.1、`high` 0.05、`xhigh` 0.02、`max` 0）、`none`（0.1）、数値を渡すと全プロンプトでその値。サーバーはリクエストごとの `reasoning_effort` をそのまま渡す（この変数より優先）。別の alpha で計算した会話は再利用せず読み直す |
 | `STRATA_RAON_PROMPT_ATTN` | 1 | Raon-1: プロンプトの MLA attention を Tensor Core で計算する（40 ヘッド、sm_80 以降）。`0`: トークン経路のカーネルで 1 行ずつ（遅い。確認用） |

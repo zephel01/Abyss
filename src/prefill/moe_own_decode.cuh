@@ -280,6 +280,24 @@ template<> struct Dec<42> {
     }
 };
 
+// Q1_0: 128 values a block: {f16 d; 16 bytes: value i's sign in bit i % 8 of byte i / 8, 1: +d, 0: -d}
+__device__ __forceinline__ uint32_t q1_bytes(uint32_t n) { return nib_mask(~n) | 0x01010101u; }   // 4 bits -> 1 or -1 a byte
+template<> struct Dec<41> {
+    static constexpr int GW = 0;
+    __device__ static __forceinline__ const uint32_t* table() { return nullptr; }
+    static constexpr int WCH = 128, CB = 18, AL = 2, SUB = 32;
+    __device__ static __forceinline__ float head(const uint8_t* p) { return rd_f16(p); }
+    __device__ static __forceinline__ Step step(const uint8_t* p, int ib, int t, float hd, const uint32_t*) {
+        const uint32_t v = rd32(p + 2 + 4 * ib);
+        Step r;
+        r.lo = q1_bytes(v >> (4 * t));
+        r.hi = q1_bytes(v >> (16 + 4 * t));
+        r.s = hd;
+        r.m0 = r.m1 = 0;
+        return r;
+    }
+};
+
 // PTQ1_0 (PrismML's Ternary Bonsai, type 143): 128 trits a block in 28 bytes - qs[24] five a byte, qh[2] four, then
 // f16 d.  Trit n of byte q: ((uint8) (q 3^n) 3) >> 8 (0..2, value - 1).  qs[0..16) hold values 16 n + m, qs[16..24)
 // 80 + 8 n + m, qh[h] 120 + 2 n + h.  A chunk is one block; group g of 4 values (0..31) is one 4-byte word's trit

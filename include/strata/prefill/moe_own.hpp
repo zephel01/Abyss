@@ -96,6 +96,10 @@ struct Set {
     float* dst = nullptr;
     int64_t ld = 0;
     bool half = false;                   // down: dst holds FP16 values, ld counts them (HIP: sets_wide)
+    // down (CUDA): dst's rows through NemoChonk's ReLU^2 (t = max(16 tanh(y / 16), 0), t^2) and quantize(.., act_rows rows,
+    // no sums) in the write-back - the same bits as the three passes; dst is not written
+    void* relu2_act = nullptr;
+    int64_t act_rows = 0;
 };
 
 /// The launch context: a small device table per launch.  One per prompt path; every launch of a context goes to the

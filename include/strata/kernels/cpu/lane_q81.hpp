@@ -51,6 +51,13 @@ void lane_q81_gu_rows(int gate_type, int up_type, const uint8_t* gate_base, size
                       size_t up_row, int n, const void* const* act, int nt, float* const* ff, int r0, int r1,
                       float limit, float scale);
 
+/// MXFP4 down rows in 32-column groups (strata/kernels/fp4_sparse_down.hpp): the reorder in place, and lane_q81_rows' product
+/// over the columns whose code is not zero (codes >= 0: a ReLU^2 activation), in the device kernel's order.  AVX-512 VNNI
+/// CPUs only (cpu_avx512_ok).  lane_q81_rows takes the layout as type kFp4Col (row_bytes: n / 32 * 17).
+constexpr int kFp4Col = 139;
+void fp4_colmajor(uint8_t* down, int n_embd, int n_ff);
+void fp4_colmajor_rows(const uint8_t* w, int n_embd, int n, const void* const* act, int nt, float* const* out, int r0, int r1);
+
 /// The reference: the device's dot functions transcribed (dp4a and friends emulated), one call at a time, the calls'
 /// floats summed in double.  For the tests.
 double lane_q81_ref_dot(int ggml_type, const uint8_t* row, int n, const void* act);

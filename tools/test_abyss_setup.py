@@ -7,6 +7,7 @@ engine's lib_dirs.  No GPU, no network.
     python -m unittest tools.test_abyss_setup
 """
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -2098,7 +2099,47 @@ class Hy4(unittest.TestCase):
         for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why", "env"):   # (the same model: hy41's settings)
             self.assertEqual(m[k], base[k])
         self.assertNotEqual(m["prefix"], base["prefix"])
-        self.assertEqual(A.HY4_KEYS, ("hy4", "hy41", "hy41-abl"))
+        self.assertEqual(A.HY4_KEYS, ("hy4", "hy41", "hy41-gsq", "hy41-abl"))
+
+    def test_hy41_gsq_the_entry(self):
+        m, base = A.MODELS["hy41-gsq"], A.MODELS["hy41"]
+        self.assertEqual((m["repo"], m["model_name"]), ("ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF", "hy4.1-flash-gsq"))
+        self.assertEqual(m["quants"], ("IQ2_XXS", "IQ2_S", "Q2_K_XL", "Q3_K_S"))
+        self.assertIn(m["quant"], m["quants"])
+        self.assertEqual(len(m["revision"]), 40)
+        for q in m["quants"]:   # (each its own model file and the one Engram table)
+            f, table = m["files_by_quant"][q]
+            self.assertEqual(f[0], f"Hy4.1-flash-GSQ-RCO-{q}.gguf")
+            self.assertIs(table, A.HY41_GSQ_ENGRAM)
+            self.assertEqual((len(f[2]), len(table[2])), (64, 64))
+            self.assertEqual(m["gb_by_quant"][q], math.ceil((f[1] + table[1]) / 1e9))
+        self.assertEqual(m["gb"], m["gb_by_quant"][m["quant"]])
+        self.assertEqual(len({m["files_by_quant"][q][0][2] for q in m["quants"]}), 4)
+        for k in ("sampling", "pack_args", "nvidia_only", "one_gpu_why"):
+            self.assertEqual(m[k], base[k])
+
+    def test_hy41_dfly(self):
+        """the DFly2.1 drafter: beside the model's GGUF, fetched once, at the GSQ entry's commit"""
+        name, size, sha = A.HY41_DFLY["file"]
+        self.assertEqual(A.HY41_DFLY["rev"], A.MODELS["hy41-gsq"]["revision"])
+        self.assertEqual((A.HY41_DFLY["repo"], len(sha)), (A.MODELS["hy41-gsq"]["repo"], 64))
+        self.assertEqual(A.HY41_DFLY_KEYS, ("hy41", "hy41-gsq"))
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            gguf = data / "models" / "x" / "IQ2_S" / "m.gguf"
+            gguf.parent.mkdir(parents=True)
+
+            def fetch(url, dst, what):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(b"dfly")
+            with mock.patch.dict(A.HY41_DFLY, {"file": (name, 4, sha)}), mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "download", side_effect=fetch) as dl, mock.patch.object(A.S, "say"), \
+                    mock.patch.object(A.S, "ok"):
+                A.hy41_dfly_step(data, gguf)
+                A.hy41_dfly_step(data, gguf)   # (there already: not fetched again)
+            self.assertEqual(dl.call_count, 1)
+            self.assertIn(A.HY41_DFLY["rev"], dl.call_args.args[0])
+            self.assertEqual((gguf.parent / name).read_bytes(), b"dfly")
 
     def test_a_pinned_commit_that_is_gone(self):
         """live_url: the pinned commit while it answers; after a squash main's file if its SHA-256 is the pinned one,
@@ -4325,6 +4366,381 @@ class IstaEngramShard(unittest.TestCase):
     def test_coder_takes_the_engram_of_the_unpruned_repo(self):
         self.assertIn("ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
                       A.SAME_BYTES_REPOS["ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"])
+
+
+class DownloadErrors(unittest.TestCase):
+    """Local disk exhaustion is not a network failure and must not enter the retry loop."""
+
+    def test_enospc_stops_instead_of_retrying(self):
+        with tempfile.TemporaryDirectory() as d:
+            dst = Path(d) / "file.gguf"
+            head = mock.Mock()
+            head.headers = {"Content-Length": "100"}
+            with mock.patch.object(A.S.urllib.request, "urlopen",
+                                   side_effect=[head, OSError(errno.ENOSPC, "No space left")]) as opened, \
+                    mock.patch.object(A.S, "fail", side_effect=RuntimeError("stop")) as fail, \
+                    mock.patch.object(A.S, "hf_refused") as refused, \
+                    mock.patch.object(A.S.time, "sleep") as sleep, mock.patch.object(A.S, "progress"):
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    A.S.download("https://example.invalid/file", dst, "file")
+            self.assertEqual(opened.call_count, 2)
+            self.assertIn("disk space", fail.call_args.args[0])
+            refused.assert_not_called()
+            sleep.assert_not_called()
+
+
+class Ista1214Engram(unittest.TestCase):
+    """ISTA-DASLab's 1214 GSQ-RCO: 5 backbone shards named of-00005 plus a separate Engram file, passed to the packer
+    with --engram instead of linked as shard 6 (which would collide with shard 5)."""
+
+    KEY = "v41-1214-ista-gsq"
+    REPO = "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+
+    def test_entry(self):
+        m = A.MODELS[self.KEY]
+        self.assertEqual((m["repo"], m["revision"]), (self.REPO, "02631ea947c2548e52b520d72a8fe63d43804bf5"))
+        self.assertEqual((m["quant"], m["quants"]), ("IQ1_M", ("IQ1_M", "IQ1_S", "IQ2_XXS")))
+        self.assertEqual((m["prefix"], m["model_name"]),
+                         ("dsv41-1214-ista-gsq", "deepseek-v4.1-flash-1214-ista-gsq-rco"))
+        self.assertIn(self.KEY, A.V41_KEYS)
+        self.assertIn(self.KEY, A.DSPARK_1214_KEYS)
+        self.assertNotIn(self.KEY, A.V41_1017_KEYS)
+        self.assertEqual(m["engram_file"], "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf")
+        self.assertNotIn(self.REPO, A.ENGRAM_SHARD6)
+        self.assertEqual(set(m["files_by_quant"]), set(m["quants"]))
+        want = {
+            "IQ1_M": [
+                ("00001-of-00005.gguf", 5779749,
+                 "d382675d3c36746e39bc332d8917df124b4f27c8383c4ae3700cf436d4dcbf60"),
+                ("00002-of-00005.gguf", 39906244064,
+                 "733b153bb47ba1e4e988f0ce4e293a2181c76379cdd8987342ef5aa204dc43e8"),
+                ("00003-of-00005.gguf", 39052700384,
+                 "d1847b0e7cffc0fca110de5107ecb17055c06dcce3140e84b30e28ad301291ca"),
+                ("00004-of-00005.gguf", 39715165312,
+                 "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"),
+                ("00005-of-00005.gguf", 2359809152,
+                 "9d989b9513fee606692b72cbcd64ea443d99fec89cd634074c1beaa5f35fa105"),
+            ],
+            "IQ1_S": [
+                ("00001-of-00005.gguf", 5779749,
+                 "ff517301221edbf118db71da53ac416d99e2b0de1222eab9d75d633e1b44e3f2"),
+                ("00002-of-00005.gguf", 20674880256,
+                 "57b587cdfea6fcb396cd8935a9accc7d696a062d7cf8c90e1861d28b364a806e"),
+                ("00003-of-00005.gguf", 19119145088,
+                 "5579211f9f7efe8cbdeac62a7ddf322b614a2600f0dffb8a740be216036e30fe"),
+                ("00004-of-00005.gguf", 39443632000,
+                 "888a290b3c3462187c3bd5ea44bc19c90c54f9e8decd8ebe8dad27ce1ec2e564"),
+                ("00005-of-00005.gguf", 24596993728,
+                 "d7b32ac2e780d6fe4ccd9785c41d380df6c7b003d7d737f4f72c301152a15db8"),
+            ],
+            "IQ2_XXS": [
+                ("00001-of-00005.gguf", 5779751,
+                 "821a0a6fed78fd0e20cddb78a2fca1b48279dc68041f0d7d15b6b25dad69cbbf"),
+                ("00002-of-00005.gguf", 39822993184,
+                 "735a420392c1d334efeeb51d6e419aae7ddd8ed72489c8d2f9f35293933db723"),
+                ("00003-of-00005.gguf", 39185697280,
+                 "d1e2283185acfb61d0829f524f5397dbbdbdffaadd0491705c7b8415847099d7"),
+                ("00004-of-00005.gguf", 38856356416,
+                 "440ee858b909d66a2e1cb09a39dbda60901ad2a25ce2d919e777ff4249988735"),
+                ("00005-of-00005.gguf", 20934862400,
+                 "d94ab5ae0c9d0ec6807d1c47b485c1afd6af512b7202835c7ac459b63b4f4f5d"),
+            ],
+        }
+        eng = ("DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf", 110595290720,
+               "ddac0174e07f396ddf1933e651b6e595681cadee1bb8719179ccae79fd3c214a")
+        for q in m["quants"]:
+            files = m["files_by_quant"][q]
+            self.assertEqual(len(files), 6)
+            self.assertEqual([Path(p).name for p, _, _ in files[:-1]],
+                             [m["prefix_tmpl"].format(q=q) + tail for tail, _, _ in want[q]])
+            self.assertEqual([(s, h) for _, s, h in files[:-1]], [(s, h) for _, s, h in want[q]])
+            self.assertEqual(Path(files[-1][0]).name, m["engram_file"])
+            self.assertEqual(files[-1][1:], eng[1:])
+            self.assertEqual(files[-1][2], eng[2])
+        self.assertEqual(m["gb_by_quant"], {"IQ1_S": 104, "IQ2_XXS": 139})
+
+    def test_does_not_link_as_shard6_and_packs_with_engram_arg(self):
+        m = A.MODELS[self.KEY]
+        files = m["files_by_quant"]["IQ1_M"]
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d)
+            # Real shard 5 + separate Engram: a shard-6 link helper would target and potentially keep shard 5.
+            for p, _, _ in files:
+                (mdir / Path(p).name).write_bytes(b"GGUF")
+            before = {p.name: p.read_bytes() for p in mdir.iterdir()}
+            self.assertEqual(A.engram_shard_link(self.REPO, mdir, files), [])
+            self.assertEqual({p.name: p.read_bytes() for p in mdir.iterdir()}, before)
+            self.assertEqual(len(list(mdir.glob("*-of-00005.gguf"))), 5)
+            self.assertFalse(list(mdir.glob("*-of-00006.gguf")))
+            want = ["--compat-bf16", "--engram", str(mdir / m["engram_file"])]
+            self.assertEqual(A.iq_pack_args(m, mdir), want)
+            self.assertEqual(A.iq_pack_args(m, mdir), want)   # (no mutation of the model's pack_args)
+            self.assertNotIn("pack_args", m)
+        self.assertEqual(A.iq_pack_args(A.MODELS["v41-1214-gsq"], Path("/x")), ["--compat-bf16"])
+
+    def test_mxfp8_option_applies_to_every_quant(self):
+        m = A.MODELS[self.KEY]
+        opt = A.engram_option(m, "mxfp8")
+        self.assertEqual(opt["repo"], "unsloth/DeepSeek-V4.1-Flash-1214-GGUF")
+        self.assertEqual(opt["revision"], "931179adaf9343a371ad5db25364c5e49b3a7cde")
+        self.assertEqual(opt["file"], (
+            "engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file", 202758032592,
+            "74c016d8a6e0a60c42691bf811750b8de39001e46262bd93334d692270ebbb80"))
+        self.assertIsNone(A.engram_option(m, None))
+        self.assertIsNone(A.engram_option(m, "iq4nl"))
+        for q in m["quants"]:
+            files = m["files_by_quant"][q]
+            self.assertEqual(len(A.engram_files(m, files, None)), 6)
+            selected = A.engram_files(m, files, opt)
+            self.assertEqual(len(selected), 5)
+            self.assertEqual(selected, list(files[:-1]))
+            with tempfile.TemporaryDirectory() as d:
+                mdir = Path(d)
+                alternate = mdir / opt["file"][0]
+                self.assertEqual(A.iq_pack_args(m, mdir, alternate),
+                                 ["--compat-bf16", "--engram", str(alternate)])
+        with self.assertRaisesRegex(ValueError, "--engram mxfp8"):
+            A.engram_option(A.MODELS["v41-1214-gsq"], "mxfp8")
+
+    def test_mxfp8_side_file_uses_the_source_repo_mirror(self):
+        m = A.MODELS[self.KEY]
+        opt = m["engram_mxfp8"]
+        rel = opt["file"][0]
+        body = b"GGUF"
+        sha = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            models = Path(d) / "models"
+            mirror = models / opt["repo"] / rel
+            mirror.parent.mkdir(parents=True)
+            mirror.write_bytes(body)   # a plain mirror: no .sha256 sidecar required
+            mdir = models / self.REPO / "IQ1_S"
+            a = Namespace(download_model=False, yes=False)
+            with mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "download") as dl, mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, opt["repo"], rel, mdir, "table", (rel, len(body), sha), opt["revision"])
+            dl.assert_not_called()
+            self.assertTrue(os.path.samefile(got, mirror))
+
+    def test_mxfp8_side_file_checks_free_space_before_download(self):
+        opt = A.MODELS[self.KEY]["engram_mxfp8"]
+        rel, size, sha = opt["file"]
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d) / "models" / self.REPO / "IQ1_S"
+            a = Namespace(download_model=True, yes=True)
+            with mock.patch.object(A.shutil, "disk_usage", return_value=Namespace(free=1)), \
+                    mock.patch.object(A.S, "download") as dl, \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit("space")) as fail, \
+                    mock.patch.object(A.S, "say"):
+                with self.assertRaises(SystemExit):
+                    A.side_file(a, opt["repo"], rel, mdir, "table", (rel, size, sha), opt["revision"])
+            dl.assert_not_called()
+            self.assertIn("needs", fail.call_args.args[0])
+
+    def test_side_file_space_check_allows_exact_remaining_space(self):
+        opt = A.MODELS[self.KEY]["engram_mxfp8"]
+        rel = opt["file"][0]
+        body = b"GGUF-data"
+        sha = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d) / "models" / self.REPO / "IQ1_S"
+            dst = mdir / rel
+            dst.parent.mkdir(parents=True)
+            dst.with_name(dst.name + ".part").write_bytes(body[:2])
+
+            def complete(url, path, what):
+                path.write_bytes(body)
+
+            a = Namespace(download_model=True, yes=True)
+            with mock.patch.object(A.shutil, "disk_usage", return_value=Namespace(free=len(body) - 2)), \
+                    mock.patch.object(A.S, "download", side_effect=complete) as dl, \
+                    mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, opt["repo"], rel, mdir, "table", (rel, len(body), sha), opt["revision"])
+            self.assertEqual(got, dst)
+            dl.assert_called_once()
+
+    def test_a_config_naming_another_pack_is_rewritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-test.json"
+            pack = Path(d) / "pack"
+            other = Path(d) / "pack-mxfp8"
+            self.assertFalse(A.config_pack_differs(cfg, pack))
+            cfg.write_text(json.dumps({"args": ["--glm-pack", str(pack), "--max-context", "262144"]}))
+            self.assertFalse(A.config_pack_differs(cfg, pack))
+            self.assertTrue(A.config_pack_differs(cfg, other))
+            cfg.write_text("not json")
+            self.assertFalse(A.config_pack_differs(cfg, other))
+
+    def test_automatic_pack_rewrite_preserves_user_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            pack = root / "pack-mxfp8"
+            old = {
+                "exe": "old/strata",
+                "args": ["--glm-pack", str(root / "pack"), "--max-context", "12345", "--prefill", "custom"],
+                "port": 9001,
+                "lib_dirs": ["/old/rocm"],
+                "vision": {"exe": "/vision", "mmproj": "/mmproj",
+                           "model": str(root / "pack" / "vision-vocab.gguf"), "prep": "dsv41", "max_tokens": 77},
+                "sampling": {"temperature": 0.3},
+                "env": {"CUSTOM": "keep"},
+                "custom": {"x": 1},
+            }
+            cfg.write_text(json.dumps(old), encoding="utf-8")
+
+            def migrate(path):
+                conf = json.loads(path.read_text(encoding="utf-8"))
+                conf["exe"] = "new/abyss"
+                path.write_text(json.dumps(conf), encoding="utf-8")
+                return True
+
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), \
+                    mock.patch.object(A.S, "migrate_config_exe", side_effect=migrate) as migrated, \
+                    mock.patch.object(A.S, "ok") as ok:
+                A.write_config("test", pack, 262144, None, True, None,
+                               {"env": {"NEW": "1"}, "lib_dirs": ["/new/rocm"]},
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(got["args"], ["--glm-pack", str(pack), "--max-context", "12345", "--prefill", "custom"])
+            self.assertEqual(got["tokenizer"], str(pack / "tokenizer"))
+            self.assertEqual(got["exe"], "new/abyss")
+            self.assertEqual(got["lib_dirs"], ["/new/rocm"])
+            self.assertEqual(got["vision"], {**old["vision"], "model": str(pack / "vision-vocab.gguf")})
+            for key in ("port", "sampling", "env", "custom"):
+                self.assertEqual(got[key], old[key], key)
+            migrated.assert_called_once_with(cfg)
+            messages = [call.args[0] for call in ok.call_args_list if call.args]
+            self.assertTrue(any("context 12345" in message for message in messages))
+            self.assertFalse(any("context 262144" in message for message in messages))
+
+    def test_automatic_pack_rewrite_keeps_external_vision(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            custom = root / "custom-vocab.gguf"
+            old = {"args": ["--glm-pack", str(root / "pack")],
+                   "vision": {"model": str(custom), "prep": "custom"}}
+            cfg.write_text(json.dumps(old), encoding="utf-8")
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), \
+                    mock.patch.object(A.S, "migrate_config_exe", return_value=False), mock.patch.object(A.S, "ok"):
+                A.write_config("test", root / "pack-mxfp8", 4096, None, True, None, None,
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(got["vision"], old["vision"])
+
+    def test_config_rewrite_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-test.json"
+            pack = Path(d) / "pack"
+            other = Path(d) / "pack-mxfp8"
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False, True), (False, True, False))
+            cfg.write_text(json.dumps({"args": ["--glm-pack", str(pack)]}), encoding="utf-8")
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False, True), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, True), (True, False, True))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, True, True), (True, True, False))
+            # another model: a pack path edited by hand stays, --rewrite-config still writes
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, False), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, True, False), (True, True, False))
+            cfg.write_text("not json", encoding="utf-8")
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False, True), (False, False, False))
+
+    def test_preserve_user_with_invalid_config_writes_full_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            cfg.write_text("not json", encoding="utf-8")
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), mock.patch.object(A.S, "ok"):
+                A.write_config("test", root / "pack", 4096, None, True, None, None,
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            for key in ("exe", "cwd", "model_name", "sampling", "log", "args", "tokenizer"):
+                self.assertIn(key, got)
+
+    def test_pack_change_regenerates_missing_vision_vocab(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pack = root / "pack-mxfp8"
+            pack.mkdir()
+            (pack / "exp_probs_b_vl.f32").write_bytes(b"")
+            exe = root / "vision-engine"
+            mmproj = root / "mmproj.gguf"
+            exe.write_bytes(b"engine")
+            mmproj.write_bytes(b"mmproj")
+            source = root / "model.gguf"
+            source.write_bytes(b"model")
+            vocab_path = pack / "vision-vocab.gguf"
+            cfg = root / "abyss-test.json"
+            cfg.write_text(json.dumps({"vision": {"exe": str(exe), "mmproj": str(mmproj),
+                                                   "model": str(vocab_path), "max_tokens": 77}}), encoding="utf-8")
+
+            def make_vocab(src, which, dst):
+                dst.write_bytes(b"vocab")
+                return dst
+
+            a = Namespace(no_vision=False, _prebuilt=False, yes=True)
+            with mock.patch.dict(sys.modules, {"abyss": mock.Mock()}), \
+                    mock.patch.object(A, "vision_vocab_gguf", side_effect=make_vocab) as vocab, \
+                    mock.patch.object(A.S, "ask") as ask, mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"):
+                A.vision_sv_step(a, root, source, pack, cfg, [{"index": 0}], "cuda", {}, "dsv41", "title",
+                                 {"max_tokens": 77})
+            vocab.assert_called_once_with(source, "dsv41", vocab_path)
+            ask.assert_not_called()
+            got = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+            self.assertEqual(got["model"], str(vocab_path))
+            self.assertEqual(got["max_tokens"], 77)
+
+    def test_second_quant_shares_the_checked_engram(self):
+        m = A.MODELS[self.KEY]
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            q1 = data / "models" / self.REPO / "IQ1_M"
+            q1.mkdir(parents=True)
+            eng = m["engram_file"]
+            src = q1 / eng
+            src.write_bytes(b"GGUF")
+            st = src.stat()
+            import hashlib
+            sha = hashlib.sha256(b"GGUF").hexdigest()
+            (q1 / (eng + ".sha256")).write_text(f"{sha} {st.st_size} {int(st.st_mtime)}")
+            for q2_name in ("IQ1_S", "IQ2_XXS"):
+                q2 = data / "models" / self.REPO / q2_name
+                f = [(p, st.st_size if Path(p).name == eng else 4, sha)
+                     for p, _, _ in m["files_by_quant"][q2_name]]
+                with mock.patch.object(A, "verified", return_value=True), \
+                        mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
+                        mock.patch.object(A.S, "fail", side_effect=SystemExit):
+                    self.assertTrue(any(A.same_file_linked(data / "models" / r, q2, f[-1])
+                                        for r in (self.REPO, *A.SAME_BYTES_REPOS.get(self.REPO, ()))))
+                self.assertTrue(os.path.samefile(src, q2 / eng))
+                self.assertEqual(len(m["files_by_quant"][q2_name]), 6)
+                self.assertEqual(Path(m["files_by_quant"][q2_name][-1][0]).name, eng)
+
+    def test_fetch_files_checks_the_six_real_paths_without_a_shard6_alias(self):
+        m = A.MODELS[self.KEY]
+        files = m["files_by_quant"]["IQ1_M"]
+        with tempfile.TemporaryDirectory() as d:
+            data = Path(d)
+            mdir = data / "models" / self.REPO / "IQ1_M"
+            mdir.mkdir(parents=True)
+            for p, _, _ in files:
+                (mdir / Path(p).name).write_bytes(b"GGUF")
+            seen = []
+            with mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"), \
+                    mock.patch.object(A.S, "download"), \
+                    mock.patch.object(A, "verified", side_effect=lambda path, sha: sha), \
+                    mock.patch.object(A.S, "check_shards", side_effect=lambda paths: seen.extend(paths)):
+                A.fetch_files(Namespace(download_model=False, yes=False), data, [(self.REPO, mdir, files)])
+            self.assertEqual([p.name for p in seen], [Path(p[0]).name for p in files])
+            self.assertEqual(len(seen), 6)
+            self.assertNotIn(Path("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00006-of-00006.gguf"),
+                             [p.name for p in seen])
 
 
 

@@ -100,6 +100,43 @@ void conv_silu_step(float* conv_state, const float* x, const float* kW, int C, i
 /// conv rows (stride C), gate / beta [T][h_v]; o [T][h_v * S].  S == 128.
 void gdn_scan(float* state, const float* h, int T, int C, const float* gate, const float* beta, int S, int h_k, int h_v,
               float* o, cudaStream_t s);
+/// The delta-net block of a window's T = 1..8 rows in one launch (gdn_chain.cu): the qkv / z / alpha / beta products, the
+/// conv, the recurrence, the output norm and ssm_out's product.  state / hist after the window, as they were in save / hsave
+struct GdnChain {
+    int T = 0, type_q = 0, type_z = 0, type_o = 0, ab_type = 0;
+    int ord = 0;   ///< the launch's place in the window (0 first)
+    const void *xq = nullptr, *wq = nullptr, *wz = nullptr, *wo = nullptr, *w_alpha = nullptr, *w_beta = nullptr;
+    const float *x = nullptr, *conv_w = nullptr, *dt = nullptr, *ssm_a = nullptr, *ssm_norm = nullptr;
+    float *state = nullptr, *hist = nullptr, *save = nullptr, *hsave = nullptr;
+    float *qkv = nullptr, *z = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *out = nullptr;
+    void* yq = nullptr;
+    float eps = 0.0f;
+};
+bool gdn_chain_ready(int type_q, int type_z, int type_o);
+bool gdn_chain(const GdnChain& a, cudaStream_t s);
+/// The state after a gdn_chain window's first `rows` rows, from the state before it: that launch's bits at T = rows
+void gdn_chain_replay(float* state, const float* snap, const float* h, const float* gate, const float* beta, int rows, cudaStream_t s);
+/// A window's hyper-connection read (T = 1..8 rows) in one launch (hc_chain.cu): hc4_combine_norm, the down / inject
+/// products, the SiLU, the up product and the mix with its q8_1.  The matrices as copies of their Q8_0 rows
+struct HcCopy {
+    const int8_t* q = nullptr;     ///< codes [rows][cols]
+    const uint16_t* s = nullptr;   ///< f16 scales [rows][cols / 32 rounded up to 8]
+};
+struct HcChain {
+    int T = 0, slot = 0;           ///< slot: launches that may overlap or follow within 32 differ
+    float* R = nullptr;
+    const float *add = nullptr, *inj_prev = nullptr, *norm = nullptr;
+    HcCopy down, up, inject;
+    float eps = 0.0f;
+    float *lo = nullptr, *rs = nullptr, *inj_out = nullptr, *x = nullptr, *xn = nullptr;
+    void* xq = nullptr;
+    bool next_early = false;
+};
+bool hc_chain_ready();
+size_t hc_chain_bytes(int rows, int cols);
+HcCopy hc_chain_copy(const void* q8_0, int rows, int cols, void* at, cudaStream_t s);
+bool hc_chain(const HcChain& a, cudaStream_t s);
+unsigned long long gdn_chain_abort();   ///< 0, else a hand-off wait passed its bound: the window's results are void
 /// gdn_scan with the launches around it in one, the same bits (gdn_core_parity): prep - h holds the conv's raw rows
 /// and gate / beta the raw alpha / beta, the heads' L2 norm and the gates computed in the kernel (gdn_prep_gates', not
 /// written back); without prep they are gdn_prep_gates' outputs.  Then the output norm with the sigmoid gate

@@ -27,6 +27,8 @@
 #include "strata/kernels/glm_batch.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/nemochonk_gdp_tc.hpp"
+#include "strata/kernels/qsa_row_attn.hpp"
 #include "strata/kernels/nemochonk_gdp_chunk.hpp"
 #include "strata/kernels/prompt_flash_attn.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
@@ -226,6 +228,25 @@ void Glm5Model::nc_prompt_read(int il, int site, int T, float* R, const float* u
     const Glm5Geometry& g = g_;
     const int E = g.n_embd, hc = g.hc, ld = 4 * E;
     const auto& Ly = F->L[(size_t) il];
+    // STRATA_NC_FUSE (default 1): the write and the reads behind it in one launch, the same bits (nk::hc_step)
+    static const bool fuse = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    if (fuse && (site == 0 || (site == 1 && Ly.nc_ffn != 0))) {
+        const auto* Lp = site == 0 && u != nullptr ? &F->L[(size_t) il - 1] : nullptr;
+        const float* M = site == 1 ? Ly.nc_mix[0] : Lp != nullptr ? Lp->nc_mix[1] : nullptr;
+        const float* w = site == 1 ? Ly.nc_wr[0] : Lp != nullptr ? Lp->nc_wr[1] : nullptr;
+        nk::HcRead a{}, b{};
+        if (site == 0 && Ly.nc_ffn == 2) {
+            a.w = Ly.nc_rd[2];
+            a.norm_w = Ly.nc_pre_norm;
+            a.x = R + (size_t) 3 * E;
+            a.ldx = ld;
+        }
+        b.w = Ly.nc_rd[site];
+        b.norm_w = site == 0 ? Ly.attn_norm : Ly.post_norm;
+        b.x = x;
+        b.x16 = x16;
+        if (hc <= 3 && nk::hc_step(R, ld, M, w, M != nullptr ? u : R, E, a, b, g.norm_eps, hc, E, T, s)) return;
+    }
     if (site == 0) {
         // the layer before's FFN into the streams (u: its rows; null - the first layer, or a layer without an FFN),
         // a MoE layer's shortcut read (before the mixer's write) into R's 4th slot, the attention's read
@@ -289,7 +310,10 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     const auto mark = [&](const char* nm) {
         if (io.mark != nullptr) io.mark(io.mark_ctx, nm, (void*) s);
     };
@@ -311,7 +335,13 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
         mark("nc_gdp_proj");
         q35::conv_rows(B.proj, tn, C, Ly.conv[0], g.d_conv, Ly.gdn_conv, B.conv, s);
         mark("nc_gdp_conv");
-        if (B.chunk != nullptr) {
+        // STRATA_NC_GDP_TC (default 1, sm_90+): the recurrence's products in BF16 on the tensor cores, in the chunks' scratch
+        static const bool tc_on = [] { const char* v = getenv("STRATA_NC_GDP_TC"); return v == nullptr || std::atoi(v) != 0; }();
+        const size_t cb = B.chunk == nullptr ? 0 : 4 * nk::gdp_chunk_floats(H, R, gdp_chunk_env(), std::min(tn, gdp_group_env()));
+        if (tc_on && B.chunk != nullptr &&
+            nk::gdp_tc(B.conv, C, B.beta, B.alpha, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min, B.gate, Ly.ssm_norm, g.norm_eps, H, R,
+                       tn, B.chunk, cb, Ly.gdn_state, B.y, s)) {
+        } else if (B.chunk != nullptr) {
             if (!nk::gdp_chunked((cublasHandle_t) io.blas, B.conv, C, B.beta, B.alpha, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min,
                                  B.gate, Ly.ssm_norm, g.norm_eps, H, R, tn, gdp_chunk_env(),
                                  std::min(tn, gdp_group_env()), B.chunk, Ly.gdn_state, B.y, s)) {
@@ -394,10 +424,10 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
                 const int64_t pa = p0 + r_sel + a;
                 if (dsa_gemm) {
                     const float one = 1.0f, zero = 0.0f;
-                    hgemm.ok = cublasGemmEx((cublasHandle_t) io.blas, CUBLAS_OP_T, CUBLAS_OP_N, (int) (pa + gn), gn * IH, IK,
+                    fgemm.ok = cublasGemmEx((cublasHandle_t) io.blas, CUBLAS_OP_T, CUBLAS_OP_N, (int) (pa + gn), gn * IH, IK,
                                             &one, Ly.nc_keys, CUDA_R_16F, IK, B.iq16 + (size_t) a * IQ, CUDA_R_16F, IK,
                                             &zero, raw, CUDA_R_32F, (int) ld, CUBLAS_COMPUTE_32F,
-                                            CUBLAS_GEMM_DEFAULT_TENSOR_OP) == CUBLAS_STATUS_SUCCESS && hgemm.ok;
+                                            CUBLAS_GEMM_DEFAULT_TENSOR_OP) == CUBLAS_STATUS_SUCCESS && fgemm.ok;
                     nk::idx_combine_rows(raw, ld, B.iw + (size_t) a * IH, isc, IH, pa, gn, nc_psc_, ld, s);
                 } else {
                     nk::idx_score_rows(B.iq + (size_t) a * IQ, B.iw + (size_t) a * IH, isc, Ly.nc_keys, IH, IK, pa, gn,
@@ -410,6 +440,11 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
             for (int a = 0; a < n_sel; a += kSelRows) {
                 const int gn = std::min(kSelRows, n_sel - a);
                 const size_t r = (size_t) (r_sel + a);
+                // STRATA_NC_DSA_ROW (default 1): FP16 products on the tensor cores (qsa_row_attn.hpp)
+                static const bool row_tc = [] { const char* v = getenv("STRATA_NC_DSA_ROW"); return v == nullptr || std::atoi(v) != 0; }();
+                if (row_tc && strata::kernels::qsa_row_attn16(B.q + r * HD, Ly.kc, Ly.vc, B.sel + (size_t) a * K, nc_psteps_, K, gn, NH,
+                                                              g.attn_head_kv, HDm, scale, B.ao + r * HD, s))
+                    continue;
                 if (!q35::attn_decode_rows(B.q + r * HD, Ly.kc, Ly.vc, B.sel + (size_t) a * K, K, nc_psteps_, gn, K, NH,
                                            g.attn_head_kv, HDm, scale, B.part, B.ao + r * HD, s, 0, 0, true)) {
                     err = "nemochonk: the prompt's selected attention does not run this shape";
@@ -424,7 +459,7 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
             mark("nc_mqa_out");
         }
     }
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed";
         return false;
     }
@@ -442,7 +477,10 @@ bool Glm5Model::nc_prompt_dense(int il, int tn, const uint16_t* x16, float* ffn,
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, FF = g.n_ff_dense;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     if (nc_prompt_bytes(g, (size_t) tn) > io.uni_bytes) {
         err = "nemochonk: the prompt's sub-batch does not fit its scratch";
         return false;
@@ -452,7 +490,7 @@ bool Glm5Model::nc_prompt_dense(int il, int tn, const uint16_t* x16, float* ffn,
     hgemm(Ly.ffn_up, FF, E, x16, E, B.up, FF, tn);
     gb::swiglu_f16(B.up, B.up, B.h16, (int64_t) tn * FF, Glm5Geometry::kRelu2Limit, s);   // (ReLU^2 of up alone)
     hgemm(Ly.ffn_down, E, FF, B.h16, FF, ffn, E, tn);
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed (the dense FFN)";
         return false;
     }
@@ -466,7 +504,10 @@ bool Glm5Model::nc_prompt_moe_pre(int il, int T, int sub, const float* R, float*
     const cudaStream_t s = F->cs;
     const auto& Ly = F->L[(size_t) il];
     const int E = g.n_embd, X = g.exp_dim(), FS = g.n_ff_shexp;
-    Hgemm hgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    Hgemm fgemm{(cublasHandle_t) io.blas, io.w16, io.w16_elems, s};
+    const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn) {
+        if (!io.i8 || !io.i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) fgemm(w, N, Kd, X16, ldx, Y, ldy, Tn);
+    };
     sub = std::max(1, std::min(sub, T));
     if (nc_prompt_bytes(g, (size_t) sub) > io.uni_bytes) {
         err = "nemochonk: the prompt's sub-batch does not fit its scratch";
@@ -485,7 +526,7 @@ bool Glm5Model::nc_prompt_moe_pre(int il, int T, int sub, const float* R, float*
         gb::swiglu_f16(B.h, B.h, B.h16, (int64_t) tn * FS, Glm5Geometry::kRelu2Limit, s);
         hgemm(Ly.nc_sh_down, E, FS, B.h16, FS, sh + (size_t) t0 * E, E, tn);
     }
-    if (!hgemm.ok) {
+    if (!fgemm.ok) {
         err = "nemochonk: a prompt GEMM failed (the latent / shared expert)";
         return false;
     }

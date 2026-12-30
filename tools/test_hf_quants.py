@@ -368,8 +368,9 @@ class Check(unittest.TestCase):
     def test_the_engram_table(self):
         self.assertEqual(self.why(check(ds41_tensors(), engram=ID["BF16"])), [("per_layer_token_embd.weight", "BF16")])
         self.assertIn("512 bytes", check(ds41_tensors(), engram=ID["BF16"])["problems"][0][2])
-        self.assertEqual(self.why(check(ds41_tensors(), engram=ID["F8_E4M3"])),
-                         [("per_layer_token_embd.weight", "F8_E4M3")])
+        self.assertEqual(check(ds41_tensors(), engram=ID["F8_E4M3"])["problems"], [])
+        bad = H.check_deepseek41({"blk.0.engram_embd.weight": (ID["F8_E4M3"], [256, 100])})
+        self.assertEqual([(n, t) for n, t, _ in bad], [("blk.0.engram_embd.weight", "F8_E4M3")])
         for t in ("IQ4_NL", "Q5_K", "Q6_K", "Q8_0", "Q2_K"):
             self.assertEqual(check(ds41_tensors(), engram=ID[t])["problems"], [], t)
 

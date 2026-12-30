@@ -21,7 +21,18 @@ constexpr int kRot = 64;            // the rope key / the rope part of a q head
 constexpr int kRow = kLat + kRot;   // a cache row (FP16)
 constexpr int kNope = 192;
 constexpr int kV = 256;
-constexpr int kMaxCells = 2048 + 4; // the most keys a query attends (the window 512, dense <= 2048, indexed 2044 + 4)
+constexpr int kMaxCells = 2048 + 16; // the most keys a query attends (the window 512, dense <= 2048, indexed 2044 + 4;
+                                    // and the DFly drafter's block rows after them)
+
+constexpr int kMaxCols = 8;         // a verify window's columns
+constexpr int kTkSlots = 16;        // token key slots (position j in slot j % 16): the open group's keys outlive the
+                                    // dropped columns of a verify window, which needs no rewind
+
+/// The keys of each column of a verify window: n[t] of them, positions [lo[t], ..) or, lo[t] < 0, the column's cells
+struct AttKeys {
+    int n[kMaxCols];
+    int64_t lo[kMaxCols];
+};
 
 /// A rotary position: M-RoPE's three planes (time, height, width).  Text has t = h = w (an int64_t converts); an image
 /// cell takes its own h and w.  Pair j < 30 rotates by the plane j % 3 (0 t, 1 h, 2 w), pairs 30 and 31 by t - the
@@ -46,18 +57,24 @@ void rms(const float* x, const float* w, float eps, int n, float* y, cudaStream_
 /// the cache row (FP16), q's rope dims (each head's last 64 of 256) roped in place
 void mla_prep(float* q, int n_head, const float* kv, const float* kv_norm, float eps, Pos3 pos, float base,
               uint16_t* cache_row, cudaStream_t s);
-/// q_abs[h][r] = k_b_h[r] . q_nope_h (k_b: Q8_0 rows of 192, row h * 512 + r; f32: float rows - a GGUF that keeps
-/// k_b in another type, decoded at load), qabs [n_head][512]
-void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, bool f32 = false);
+/// q_abs[h][r] = k_b_h[r] . q_nope_h (k_b: rows of 192, row h * 512 + r, type 8 Q8_0, 30 BF16 or
+/// 0 floats - another type, decoded at load), qabs [n_head][512].  cols: a verify window's columns, q and qabs a column
+/// after the other, the weights read once; the same bits as a launch a column (mla_out's too)
+void mla_absorb(const float* q, const void* k_b, int n_head, float* qabs, cudaStream_t s, int type = 8, int cols = 1);
 /// Per head: scores over the keys (scale * (q_abs . lat + q_rot . k_rot)), the softmax with the head's sink in the
 /// denominator, ctx[h] = sum p lat.  The keys: cells (n_cells positions) when non-null, else positions [lo, hi];
-/// position j lives in cache row j % ring.
+/// position j lives in cache row j % ring.  work: n_head * kMaxCells floats of scratch a column
 void mla_attend(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int n_cells,
-                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* ctx, cudaStream_t s);
-/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: Q6_K rows of 512, row h * 256 + v; type 8: Q8_0 rows;
-/// f32: float rows)
+                int64_t lo, int64_t hi, const float* sinks, float scale, int n_head, float* work, float* ctx, cudaStream_t s);
+/// o[h][v] = (v_b_h[v] . ctx_h) * sigmoid(gate[h][v]) (v_b: rows of 512, row h * 256 + v; type 14 Q6_K,
+/// 8 Q8_0, 30 BF16, 0 floats)
 void mla_out(const float* ctx, const void* v_b, const float* gate, int n_head, float* o, cudaStream_t s,
-             bool f32 = false, int type = 14);
+             int type = 14, int cols = 1);
+/// ... for `cols` columns at once (qabs, q, ctx: a column after the other; cells: rows of cells_ld): each column the
+/// block's own arithmetic, so the same bits as a launch a column (mla_absorb's and mla_out's cols the same)
+void mla_attend_cols(const float* qabs, const float* q, const uint16_t* cache, int ring, const int* cells, int cells_ld,
+                     const AttKeys& keys, const float* sinks, float scale, int n_head, int cols, float* work, float* ctx,
+                     cudaStream_t s);
 /// The indexer's token key into its slot: tk = rms(raw) * norm (128)
 /// The group pool once 4 token keys are in (tk4: 4 x 128 rows): vals = Wv tk, gates = Wg tk + ape[slot], a softmax
 /// over the slots per channel, pooled = rms(sum) * norm, its last 64 dims roped at pos0 (the group's first token)
@@ -68,6 +85,9 @@ void idx_query(float* iq, int heads, float* w, Pos3 pos, float base, cudaStream_
 /// score[g] = sum_h w_h relu(iq_h . pooled_g), g < n_groups
 void idx_score(const float* iq, const float* w, int heads, const float* pooled, int n_groups, float* score,
                cudaStream_t s);
+/// ... for `cols` columns (groups.n[t] groups each; score rows of score_ld)
+void idx_score_cols(const float* iq, const float* w, int heads, const float* pooled, const AttKeys& groups, float* score,
+                    int score_ld, int cols, cudaStream_t s);
 /// cells: the top min(top, n_vis) groups of score[0, n_vis) (rank order, ties by the lower index) as 4 cells each,
 /// then the own group's cells own * 4 .. pos; *n_out (device) the count
 void idx_select(const float* score, int n_vis, int top, int64_t pos, int* cells, int* n_out, cudaStream_t s);
@@ -111,7 +131,7 @@ void gate_rows(float* o, const float* gate, int64_t n, uint16_t* o16, cudaStream
 void ring_copy(const uint16_t* src, int64_t src_base, int src_ring, uint16_t* dst, int64_t dst_base, int dst_ring,
                int64_t j0, int n, cudaStream_t s);
 /// The groups that close in positions [pt0, pt0 + tn) pooled (their token keys from tkb's rows, the earlier ones from
-/// tk4's slots; pos[i] is position pt0 - 3 + i), then the sub-batch's last 4 keys into tk4
+/// tk4's kTkSlots slots; pos[i] is position pt0 - 3 + i), then the sub-batch's last 8 keys into tk4
 void idx_pool_rows(const float* tkb, int64_t pt0, int tn, float* tk4, const float* wv, const float* wg,
                    const float* ape, const float* norm, float eps, const Pos3* pos, float base, float* pooled,
                    cudaStream_t s);
@@ -129,6 +149,13 @@ void eng_add_rows(const float* kv, float* R, const float* gate, const float* hc_
 void add_bias_rows(float* y, const float* b, int n, int T, cudaStream_t s);
 /// swiglu over n values (64-bit count)
 void swiglu_n(const float* g, const float* u, int64_t n, float* h, cudaStream_t s);
+/// x[i] = base[i] + a[i] * w[i] (w null: 1), n values
+void add_scaled_rows(float* x, const float* base, const float* a, const float* w, int64_t n, cudaStream_t s);
+/// x[i] *= w[0]
+void scale_by(float* x, const float* w, int n, cudaStream_t s);
+/// the DFly drafter's confidence: *out = sigmoid(w . [z (n) | c (rank)] + b)
+void dfly_chance(const float* z, const float* c, const float* w, const float* b, int n, int rank, float* out,
+                 cudaStream_t s);
 /// launches that failed (all hy4 kernels)
 int launch_errors();
 

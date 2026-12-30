@@ -154,6 +154,7 @@ ranks, and past 16K it wrote out of range (the engine died on the 16,385th token
 | name | type | shape {in, out} | meaning |
 | --- | --- | --- | --- |
 | `blk.{1,14}.engram_embd.weight` | I8 raw rows (ds4 layout) or a ggml type (llama.cpp layout) | {264, ~384M rows} | row = 256 x FP8-E4M3 + 8 x E8M0 scales (one per 32) |
+| `per_layer_token_embd.weight` | F8_E4M3 MXFP8 (unsloth) or a ggml type | {256, ~768M rows} | both tables in one tensor; an original MXFP8 row = 8 x [E8M0 scale][32 E4M3 codes], 264 bytes |
 | `blk.{1,14}.engram_kv.weight` | F16 (Q2_K in some GGUFs) | {6144, 25600} | 6144 = 24 columns x 256; 25600 = (4 + 1) x 5120: a key per stream + one shared value |
 | `blk.{1,14}.engram_q_norm.weight` | F32 | {5120, 4} | per-stream RMS weight on the residual side |
 | `blk.{1,14}.engram_k_norm.weight` | F32 | {5120, 4} | per-stream RMS weight on the key side |
@@ -186,14 +187,24 @@ tail = [cur, tail[0], tail[1]]
 
 ### 3.3 Row decode
 
+Both FP8 layouts hold 256 E4M3FN codes and 8 E8M0 exponents in 264 bytes, but place them differently:
+
 ```
-c[0..255] = E4M3FN codes, s[0..7] = E8M0 exponents
+row264 (ds4 / Strata):     c[i] = raw[i], s[b] = raw[256 + b]
+mxfp8 (unsloth original):  for b in 0..7: s[b] = raw[33*b], c[32*b+j] = raw[33*b+1+j]
 e4m3(b): e = (b>>3)&15, m = b&7; v = e ? (8+m)*2^(e-10) : m*2^-9; sign = b&0x80
 x[i] = bf16_round( e4m3(c[i]) * 2^(s[i/32] - 127) )
 ```
 
-The 24 rows of a table give a 6144-vector `emb[col*256 + d]`. Tables in a ggml type (llama.cpp's converter, or a
-Q2_K table) are decoded with ggml's `to_float` instead (the pack's `engram.txt` says which).
+The pack's `engram.txt` names the layout as `format row264 264` or `format mxfp8 264`. Type-43
+`per_layer_token_embd.weight` is only an MXFP8 candidate: the packer accepts it solely in a single-tensor GGUF whose
+exact physical size is `data_start + offset + rows * 264`. Ambiguous plain-F8 and multi-tensor files are refused;
+other row264/ggml layouts and plain F8_E4M3 tensors under other names are unchanged. The 24 rows of a table give a
+6144-vector `emb[col*256 + d]`. Tables in a ggml type (llama.cpp's converter, or a Q2_K table) are decoded with
+ggml's `to_float` instead.
+
+Original MXFP8 and a byte-reordered `row264` copy of the same table decode identically; teacher-forced full-vocabulary
+dumps were byte-identical on ISTA 1214 IQ1_S and IQ1_M (2026-12-30).
 
 ### 3.4 Mixing into the streams
 

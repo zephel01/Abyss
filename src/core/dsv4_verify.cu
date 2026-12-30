@@ -48,6 +48,7 @@
 #include "strata/kernels/ds32_fast.hpp"
 #include "strata/kernels/raon_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/native_ple_postops.hpp"
@@ -68,6 +69,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <map>
 #include <vector>
 
 namespace strata::core {
@@ -257,6 +259,13 @@ bool Glm5Model::verify_ready() const {
                 if (F->L[(size_t) il].exl3 || F->L[(size_t) il].idx_q_b_x.q != nullptr) return false;
             continue;
         }
+        if (m->g_.is_hy4()) {   // (hy4: verify_part_hy4, with or without its drafter; one part.  STRATA_HY4_WINDOW=0: off)
+            static const bool on = [] { const char* v = getenv("STRATA_HY4_WINDOW"); return v == nullptr || std::atoi(v) != 0; }();
+            if (!on || F == nullptr || F->max_pf > 0 || F->n_ahead > 0 || F->defer || m->split_next_ != nullptr || m != this ||
+                m->next_port_ != nullptr || m->abl_loaded())
+                return false;
+            continue;
+        }
         if (F == nullptr || !(m->g_.dsv4() || m->g_.qwen35()) || (m->mtp_il_ >= 0 && !m->g_.qwen35()) || F->max_pf > 0 ||
             F->n_ahead > 0) return false;
         if ((m->g_.v41 || m->g_.qwen35()) && F->defer) return false;   // (no deferral)
@@ -374,6 +383,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
         }
     }
     if (ok && g.gem4 && !gem4_win_alloc(err)) return false;
+    if (ok && g.is_hy4() && !hy4_win_alloc(err)) return false;
     if (ok && g.nh) {
         size_t nm = 0;
         for (int il = l0_; il < l1_; ++il) nm += fast_->L[(size_t) il].nh_kind == 0 ? 1 : 0;
@@ -527,7 +537,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
         // tables - are fixed a column from here on)
         ok = ok && cudaMalloc((void**) &V->md_d, (size_t) TM * sizeof(gf::MoeDev)) == cudaSuccess &&
              cudaMemcpy(V->md_d, V->md.data(), (size_t) TM * sizeof(gf::MoeDev), cudaMemcpyHostToDevice) == cudaSuccess;
-        ok = ok && cudaMalloc((void**) &V->route_sync, 64) == cudaSuccess && cudaMemset(V->route_sync, 0, 64) == cudaSuccess;
+        ok = ok && cudaMalloc((void**) &V->route_sync, 256) == cudaSuccess && cudaMemset(V->route_sync, 0, 256) == cudaSuccess;
     }
     // the pipelined window's scratch slots (8 an extra column, an expert blob each): without them, the batched window
     size_t blob_max = 0;
@@ -538,7 +548,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
     // (inkling: every column its own set, so a full 8-row window - --parallel's batch above all - runs its experts in
     // the column-batched launches too; 7 columns and more went a launch a column, 4 launches each a layer)
     // (and Qwen4-35B-A3B with its DFlash 2, whose 7 drafts make 8 columns: 7-8 columns took ~2 ms a window more)
-    const int NS = std::min(TM - 1, g.ink || g.nh || (g.q4x && dflash_cut_width()) ? (int) VerifyBuf::kScrMax
+    const int NS = std::min(TM - 1, g.ink || g.nh || g.is_hy4() || (g.q4x && dflash_cut_width()) ? (int) VerifyBuf::kScrMax
                                           : g.v41 || g.qwen35() || g.arch == 0 ? (int) VerifyBuf::kScrSets : 3);
     V->scr_set[0] = fast_->md.scratch;
     if (ok && sstride > 0 && cudaMalloc(&V->scr, (size_t) NS * KS * sstride) == cudaSuccess) {
@@ -867,8 +877,38 @@ static bool verify_sh_gate_early(const G& g, const L& Ly, bool router_alone) {
     return on && router_alone && g.qwen35() && Ly.sh_gate_w != nullptr &&
            (Ly.router_type == gf::kTypeF32 || Ly.router_type == gf::kTypeBF16);
 }
+// STRATA_Q4X_HEAD_COLS (default 1): a window's router, routes and shared expert's gate / up in one launch
+// (gf::moe_route_cols' head: the same bits), Qwen4-35B-A3B's shapes on NVIDIA sm_90+
+bool Glm5Model::q4x_head_cols(int il, int T) const {
+#if defined(STRATA_USE_HIP)
+    (void) il; (void) T;
+    return false;
+#else
+    static const bool on = [] {
+        const char* v = getenv("STRATA_Q4X_HEAD_COLS");
+        int dev = 0, cc = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, dev);
+        // (the settings with which moe_route_cols does not launch, or is not asked to: the launches one by one)
+        const auto set = [](const char* n) { const char* e = getenv(n); return e != nullptr && std::atof(e) > 0.0; };
+        const char* rc = getenv("STRATA_GLM_ROUTE_COLS");
+        return cc >= 9 && (v == nullptr || std::atoi(v) != 0) && (rc == nullptr || std::atoi(rc) != 0) &&
+               !set("STRATA_GLM_ROUTE_EARLY") && !set("STRATA_GLM_ROUTE_AFFINITY") && !set("STRATA_GLM_ROUTE_AFFINITY_RAM");
+    }();
+    const Glm5Geometry& g = g_;
+    const auto& Ly = fast_->L[(size_t) il];
+    const auto* V = (const VerifyBuf*) vb_;
+    return on && g.q4x && T >= 2 && T <= 8 && g.n_embd == 2048 && g.n_expert == 256 && g.n_ff_exp * g.n_shared == 512 &&
+           Ly.router_type == gf::kTypeF32 && Ly.sh_gate_w != nullptr && Ly.sh_gate.type == 8 && Ly.sh_up.type == 8 &&
+           ((uintptr_t) Ly.sh_gate.q & 1) == 0 && ((uintptr_t) Ly.sh_up.q & 1) == 0 && Ly.sh_down.q != nullptr &&
+           Ly.sh_down.type != gf::kTypeBF16 && Ly.sh_down.type != gf::kTypeF32 && Ly.tid2eid == nullptr &&
+           g.n_exp_used == 8 && g.gating == 2 && Ly.router_bias == nullptr &&
+           verify_sh_late() && V->route_sync != nullptr && !fast_->prof_on;
+#endif
+}
 bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::string& err) {
     FastState* F = fast_;
+    if (tb == 0 && q4x_head_cols(il, T)) return true;   // (verify_moe's one launch)
     auto* V = (VerifyBuf*) vb_;
     const Glm5Geometry& g = g_;
     const auto& Ly = F->L[(size_t) il];
@@ -915,8 +955,10 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     auto* V = (VerifyBuf*) vb_;
     const Glm5Geometry& g = g_;
     const auto& Ly = F->L[(size_t) il];
-    const int E = g.n_embd, FFs = g.n_ff_exp * g.n_shared, k = g.n_exp_used;
+    const bool own_sh = g.is_hy4();   // (hy4: its shared expert reads the residual, not the latent - hy4_win_*'s own)
+    const int E = g.n_embd, FFs = own_sh ? 0 : g.n_ff_exp * g.n_shared, k = g.n_exp_used;
     const size_t q8e = (size_t) (E / 32) * kQ8;
+    const auto* shd_q = own_sh ? nullptr : Ly.sh_down.q;
     // (ling: its per-layer SwiGLU limits, as fast_moe - the other models keep the one value they always passed)
     const float lim_e = g.ling ? g.lim_exp(il) : g.swiglu_exp, lim_s = g.ling ? g.lim_shexp(il) : g.swiglu_shexp;
     gf::MvJob j[3];
@@ -929,10 +971,10 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // the shared expert's gate/up after the routes, as the token path does (fast_moe, STRATA_GLM_SH_LATE)
     // a BF16 / F32 shared expert (hy_v3's GGUFs): its GEMVs read floats - a column at a time below (fast_moe's sh_f),
     // its down not in the experts' launches
-    const bool sh_f = FFs > 0 && Ly.sh_down.q != nullptr &&
+    const bool sh_f = FFs > 0 && shd_q != nullptr &&
                       (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32);
     const bool late = (verify_sh_late() || sh_f) && FFs > 0;
-    const void* sh_dn = sh_f ? nullptr : Ly.sh_down.q;   // (the down the experts' launches compute)
+    const void* sh_dn = sh_f ? nullptr : shd_q;   // (the down the experts' launches compute)
     if (!router_done && !verify_moe_router(il, tb, T, s, err)) return false;
     const bool lane = F->cpu_plan != 0ull && F->cpu_fmt[(size_t) il].n_ff > 0;
     static const int promote_min = [] {
@@ -971,18 +1013,26 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // windows and DFlash 2's, RTX 5090)
     static const int route_quiet_min = [] { const char* v = getenv("STRATA_GLM_ROUTE_QUIET_MIN"); return v ? std::atoi(v) : -1; }();
     const int quiet_min = route_quiet_min >= 0 ? route_quiet_min : g.q4x ? 2 : 4;
-    bool routed = false;
-    if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
+    bool routed = false, headed = false;
+    if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga || g.is_hy4() : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
         !F->prof_on) {
         const int* hid[8] = {};
         for (int t = 0; t < T && t < 8; ++t)
             hid[t] = Ly.tid2eid != nullptr ? Ly.tid2eid + (size_t) toks[(size_t) (tb + t)] * k : nullptr;
+        gf::HeadCols hc{};
+        const bool head = tb == 0 && q4x_head_cols(il, T);
+        if (head)
+            hc = {(const float*) Ly.router, (const float*) Ly.sh_gate_w, Ly.sh_gate.q, Ly.sh_up.q, V->xq, V->q35_shg, V->sh_g,
+                  V->sh_u, V->sh_hq, lim_s};
         routed = gf::moe_route_cols(V->rlog + (size_t) tb * g.n_expert, (size_t) g.n_expert, Ly.router_bias, g.n_expert,
                                     k, g.w_scale, g.norm_w != 0, il, V->x + (size_t) tb * E, (size_t) E,
                                     V->md.data() + tb, T, V->route_sync, s, fast_skip_from(il),
                                     lane ? F->cpu_plan : 0ull, promote_min, pf_rank, g.gating, hid, fast_skip_w(il),
-                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga : route_quiet != 0) && T >= quiet_min);
+                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga || g.is_hy4() : route_quiet != 0) && T >= quiet_min,
+                                    head ? &hc : nullptr);
         if (routed) F->expected += T;
+        headed = head && routed;
+        if (head && !routed) { err = "verify: the window's one-launch routes"; return false; }
     }
     for (int t = tb; t < tb + T && !routed; ++t) {
         // (ling: the groups' mask on the column's selection, as fast_moe - ling_bias_ is one buffer, the routes in order)
@@ -1009,11 +1059,11 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                                 nullptr, 1.0f, Ly.sh_up.type, E, FFs}};
             if (!gf::mv(sj, 2, s)) { err = "verify: shared expert"; return false; }
             gf::swiglu_f32(sg, V->sh_u + (size_t) t * FFs, lim_s, FFs, sg, s);
-            const gf::MvJob sd = {Ly.sh_down.q, (uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8, sg,
+            const gf::MvJob sd = {shd_q, (uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8, sg,
                                   V->sh_out + (size_t) t * E, nullptr, 1.0f, Ly.sh_down.type, FFs, E};
             if (!gf::mv(&sd, 1, s)) { err = "verify: shared expert down"; return false; }
         }
-    } else if (late) {
+    } else if (late && !headed) {
         if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : gf::mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
         gf::sh_swiglu(V->sh_g + (size_t) tb * FFs, V->sh_u + (size_t) tb * FFs, lim_s, T * FFs,
                       (uint8_t*) V->sh_hq + (size_t) tb * (FFs / 32) * kQ8, s);
@@ -1060,7 +1110,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         const char* v = getenv("STRATA_GLM_FETCH_COLS");
         return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
     }();
-    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
+    const bool fcols = (fetch_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga || g.is_hy4() : fetch_cols != 0) && cols && V->md_d != nullptr && !F->prof_on;
     if (fcols) {
         if (F->stream_fetch)
             gf::moe_wait_fetch_cols(V->md_d + tb, T, E, k, Ly.blob, s, Ly.gu_bytes, Ly.dn_bytes, F->read_chunks,
@@ -1092,10 +1142,10 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         gf::moe_gate_up(Ly.gu_type, md, k, E, g.n_ff_exp, lim_e, (const uint8_t*) V->xq + (size_t) t * q8e,
                         hq, sh_dn, Ly.sh_down.type, (const uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8,
                         FFs, sh_out, s, Ly.up_type);
-        if (Ly.sh_down.q != nullptr) abl_apply(il, 1, sh_out, 1, E, s);
-        if (g.qwen35() && Ly.sh_down.q != nullptr && Ly.sh_gate_w != nullptr)   // (as fast_moe)
+        if (shd_q != nullptr) abl_apply(il, 1, sh_out, 1, E, s);
+        if (g.qwen35() && shd_q != nullptr && Ly.sh_gate_w != nullptr)   // (as fast_moe)
             q35::scale_sigmoid(sh_out, E, V->q35_shg + t, s);
-        gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq, Ly.sh_down.q != nullptr ? sh_out : nullptr,
+        gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq, shd_q != nullptr ? sh_out : nullptr,
                      V->ffn + (size_t) t * E, s);
         if (F->prof_on) F->mark("vm_experts");
     }
@@ -1107,11 +1157,11 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                              (const uint8_t*) V->xq + (size_t) tb * q8e, q8e, hq, V->hq_n, sh_dn, Ly.sh_down.type,
                              (const uint8_t*) V->sh_hq + (size_t) tb * shq, shq, FFs, sh_out, E, s, Ly.nv_scale,
                              Ly.up_type);
-        if (Ly.sh_down.q != nullptr) abl_apply(il, 1, sh_out, T, E, s);
-        if (g.qwen35() && Ly.sh_down.q != nullptr && Ly.sh_gate_w != nullptr)   // (the shared expert's gate a column)
+        if (shd_q != nullptr) abl_apply(il, 1, sh_out, T, E, s);
+        if (g.qwen35() && shd_q != nullptr && Ly.sh_gate_w != nullptr)   // (the shared expert's gate a column)
             q35::scale_sigmoid_rows(sh_out, T, E, V->q35_shg + tb, s);
         gf::moe_down_cols(Ly.d_type, V->cols_d + tb, T, k, E, g.n_ff_exp, Ly.down_off, hq, V->hq_n,
-                          Ly.sh_down.q != nullptr ? sh_out : nullptr, chk ? V->ffn_chk : V->ffn + (size_t) tb * E, E, s,
+                          shd_q != nullptr ? sh_out : nullptr, chk ? V->ffn_chk : V->ffn + (size_t) tb * E, E, s,
                           Ly.nv_scale);
         if (chk) {   // the same inputs through a launch a column into V->ffn, then the rows compared
             for (int t = tb; t < tb + T; ++t) {
@@ -1122,10 +1172,10 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                 gf::moe_gate_up(Ly.gu_type, md, k, E, g.n_ff_exp, lim_e, (const uint8_t*) V->xq + (size_t) t * q8e,
                                 hq1, sh_dn, Ly.sh_down.type, (const uint8_t*) V->sh_hq + (size_t) t * shq, FFs, sh_o, s,
                                 Ly.up_type);
-                if (Ly.sh_down.q != nullptr) abl_apply(il, 1, sh_o, 1, E, s);
-                if (g.qwen35() && Ly.sh_down.q != nullptr && Ly.sh_gate_w != nullptr)
+                if (shd_q != nullptr) abl_apply(il, 1, sh_o, 1, E, s);
+                if (g.qwen35() && shd_q != nullptr && Ly.sh_gate_w != nullptr)
                     q35::scale_sigmoid(sh_o, E, V->q35_shg + t, s);
-                gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq1, Ly.sh_down.q != nullptr ? sh_o : nullptr,
+                gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq1, shd_q != nullptr ? sh_o : nullptr,
                              V->ffn + (size_t) t * E, s);
             }
             std::vector<float> a((size_t) T * E), b((size_t) T * E);
@@ -1152,7 +1202,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         return v != nullptr && std::atoi(v) != 0;
 #endif
     }();
-    const bool hc_cpu = lane && hc_cpu_env && !F->xc && !F->defer && !Ly.mtp && !F->prof_on && il != l1_ - 1 && !abl_full() &&
+    const bool hc_cpu = lane && hc_cpu_env && !F->xc && !F->defer && !Ly.mtp && !F->prof_on && !g.is_hy4() && il != l1_ - 1 && !abl_full() &&
                         !(g.v41 && F->L[(size_t) il + 1].eng >= 0) && gf::hc_fuses_cpu(E);   // (as fast_moe)
     if (F->defer && Ly.moe && !Ly.mtp && il != l1_ - 1) {
         if (lane)
@@ -1166,7 +1216,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             const char* v = getenv("STRATA_GLM_CPU_WAIT_COLS");
             return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
         }();
-        if ((wait_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
+        if ((wait_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga || g.is_hy4() : wait_cols != 0) && T > 1 && T <= 8 && V->md[(size_t) tb].cpu_seq != nullptr) {
             gf::CpuWaitCols c;
             c.n = T;
             c.k = k;
@@ -1230,8 +1280,8 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
         return 1;
 #endif
     }();
-    bool timed = pipe_env < 0 && V->pipe_choice[T] < 0 && T > 1 && !F->prof_on && !g.qwen35() && g.arch != 0;
-    const bool use_pipe = g.qwen35() ? false   // (qwen35moe: batched)
+    bool timed = pipe_env < 0 && V->pipe_choice[T] < 0 && T > 1 && !F->prof_on && !g.qwen35() && g.arch != 0 && !g.is_hy4();
+    const bool use_pipe = g.qwen35() || g.is_hy4() ? false   // (qwen35moe: batched)
                         : g.arch == 0 ? glm_window_pipe()   // (glm5-next: STRATA_GLM_WINDOW_PIPE)
                         : pipe_env >= 0 ? pipe_env != 0
                         : V->pipe_choice[T] >= 0 ? V->pipe_choice[T] != 0
@@ -1282,7 +1332,9 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
         return false;
     }
     const size_t E = (size_t) g.n_embd, HCE = (size_t) g.hc * E;
-    if (F->emb_tab_d != nullptr) {
+    if (g.is_hy4()) {   // (its rows are of hy_dim, its streams the window's own)
+        if (!hy4_win_embed(toks.data(), p0, T, err)) return false;
+    } else if (F->emb_tab_d != nullptr) {
         for (int t = 0; t < T; ++t) V->tok_in_h[t] = toks[(size_t) t];
         gf::embed_rows_q(pack_emb_type_, F->emb_tab_d, V->tok_in_d, T, g.n_embd, V->emb, s);
     } else {
@@ -1291,10 +1343,10 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
                          V->emb_h + (size_t) t * E, g.n_embd);
         cudaMemcpyAsync(V->emb, V->emb_h, (size_t) T * E * sizeof(float), cudaMemcpyHostToDevice, s);
     }
-    abl_res(V->emb, T, (int) E, s);
+    if (!g.is_hy4()) abl_res(V->emb, T, (int) E, s);
     if (prism_on() && !prism_emb(V->emb, T, (int) E, s)) { err = "prism: the window's embedding rows"; return false; }
     if (g.muse) strata::kernels::muse::norm_rows(V->emb, nullptr, g.norm_eps, T, (int) E, s);   // (rms, no weight: fast_token's)
-    for (int t = 0; t < T; ++t) {
+    for (int t = 0; t < T && !g.is_hy4(); ++t) {
         if (g.q4x)   // qwen4exp: four streams a column, the columns contiguous (hc n_embd apart)
             gf::embed_streams(V->emb + (size_t) t * E, V->R + (size_t) t * HCE, g.n_embd, s);
         else if (g.qwen35())   // a plain residual: column t's first stream (embed_streams writes four)
@@ -1334,6 +1386,7 @@ bool Glm5Model::verify(const std::vector<int32_t>& toks, std::string& err) {
               : g.gem4 ? m->verify_part_gem4(toks, p0, err)
               : g.giga ? m->verify_part_giga(toks, p0, err)
               : g.ds32 ? m->verify_part_ds32(toks, p0, err)
+              : g.is_hy4() ? m->verify_part_hy4(toks, p0, err)
               : g.qwen35() ? m->verify_part_q35(toks, p0, err)
                                                                        : m->verify_part(toks, p0, err))) return false;
     }
@@ -2621,6 +2674,41 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
     return true;
 }
 
+// hy4 (Tencent Hy4-flash; one part): hy4_fast_path.cu's hy4_win_* around the shared expert stage, which works on the
+// experts' latent (n_embd wide: V->x / V->xq / V->ffn) - the router's logits come from the residual, the shared expert
+// is hy4_win_*'s own
+bool Glm5Model::verify_part_hy4(const std::vector<int32_t>& toks, int64_t p0, std::string& err) {
+    FastState* F = fast_;
+    auto* V = (VerifyBuf*) vb_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int T = V->T;
+    if (F->prof_on) F->mark("start");
+    for (int il = l0_; il < l1_; ++il) {
+        bool moe = false;
+        if (!hy4_win_layer(il, p0, T, V->rlog, V->x, V->xq, moe, err)) return false;
+        if (moe && (!verify_moe(il, 0, T, toks, s, nullptr, nullptr, err, /*router_done=*/true) ||
+                    !hy4_win_ffn_out(il, T, V->ffn, err)))
+            return false;
+    }
+    const float* hx = nullptr;
+    const void* hxq = nullptr;
+    if (!hy4_win_head(p0, T, hx, hxq, err)) return false;
+    const WSlot& ow = ws_map_.at("output.weight");
+    gf::MvJob o = {ow.q, hxq, hx, V->logits, nullptr, 1.0f, ow.type, g.hy_dim, g.n_vocab};
+    if (ow.type == 0) o.w = ow.f32;
+    if (!glm_mvn(&o, 1, T, s)) { err = "hy4 verify: output head"; return false; }
+    if (F->zero_copy) {
+        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok_hd + t, s);
+    } else {
+        for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok + t, s);
+        cudaMemcpyAsync(V->tok_h, V->tok, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost, s);
+    }
+    if (F->prof_on) F->mark("vh_head");
+    cudaEventRecord(V->done, s);
+    return true;
+}
+
 // ling: the KDA states back to as before the window, then the kept columns replayed from their projections (the
 // token path's kda_prep / kda_rec in order) - the MLA layers' latent rows past the kept columns are written over later
 void Glm5Model::verify_rewind_ling(int kept) {
@@ -2701,8 +2789,16 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     for (int t = 0; t < T; ++t)
         for (int k = 1; k < hc; ++k)
             gf::copy_floats(V->R + (size_t) t * ldr + (size_t) k * E, V->emb + (size_t) t * E, E, s);
+    static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
+    const bool fork = merge && nc_fork_on();   // (nc_moe_fork's order: the routes, then the experts beside the mixer)
+    // STRATA_NC_WIN_ROWS (default 1): the columns' conv, GDP, route and norm launches as one each - the same sums; the
+    // rewind's snapshots are the states after the first column (always kept), written by the same launches
+    static const bool rows_env = [] { const char* v = getenv("STRATA_NC_WIN_ROWS"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool wrows = rows_env && merge && T > 1 && nc_win_h_ != nullptr && g.d_conv >= 2 && g.d_conv <= 9;
+    nc_win_rows_ = wrows;
     int li = 0;
-    for (int il = l0_; il < l1_; ++il) {
+    for (int il = l0_; il < l1_ && !wrows; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) continue;
         cudaMemcpyAsync(V->q35_snap + (size_t) li * state_n, Ly.gdn_state, state_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
@@ -2710,6 +2806,15 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
         ++li;
     }
     if (F->prof_on) F->mark("vn_start");
+    // (STRATA_NC_FUSE, as fast_nc_layers: an update waits in `pend` for the next read's launch)
+    static const bool fuse_env = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    const bool fuse = fuse_env && E <= 8192 && E % 32 == 0;
+    struct { const float *M = nullptr, *w = nullptr, *u = nullptr; } pend;
+    const auto step = [&](const nk::HcRead& a, const nk::HcRead& b) {
+        if (!nk::hc_step(V->R, ldr, pend.M, pend.w, pend.u, E, a, b, g.norm_eps, hc, E, T, s)) return false;
+        pend = {};
+        return true;
+    };
     li = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
@@ -2717,11 +2822,86 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                       quant(Ly.nc_beta.type) || quant(Ly.nc_alpha.type)
                                 : quant(Ly.aq.type) || quant(Ly.ak.type) || quant(Ly.av.type) || quant(Ly.nc_ik.type) ||
                                       quant(Ly.nc_iproj.type);
-        nk::hc_read_rows(V->R, ldr, Ly.nc_rd[0], Ly.attn_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
-        if (mq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        const bool sq = Ly.nc_ffn == 2 && (quant(Ly.nc_lat_down.type) || quant(Ly.router_type));
+        if (fuse) {
+            nk::HcRead b;
+            if (Ly.nc_ffn == 2) b = {Ly.nc_rd[2], Ly.nc_pre_norm, sc, sq ? scq : nullptr};
+            if (!step({Ly.nc_rd[0], Ly.attn_norm, V->x, mq ? V->xq : nullptr}, b)) { err = "nemochonk verify: the residual"; return false; }
+        } else {
+            nk::hc_read_rows(V->R, ldr, Ly.nc_rd[0], Ly.attn_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
+            if (mq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        }
         // the MoE's shortcut reads, before the mixer's write
-        if (Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
+        if (!fuse && Ly.nc_ffn == 2) nk::hc_read_rows(V->R, ldr, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, T, sc, E, nullptr, s);
         if (F->prof_on) F->mark("vn_read");
+        // the columns' experts to the down product, on cs or the fork's stream
+        const auto experts = [&](cudaStream_t q) {
+            {
+                strata::kernels::PdlOff first(q != s);
+                gf::moe_wait_fetch_cols(V->md_d, T, X, g.n_exp_used, Ly.blob, q);
+            }
+            if (F->prof_on) F->mark("vn_fetch");
+        };
+        const auto products = [&](cudaStream_t q) {
+            gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), latq,
+                                 q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
+                                 q, Ly.nv_scale, Ly.up_type);
+            if (F->prof_on) F->mark("vn_gate_up");
+            if (Ly.dn_col) {
+                strata::kernels::fp4s::Args a;
+                a.cols = V->cols_d;
+                a.k = g.n_exp_used; a.n_embd = X; a.n_ff = g.n_ff_exp;
+                a.down_off = Ly.down_off;
+                a.hq = V->hq; a.hq_cs = V->hq_n;
+                a.out = yl; a.out_cs = (size_t) X;
+                a.part = nc_sp_part_; a.cnt = nc_sp_cnt_;
+                strata::kernels::fp4s::down(a, T, q);
+            } else
+            gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
+                              nullptr, yl, (size_t) X, q, Ly.nv_scale);
+            if (F->prof_on) F->mark("vn_down");
+        };
+        // the columns' routes in one launch (nc_moe_route's arguments)
+        bool routed = false;
+        const auto routes = [&] {
+            if (!wrows || V->route_sync == nullptr || Ly.nv_scale != nullptr) return;
+            const bool lane = nc_lane(il, true);
+            static const int promote_min = [] { const char* v = getenv("STRATA_GLM_PROMOTE_MIN"); return v ? std::max(0, std::atoi(v)) : 0; }();
+            gf::quantize_q8_1(lat, (void*) latq, X * T, F->cs);
+            routed = gf::moe_route_cols(V->rlog, (size_t) NE, Ly.router_bias, NE, g.n_exp_used, g.w_scale, g.norm_w != 0, il, lat,
+                                        (size_t) X, V->md.data(), T, V->route_sync, F->cs, fast_skip_from(il),
+                                        lane ? F->cpu_plan : 0ull, promote_min, 0, g.gating, nullptr, fast_skip_w(il),
+                                        F->tail_skip_disk ? 1 : 0, false);
+            if (routed) F->expected += T;
+            if (F->prof_on) F->mark("vn_route");
+        };
+        const bool forked = fork && Ly.nc_ffn == 2;
+        if (forked) {
+            if (sq && !fuse) gf::quantize_q8_1(sc, scq, T * E, s);
+            gf::MvJob j[2];
+            j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
+            j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
+            const bool early = nc_fork_early(il);
+            if (early) nc_fork_begin();
+            bool mok;
+            {
+                strata::kernels::PdlOff first(early);   // (behind the fork's event)
+                mok = glm_mvn(j, 2, T, F->cs);
+            }
+            if (!mok) {
+                if (early) nc_fork_end();
+                err = "nemochonk verify: the router / latent projections";
+                return false;
+            }
+            routes();
+            for (int t = 0; t < T && !routed; ++t)
+                nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
+                             T - 1 - t);
+            if (!early) nc_fork_begin();
+            experts(F->cs);
+            products(F->cs);
+            nc_fork_end();
+        }
         if (Ly.recr) {
             float* proj = V->q35_qkv + (size_t) li * TM * C;   // a column's q | k x steps | v x steps
             float* ba = V->q35_rows + (size_t) li * TM * C;    // ... its beta logits (heads x steps) | alpha logits (heads)
@@ -2736,7 +2916,12 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                 if (i != 3) j[i].ys = C;
             if (!glm_mvn(j, 6, T, s)) { err = "nemochonk verify: the GDP projections"; return false; }
             if (F->prof_on) F->mark("vn_gdp_mv");
-            for (int t = 0; t < T; ++t) {
+            if (wrows) {
+                nk::conv_silu_steps(Ly.gdn_conv, proj, Ly.conv[0], C, g.d_conv, T, nc_win_h_, V->q35_csnap + (size_t) li * conv_n, s);
+                nk::gdp_scan(nc_win_h_, C, ba, ba + (size_t) H * R, Ly.dt_bias, Ly.ssm_a, g.nc_decay_min, V->q35_z, Ly.ssm_norm,
+                             g.norm_eps, H, R, T, Ly.gdn_state, V->q35_y, s, C, V->q35_snap + (size_t) li * state_n);
+            }
+            for (int t = 0; t < T && !wrows; ++t) {
                 q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
                 nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                              g.nc_decay_min, V->q35_z + (size_t) t * DI, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state,
@@ -2779,53 +2964,56 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
             if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: the MQA output"; return false; }
             if (F->prof_on) F->mark("vn_mqa_out");
         }
-        nk::hc_write_rows(V->R, ldr, Ly.nc_mix[0], Ly.nc_wr[0], V->mixer, E, hc, E, T, s);
+        if (fuse) pend = {Ly.nc_mix[0], Ly.nc_wr[0], V->mixer};
+        else nk::hc_write_rows(V->R, ldr, Ly.nc_mix[0], Ly.nc_wr[0], V->mixer, E, hc, E, T, s);
         if (F->prof_on) F->mark("vn_write");
         if (Ly.nc_ffn == 0) continue;
         const bool fq = Ly.nc_ffn == 1 ? quant(Ly.ffn_up.type) : quant(Ly.nc_sh_up.type);
-        nk::hc_read_rows(V->R, ldr, Ly.nc_rd[1], Ly.post_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
-        if (fq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        if (fuse) {
+            if (!step({Ly.nc_rd[1], Ly.post_norm, V->x, fq ? V->xq : nullptr}, {})) { err = "nemochonk verify: the residual"; return false; }
+        } else {
+            nk::hc_read_rows(V->R, ldr, Ly.nc_rd[1], Ly.post_norm, g.norm_eps, hc, E, T, V->x, E, nullptr, s);
+            if (fq) gf::quantize_q8_1(V->x, V->xq, T * E, s);
+        }
         if (F->prof_on) F->mark("vn_read");
         if (Ly.nc_ffn == 1) {   // the dense ReLU^2 FFN
             gf::MvJob up = {Ly.ffn_up.q, V->xq, V->x, dg, nullptr, 1.0f, Ly.ffn_up.type, E, FD};
             if (!glm_mvn(&up, 1, T, s)) { err = "nemochonk verify: the dense FFN's up"; return false; }
-            nk::relu2(dg, dg, T * FD, s);
             const bool hq = quant(Ly.ffn_down.type);
-            if (hq) gf::quantize_q8_1(dg, dgq, T * FD, s);
+            if (hq && fuse) nk::relu2_q8(dg, dg, dgq, T * FD, s);
+            else nk::relu2(dg, dg, T * FD, s);
+            if (hq && !fuse) gf::quantize_q8_1(dg, dgq, T * FD, s);
             gf::MvJob dn = {Ly.ffn_down.q, hq ? dgq : nullptr, dg, V->ffn, nullptr, 1.0f, Ly.ffn_down.type, FD, E};
             if (!glm_mvn(&dn, 1, T, s)) { err = "nemochonk verify: the dense FFN's down"; return false; }
             if (F->prof_on) F->mark("vn_dense");
         } else {                // the latent MoE: the projections over the columns, the routes and experts a column
-            const bool sq = quant(Ly.nc_lat_down.type) || quant(Ly.router_type);
-            if (sq) gf::quantize_q8_1(sc, scq, T * E, s);
+            if (sq && !fuse && !forked) gf::quantize_q8_1(sc, scq, T * E, s);
             gf::MvJob j[3];
             j[0] = {Ly.router, sq ? scq : nullptr, sc, V->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
             j[1] = {Ly.nc_lat_down.q, sq ? scq : nullptr, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
             j[2] = {Ly.nc_sh_up.q, V->xq, V->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
-            if (!glm_mvn(j, 3, T, s)) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
+            if (!(forked ? glm_mvn(j + 2, 1, T, s) : glm_mvn(j, 3, T, s))) { err = "nemochonk verify: the router / latent / shared expert projections"; return false; }
             if (F->prof_on) F->mark("vn_moe_mv");
-            nk::relu2(sh, sh, T * FS, s);
             const bool dq = quant(Ly.nc_sh_down.type);
-            if (dq) gf::quantize_q8_1(sh, shq, T * FS, s);
+            if (dq && fuse) nk::relu2_q8(sh, sh, shq, T * FS, s);
+            else nk::relu2(sh, sh, T * FS, s);
+            if (dq && !fuse) gf::quantize_q8_1(sh, shq, T * FS, s);
             gf::MvJob sd = {Ly.nc_sh_down.q, dq ? shq : nullptr, sh, V->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
             // every column's route first (its own plan and request: the RAM tier's fetches of the whole window are
             // queued before any wait), the shared expert's down meanwhile, then the experts - a launch for all the
             // columns (moe_gate_up_cols / moe_down_cols: a column's blocks as its own launch's), or a column at a time
             // when the columns share a scratch set (a fetch would land on another column's experts)
             // (the CPU lane's share of the columns: queued by the routes - win_more - and answered together)
-            for (int t = 0; t < T && own; ++t)
+            if (own && !forked) routes();
+            for (int t = 0; t < T && own && !forked && !routed; ++t)
                 nc_moe_route(il, V->rlog + (size_t) t * NE, lat + (size_t) t * X, latq + (size_t) t * q8x, &V->md[(size_t) t],
                              T - 1 - t);
             if (!glm_mvn(&sd, 1, T, s)) { err = "nemochonk verify: the shared expert's down"; return false; }
             if (F->prof_on) F->mark("vn_shexp");
             // (STRATA_NC_WIN_MERGE, default 1: the columns' waits and fetches in one launch and the CPU lane's answers
             // in one - moe_wait_fetch_cols / moe_cpu_wait_cols, the same copies and adds; 0: a launch a column each)
-            static const bool merge_env = [] { const char* v = getenv("STRATA_NC_WIN_MERGE"); return v == nullptr || std::atoi(v) != 0; }();
-            const bool merge = cols && merge_env && V->md_d != nullptr && T <= 8;
-            if (merge) {
-                gf::moe_wait_fetch_cols(V->md_d, T, X, g.n_exp_used, Ly.blob, s);
-                if (F->prof_on) F->mark("vn_fetch");
-            }
+            if (forked) nc_fork_join();
+            else if (merge) experts(s);
             for (int t = 0; t < T && !merge; ++t) {
                 const gf::MoeDev* md = &V->md[(size_t) t];
                 void* hq = (uint8_t*) V->hq + (size_t) t * V->hq_n;
@@ -2834,13 +3022,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                                     V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err)) return false;
             }
             if (cols) {
-                gf::moe_gate_up_cols(Ly.gu_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), latq,
-                                     q8x * sizeof(float), V->hq, V->hq_n, nullptr, 0, V->sh_hq, 0, 0, V->sh_out, (size_t) E,
-                                     s, Ly.nv_scale, Ly.up_type);
-                if (F->prof_on) F->mark("vn_gate_up");
-                gf::moe_down_cols(Ly.d_type, V->cols_d, T, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, V->hq, V->hq_n,
-                                  nullptr, yl, (size_t) X, s, Ly.nv_scale);
-                if (F->prof_on) F->mark("vn_down");
+                if (!forked) products(s);
+                strata::kernels::PdlOff joined(forked);   // (behind the join's event)
                 // ... and the CPU lane's answers, in request order: yl += its sum (as nc_moe_experts')
                 if (nc_lane(il, true) && merge && V->md[0].cpu_seq != nullptr) {
                     gf::CpuWaitCols cw;
@@ -2856,21 +3039,29 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
                     for (int t = 0; t < T; ++t) gf::moe_cpu_wait(V->md[(size_t) t], X, yl + (size_t) t * X, s, 1, g.n_exp_used);
                 }
                 if (F->prof_on) F->mark("vn_cpu_wait");
+                if (wrows && quant(Ly.nc_lat_up.type)) {   // (lat / latq: read last by the routes and the up product)
+                    if (!nc_moe_up_rows(il, yl, lat, (void*) latq, V->sh_out, V->ffn, T, err)) return false;
+                } else
                 for (int t = 0; t < T; ++t)
                     if (!nc_moe_up(il, yl + (size_t) t * X, V->sh_out + (size_t) t * E, V->ffn + (size_t) t * E, err, true)) return false;
             }
         }
-        nk::hc_write_rows(V->R, ldr, Ly.nc_mix[1], Ly.nc_wr[1], V->ffn, E, hc, E, T, s);
+        if (fuse) pend = {Ly.nc_mix[1], Ly.nc_wr[1], V->ffn};
+        else nk::hc_write_rows(V->R, ldr, Ly.nc_mix[1], Ly.nc_wr[1], V->ffn, E, hc, E, T, s);
         if (F->prof_on) F->mark("vn_write");
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk verify: output_norm.weight / hc_head_read.weight"; return false; }
     const WSlot& ow = ws_map_.at("output.weight");
-    nk::hc_read_rows(V->R, ldr, nc_head_read_, nw->second, g.norm_eps, hc, E, T, V->head_x, E, nullptr, s);
-    if (quant(ow.type)) gf::quantize_q8_1(V->head_x, V->head_xq, T * E, s);
+    if (fuse) {
+        if (!step({nc_head_read_, nw->second, V->head_x, quant(ow.type) ? V->head_xq : nullptr}, {})) { err = "nemochonk verify: the residual"; return false; }
+    } else {
+        nk::hc_read_rows(V->R, ldr, nc_head_read_, nw->second, g.norm_eps, hc, E, T, V->head_x, E, nullptr, s);
+        if (quant(ow.type)) gf::quantize_q8_1(V->head_x, V->head_xq, T * E, s);
+    }
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
     if (ow.type == 0) o.w = ow.f32;
-    if (!glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: output head"; return false; }
+    if (!nc_head2(V->head_xq, T, V->logits, s) && !glm_mvn(&o, 1, T, s)) { err = "nemochonk verify: output head"; return false; }
     if (F->zero_copy) {
         for (int t = 0; t < T; ++t) gf::argmax(V->logits + (size_t) t * g.n_vocab, g.n_vocab, V->tok_hd + t, s);
     } else {
@@ -2883,7 +3074,8 @@ bool Glm5Model::verify_part_nc(const std::vector<int32_t>& toks, int64_t p0, std
     return true;
 }
 
-// nemochonk: the GDP states and conv rows back to as before the window, then the kept columns replayed from their
+// nemochonk: the GDP states and conv rows back to as before the window (STRATA_NC_WIN_ROWS: as after its first column,
+// which is always kept), then the other kept columns replayed from their
 // projections (the token path's conv_silu_step / gdp_step in order) - the MQA layers' K / V and key rows past the
 // kept columns are written over before they are read
 void Glm5Model::verify_rewind_nc(int kept) {
@@ -2902,7 +3094,7 @@ void Glm5Model::verify_rewind_nc(int kept) {
         cudaMemcpyAsync(Ly.gdn_conv, V->q35_csnap + (size_t) li * conv_n, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         const float* proj = V->q35_qkv + (size_t) li * TM * C;
         const float* ba = V->q35_rows + (size_t) li * TM * C;
-        for (int t = 0; t < kept; ++t) {   // (the output gate: any - only the state is kept)
+        for (int t = nc_win_rows_ ? 1 : 0; t < kept; ++t) {   // (the output gate: any - only the state is kept)
             q35::conv_silu_step(Ly.gdn_conv, proj + (size_t) t * C, Ly.conv[0], C, g.d_conv, F->q35_h, s);
             nk::gdp_step(F->q35_h, ba + (size_t) t * C, ba + (size_t) t * C + (size_t) H * R, Ly.dt_bias, Ly.ssm_a,
                          g.nc_decay_min, V->q35_z, Ly.ssm_norm, g.norm_eps, H, R, Ly.gdn_state, V->q35_y, s);
@@ -3119,12 +3311,128 @@ bool Glm5Model::verify_part_ink(const std::vector<int32_t>& toks, int64_t p0, st
 // qwen4exp's hyper-connection over the window's T columns (R: [T][hc][n_embd], the columns contiguous) - the token
 // path's q4x_mix a column at a time in one launch each: R += out . 2 sigmoid(inj_prev / hc) (out null: none), the
 // streams normed, inject (inject non-null), lo = silu(down . xn / hc), gate = up . lo, x = mean_c xn sigmoid(gate)
+// The one-launch hyper-connection reads and delta-net blocks of Qwen4's window and token steps (the same kernels at every
+// width, so a token's bits do not depend on the step that ran it): checked and set up once, outside a graph capture
+void Glm5Model::q4x_chain_init() {
+    FastState* F = fast_;
+    if (F->gdn_chain_st != 0) return;
+    // STRATA_ROUNDING=compat: the separate launches, which round as v1.3.323 did; fast (default): these.  A switch of
+    // their own (STRATA_Q4X_GDN_CHAIN, STRATA_Q4X_HC_CHAIN) goes before it
+    const bool compat = [] {
+        const char* v = getenv("STRATA_ROUNDING");
+        if (v == nullptr || v[0] == 0 || std::strcmp(v, "fast") == 0) return false;
+        if (std::strcmp(v, "compat") == 0) return true;
+        std::fprintf(stderr, "STRATA_ROUNDING=%s: fast or compat - using fast\n", v);
+        return false;
+    }();
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int E = g.n_embd, HE = g.hc * E, Sd = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
+    // STRATA_Q4X_HC_CHAIN: the hyper-connections' reads in one launch each (q35::hc_chain), from copies of their Q8_0 rows
+    if (F->hcc_st == 0) {
+        F->hcc_st = -1;
+        const char* v = getenv("STRATA_Q4X_HC_CHAIN");   // (default on; unset: only with 1 GiB of VRAM left after the copies)
+        const auto ok3 = [&](const auto& d, const auto& u, const auto* i) { return d.type == 8 && u.type == 8 && (i == nullptr || i->type == 8); };
+        bool ok = (v == nullptr ? !compat : std::atoi(v) != 0) && E == 2048 && g.hc == 4 && g.hc_lr == 256 && l0_ == 0 && !split_next_ && q35::hc_chain_ready();
+        for (int il = l0_; il < l1_ && ok; ++il)
+            for (const auto& h : F->L[(size_t) il].hc4) ok = ok && ok3(h.down, h.up, &h.inject);
+        ok = ok && ok3(F->q4_head_w[0], F->q4_head_w[1], (const std::decay_t<decltype(F->q4_head_w[0])>*) nullptr);
+        const size_t one = q35::hc_chain_bytes(256, HE) + q35::hc_chain_bytes(HE, 256) + q35::hc_chain_bytes(4, HE);
+        const size_t all = one * (size_t) (2 * (l1_ - l0_) + 1);
+        char* at = nullptr;
+        size_t fr = 0, tot = 0;
+        cudaMemGetInfo(&fr, &tot);
+        if (v == nullptr && fr < all + ((size_t) 1 << 30)) ok = false;
+        if (E == 2048) std::fprintf(stderr, "qwen4exp: one-launch hyper-connections %s (%d %d %d, %.0f MB of copies, %.0f MB free)\n", ok ? "on" : "off",
+                     F->L[(size_t) l0_].hc4[0].down.type, F->L[(size_t) l0_].hc4[0].up.type, F->q4_head_w[0].type, all / 1e6, fr / 1e6);
+        if (ok && cudaMalloc(&at, all) == cudaSuccess) {
+            const auto add = [&](const auto& d, const auto& u, const auto* i) {
+                FastState::HcC c;
+                c.slot = (int) F->hcc.size();
+                c.down = q35::hc_chain_copy(d.q, 256, HE, at, s); at += q35::hc_chain_bytes(256, HE);
+                c.up = q35::hc_chain_copy(u.q, HE, 256, at, s); at += q35::hc_chain_bytes(HE, 256);
+                if (i != nullptr) c.inject = q35::hc_chain_copy(i->q, 4, HE, at, s);
+                at += q35::hc_chain_bytes(4, HE);
+                F->hcc[d.q] = c;
+            };
+            for (int il = l0_; il < l1_; ++il)
+                for (const auto& h : F->L[(size_t) il].hc4) add(h.down, h.up, &h.inject);
+            add(F->q4_head_w[0], F->q4_head_w[1], (const std::decay_t<decltype(F->q4_head_w[0])>*) nullptr);
+            cudaStreamSynchronize(s);
+            F->hcc_st = 1;
+        }
+        cudaGetLastError();
+    }
+    // STRATA_Q4X_GDN_CHAIN: the delta-net block of a window's rows in one launch (q35::gdn_chain)
+    F->gdn_chain_st = [&] {
+        const bool on = [&] { const char* v = getenv("STRATA_Q4X_GDN_CHAIN"); return v == nullptr ? !compat : std::atoi(v) != 0; }();   // (default on)
+        if (!on || E != 2048 || Sd != 128 || HK != 16 || HV != 32 || g.d_conv != 4 || split_next_ || l0_ != 0) return -1;
+        for (int il = l0_; il < l1_; ++il) {
+            const auto& Ly = F->L[(size_t) il];
+            if (!Ly.recr) continue;
+            const int ab = Ly.alpha_w.type;
+            const bool ok = ab == Ly.beta_w.type && (ab == 8 || ab == gf::kTypeBF16) && q35::gdn_chain_ready(Ly.qkv.type, Ly.zg.type, Ly.ssm_o.type);
+            static bool said = false;
+            if (!said) { said = true; std::fprintf(stderr, "qwen4exp: one-launch delta-net %s (types %d %d %d, gates %d)\n", ok ? "on" : "off", Ly.qkv.type, Ly.zg.type, Ly.ssm_o.type, ab); }
+            if (!ok) return -1;
+        }
+        return 1;
+    }();
+}
+
 bool Glm5Model::q4x_mix_cols(float* R, int T, const float* norm, const WSlot& down, const WSlot& up, const WSlot* inject,
                              const float* out, const float* inj_prev, float* inj_out, float* x, void* xq, std::string& err) {
     auto* V = (VerifyBuf*) vb_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = fast_->cs;
     const int E = g.n_embd, HE = g.hc * E, LR = g.hc_lr;
+    if (fast_->hcc_st > 0 && T <= 8) {
+        if (const auto it = fast_->hcc.find(down.q); it != fast_->hcc.end()) {
+            q35::HcChain a;
+            a.T = T; a.slot = it->second.slot; a.R = R; a.add = out; a.inj_prev = inj_prev; a.norm = norm;
+            a.down = it->second.down; a.up = it->second.up;
+            if (inject != nullptr) a.inject = it->second.inject;
+            a.eps = g.norm_eps; a.lo = V->q4_lo; a.rs = V->q4_sc; a.inj_out = inj_out; a.x = x; a.xn = V->q4_xn; a.xq = xq;
+            a.next_early = true;
+            // STRATA_Q4X_HC_CHAIN_CHECK=<n> (debug): the first n reads outside a graph against the launches they replace
+            static const int chk = [] { const char* v = getenv("STRATA_Q4X_HC_CHAIN_CHECK"); return v ? std::atoi(v) : 0; }();
+            static int chk_n = 0;
+            cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+            if (chk_n < chk) cudaStreamIsCapturing(s, &cst);
+            if (chk_n < chk && cst == cudaStreamCaptureStatusNone) {
+                ++chk_n;
+                const auto host = [&](const float* p, size_t n) { std::vector<float> v(n); cudaMemcpy(v.data(), p, n * 4, cudaMemcpyDeviceToHost); return v; };
+                const auto dev = [&](const std::vector<float>& v, float* p) { cudaMemcpy(p, v.data(), v.size() * 4, cudaMemcpyHostToDevice); };
+                cudaStreamSynchronize(s);
+                const auto R0 = host(R, (size_t) T * HE);
+                fast_->hcc_st = -2;
+                q4x_mix_cols(R, T, norm, down, up, inject, out, inj_prev, inj_out, x, xq, err);
+                fast_->hcc_st = 1;
+                cudaStreamSynchronize(s);
+                const auto R1 = host(R, (size_t) T * HE), x1 = host(x, (size_t) T * E), q1 = host((const float*) xq, (size_t) T * E / 32 * 9);
+                const auto i1 = inj_out != nullptr ? host(inj_out, (size_t) T * g.hc) : std::vector<float>();
+                dev(R0, R);
+                cudaDeviceSynchronize();   // (a copy from pageable memory may return before it has landed)
+                if (!q35::hc_chain(a, s)) { err = "qwen4exp verify: the hyper-connection's launch"; return false; }
+                cudaStreamSynchronize(s);
+                const auto rel = [](const std::vector<float>& a, const std::vector<float>& b) {
+                    double d = 0.0, m = 0.0;
+                    for (size_t k = 0; k < a.size(); ++k) { d = std::max(d, (double) std::fabs(a[k] - b[k])); m = std::max(m, (double) std::fabs(a[k])); }
+                    return m > 0 ? d / m : d;
+                };
+                const auto q2 = host((const float*) xq, q1.size());
+                int most = 0, off = 0;
+                for (size_t k = 0; k < q1.size(); ++k)
+                    if (k % 9 != 0)
+                        for (int b = 0; b < 4; ++b) { const int e = std::abs((int) ((const int8_t*) &q1[k])[b] - (int) ((const int8_t*) &q2[k])[b]); most = std::max(most, e); off += e != 0; }
+                std::fprintf(stderr, "hc_chain check slot %d T%d: R %.1e x %.1e inject %.1e q8 codes off %d of %d, by %d at most\n", a.slot, T,
+                             rel(R1, host(R, R1.size())), rel(x1, host(x, x1.size())), inj_out != nullptr ? rel(i1, host(inj_out, i1.size())) : 0.0, off, T * E, most);
+                return true;
+            }
+            if (!q35::hc_chain(a, s)) { err = "qwen4exp verify: the hyper-connection's launch"; return false; }
+            return true;
+        }
+    }
     // the five launches below in two (q35::hc4_fused_cols: the same bits as CUDA's five - hc4_fused_parity, T 1..8),
     // as the token path's q4x_mix.  RTX 5090, Qwen3.8 ISTA IQ3_S: a window's 97 mixes 2.6 -> 1.8 ms (2 columns),
     // 5.5 -> 2.6 ms (5) - mvn's T columns of xn did not fit in L1.  STRATA_Q4X_HC_FUSE=0: the five; 2: the token
@@ -3230,6 +3538,8 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
     // window were ~170 us of its ~7 ms, RTX 5090); STRATA_Q4X_SNAP_COPY=1: the copies
     static const bool snap_copy = [] { const char* v = getenv("STRATA_Q4X_SNAP_COPY"); return v != nullptr && std::atoi(v) != 0; }();
     const bool snap_in = !snap_copy && gdn_fuse && Sd == 128;
+    q4x_chain_init();
+    const bool gdn_chain_on = F->gdn_chain_st > 0;
     for (int il = l0_; il < l1_ && !snap_in; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) continue;
@@ -3352,6 +3662,69 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 float* rws = V->q35_rows + (size_t) li * TM * C;
                 float* alpha = V->q35_alpha + (size_t) li * TM * HV;
                 float* beta = V->q35_beta + (size_t) li * TM * HV;
+                if (gdn_chain_on && T <= 8) {
+                    q35::GdnChain a;
+                    a.T = T; a.type_q = Ly.qkv.type; a.type_z = Ly.zg.type; a.type_o = Ly.ssm_o.type; a.ab_type = Ly.alpha_w.type;
+                    a.ord = li;
+                    a.xq = V->xq; a.wq = Ly.qkv.q; a.wz = Ly.zg.q; a.wo = Ly.ssm_o.q;
+                    a.w_alpha = Ly.alpha_w.q; a.w_beta = Ly.beta_w.q;
+                    a.x = V->x; a.conv_w = Ly.conv1d; a.dt = Ly.dt_bias; a.ssm_a = Ly.ssm_a; a.ssm_norm = Ly.ssm_norm;
+                    a.state = Ly.gdn_state; a.hist = Ly.gdn_conv;
+                    if (snap_in) { a.save = V->q35_snap + (size_t) li * state_n; a.hsave = V->q35_csnap + (size_t) li * conv_n; }
+                    a.qkv = qkv; a.z = V->q35_z; a.h = rws; a.gate = alpha; a.beta = beta; a.out = V->mixer; a.yq = V->q35_yq;
+                    a.eps = g.norm_eps;
+                    // STRATA_Q4X_GDN_CHAIN_CHECK=<n> (debug): the first n launches outside a graph also run the launches it
+                    // replaces from the same state; the largest difference over the largest value, by output
+                    static const int chk = [] { const char* v = getenv("STRATA_Q4X_GDN_CHAIN_CHECK"); return v ? std::atoi(v) : 0; }();
+                    static int chk_n = 0;
+                    cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+                    cudaStreamIsCapturing(s, &cst);
+                    const bool check = chk_n < chk && cst == cudaStreamCaptureStatusNone;
+                    const auto host = [&](const float* p, size_t n) { std::vector<float> v(n); cudaMemcpy(v.data(), p, n * 4, cudaMemcpyDeviceToHost); return v; };
+                    std::vector<std::vector<float>> was;
+                    const std::pair<const float*, size_t> outs[] = {{qkv, (size_t) T * C}, {V->q35_z, (size_t) T * Vd}, {alpha, (size_t) T * HV},
+                        {beta, (size_t) T * HV}, {Ly.gdn_state, state_n}, {Ly.gdn_conv, conv_n}, {V->q35_snap + (size_t) li * state_n, state_n},
+                        {V->q35_csnap + (size_t) li * conv_n, conv_n}, {V->mixer, (size_t) T * E}};
+                    if (check) {
+                        ++chk_n;
+                        cudaStreamSynchronize(s);
+                        const auto st0 = host(Ly.gdn_state, state_n), cs0 = host(Ly.gdn_conv, conv_n);
+                        gf::MvJob j[4];
+                        j[0] = {Ly.qkv.q, V->xq, V->x, qkv, nullptr, 1.0f, Ly.qkv.type, E, C};
+                        j[1] = {Ly.zg.q, V->xq, V->x, V->q35_z, nullptr, 1.0f, Ly.zg.type, E, Vd};
+                        j[2] = {Ly.alpha_w.q, V->xq, V->x, alpha, nullptr, 1.0f, Ly.alpha_w.type, E, HV};
+                        j[3] = {Ly.beta_w.q, V->xq, V->x, beta, nullptr, 1.0f, Ly.beta_w.type, E, HV};
+                        q4x_mvn(j, 4, T, s);
+                        q35::conv_rows(qkv, T, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, rws, s, V->q35_csnap + (size_t) li * conv_n);
+                        q35::gdn_prep_gates(rws, T, C, HK, Sd, g.norm_eps, alpha, beta, Ly.dt_bias, Ly.ssm_a, HV, s);
+                        q35::gdn_core(Ly.gdn_state, rws, T, C, alpha, beta, Sd, HK, HV, false, g.norm_eps, nullptr, nullptr, V->q35_z,
+                                      Ly.ssm_norm, g.norm_eps, V->q35_y, V->q35_yq, s, V->q35_snap + (size_t) li * state_n);
+                        gf::MvJob o = {Ly.ssm_o.q, V->q35_yq, V->q35_y, V->mixer, nullptr, 1.0f, Ly.ssm_o.type, Vd, E};
+                        q4x_mvn(&o, 1, T, s);
+                        cudaStreamSynchronize(s);
+                        for (const auto& [p, n] : outs) was.push_back(host(p, n));
+                        cudaMemcpy(Ly.gdn_state, st0.data(), state_n * 4, cudaMemcpyHostToDevice);
+                        cudaMemcpy(Ly.gdn_conv, cs0.data(), conv_n * 4, cudaMemcpyHostToDevice);
+                        cudaDeviceSynchronize();   // (a copy from pageable memory may return before it has landed)
+                    }
+                    if (!q35::gdn_chain(a, s)) { err = "qwen4exp verify: the delta-net block"; return false; }
+                    if (check) {
+                        cudaStreamSynchronize(s);
+                        std::string line;
+                        const char* nm[] = {"qkv", "z", "alpha", "beta", "state", "conv", "state0", "conv0", "out"};
+                        for (size_t i = 0; i < was.size(); ++i) {
+                            const auto now = host(outs[i].first, outs[i].second);
+                            double d = 0.0, m = 0.0;
+                            for (size_t k = 0; k < now.size(); ++k) { d = std::max(d, (double) std::fabs(now[k] - was[i][k])); m = std::max(m, (double) std::fabs(was[i][k])); if (now[k] != now[k]) d = 1e30; }
+                            char b[64];
+                            std::snprintf(b, sizeof b, " %s %.1e", nm[i], m > 0 ? d / m : d);
+                            line += b;
+                        }
+                        std::fprintf(stderr, "gdn_chain check L%d T%d abort %llx:%s\n", il, T, q35::gdn_chain_abort(), line.c_str());
+                    }
+                    if (prof) F->mark("q4w_gdn");
+                    ++li;
+                } else {
                 gf::MvJob j[4];
                 j[0] = {Ly.qkv.q, V->xq, V->x, qkv, nullptr, 1.0f, Ly.qkv.type, E, C};
                 j[1] = {Ly.zg.q, V->xq, V->x, V->q35_z, nullptr, 1.0f, Ly.zg.type, E, Vd};
@@ -3378,6 +3751,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 if (!q4x_mvn(&o, 1, T, s)) { err = "qwen4exp verify: ssm_out"; return false; }
                 if (prof) F->mark("q4w_gdn");
                 ++li;
+                }
             } else {
                 gf::MvJob j[3];
                 j[0] = {Ly.aq.q, V->xq, V->x, V->q35_qf, nullptr, 1.0f, Ly.aq.type, E, 2 * HD};
@@ -3587,7 +3961,11 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
         return false;
     const WSlot& ow = ws_map_.at("output.weight");
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
-    if (gf::mvn_supported(ow.type)) {
+    // STRATA_Q4X_HEAD2=1: the window's logits through the drafter's 2-bit copy too - the 64 best rows exact, the others near
+    static const bool head2 = [] { const char* v = getenv("STRATA_Q4X_HEAD2"); return v != nullptr && std::atoi(v) != 0; }();
+    const void* h2 = head2 && strata::kernels::bias_active() == nullptr ? dfl_head2() : nullptr;
+    if (h2 != nullptr && gf::head2(h2, ow.type, ow.q, V->head_xq, E, g.n_vocab, T, V->logits, g.n_vocab, s)) {
+    } else if (gf::mvn_supported(ow.type)) {
         if (!q4x_mvn(&o, 1, T, s)) { err = "qwen4exp verify: output head"; return false; }
     } else {
         const size_t q8e = (size_t) (E / 32) * kQ8;
@@ -3711,7 +4089,11 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
         cudaMemcpyAsync(Ly.gdn_conv, V->q35_csnap + (size_t) li * conv_n, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         if (kept > 0) {
             q35::conv_state_rows(V->q35_qkv + (size_t) li * TM * C, kept, C, g.d_conv, Ly.gdn_conv, s);
-            q35::gdn_scan(Ly.gdn_state, V->q35_rows + (size_t) li * TM * C, kept, C, V->q35_alpha + (size_t) li * TM * HV,
+            if (g.q4x && F->gdn_chain_st > 0 && T <= 8)
+                q35::gdn_chain_replay(Ly.gdn_state, V->q35_snap + (size_t) li * state_n, V->q35_rows + (size_t) li * TM * C,
+                                      V->q35_alpha + (size_t) li * TM * HV, V->q35_beta + (size_t) li * TM * HV, kept, s);
+            else
+                q35::gdn_scan(Ly.gdn_state, V->q35_rows + (size_t) li * TM * C, kept, C, V->q35_alpha + (size_t) li * TM * HV,
                           V->q35_beta + (size_t) li * TM * HV, Sd, HK, HV, V->q35_o, s);
         }
         ++li;

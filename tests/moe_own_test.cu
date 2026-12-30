@@ -567,7 +567,7 @@ int main(int argc, char** argv) {
         g_parts = std::max(1, std::atoi(argv[3]));
     }
     std::mt19937 rng(20261116);
-    const int types[] = {qt::IQ2_XXS, qt::IQ2_XS, qt::IQ2_S, qt::IQ3_XXS, qt::MXFP4, qt::IQ1_S, qt::IQ1_M, qt::IQ4_NL, qt::Q2_0, qt::IQ4_XS, qt::Q4_K, qt::Q6_K, qt::Q8_0, qt::NVFP4,
+    const int types[] = {qt::IQ2_XXS, qt::IQ2_XS, qt::IQ2_S, qt::IQ3_XXS, qt::MXFP4, qt::IQ1_S, qt::IQ1_M, qt::IQ4_NL, qt::Q2_0, qt::Q1_0, qt::IQ4_XS, qt::Q4_K, qt::Q6_K, qt::Q8_0, qt::NVFP4,
                          qt::Q4_0, qt::Q4_1, qt::Q5_0, qt::Q5_K, qt::Q3_K, qt::Q2_K, qt::IQ3_S};
     int bad = 0;
     for (int gt : types)

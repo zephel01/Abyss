@@ -154,6 +154,8 @@ struct KArgs {
     int tmax;               // the shape's TC: an expert's last tile holds up to this many (tok_tiles)
     float limit;
     int half;               // down (CUDA): dst is FP16
+    uint8_t* aq;            // Set::relu2_act: its int8 plane and its scales
+    float* ad;
 };
 
 #if !defined(__HIPCC__)
@@ -486,6 +488,39 @@ __device__ __forceinline__ void tile_body(const KArgs& a, uint4* smem, int e, in
 
     // the write-back: acc[f][j][k] is row (k < 2 ? g : g + 8) of fragment f, token j * 8 + 2 t + (k & 1)
     const int ntok = b1 - b0;   // (b1: the tile's end)
+    if constexpr (!GLU && !HALF)
+        if (a.aq != nullptr) {   // (Set::relu2_act: a warp's 32 rows are one block of the next product's activations)
+            const int blk = rt * NW + wp;   // the block; quant_kernel's word order in its 128
+            uint8_t* const q0 = a.aq + (int64_t) (blk >> 2) * 128 + (blk & 3) * 8 + (g & 3);
+#pragma unroll
+            for (int j = 0; j < NG; ++j) {
+                if (j >= ng) break;
+#pragma unroll
+                for (int o = 0; o < 2; ++o) {
+                    const int tok = j * 8 + 2 * t + o;
+                    float v[4], amax = 0.0f;   // rows g, g + 8, g + 16, g + 24
+#pragma unroll
+                    for (int m = 0; m < 4; ++m) {
+                        const float y = fmaxf(16.0f * tanhf(acc[m >> 1][j][(m & 1) * 2 + o] * 0.0625f), 0.0f);
+                        v[m] = y * y;
+                        amax = fmaxf(amax, fabsf(v[m]));
+                    }
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 4));
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 8));
+                    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 16));
+                    if (tok >= ntok) continue;
+                    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+                    const int64_t r = b0 + tok - a.row0;
+#pragma unroll
+                    for (int m = 0; m < 4; ++m) {
+                        const int wd = (g >> 2) + 2 * m;
+                        q0[r * a.w_rows + (wd & 3) * 32 + (wd >> 2) * 4] = (uint8_t) (__float2int_rn(v[m] * inv) & 255);
+                    }
+                    if (g == 0) a.ad[r * (a.w_rows / 32) + blk] = amax / 127.0f;
+                }
+            }
+            return;
+        }
 #pragma unroll
     for (int j = 0; j < NG; ++j)
 #pragma unroll
@@ -555,7 +590,7 @@ template<int TY> struct Wide {
 // list - a layout change that drops one shows here, not as a slower prompt)
 #define STRATA_OWN_BOTH(TY) static_assert(!Wide<TY>::on && !Wide<TY>::fine_only, "own GEMM: type " #TY " lost a tile shape")
 STRATA_OWN_BOTH(16); STRATA_OWN_BOTH(17); STRATA_OWN_BOTH(18); STRATA_OWN_BOTH(22); STRATA_OWN_BOTH(19); STRATA_OWN_BOTH(20);
-STRATA_OWN_BOTH(42); STRATA_OWN_BOTH(23); STRATA_OWN_BOTH(12); STRATA_OWN_BOTH(13); STRATA_OWN_BOTH(14);
+STRATA_OWN_BOTH(42); STRATA_OWN_BOTH(41); STRATA_OWN_BOTH(23); STRATA_OWN_BOTH(12); STRATA_OWN_BOTH(13); STRATA_OWN_BOTH(14);
 #undef STRATA_OWN_BOTH
 
 template<int TY, bool GLU, int CF, bool HALF>
@@ -1145,7 +1180,7 @@ void once_launch(const KArgs& a, unsigned tiles, uint8_t* buf, cudaStream_t s) {
 template<typename F> bool once_type(int type, F&& f) {   // f(the type as a constant) for the types Once covers
     switch (type) {
 #define OW_CASE(T) case T: if constexpr (Once<T>::on) { f(std::integral_constant<int, T>{}); return true; } else return false;
-        OW_CASE(16) OW_CASE(17) OW_CASE(18) OW_CASE(22) OW_CASE(19) OW_CASE(29) OW_CASE(20) OW_CASE(42) OW_CASE(143)
+        OW_CASE(16) OW_CASE(17) OW_CASE(18) OW_CASE(22) OW_CASE(19) OW_CASE(29) OW_CASE(20) OW_CASE(42) OW_CASE(41) OW_CASE(143)
         OW_CASE(23) OW_CASE(12) OW_CASE(13) OW_CASE(14) OW_CASE(8) OW_CASE(40) OW_CASE(2) OW_CASE(3) OW_CASE(6)
         OW_CASE(11) OW_CASE(10) OW_CASE(21) OW_CASE(39)
 #undef OW_CASE
@@ -1172,6 +1207,7 @@ void launch(int type, const KArgs& a, unsigned grid, int shape, cudaStream_t s) 
         case 29: launch_t<29, GLU>(a, grid, shape, s); break;
         case 20: launch_t<20, GLU>(a, grid, shape, s); break;
         case 42: launch_t<42, GLU>(a, grid, shape, s); break;
+        case 41: launch_t<41, GLU>(a, grid, shape, s); break;
         case 143: launch_t<143, GLU>(a, grid, shape, s); break;
         case 23: launch_t<23, GLU>(a, grid, shape, s); break;
 #if defined(__HIPCC__)
@@ -1208,6 +1244,7 @@ bool wide_type(int type) {
         case 29: return Wide<29>::on;
         case 20: return Wide<20>::on;
         case 42: return Wide<42>::on;
+        case 41: return Wide<41>::on;
         case 143: return Wide<143>::on;
         case 23: return Wide<23>::on;
         case 12: return Wide<12>::on;
@@ -1235,6 +1272,7 @@ bool fine_only_type(int type) {
         case 29: return Wide<29>::fine_only;
         case 20: return Wide<20>::fine_only;
         case 42: return Wide<42>::fine_only;
+        case 41: return Wide<41>::fine_only;
         case 143: return Wide<143>::fine_only;
         case 23: return Wide<23>::fine_only;
         case 12: return Wide<12>::fine_only;
@@ -1268,7 +1306,7 @@ bool built() {
 }
 bool tuned_device() { return false; }   // (no AMD card is measured against MMQ yet: MMQ stays the default)
 bool supported(int t) {
-    return built() && (t == 16 || t == 17 || t == 18 || t == 22 || t == 39 || t == 19 || t == 29 || t == 20 || t == 42 || t == 143 || t == 23 || t == 12 || t == 14 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6 || t == 13 || t == 11 || t == 10 || t == 21);
+    return built() && (t == 16 || t == 17 || t == 18 || t == 22 || t == 39 || t == 19 || t == 29 || t == 20 || t == 42 || t == 41 || t == 143 || t == 23 || t == 12 || t == 14 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6 || t == 13 || t == 11 || t == 10 || t == 21);
 }
 #else
 namespace {
@@ -1288,7 +1326,7 @@ int device_cc() {
 bool tuned_device() { return device_cc() == 120; }
 bool built() { return device_cc() >= 80; }   // (int8 mma.sync and cp.async)
 bool supported(int t) {
-    return built() && (t == 16 || t == 17 || t == 18 || t == 22 || t == 39 || t == 19 || t == 29 || t == 20 || t == 42 || t == 143 || t == 23 || t == 12 || t == 14 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6 || t == 13 || t == 11 || t == 10 || t == 21);
+    return built() && (t == 16 || t == 17 || t == 18 || t == 22 || t == 39 || t == 19 || t == 29 || t == 20 || t == 42 || t == 41 || t == 143 || t == 23 || t == 12 || t == 14 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6 || t == 13 || t == 11 || t == 10 || t == 21);
 }
 #endif
 
@@ -1308,7 +1346,7 @@ bool supported(int t) {
 // In neither: MXFP4 and NVFP4 (MMQ multiplies in FP4 there), IQ1_M experts (no MoE model measured with it yet: the
 // layer takes the FP16 path), Q4_1 / Q5_0, Q3_K, Q2_K (faster in the kernel bench, no model run yet),
 // Q8_0 (Qwen3.8-27B Q8_0 -5%).
-static const char* const kDefaultTypes = "16,17,18,22,19,20,42,23,12,13,14,21";
+static const char* const kDefaultTypes = "16,17,18,22,19,20,42,41,23,12,13,14,21";
 static const char* const kDefaultDense = "16,17,18,22,19,20,42,143,23,12,13,2,29";
 
 bool type_on(int type, bool mmq_built, bool dense) {
@@ -1340,7 +1378,7 @@ bool type_on(int type, bool mmq_built, bool dense) {
 
 bool usable(int t, int64_t rows, int64_t cols) {
     // (a chunk of the type's blocks: 256 values, 128 for the 32- and 64-value block types)
-    const int64_t chunk = (t == 39 || t == 20 || t == 42 || t == 143 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6) ? 128 : 256;   // (IQ4_XS, Q4_K, Q6_K: 256-value blocks)
+    const int64_t chunk = (t == 39 || t == 20 || t == 42 || t == 41 || t == 143 || t == 8 || t == 40 || t == 2 || t == 3 || t == 6) ? 128 : 256;   // (IQ4_XS, Q4_K, Q6_K: 256-value blocks)
     return supported(t) && rows > 0 && cols > 0 && cols % chunk == 0 && rows % 16 == 0;
 }
 
@@ -1632,6 +1670,8 @@ void Context::down(const Set& s, int type, int64_t n_embd, int64_t n_ff, size_t 
     a.Kw = (int) n_ff;
     a.limit = 0.0f;
     a.half = s.half ? 1 : 0;
+    a.aq = (uint8_t*) s.relu2_act;
+    a.ad = s.relu2_act != nullptr ? (float*) (a.aq + s.act_rows * n_embd) : nullptr;
     run<false>(s, type, a, tiles_, (cudaStream_t) stream);
 }
 

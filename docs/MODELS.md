@@ -185,7 +185,7 @@ the config, [MANUAL](MANUAL.md#hy4-flash-beta)).
 
 Tencent's successor to Hy4-flash (v1.3.297; Tencent Hy License 1.0): the same architecture, tokenizer and chat template with new
 weights. The setup pins [Xylolabs/Hy4.1-flash-GGUF](https://huggingface.co/Xylolabs/Hy4.1-flash-GGUF)
-at commit `0cfc1717`. NVIDIA, one GPU, no drafter. Images too, with their Hy4.1 encoder (`mmproj-Hy4.1-flash-BF16.gguf`, 1.04 GB):
+at commit `0cfc1717`. NVIDIA, one GPU, with the DFly2.1 drafter from v1.3.322 (below). Images too, with their Hy4.1 encoder (`mmproj-Hy4.1-flash-BF16.gguf`, 1.04 GB):
 the tower is Hy4's with retrained weights, so Hy4-flash's encoder file is not interchangeable with it (checked: a
 newspaper's headline and date, a photo in English and Japanese). Tool calls work, also on `hy4` (v1.3.297).
 
@@ -209,6 +209,20 @@ RAM tier 60 GB, thinking off:
 
 The use tests are within noise of each other, but stray English words in Japanese answers are more frequent than in ours. The KL's reference is Q8_0 with the Engram table in IQ4_NL (every file here has the same
 table type), not the BF16 weights, and its Japanese part is unrelated web sentences: compare the columns with each other, not other tables.
+
+**The drafter and ISTA-DASLab's GSQ-RCO files (v1.3.322).** `./setup-deepseek.sh --model hy41-gsq --download-model` takes
+[ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Hy4.1-flash-GSQ-RCO-GGUF) at commit `3391f588`: a model file of the size you choose and
+one Engram file (126.7 GB, BF16, read from the SSD) for all of them. Their DFly2.1 drafter (0.91 GB) is set up with it and with `hy41`; the tokens kept are the
+model's. RTX 5090 + Ryzen 9 9950X (dual-channel DDR5), 256 tokens through the server, geometric mean of six prompts; facts as in the table above, with the drafter:
+
+| `--quant` | model file | decode without -> with the drafter | prompts 4K / 32K | Japanese facts, temp 0.9 / temp 0 | passcodes up to 33K |
+| --- | --- | --- | --- | --- | --- |
+| `IQ2_XXS` | 44.4 GB | 66 -> 121 tok/s | 2,720 / 3,140 tok/s | 183 of 198 / 90 of 99 | 7 of 7 |
+| `IQ2_S` (default) | 54.1 GB | 62 -> 99 tok/s | 2,500 / 3,060 tok/s | 183 of 198 / 95 of 99 | 7 of 7 |
+| `Q2_K_XL` | 58.9 GB | 73 -> 89 tok/s | 2,640 / 3,530 tok/s | 187 of 198 / 97 of 99 | 7 of 7 |
+| `Q3_K_S` | 68.7 GB | 66 -> 77 tok/s (five prompts) | 2,610 / 3,710 tok/s | 188 of 198 / 92 of 99 | 7 of 7 |
+
+Japanese prose gains less than code: six Japanese prompts of 200 tokens, two runs, 79 -> 88 tok/s (`IQ2_XXS`) and 68 -> 72 (`hy41`); `hy41` on code 64 -> 95.
 
 **orcarouter's abliterated (v1.3.298).** `./setup-deepseek.sh --model hy41-abl --download-model`: [orcarouter/Hy4.1-flash-abliterated-GGUF](https://huggingface.co/orcarouter/Hy4.1-flash-abliterated-GGUF)
 `Mix-128G` (137.9 GB, of it 44.5 GB the Engram table, read from the SSD) at commit `eaf181ff`: refusals removed by its maker. Gated: accept
@@ -520,6 +534,7 @@ at 30K / 62K / 125K; `--context` up to 262,144, needles at 251K pass), NVIDIA, o
 `strata-vision`, up to 2,116 image tokens a picture; [SETTINGS](SETTINGS.md#images-on-nemochonk-nano); against
 llama.cpp with the same image rows, KL 0.0005-0.0014 over its greedy continuations of six picture prompts; the
 other files checked through the server); MTP drafts opt-in (`STRATA_NC_MTP=1`; from v1.3.282 code and short answers +12-14%, long prose and Japanese within 2% of plain decode).
+From v1.3.323 on an RTX 5090 + Ryzen 9 9950X, UD-Q4_K_XL through the server: 199 tok/s of text (149 in v1.3.322; 203 with drafts), prompts 7,290 / 13,610 / 15,430 tok/s at 4K / 16K / 32K (4,950 / 6,910 / 7,370).
 From v1.3.286 zephel01's Q6_K-MXFP4 is the recommended file: ~10% faster than UD-Q4_K_XL, a little further from the
 original (KL 0.0034 against 0.0014); take UD-Q4_K_XL for the closest file. Measured on an RTX 5090 (PCIe Gen4 x4) + 121 GB RAM, RAM tier 60 GB.
 Earlier, our own BF16 + MXFP4 conversion of Mistral's weights (59.9 GB, not on Hugging Face) against llama.cpp on the

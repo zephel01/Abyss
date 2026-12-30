@@ -137,6 +137,7 @@ struct EngStore {
 struct V41Engram {
     int gtype = -1;            // llama.cpp's layout: a ggml row type (Q8_0 / Q2_K ...) decoded by ggml; ds4: e4m3 + e8m0 rows (264)
     int row_bytes = 264;
+    bool mxfp8 = false;        // unsloth's original rows: 8 x [E8M0 scale][32 E4M3 values], not row264's [values][scales]
 #ifdef _WIN32
     HANDLE h[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};   // the tables' files, overlapped
 #else
@@ -234,11 +235,13 @@ bool engram_open(const std::string& pack, V41Engram& E, std::string& err) {
             if (name == "ggml") {   // format ggml <type> <row bytes>
                 E.gtype = E.row_bytes;
                 is >> E.row_bytes;
+            } else {
+                E.mxfp8 = name == "mxfp8";
             }
             const strata::qt::Traits* tt = E.gtype >= 0 && E.gtype < strata::qt::COUNT ? strata::qt::traits((strata::qt::Type) E.gtype) : nullptr;
             if ((E.gtype >= 0 && (tt == nullptr || tt->to_float == nullptr || E.row_bytes <= 0 || E.row_bytes > kEngRowMax ||
                                   strata::qt::row_size((strata::qt::Type) E.gtype, kEngDim) != (size_t) E.row_bytes)) ||
-                (E.gtype < 0 && (name != "row264" || E.row_bytes != 264))) {
+                (E.gtype < 0 && ((name != "row264" && name != "mxfp8") || E.row_bytes != 264))) {
                 err = "deepseek41: engram.txt: unknown row format " + name;
                 return false;
             }
@@ -710,6 +713,16 @@ bool engram_decode(const V41Engram& E, const uint8_t* raw, float* dst, std::stri
         return true;
     }
     uint32_t* du = (uint32_t*) dst;
+    if (E.mxfp8) {   // unsloth: 8 blocks of [1 E8M0 scale][32 E4M3 values]
+        for (int b = 0; b < kEngDim / 32; ++b)
+            for (int j = 0; j < 32; ++j) {
+                const int i = 32 * b + j;
+                const uint32_t v = E.lut[raw[33 * b]][raw[33 * b + 1 + j]];
+                if (v == 0xffffffffu) { err = "deepseek41: an invalid Engram row (NaN code or scale)"; return false; }
+                du[i] = v;
+            }
+        return true;
+    }
     for (int i = 0; i < kEngDim; ++i) {
         const uint32_t v = E.lut[raw[kEngDim + i / 32]][raw[i]];
         if (v == 0xffffffffu) { err = "deepseek41: an invalid Engram row (NaN code or scale)"; return false; }

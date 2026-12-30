@@ -682,6 +682,7 @@ size_t Glm5Model::dspark_vram_bytes() const {
 }
 
 void Glm5Model::dspark_report() const {
+    dfly_report();
     const auto* D = (const DSparkState*) dsp_;
     if (D == nullptr || D->drafts == 0) return;
     std::fprintf(stderr, "dspark: %llu drafts, %.2f ms each (host to results); routed experts %llu, %.1f%% without a "
@@ -838,6 +839,7 @@ void Glm5Model::dspark_upload() {
 }
 
 bool Glm5Model::dspark_draft(int32_t y, int32_t* drafts, float* conf, std::string& err) {
+    if (dfly_ != nullptr) return dfly_draft(y, drafts, conf, err);   // (Hy4.1-flash's DFly2.1)
     if (dfl_ != nullptr && (dfl_pick_ || !q35_mtp_on())) return dflash_draft(y, drafts, conf, err);   // (DFlash 2)
     if (inkd_ != nullptr) return inkd_draft(y, drafts, conf, err);   // (Inkling 2 Mini's DSpark)
     if (dsp_ == nullptr && q35_mtp_on()) return q35_mtp_draft(y, drafts, conf, err);   // (qwen35moe's NextN block)

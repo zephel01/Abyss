@@ -321,6 +321,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/qwen35_fast.cu
                           src/kernels/cuda/gdn_tc.cu
                           src/kernels/cuda/gdn_prompt.cu
+                          src/kernels/cuda/gdn_chain.cu
+                          src/kernels/cuda/hc_chain.cu
                           src/prefill/i8_tile.cu
                           src/kernels/cuda/prism_had.cu
                           src/kernels/cuda/laguna_fast.cu
@@ -330,6 +332,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/ling_fast.cu
                           src/kernels/cuda/raon_fast.cu
                           src/kernels/cuda/nemochonk_fast.cu
+                          src/kernels/cuda/fp4_sparse_down.cu
+                          src/kernels/cuda/nemochonk_gdp_tc.cu
                           src/kernels/cuda/nemotron_fast.cu
                           src/kernels/cuda/giga_fast.cu
                           src/kernels/cuda/ds32_fast.cu
@@ -485,7 +489,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/core/expert_cache.cpp src/core/native_head.cpp src/core/native_dense.cpp src/core/verify.cpp src/core/mtp.cpp
     src/core/glm_model.cu src/core/glm_fast_path.cu src/core/glm_prefill.cu src/core/dsv4_fast_path.cu src/core/dsv41_fast_path.cu src/core/qwen35_fast_path.cu src/core/qwen35_dense_ram.cu src/core/glm_elastic.cu src/core/hy4_fast_path.cu src/core/inkling_fast_path.cu src/core/ling_fast_path.cu src/core/raon_fast_path.cu src/core/nemochonk_fast_path.cu src/core/nemochonk_prefill.cu src/core/nemotron_fast_path.cu
     src/core/nemotron_prefill.cu src/core/giga_bind.cu src/core/giga_fast_path.cu src/core/ds32_fast_path.cu
-    src/core/ds32_prefill.cu src/core/ling_csa.cu src/core/giga_prefill.cu src/core/gemma4_fast_path.cu src/core/gemma4_prefill.cu src/core/gemma4_mtp.cu src/core/giga_mtp.cu src/core/ds32_mtp.cu src/core/memt_path.cu src/core/ernie_fast_path.cu src/core/prism_path.cu
+    src/core/ds32_prefill.cu src/core/ling_csa.cu src/core/giga_prefill.cu src/core/gemma4_fast_path.cu src/core/gemma4_prefill.cu src/core/gemma4_mtp.cu src/core/giga_mtp.cu src/core/ds32_mtp.cu src/core/hy4_dfly.cu src/core/memt_path.cu src/core/ernie_fast_path.cu src/core/prism_path.cu
     src/core/dsv4_verify.cu src/core/dspark.cu src/core/dflash2.cu src/core/ink_dspark.cu src/core/ink_dflash2.cu src/core/glm_abl.cu src/core/q4x_drafter.cu src/core/hop_link.cu src/core/part_port.cu src/core/shard_io.cpp)
   target_include_directories(strata_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(strata_engine PUBLIC strata_core strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
@@ -611,6 +615,17 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_include_directories(hip_expert_kernel_bench PRIVATE third_party/ggml)
     target_link_libraries(hip_expert_kernel_bench PRIVATE strata_kernels strata_hip_runtime)
     add_test(NAME hip_expert_kernel_parity COMMAND hip_expert_kernel_bench --parity-only)
+    add_executable(hip_mvn_rows tests/hip/mvn_rows.cpp)
+    target_include_directories(hip_mvn_rows PRIVATE third_party/ggml)
+    target_link_libraries(hip_mvn_rows PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_mvn_rows COMMAND hip_mvn_rows)
+    # the route's top-k by ranks over the block against one wave's scan: the same ids
+    add_executable(hip_route_topk src/kernels/topk_parity.cpp)
+    target_link_libraries(hip_route_topk PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_route_topk COMMAND hip_route_topk 4000)
+    add_executable(hip_norm_long tests/hip/norm_long.cpp)
+    target_link_libraries(hip_norm_long PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_norm_long COMMAND hip_norm_long)
     set_tests_properties(hip_expert_kernel_parity PROPERTIES TIMEOUT 120)
     # the Decode expert helper (STRATA_GLM_EXPERT_HELPER, #77) without a model: its answers against the same kernels
     # on the model's GPU - two visible cards, or the helper on the one card itself (`hip_expert_helper --bench` times it)
@@ -1160,7 +1175,7 @@ if(STRATA_NATIVE_EXPERTS)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/lane_q81.cpp
-                                           src/kernels/cpu/lane_q81_gpu_tables.cpp)
+                                           src/kernels/cpu/lane_q81_gpu_tables.cpp src/kernels/cpu/fp4_colmajor.cpp)
   if(STRATA_X86)
     target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/iq_avx512.cpp src/kernels/cpu/iq_avx512_vbmi.cpp
                                              src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx512.cpp
@@ -1176,6 +1191,7 @@ if(STRATA_NATIVE_EXPERTS)
     set_source_files_properties(src/kernels/cpu/iq_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(src/kernels/cpu/lane_q81_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
     set_source_files_properties(src/kernels/cpu/lane_q81.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+    set_source_files_properties(src/kernels/cpu/fp4_colmajor.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512;/fp:precise")
   else()
     # (no VNNI / VBMI needed - cpu_avx512bw_ok() is enough to run them; no FP contraction: their sums must take
     # ggml-cpu's float steps exactly, see iq_avx512.cpp)
@@ -1193,6 +1209,9 @@ if(STRATA_NATIVE_EXPERTS)
                                 "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off")
     # (the register-lookup rows: VNNI and VBMI too - cpu_avx512_ok() picks them; no FP contraction, as above)
     set_source_files_properties(src/kernels/cpu/iq_avx512_vbmi.cpp PROPERTIES COMPILE_OPTIONS
+                                "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma;-ffp-contract=off")
+    # (the column-major FP4 down: one build, its scalar form where the CPU has no AVX-512 VNNI - see fp4_colmajor_ok)
+    set_source_files_properties(src/kernels/cpu/fp4_colmajor.cpp PROPERTIES COMPILE_OPTIONS
                                 "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma;-ffp-contract=off")
     # (AVX-512F/BW only: Skylake-SP Xeons have no VNNI, and this kernel does not need it)
     set_source_files_properties(src/kernels/cpu/kq_avx512.cpp PROPERTIES COMPILE_OPTIONS
@@ -1342,6 +1361,24 @@ if(STRATA_NATIVE_EXPERTS)
       target_link_libraries(moe_own_test PRIVATE strata_moe_own strata_mmq strata_kernels_cpu ${_strata_gpu_runtime_target})
       add_test(NAME moe_own_test COMMAND moe_own_test)
       set_tests_properties(moe_own_test PROPERTIES TIMEOUT 300)
+      add_executable(fp4_sparse_down_test tests/fp4_sparse_down_test.cu)
+      target_include_directories(fp4_sparse_down_test PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(fp4_sparse_down_test PRIVATE strata_kernels strata_kernels_cpu ${_strata_gpu_runtime_target})
+      add_test(NAME fp4_sparse_down_test COMMAND fp4_sparse_down_test)
+      add_executable(nemochonk_gdp_tc_test tests/nemochonk_gdp_tc_test.cu)
+      target_include_directories(nemochonk_gdp_tc_test PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(nemochonk_gdp_tc_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME nemochonk_gdp_tc_test COMMAND nemochonk_gdp_tc_test)
+      add_executable(nemochonk_hc_step_test tests/nemochonk_hc_step_test.cu)
+      target_include_directories(nemochonk_hc_step_test PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(nemochonk_hc_step_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME nemochonk_hc_step_test COMMAND nemochonk_hc_step_test)
+      if(TARGET strata_moe_own)
+        add_executable(moe_own_relu2_test tests/moe_own_relu2_test.cu)
+        target_include_directories(moe_own_relu2_test PRIVATE ${_strata_gpu_include_directories})
+        target_link_libraries(moe_own_relu2_test PRIVATE strata_moe_own strata_kernels_cpu ${_strata_gpu_runtime_target})
+        add_test(NAME moe_own_relu2_test COMMAND moe_own_relu2_test)
+      endif()
     endif()
     if(STRATA_BUILD_TESTS AND STRATA_GGML)
       # the fused gate/up + SwiGLU product against the plain product + the SwiGLU kernel, bit for bit (synthetic

@@ -44,6 +44,23 @@ void relu2(const float* in, float* out, int n, cudaStream_t s);
 /// out = x * rsqrt(mean(x^2) + eps) * w (w null: no weight; in place allowed).
 void rms(const float* x, const float* w, float eps, int n, float* out, cudaStream_t s);
 
+// ---- fused launches of the token path and the verify window (STRATA_NC_FUSE): the kernels above in one, the same bits
+/// A read of hc_step: x[t] (stride n_embd) = hc_read_rows' row, xq (null: none) its quantize_q8_1.  x null: no read.
+struct HcRead {
+    const float *w = nullptr, *norm_w = nullptr;
+    float* x = nullptr;
+    void* xq = nullptr;
+    int ldx = 0;               // x's row stride (0: n_embd)
+    uint16_t* x16 = nullptr;   // FP16 of x, stride n_embd (null: none)
+};
+/// hc_write_rows (M null: none), then the reads a and b of the written streams, a block a row.  False: a shape it does
+/// not take (nothing ran).
+bool hc_step(float* R, int ldr, const float* M, const float* w, const float* u, int ldu, const HcRead& a, const HcRead& b,
+             float eps, int hc, int n_embd, int T, cudaStream_t s);
+/// relu2 + quantize_q8_1 (n a multiple of 32), rms over T rows of n + quantize_q8_1.
+void relu2_q8(const float* in, float* out, void* q, int n, cudaStream_t s);
+void rms_q8(const float* x, const float* w, float eps, int n, int T, float* out, void* q, cudaStream_t s);
+
 // ---- the prompt path: the same math over T rows (row t = position p0 + t; nemochonk_prefill.cu)
 /// hc_read a row a block (the token kernel's sums, the same bits): x[t] = rms(sum_s w[s] R[t][s]) * norm_w, R's row
 /// stride ldr floats (its streams [hc][n_embd] first), x's stride ldx; x16 (null: none) its FP16, stride n_embd.
@@ -57,7 +74,11 @@ void hc_write_rows(float* R, int ldr, const float* M, const float* w, const floa
 /// [T][heads x 64].
 void gdp_scan(const float* mixed, int C, const float* beta_raw, const float* alpha_raw, const float* dt_bias,
               const float* ssm_a, float decay_min, const float* gate_raw, const float* norm_w, float eps, int heads,
-              int steps, int T, float* state, float* y, cudaStream_t s);
+              int steps, int T, float* state, float* y, cudaStream_t s, int bstride = 0, float* save = nullptr);
+/// (bstride: the floats between two rows of beta_raw and of alpha_raw, 0: contiguous rows; save: the state after row 0)
+/// conv_silu_step over T rows [T][C] in order (the same sums), save: the conv state after row 0
+void conv_silu_steps(float* conv_state, const float* x, const float* kW, int C, int d_conv, int T, float* out, float* save,
+                     cudaStream_t s);
 // ---- the chunked GDP (the prompt path): gdp_scan's rows in chunks of c tokens, each chunk in closed form - batched
 // GEMMs with these kernels between them (nemochonk_gdp_chunk.hpp's gdp_chunked runs them in order)
 constexpr int kGdpChunkMax = 64;   // a chunk's tokens (c), at most

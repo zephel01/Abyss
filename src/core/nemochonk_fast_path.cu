@@ -34,6 +34,9 @@
 #include "strata/kernels/giga_fast.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/nemochonk_fast.hpp"
+#include "strata/kernels/pdl.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
+#include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "strata/qtypes.hpp"
 
@@ -56,6 +59,12 @@ namespace gk = strata::kernels::giga;
 
 namespace {
 using namespace nccarve;
+// STRATA_NC_FUSE (default 1): the residual's write, the next reads and their q8_1 rows in one launch (nk::hc_step), ReLU^2
+// and the norms with their q8_1 - the same bits as the launches apart (0)
+bool nc_fuse() {
+    static const bool on = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    return on;
+}
 bool quantized(int type) { return type != gf::kTypeBF16 && type != gf::kTypeF32; }
 
 void nc_dump(cudaStream_t s, const char* name, int il, const float* dev, int64_t n) {
@@ -187,6 +196,21 @@ void Glm5Model::nc_bind(int il, std::string& missing) {
     Ly.nc_sh_down = q("ffn_down_shexp.weight", FS, E);
 }
 
+bool Glm5Model::nc_head2(const void* xq, int T, float* y, cudaStream_t s) {
+    const auto* bs = strata::kernels::bias_active();
+    static int said = 0;
+    if (said++ == 0)
+        std::fprintf(stderr, "nemochonk: output head: %s; a token set of %zu ids active\n",
+                     nc_head2_ != nullptr ? "a 2-bit copy, the best rows exact" : "whole", bs ? bs->ids.size() : (size_t) 0);
+    if (nc_head2_ == nullptr || bs != nullptr) return false;   // (a ban reaches past the 64 best)
+    const WSlot& ow = ws_map_.at("output.weight");
+    if (!nc_head2_made_) {
+        nc_head2_made_ = true;
+        gf::head2_pack(ow.type, ow.q, g_.n_embd, g_.n_vocab, nc_head2_, s);
+    }
+    return gf::head2(nc_head2_, ow.type, ow.q, xq, g_.n_embd, g_.n_vocab, T, y, g_.n_vocab, s);
+}
+
 bool Glm5Model::nc_alloc(std::string& err) {
     const Glm5Geometry& g = g_;
     if (l0_ != 0 || l1_ != g.n_layers) {
@@ -212,6 +236,22 @@ bool Glm5Model::nc_alloc(std::string& err) {
         return false;
     }
     cudaMemset(nc_buf_, 0, c.total * 4);
+    if (nc_sp_part_ == nullptr) {   // (STRATA_NC_SPARSE's partial rows and counters, a window of 8 columns)
+        const size_t pb = (size_t) 8 * g.n_exp_used * g.exp_dim() * 4, cb = ((size_t) 8 * (g.exp_dim() / 64 + 1) * 4 + 255) & ~(size_t) 255,
+                     hb = (size_t) 8 * g.nc_conv_ch() * 4;
+        if (cudaMalloc((void**) &nc_sp_part_, pb + cb + hb) != cudaSuccess) { err = "nemochonk: the experts' partial rows"; return false; }
+        cudaMemset(nc_sp_part_, 0, pb + cb);
+        nc_sp_cnt_ = (unsigned*) ((char*) nc_sp_part_ + pb);
+        nc_win_h_ = (float*) ((char*) nc_sp_part_ + pb + cb);
+    }
+    // STRATA_NC_HEAD2 (default 1): 2 bits a weight beside a Q8_0 head (251 MB for 819), read instead of it each token
+    static const bool head2 = [] { const char* v = getenv("STRATA_NC_HEAD2"); return v == nullptr || std::atoi(v) != 0; }();
+    const auto ow = ws_map_.find("output.weight");
+    if (head2 && nc_head2_ == nullptr && ow != ws_map_.end() && gf::head2_supported(ow->second.type, g.n_embd, g.n_vocab) &&
+        cudaMalloc(&nc_head2_, gf::head2_bytes(g.n_embd, g.n_vocab)) != cudaSuccess) {
+        cudaGetLastError();
+        nc_head2_ = nullptr;
+    }
     int n_mqa = 0, n_moe = 0, n_dense = 0;
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = fast_->L[(size_t) il];
@@ -273,6 +313,11 @@ bool Glm5Model::nc_alloc(std::string& err) {
 }
 
 void Glm5Model::nc_free() {
+    if (nc_head2_ != nullptr) cudaFree(nc_head2_);
+    if (nc_sp_part_ != nullptr) cudaFree(nc_sp_part_);
+    nc_sp_part_ = nullptr;
+    nc_head2_ = nullptr;
+    nc_head2_made_ = false;
     if (nc_buf_ != nullptr) cudaFree(nc_buf_);
     nc_buf_ = nullptr;
     if (nc_idx_ != nullptr) cudaFree(nc_idx_);
@@ -422,11 +467,17 @@ bool Glm5Model::fast_nc_dense(int il, std::string& err) {
     const int E = g.n_embd, FF = g.n_ff_dense;
     gf::MvJob up = {Ly.ffn_up.q, F->xq, F->x, F->dg, nullptr, 1.0f, Ly.ffn_up.type, E, FF};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the dense FFN's up"; return false; }
-    nk::relu2(F->dg, F->dg, FF, s);
     const void* hq = nullptr;
     if (quantized(Ly.ffn_down.type)) {
-        gf::quantize_q8_1(F->dg, F->dhq, FF, s);
+        if (nc_fuse()) {
+            nk::relu2_q8(F->dg, F->dg, F->dhq, FF, s);
+        } else {
+            nk::relu2(F->dg, F->dg, FF, s);
+            gf::quantize_q8_1(F->dg, F->dhq, FF, s);
+        }
         hq = F->dhq;
+    } else {
+        nk::relu2(F->dg, F->dg, FF, s);
     }
     gf::MvJob dn = {Ly.ffn_down.q, hq, F->dg, F->ffn, nullptr, 1.0f, Ly.ffn_down.type, FF, E};
     if (!gf::mv(&dn, 1, s)) { err = "nemochonk: the dense FFN's down"; return false; }
@@ -435,7 +486,84 @@ bool Glm5Model::fast_nc_dense(int il, std::string& err) {
 }
 
 // the latent MoE of layer il: f = the FFN read in F->x / F->xq, sc = the shortcut read in the scratch (fast_nc_layers)
-bool Glm5Model::fast_nc_moe(int il, std::string& err) {
+// STRATA_NC_FORK (default 1): the MoE's router, latent and experts read the shortcut `sc`, taken BEFORE the mixer's write
+// - so they need nothing of the mixer.  The route goes first (its misses leave for the host at once), the wait, the
+// fetches and the device's experts run on a second stream while cs runs the mixer and the shared expert; cs joins before
+// the CPU lane's answer.  The same launches on the same inputs, but for one GEMV launch split in two: the shared expert's
+// up alone (< 256 blocks) takes mv's four-warps-a-row kernel, whose sums round apart from the joint launch's (order of work after Basalt's mistral5
+// session, MIT, third_party/basalt).  0: one stream
+bool Glm5Model::nc_fork_on() {
+    static const bool env = [] { const char* v = getenv("STRATA_NC_FORK"); return v == nullptr || std::atoi(v) != 0; }();
+    FastState* F = fast_;
+    if (!env || F->prof_on || F->disk_lane) return false;
+    if (F->nc_side == nullptr) {
+        if (cudaStreamCreateWithPriority(&F->nc_side, cudaStreamNonBlocking, -1) != cudaSuccess ||
+            cudaEventCreateWithFlags(&F->nc_ev_fork, cudaEventDisableTiming) != cudaSuccess ||
+            cudaEventCreateWithFlags(&F->nc_ev_join, cudaEventDisableTiming) != cudaSuccess) {
+            cudaGetLastError();
+            F->nc_side = nullptr;
+            return false;
+        }
+    }
+    return true;
+}
+// STRATA_NC_FORK_EARLY (default 1): the router, the latent projection and the route on the second stream as well, so the
+// mixer starts right behind the residual's read.  (Q4_K projections: mvn's packing scratch is one stream's)
+bool Glm5Model::nc_fork_early(int il) const {
+    static const bool env = [] { const char* v = getenv("STRATA_NC_FORK_EARLY"); return v == nullptr || std::atoi(v) != 0; }();
+    const auto& Ly = fast_->L[(size_t) il];
+    return env && Ly.router_type != 12 && Ly.nc_lat_down.type != 12;
+}
+void Glm5Model::nc_fork_begin() {
+    FastState* F = fast_;
+    cudaEventRecord(F->nc_ev_fork, F->cs);
+    cudaStreamWaitEvent(F->nc_side, F->nc_ev_fork, 0);
+    std::swap(F->cs, F->nc_side);
+}
+void Glm5Model::nc_fork_end() {
+    FastState* F = fast_;
+    cudaEventRecord(F->nc_ev_join, F->cs);
+    std::swap(F->cs, F->nc_side);
+}
+void Glm5Model::nc_fork_join() { cudaStreamWaitEvent(fast_->cs, fast_->nc_ev_join, 0); }
+
+bool Glm5Model::nc_moe_fork(int il, std::string& err) {
+    FastState* F = fast_;
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const auto& Ly = F->L[(size_t) il];
+    const int E = g.n_embd, X = g.exp_dim();
+    const NcCarve c = nc_carve(g);
+    float *sc = nc_buf_ + c.sc, *lat = nc_buf_ + c.lat;
+    const void* scq_in = nullptr;
+    if (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type)) {
+        if (!nc_scq_done_) gf::quantize_q8_1(sc, (void*) (nc_buf_ + c.scq), E, s);
+        scq_in = (void*) (nc_buf_ + c.scq);
+    }
+    gf::MvJob j[2];
+    j[0] = {Ly.router, scq_in, sc, F->rlog, nullptr, 1.0f, Ly.router_type, E, g.n_expert};
+    j[1] = {Ly.nc_lat_down.q, scq_in, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
+    const bool early = nc_fork_early(il);
+    if (early) nc_fork_begin();
+    bool mok;
+    {
+        strata::kernels::PdlOff first(early);   // (behind the fork's event)
+        mok = gf::mv(j, 2, F->cs);
+    }
+    if (!mok) {
+        if (early) nc_fork_end();
+        err = "nemochonk: the router / latent projections";
+        return false;
+    }
+    nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
+    if (!early) nc_fork_begin();
+    const bool ok = nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err, 1);
+    nc_fork_end();
+    return ok;
+}
+
+// forked: nc_moe_fork ran the route and the device's experts
+bool Glm5Model::fast_nc_moe(int il, std::string& err, bool forked) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -450,32 +578,39 @@ bool Glm5Model::fast_nc_moe(int il, std::string& err) {
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
     // the router, the latent projection (both on sc) and the shared expert's up (on f)
     const void* scq_in = nullptr;
-    if (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type)) {
-        gf::quantize_q8_1(sc, scq, E, s);
+    if (!forked && (quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type))) {
+        if (!nc_scq_done_) gf::quantize_q8_1(sc, scq, E, s);   // (hc_step wrote it with the read)
         scq_in = scq;
     }
     gf::MvJob j[3];
     j[0] = {Ly.router, scq_in, sc, F->rlog, nullptr, 1.0f, Ly.router_type, E, NE};
     j[1] = {Ly.nc_lat_down.q, scq_in, sc, lat, nullptr, 1.0f, Ly.nc_lat_down.type, E, X};
     j[2] = {Ly.nc_sh_up.q, F->xq, F->x, sh, nullptr, 1.0f, Ly.nc_sh_up.type, E, FS};
-    if (!gf::mv(j, 3, s)) { err = "nemochonk: the router / latent / shared expert projections"; return false; }
+    if (!(forked ? gf::mv(j + 2, 1, s) : gf::mv(j, 3, s))) { err = "nemochonk: the router / latent / shared expert projections"; return false; }
     if (F->prof_on) F->mark("nc_moe_mv");
     if (dumps) {
         nc_dump(s, "ffn_moe_logits", il, F->rlog, NE);
         nc_dump(s, "ffn_latent", il, lat, X);
     }
-    nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
+    if (!forked) nc_moe_route(il, F->rlog, lat, nc_buf_ + c.latq, nullptr);
     // the shared expert while the fetches run: ReLU^2, its down -> sh_out
-    nk::relu2(sh, sh, FS, s);
     const void* shq_in = nullptr;
     if (quantized(Ly.nc_sh_down.type)) {
-        gf::quantize_q8_1(sh, shq, FS, s);
+        if (nc_fuse()) {
+            nk::relu2_q8(sh, sh, shq, FS, s);
+        } else {
+            nk::relu2(sh, sh, FS, s);
+            gf::quantize_q8_1(sh, shq, FS, s);
+        }
         shq_in = shq;
+    } else {
+        nk::relu2(sh, sh, FS, s);
     }
     gf::MvJob sd = {Ly.nc_sh_down.q, shq_in, sh, F->sh_out, nullptr, 1.0f, Ly.nc_sh_down.type, FS, E};
     if (!gf::mv(&sd, 1, s)) { err = "nemochonk: the shared expert's down"; return false; }
     if (F->prof_on) F->mark("nc_shexp");
-    if (!nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err)) return false;
+    if (forked) nc_fork_join();
+    if (!nc_moe_experts(il, nullptr, nc_buf_ + c.latq, F->hq, nc_buf_ + c.yl, F->sh_out, F->ffn, err, forked ? 2 : 3)) return false;
     if (dumps) {
         nc_dump(s, "ffn_moe_out", il, nc_buf_ + c.yl, X);
         nc_dump(s, "shared", il, F->sh_out, E);
@@ -532,7 +667,8 @@ void Glm5Model::nc_moe_route(int il, const float* rlog, const float* lat, float*
 // ... and its experts: the wait, the fetch, ReLU^2(up) -> down in the latent (hq: the h rows' q8_1, yl: the routed
 // sum), then nc_moe_up.  hq null: the wait and the fetch alone (the window's column-batched launches follow)
 bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void* hq, float* yl, const float* sh_out,
-                               float* ffn, std::string& err) {
+                               float* ffn, std::string& err, int part) {
+    // part: 1 to moe_down (the fork's stream), 2 from the CPU lane's answer on (after the join), 3 both
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
@@ -545,7 +681,11 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
         md.pf_dst = F->pf_buf[il & 1] + 8;
         md.pf_n = F->pf_n_buf[il & 1];
     }
-    gf::moe_wait(md, X, s);
+    if (part & 1) {
+    {
+        strata::kernels::PdlOff first(part == 1);   // (behind the fork's event)
+        gf::moe_wait(md, X, s);
+    }
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_wait" : "moe_wait");
     gf::moe_fetch(md, g.n_exp_used, Ly.blob, s);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_fetch" : "moe_fetch");
@@ -553,8 +693,23 @@ bool Glm5Model::nc_moe_experts(int il, const void* vmd, const float* latq, void*
     gf::moe_gate_up(Ly.gu_type, md, g.n_exp_used, X, g.n_ff_exp, g.lim_exp(il), (const void*) latq, hq, nullptr, 0,
                     F->sh_hq, 0, F->sh_out, s, Ly.up_type);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_gate_up" : "moe_gate_up");
-    gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
+    if (Ly.dn_col) {
+        strata::kernels::fp4s::Args a;
+        a.plan_ptr = md.plan_ptr;
+        a.plan_w = md.plan_w;
+        a.k = g.n_exp_used; a.n_embd = X; a.n_ff = g.n_ff_exp;
+        a.down_off = Ly.down_off;
+        a.hq = hq;
+        a.out = yl;
+        a.part = nc_sp_part_;
+        a.cnt = nc_sp_cnt_;
+        if (!strata::kernels::fp4s::down(a, 1, s)) { err = "nemochonk: the experts' sparse down product"; return false; }
+    } else
+        gf::moe_down(Ly.d_type, md, g.n_exp_used, X, g.n_ff_exp, Ly.down_off, hq, nullptr, yl, s);
     if (F->prof_on) F->mark(vmd != nullptr ? "vn_down" : "moe_down");
+    }
+    if (part == 1) return true;
+    strata::kernels::PdlOff joined(part == 2);   // (behind the join's event: this launch and the few after it)
     // the CPU lane's experts last (the device's own rows ran while the CPU worked): yl += its sum, X rows.  Always in
     // this layer - no expert deferral (STRATA_GLM_DEFER) here: the routed norm below needs the whole sum.  (nc_moe_route's
     // rule)
@@ -577,15 +732,38 @@ bool Glm5Model::nc_moe_up(int il, const float* yl, const float* sh_out, float* f
     const NcCarve c = nc_carve(g);
     float* ylr = nc_buf_ + c.ylr;
     void* ylq = (void*) (nc_buf_ + c.ylq);
-    nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
     const void* ylq_in = nullptr;
     if (quantized(Ly.nc_lat_up.type)) {
-        gf::quantize_q8_1(ylr, ylq, X, s);
+        if (nc_fuse()) {
+            nk::rms_q8(yl, Ly.nc_routed_norm, g.norm_eps, X, 1, ylr, ylq, s);
+        } else {
+            nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
+            gf::quantize_q8_1(ylr, ylq, X, s);
+        }
         ylq_in = ylq;
+    } else {
+        nk::rms(yl, Ly.nc_routed_norm, g.norm_eps, X, ylr, s);
     }
     gf::MvJob up = {Ly.nc_lat_up.q, ylq_in, ylr, ffn, sh_out, 1.0f, Ly.nc_lat_up.type, X, E};
     if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
     if (F->prof_on) F->mark(win ? "vn_moe_out" : "nc_moe_out");
+    return true;
+}
+
+// nc_moe_up over a window's columns: the norm and the q8_1 in one launch (ylr [T][X], ylq [T] rows), a GEMV a column
+bool Glm5Model::nc_moe_up_rows(int il, const float* yl, float* ylr, void* ylq, const float* sh_out, float* ffn, int T,
+                               std::string& err) {
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = fast_->cs;
+    const auto& Ly = fast_->L[(size_t) il];
+    const int E = g.n_embd, X = g.exp_dim();
+    nk::rms_q8(yl, Ly.nc_routed_norm, g.norm_eps, X, T, ylr, ylq, s);
+    for (int t = 0; t < T; ++t) {
+        gf::MvJob up = {Ly.nc_lat_up.q, (const uint8_t*) ylq + (size_t) t * (X / 32) * 36, ylr + (size_t) t * X,
+                        ffn + (size_t) t * E, sh_out + (size_t) t * E, 1.0f, Ly.nc_lat_up.type, X, E};
+        if (!gf::mv(&up, 1, s)) { err = "nemochonk: the latent's up projection"; return false; }
+    }
+    if (fast_->prof_on) fast_->mark("vn_moe_out");
     return true;
 }
 
@@ -606,36 +784,135 @@ bool Glm5Model::fast_nc_layers(int64_t p, std::string& err) {
     static const char* force = getenv("STRATA_NC_FORCE");
     if (F->prof_on) F->mark("start");
     if (dumps) nc_dump(s, "inp_streams", 0, state_, (int64_t) hc * E);
-    for (int il = l0_; il < l1_; ++il) {
+    // (fused: a sublayer's update waits in `pend` for the next read's launch)
+    const bool fuse = nc_fuse() && !dumps && force == nullptr && E <= 8192 && E % 32 == 0;
+    const bool fork = fuse && nc_fork_on();
+    struct { const float *M = nullptr, *w = nullptr, *u = nullptr; } pend;
+    const auto step = [&](const nk::HcRead& a, const nk::HcRead& b) {
+        if (!nk::hc_step(state_, hc * E, pend.M, pend.w, pend.u, E, a, b, g.norm_eps, hc, E, 1, s)) return false;
+        pend = {};
+        return true;
+    };
+    struct ScqReset { bool& f; ~ScqReset() { f = false; } } scq_reset{nc_scq_done_};   // (the MTP block's own MoE quantizes)
+    const auto run = [&](int a0, int a1) {
+    for (int il = a0; il < a1; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (force != nullptr && il > 0) nc_force(s, force, il - 1, p, state_, hc, E);
         const bool mq = Ly.recr ? quantized(Ly.q.type) || quantized(Ly.k.type) || quantized(Ly.v.type) ||
                                       quantized(Ly.nc_gate.type) || quantized(Ly.nc_beta.type) || quantized(Ly.nc_alpha.type)
                                 : quantized(Ly.aq.type) || quantized(Ly.ak.type) || quantized(Ly.av.type) ||
                                       quantized(Ly.nc_ik.type) || quantized(Ly.nc_iproj.type);
+        if (fuse) {
+            nk::HcRead b;
+            nc_scq_done_ = false;
+            if (Ly.nc_ffn == 2) {
+                nc_scq_done_ = quantized(Ly.nc_lat_down.type) || quantized(Ly.router_type);
+                b = {Ly.nc_rd[2], Ly.nc_pre_norm, nc_buf_ + c.sc, nc_scq_done_ ? (void*) (nc_buf_ + c.scq) : nullptr};
+            }
+            if (!step({Ly.nc_rd[0], Ly.attn_norm, F->x, mq ? F->xq : nullptr}, b)) { err = "nemochonk: the residual"; return false; }
+        } else
         read(Ly.nc_rd[0], Ly.attn_norm, F->x, F->xq, mq);
         // the MoE's shortcut read, before the mixer's write (its q8_1 in fast_nc_moe, where a weight takes it)
-        if (Ly.nc_ffn == 2) nk::hc_read(state_, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, nc_buf_ + c.sc, s);
+        if (!fuse && Ly.nc_ffn == 2) nk::hc_read(state_, Ly.nc_rd[2], Ly.nc_pre_norm, g.norm_eps, hc, E, nc_buf_ + c.sc, s);
         if (F->prof_on) F->mark("nc_read");
         if (dumps) nc_dump(s, "attn_norm", il, F->x, E);
+        const bool forked = fork && Ly.nc_ffn == 2;
+        if (forked && !nc_moe_fork(il, err)) return false;
         if (!(Ly.recr ? fast_nc_gdp(il, err) : fast_nc_mqa(il, p, err))) return false;
         if (dumps) nc_dump(s, "mixer", il, F->mixer, E);
-        nk::hc_write(state_, Ly.nc_mix[0], Ly.nc_wr[0], F->mixer, hc, E, s);
+        if (fuse) pend = {Ly.nc_mix[0], Ly.nc_wr[0], F->mixer};
+        else nk::hc_write(state_, Ly.nc_mix[0], Ly.nc_wr[0], F->mixer, hc, E, s);
         if (Ly.nc_ffn != 0) {
             const bool fq = Ly.nc_ffn == 1 ? quantized(Ly.ffn_up.type) : quantized(Ly.nc_sh_up.type);
+            if (fuse) {
+                if (!step({Ly.nc_rd[1], Ly.post_norm, F->x, fq ? F->xq : nullptr}, {})) { err = "nemochonk: the residual"; return false; }
+            } else
             read(Ly.nc_rd[1], Ly.post_norm, F->x, F->xq, fq);
             if (F->prof_on) F->mark("nc_read");
             if (dumps) nc_dump(s, "ffn_norm", il, F->x, E);
-            if (!(Ly.nc_ffn == 1 ? fast_nc_dense(il, err) : fast_nc_moe(il, err))) return false;
+            if (!(Ly.nc_ffn == 1 ? fast_nc_dense(il, err) : fast_nc_moe(il, err, forked))) return false;
             if (dumps) nc_dump(s, "ffn_out", il, F->ffn, E);
-            nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);
+            if (fuse) pend = {Ly.nc_mix[1], Ly.nc_wr[1], F->ffn};
+            else nk::hc_write(state_, Ly.nc_mix[1], Ly.nc_wr[1], F->ffn, hc, E, s);
         }
         if (dumps) nc_dump(s, "l_out", il, state_, (int64_t) hc * E);
+    }
+    return true;
+    };
+    // STRATA_NC_GRAPH=1: each run of GDP layers (their launches' arguments never change: the state is updated in place) as
+    // one CUDA graph; the MQA layers between them take the position and run as launches.  A capture that fails leaves the
+    // run as launches
+    static const bool graph_env = [] { const char* v = getenv("STRATA_NC_GRAPH"); return v != nullptr && std::atoi(v) != 0; }();
+    const bool graph = graph_env && fuse && !F->prof_on && !F->disk_lane;
+    if (graph) {   // (no paced tier copies from inside the layers: what is queued goes now, as inkling's token graph)
+        F->kda_graph_on = true;
+        F->bg_drain(s, SIZE_MAX);
+        if (F->copy2 != nullptr) F->bg_drain(s, SIZE_MAX, 3, F->copy2);
+    }
+    for (int a0 = l0_; a0 < l1_;) {
+        int a1 = a0 + 1;
+        const bool rec = F->L[(size_t) a0].recr;
+        while (a1 < l1_ && F->L[(size_t) a1].recr == rec) ++a1;
+        if (!graph || !rec) {
+            if (!run(a0, a1)) return false;
+            a0 = a1;
+            continue;
+        }
+        auto& gm = F->nc_graphs[a0];
+        if (gm.plan != F->cpu_plan) {   // (the plan changes only at a token's end)
+            gm = FastState::NcGraph();
+            gm.plan = F->cpu_plan;
+        }
+        if (!gm.made) {
+            gm.made = true;
+            const uint64_t e0 = F->expected;
+            const auto pend0 = pend;
+            std::string ge;
+            bool ok = gm.g.begin(s, ge);
+            if (ok) {
+                {
+                    strata::kernels::PdlCapture pc(strata::kernels::pdl_enabled());
+                    ok = run(a0, a1);
+                }
+                const cudaError_t ce = cudaGetLastError();
+                if (!ok || ce != cudaSuccess) {
+                    cudaGraph_t junk = nullptr;
+                    cudaStreamEndCapture(s, &junk);
+                    if (junk) cudaGraphDestroy(junk);
+                    ok = false;
+                } else {
+                    ok = gm.g.end(s, ge);
+                }
+            }
+            cudaGetLastError();
+            gm.requests = F->expected - e0;
+            F->expected = e0;
+            gm.M = pend.M; gm.w = pend.w; gm.u = pend.u;
+            pend = pend0;
+            gm.bad = !ok;
+            if (!ok) {
+                std::fprintf(stderr, "nemochonk: layers %d-%d did not capture (%s%s) - launches\n", a0, a1 - 1, ge.c_str(), err.c_str());
+                err.clear();
+                gm.g = CapturedGraph();
+            }
+        }
+        if (gm.bad) {
+            if (!run(a0, a1)) return false;
+        } else {
+            if (!gm.g.launch(s, err)) return false;
+            F->expected += gm.requests;
+            pend = {gm.M, gm.w, gm.u};
+        }
+        a0 = a1;
     }
     const auto nw = w_.find("output_norm.weight");
     if (nw == w_.end() || nc_head_read_ == nullptr) { err = "nemochonk: output_norm.weight / hc_head_read.weight"; return false; }
     const auto ow = ws_map_.find("output.weight");
-    read(nc_head_read_, nw->second, F->head_x, F->head_xq, ow == ws_map_.end() || quantized(ow->second.type));
+    const bool hq8 = ow == ws_map_.end() || quantized(ow->second.type);
+    if (fuse) {   // (the last update and the head's read)
+        if (!step({nc_head_read_, nw->second, F->head_x, hq8 ? F->head_xq : nullptr}, {})) { err = "nemochonk: the residual"; return false; }
+    } else
+    read(nc_head_read_, nw->second, F->head_x, F->head_xq, hq8);
     if (F->prof_on) F->mark("nc_head");
     if (dumps) nc_dump(s, "result_norm", 0, F->head_x, E);
     if (nk::launch_errors() != 0) { err = "nemochonk: a kernel launch failed"; return false; }
@@ -751,7 +1028,8 @@ bool Glm5Model::nc_mtp_step(int64_t p, const int* tok_dev, const float* h, float
     const WSlot& ow = ws_map_.at("output.weight");
     gf::MvJob o = {ow.q, F->head_xq, F->head_x, F->mtp_logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
     if (ow.type == 0) o.w = ow.f32;
-    if (!gf::mv(&o, 1, s)) { err = "nemochonk mtp: the head"; return false; }
+    // (the 2-bit copy's logits outside the best rows are close, not exact: only the confidence's softmax reads them)
+    if (!(ow.type != 0 && nc_head2(F->head_xq, 1, F->mtp_logits, s)) && !gf::mv(&o, 1, s)) { err = "nemochonk mtp: the head"; return false; }
     gf::argmax(F->mtp_logits, g.n_vocab, F->mtp_tok, s);
     q35::top_prob(F->mtp_logits, g.n_vocab, F->mtp_tok, conf_out, s);
     cudaMemcpyAsync(tok_out, F->mtp_tok, sizeof(int), cudaMemcpyDeviceToDevice, s);

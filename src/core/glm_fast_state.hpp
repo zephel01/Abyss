@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include "strata/kernels/qwen35_fast.hpp"
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -482,6 +483,7 @@ struct Glm5Model::FastState {
         int up_type = 0;
         size_t blob = 0, down_off = 0, gu_bytes = 0, dn_bytes = 0, up_bytes = 0;
         bool mixed() const { return up_type != gu_type; }
+        bool dn_col = false;   // MXFP4 down rows held in 32-column groups in both tiers (kernels/fp4_sparse_down.hpp)
         // NVFP4 experts: the second-level scales, [n_expert][2] = (gate = up, down) - device (MoeDev::nv_scale) and
         // host (the CPU lane); empty for every other type
         float* nv_scale = nullptr;
@@ -662,6 +664,10 @@ struct Glm5Model::FastState {
     float *q4_xn = nullptr, *q4_lo = nullptr, *q4_gate = nullptr, *q4_inj[2] = {nullptr, nullptr};
     void *q4_xnq = nullptr, *q4_loq = nullptr;
     float* q4_sc = nullptr;   // (q35::hc4_fused's stream scales)
+    // (Qwen4's one-launch steps, q4x_chain_init: 0 not checked, 1 on, -1 off; the reads' matrices by the down matrix)
+    struct HcC { strata::kernels::q35::HcCopy down, up, inject; int slot = 0; };
+    std::map<const void*, HcC> hcc;
+    int hcc_st = 0, gdn_chain_st = 0;
     // ---- sensenova_loop's decode: the second residual stream, the routers' gates ([0] the attention's, [1] the FFN's:
     // post 2, mix 4 a router)
     float* mhc_s1 = nullptr;
@@ -968,6 +974,7 @@ struct Glm5Model::FastState {
     double cpu_pd_ms = 0.0, cpu_over_ms = 0.0;   // ... the split's: the decode's PCIe path, a lane call's overhead
     double cpu_ps_ms = 0.0;                  // ... one in a stream of copies (the prompt's staging)
     unsigned long long cpu_plan = 0;
+    bool nc_all_cpu = false;            // nemochonk: every RAM-tier expert on the CPU, the pool refilled at the boundaries
     unsigned long long cpu_plan_start = 0;   // ... the plan the engine started with (set_pcie_share(-1) restores it)
     // STRATA_GLM_PCIE_SHARE_LATE (issue #14): a request starts on cpu_plan_start - its PCIe copies refill the GPU's
     // pool after the prompt - and moves to cpu_plan_late after late_after boundaries (0: off)
@@ -1112,6 +1119,17 @@ struct Glm5Model::FastState {
     const unsigned int* hc_cpu_seq = nullptr;
     const void* hc_cpu_ans = nullptr;
     glmfast::LayerGraphs kda_graphs;
+    // nemochonk's fork (STRATA_NC_FORK): a layer's routed experts run on nc_side beside the mixer and the shared expert
+    cudaStream_t nc_side = nullptr;
+    cudaEvent_t nc_ev_fork = nullptr, nc_ev_join = nullptr;
+    struct NcGraph {   // nemochonk's runs of GDP layers (STRATA_NC_GRAPH): the graph, the update it leaves for the next read
+        CapturedGraph g;
+        unsigned long long plan = 0;
+        uint64_t requests = 0;
+        const float *M = nullptr, *w = nullptr, *u = nullptr;
+        bool made = false, bad = false;
+    };
+    std::map<int, NcGraph> nc_graphs;   // by the run's first layer
 #if defined(STRATA_USE_HIP)
     // qwen4exp's token path as graphs (STRATA_HIP_GRAPH, fast_q4x_layers): a run of layers without a position argument
     // (the delta-net layers between two attention layers) one graph, keyed by its first layer; the key's signature (the
@@ -1170,6 +1188,14 @@ struct Glm5Model::FastState {
     }
     double slot_cover = -1.0;   // the expert pool's VRAM slots / the MoE layers' experts (fast_boundary step 5's swap bar)
     bool route_ok(std::string& err) const {
+        if (gdn_chain_st > 0) {   // (q35::gdn_chain: blocks of one launch wait for each other, with a bound)
+            if (const unsigned long long w = strata::kernels::q35::gdn_chain_abort(); w != 0) {
+                char b[128];
+                std::snprintf(b, sizeof b, "qwen4exp: a delta-net block's wait timed out (code %llx); STRATA_Q4X_GDN_CHAIN=0 runs it without", w);
+                err = b;
+                return false;
+            }
+        }
         const int e = route_error_h ? *route_error_h : 0;
         if (e == 0) return true;
         const char* kind = (e % 4 == 1) ? "decode" : (e % 4 == 2) ? "predicted" : "lookahead";

@@ -23,6 +23,7 @@
 #include "strata/platform/memory.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/core/device.hpp"
+#include "strata/kernels/fp4_sparse_down.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/kernels/inkling_fast.hpp"
 #include "strata/kernels/muse_fast.hpp"
@@ -1090,6 +1091,9 @@ bool Glm5Model::fast_setup(std::string& err) {
                 Ly.dn_bytes = (size_t) nl.fmt.d_row * (size_t) g.exp_dim();
                 Ly.down_off = Ly.gu_bytes + Ly.up_bytes;
                 Ly.blob = Ly.gu_bytes + Ly.up_bytes + Ly.dn_bytes;
+                static const bool nc_sparse = [] { const char* v = getenv("STRATA_NC_SPARSE"); return v == nullptr || std::atoi(v) != 0; }();
+                Ly.dn_col = nc_sparse && g.nc && !g.nh && Ly.up_bytes == 0 && strata::kernels::cpu::cpu_avx512_ok() &&
+                            strata::kernels::fp4s::supported(Ly.d_type, (int) g.exp_dim(), (int) g.n_ff_exp);
                 if (!gf::moe_supported(Ly.gu_type) || !gf::moe_supported(Ly.up_type) || !gf::moe_supported(Ly.d_type) ||
                     !gf::moe_gate_up_pair_supported(Ly.gu_type, Ly.up_type) ||
                     gf::row_bytes(Ly.gu_type, g.exp_dim()) != nl.fmt.gu_row ||
@@ -1443,6 +1447,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (!ds32_mtp_load(err)) return false;   // (Xing4.1's, STRATA_DS32_MTP)
         if (!dflash_load(err)) return false;   // (Qwen3.8's DFlash 2, STRATA_Q4X_DFLASH)
         if (!dflash_mtp_fallback(err)) return false;   // (refused: the MTP block drafts instead)
+        if (!dfly_load(err)) return false;     // (Hy4.1-flash's DFly2.1, STRATA_HY4_DFLY)
         if (!inkd_load(err)) return false;     // (Inkling 2 Mini's DSpark, STRATA_INK_DSPARK)
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
@@ -3438,7 +3443,8 @@ static void lane_down_rows(bool exact, const strata::kernels::cpu::NativeFmt& nf
                            const void* const* h, int nt, float* const* out, int r0, int r1) {
     namespace kc = strata::kernels::cpu;
     if (exact)
-        kc::lane_q81_rows(nf.d_type, down, nf.d_row, (int) nf.n_ff, h, nt, out, r0, r1);
+        if (nf.d_type == kc::kFp4Col) kc::fp4_colmajor_rows(down, (int) nf.n_embd, (int) nf.n_ff, h, nt, out, r0, r1);
+        else kc::lane_q81_rows(nf.d_type, down, nf.d_row, (int) nf.n_ff, h, nt, out, r0, r1);
     else
         kc::native_down_rows_split(nf, down, h, nt, out, r0, r1);
 }
@@ -3973,7 +3979,7 @@ bool Glm5Model::fast_cpu_experts_multi(int il, int n, const int* ne, const uint8
     }
     uint8_t* act = F->cpu_act_m.data();
     const bool exact = F->cpu_exact[(size_t) il] != 0;
-    const bool par = cpu_par_wanted(g.q4x);
+    const bool par = cpu_par_wanted(g.q4x || g.is_hy4());
     const auto quant_x = [&](int t) {
         lane_quant_x(exact, nf, x[t], xq ? xq[t] : nullptr, act + (size_t) t * kc::kNativeActBytes);
     };
@@ -4380,8 +4386,12 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             static const char* exact_env = getenv("STRATA_GLM_CPU_EXACT");
             const bool exact_on = exact_env == nullptr ? g.q4x : std::atoi(exact_env) != 0;
             F->cpu_exact[(size_t) il] =
-                exact_on && kc::lane_q81_fast(Ly.gu_type) && kc::lane_q81_fast(f.up_type) && kc::lane_q81_fast(Ly.d_type) &&
+                (exact_on || Ly.dn_col) && kc::lane_q81_fast(Ly.gu_type) && kc::lane_q81_fast(f.up_type) && kc::lane_q81_fast(Ly.d_type) &&
                 kc::lane_q81_act_bytes(XE) <= kc::kNativeActBytes && kc::lane_q81_act_bytes(g.n_ff_exp) <= h_max;
+            if (Ly.dn_col) {   // (the column-major rows take the q8_1 activation alone)
+                if (F->cpu_exact[(size_t) il] == 0) { F->cpu_fmt[(size_t) il] = kc::NativeFmt{}; continue; }
+                F->cpu_fmt[(size_t) il].d_type = kc::kFp4Col;
+            }
             if (F->cpu_exact[(size_t) il] != 0)
                 F->cpu_hb = std::max(F->cpu_hb, (kc::lane_q81_act_bytes(g.n_ff_exp) + 63) & ~(size_t) 63);
         }
@@ -4758,7 +4768,13 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     const char* pv = getenv("STRATA_GLM_CPU_PLAN");
     // STRATA_GLM_PCIE_SHARE=<0..1> (setup's calibration): the share of a route's RAM-tier experts that go over PCIe
     const char* sv = getenv("STRATA_GLM_PCIE_SHARE");
-    const double share = sv != nullptr ? std::max(0.0, std::min(1.0, std::atof(sv))) : -1.0;
+    // nemochonk with the column-major down rows (STRATA_NC_SPARSE): every RAM-tier expert on the CPU where it does one
+    // clearly faster than the link, the pool refilled at the token boundaries (the moves below, ratio 1 / margin 2) -
+    // RTX 5090 + Gen4 x4, UD-Q4_K_XL, 6 prompts x 256: 189-194 -> 196-197 tok/s (without the moves 189)
+    F->nc_all_cpu = false;
+    if (g.nc && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr && c_ms * 1.25 <= pd_ms)
+        for (int il = l0_; il < l1_; ++il) F->nc_all_cpu = F->nc_all_cpu || F->L[(size_t) il].dn_col;
+    const double share = sv != nullptr ? std::max(0.0, std::min(1.0, std::atof(sv))) : F->nc_all_cpu ? 0.0 : -1.0;
     static const double lean = [] {
         const char* v = getenv("STRATA_GLM_LANE_LEAN");
         return v != nullptr ? std::max(0.0, std::atof(v)) : 4.0;
@@ -4832,7 +4848,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     // issue #14: from the start, the lane's share alone would never refill the pool after a prompt), and back when
     // the hit rate falls.  0 keeps the split; STRATA_GLM_PCIE_SHARE / _LATE / CPU_PLAN set by hand win.  A card
     // whose split already sends every RAM-tier expert to the CPU (a Gen4 x4 / OCuLink link) is as before.
-    if (lean > 0.0 && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
+    if (lean > 0.0 && !F->nc_all_cpu && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
         c_ms * lean <= pd_ms) {
         unsigned long long all_cpu = 0ull;
         for (int f = 0; f <= plan_f(g); ++f) all_cpu |= (unsigned long long) f << (4 * f);
@@ -4856,7 +4872,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     {
         const char* av = getenv("STRATA_GLM_PLAN_ADAPT");
         const int a = av != nullptr && av[0] != '\0' ? std::atoi(av) : 1;
-        F->adapt = a > 0 && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
+        F->adapt = a > 0 && pv == nullptr && sv == nullptr && !F->nc_all_cpu && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
                    F->igpu_experts == nullptr && F->x3_frac == 0.0f && cal_tmp_id < 0;
         F->adapt_verbose = a >= 2 ? 1 : 0;
         if (F->adapt) {
@@ -5559,6 +5575,7 @@ bool Glm5Model::fast_warm(std::string& err) {
             uint8_t* base = J.vram ? F->stage[(size_t) (job / 3)] : J.dst;
             uint8_t* d = base + (role == 0 ? 0 : role == 1 ? Ly.gu_bytes : Ly.down_off);
             read_slice(sh, off, len, d);
+            if (role == 2 && Ly.dn_col) strata::kernels::cpu::fp4_colmajor(d, (int) g_.exp_dim(), (int) g_.n_ff_exp);
         });
         bool any_shadow = false;
         for (int k = 0; k < nb; ++k) {
@@ -5618,6 +5635,7 @@ void Glm5Model::fast_destroy() {
     q35d_destroy();
     ink_free();   // (inkling_fast_path.cu: its slots and scratch)
     gem4_free();  // (gemma4_fast_path.cu: its caches and scratch)
+    dfly_destroy();
     hy4_destroy();   // (hy4_fast_path.cu: its arena, buffers and the Engram table's file)
     ernie_free();    // (ernie_fast_path.cu: its scratch, caches and folded weights)
     F->quit.store(true);
@@ -5859,6 +5877,10 @@ void Glm5Model::fast_destroy() {
     if (F->copy) cudaStreamDestroy(F->copy);
     if (F->copy2) cudaStreamDestroy(F->copy2);
     if (F->ps) cudaStreamDestroy(F->ps);
+    F->nc_graphs.clear();
+    if (F->nc_side) cudaStreamDestroy(F->nc_side);
+    if (F->nc_ev_fork) cudaEventDestroy(F->nc_ev_fork);
+    if (F->nc_ev_join) cudaEventDestroy(F->nc_ev_join);
     {   // (a trial in flight on this card ends with it)
         const void* me = F;
         g_adapt_trial_owner.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel);
@@ -7141,6 +7163,14 @@ void Glm5Model::fast_read_part(int il, int e, int role, uint8_t* blob, int chunk
     const size_t len = role == 2 ? Ly.dn_bytes : role == 1 ? Ly.up_bytes : Ly.gu_bytes;
     const size_t piece = ((len + (size_t) n_chunks - 1) / (size_t) n_chunks + 4095) & ~(size_t) 4095;
     const size_t c0 = std::min(len, (size_t) chunk * piece), c1 = std::min(len, c0 + piece);
+    if (Ly.dn_col && role == 2 && c1 > c0) {   // (the columns' order needs the whole matrix: this piece of it)
+        static thread_local std::vector<uint8_t> m;
+        m.resize(len);
+        read_slice(sh, off, len, m.data());
+        strata::kernels::cpu::fp4_colmajor(m.data(), (int) g_.exp_dim(), (int) g_.n_ff_exp);
+        std::memcpy(blob + Ly.down_off + c0, m.data() + c0, c1 - c0);
+        return;
+    }
     if (c1 > c0)
         read_slice(sh, off + c0, c1 - c0, blob + (role == 0 ? 0 : role == 1 ? Ly.gu_bytes : Ly.down_off) + c0);
 }
@@ -8018,8 +8048,8 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             const char* v = getenv("STRATA_GLM_PROMOTE_MARGIN");
             return v != nullptr ? std::max(0, std::atoi(v)) : -1;
         }();
-        const uint32_t bg_ratio = ratio_env >= 0 ? (uint32_t) ratio_env : wide ? 1u : small_x ? 2u : 4u;
-        const uint32_t bg_margin = margin_env >= 0 ? (uint32_t) margin_env : wide ? 2u : small_x ? 8u : 16u;
+        const uint32_t bg_ratio = ratio_env >= 0 ? (uint32_t) ratio_env : wide || F->nc_all_cpu ? 1u : small_x ? 2u : 4u;
+        const uint32_t bg_margin = margin_env >= 0 ? (uint32_t) margin_env : wide || F->nc_all_cpu ? 2u : small_x ? 8u : 16u;
         bool lane_all = F->cpu_plan != 0ull;   // the CPU lane takes every RAM-tier expert of a route
         for (int f = 1; f <= g.n_exp_used && lane_all; ++f) lane_all = (int) ((F->cpu_plan >> (4 * f)) & 15ull) == f;
         // ... or some of them (the split before the pool settles, or a calibration that read the CPU a little slow:
@@ -9122,6 +9152,7 @@ bool Glm5Model::fast_token(int32_t token, std::string& err) {
     }
     if (tail->q35d_head_split()) {   // (the dense qwen35 on an 8 GB card: the head's last rows on the CPU)
         if (!tail->q35d_head(FT->head_xq, 1, tail->sc_ + tail->sc_logits, FT->cs, err, FT->head_x)) return false;
+    } else if (g.nc && !g.nh && tail->nc_head2(FT->head_xq, 1, tail->sc_ + tail->sc_logits, FT->cs)) {
     } else if (!gf::mv(&o, 1, FT->cs)) {
         err = "glm fast: output head (type " + std::to_string(ow.type) + ")";
         return false;
@@ -9391,6 +9422,7 @@ const char* Glm5Model::drafter_kind() const {
     if (dsp_ != nullptr) return "dspark";
     if (dfl_ != nullptr) return "dflash";
     if (inkd_ != nullptr) return "dspark";
+    if (dfly_ != nullptr) return "dfly";
     if (chain_mtp_on()) return g_.q4x ? "mtp" : "nextn";
     return has_mtp() ? "mtp" : "none";
 }
