@@ -4768,7 +4768,13 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     const char* pv = getenv("STRATA_GLM_CPU_PLAN");
     // STRATA_GLM_PCIE_SHARE=<0..1> (setup's calibration): the share of a route's RAM-tier experts that go over PCIe
     const char* sv = getenv("STRATA_GLM_PCIE_SHARE");
-    const double share = sv != nullptr ? std::max(0.0, std::min(1.0, std::atof(sv))) : -1.0;
+    // nemochonk with the column-major down rows (STRATA_NC_SPARSE): every RAM-tier expert on the CPU where it does one
+    // clearly faster than the link, the pool refilled at the token boundaries (the moves below, ratio 1 / margin 2) -
+    // RTX 5090 + Gen4 x4, UD-Q4_K_XL, 6 prompts x 256: 189-194 -> 196-197 tok/s (without the moves 189)
+    F->nc_all_cpu = false;
+    if (g.nc && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr && c_ms * 1.25 <= pd_ms)
+        for (int il = l0_; il < l1_; ++il) F->nc_all_cpu = F->nc_all_cpu || F->L[(size_t) il].dn_col;
+    const double share = sv != nullptr ? std::max(0.0, std::min(1.0, std::atof(sv))) : F->nc_all_cpu ? 0.0 : -1.0;
     static const double lean = [] {
         const char* v = getenv("STRATA_GLM_LANE_LEAN");
         return v != nullptr ? std::max(0.0, std::atof(v)) : 4.0;
@@ -4842,7 +4848,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     // issue #14: from the start, the lane's share alone would never refill the pool after a prompt), and back when
     // the hit rate falls.  0 keeps the split; STRATA_GLM_PCIE_SHARE / _LATE / CPU_PLAN set by hand win.  A card
     // whose split already sends every RAM-tier expert to the CPU (a Gen4 x4 / OCuLink link) is as before.
-    if (lean > 0.0 && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
+    if (lean > 0.0 && !F->nc_all_cpu && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
         c_ms * lean <= pd_ms) {
         unsigned long long all_cpu = 0ull;
         for (int f = 0; f <= plan_f(g); ++f) all_cpu |= (unsigned long long) f << (4 * f);
@@ -4866,7 +4872,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
     {
         const char* av = getenv("STRATA_GLM_PLAN_ADAPT");
         const int a = av != nullptr && av[0] != '\0' ? std::atoi(av) : 1;
-        F->adapt = a > 0 && pv == nullptr && sv == nullptr && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
+        F->adapt = a > 0 && pv == nullptr && sv == nullptr && !F->nc_all_cpu && getenv("STRATA_GLM_PCIE_SHARE_LATE") == nullptr &&
                    F->igpu_experts == nullptr && F->x3_frac == 0.0f && cal_tmp_id < 0;
         F->adapt_verbose = a >= 2 ? 1 : 0;
         if (F->adapt) {
@@ -8042,8 +8048,8 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             const char* v = getenv("STRATA_GLM_PROMOTE_MARGIN");
             return v != nullptr ? std::max(0, std::atoi(v)) : -1;
         }();
-        const uint32_t bg_ratio = ratio_env >= 0 ? (uint32_t) ratio_env : wide ? 1u : small_x ? 2u : 4u;
-        const uint32_t bg_margin = margin_env >= 0 ? (uint32_t) margin_env : wide ? 2u : small_x ? 8u : 16u;
+        const uint32_t bg_ratio = ratio_env >= 0 ? (uint32_t) ratio_env : wide || F->nc_all_cpu ? 1u : small_x ? 2u : 4u;
+        const uint32_t bg_margin = margin_env >= 0 ? (uint32_t) margin_env : wide || F->nc_all_cpu ? 2u : small_x ? 8u : 16u;
         bool lane_all = F->cpu_plan != 0ull;   // the CPU lane takes every RAM-tier expert of a route
         for (int f = 1; f <= g.n_exp_used && lane_all; ++f) lane_all = (int) ((F->cpu_plan >> (4 * f)) & 15ull) == f;
         // ... or some of them (the split before the pool settles, or a calibration that read the CPU a little slow:

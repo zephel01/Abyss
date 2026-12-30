@@ -969,6 +969,7 @@ struct Glm5Model::FastState {
     double cpu_pd_ms = 0.0, cpu_over_ms = 0.0;   // ... the split's: the decode's PCIe path, a lane call's overhead
     double cpu_ps_ms = 0.0;                  // ... one in a stream of copies (the prompt's staging)
     unsigned long long cpu_plan = 0;
+    bool nc_all_cpu = false;            // nemochonk: every RAM-tier expert on the CPU, the pool refilled at the boundaries
     unsigned long long cpu_plan_start = 0;   // ... the plan the engine started with (set_pcie_share(-1) restores it)
     // STRATA_GLM_PCIE_SHARE_LATE (issue #14): a request starts on cpu_plan_start - its PCIe copies refill the GPU's
     // pool after the prompt - and moves to cpu_plan_late after late_after boundaries (0: off)
