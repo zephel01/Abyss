@@ -52,30 +52,42 @@ jobs:
       - name: Textual screen classes actually run
         run: |
           "$RUNNER_TEMP/textual-web-venv/bin/python" -B - <<'PY'
+          import os
           import unittest
           from tools import test_setup_tui as setup
           from tools import test_setup_dash as dash
           from tools import test_abyss_terminal as terminal
 
-          classes = (setup.Screen, dash.Boxes, dash.Screen, dash.Loading, dash.Start, terminal.Screen)
+          classes = (
+              (setup.Screen, 10), (dash.Boxes, 8), (dash.Screen, 1),
+              (dash.Loading, 3), (dash.Start, 5), (terminal.Screen, 6),
+          )
+          allowed_id = "tools.test_abyss_terminal.Screen.test_screenshots"
+          allowed_reason = "ABYSS_TERMINAL_SHOTS=<folder> writes the screenshots"
           total_run = total_skipped = 0
-          for cls in classes:
+          for cls, expected_tests in classes:
               name = f"{cls.__module__}.{cls.__name__}"
               if getattr(cls, "__unittest_skip__", False):
                   raise SystemExit(f"{name} is skipped; the bundled Textual import failed")
               result = unittest.TextTestRunner(verbosity=1).run(
                   unittest.defaultTestLoader.loadTestsFromTestCase(cls))
-              allowed = {"tools.test_abyss_terminal.Screen.test_screenshots"} if cls is terminal.Screen else set()
-              unexpected = [test.id() for test, _ in result.skipped if test.id() not in allowed]
+              unexpected = [
+                  test.id() for test, reason in result.skipped
+                  if not (cls is terminal.Screen and test.id() == allowed_id
+                          and reason == allowed_reason and not os.environ.get("ABYSS_TERMINAL_SHOTS"))
+              ]
               executed = result.testsRun - len(result.skipped)
               print(f"{name}: {executed} executed, {len(result.skipped)} skipped, "
                     f"{len(result.expectedFailures)} expected failures, "
                     f"{len(result.unexpectedSuccesses)} unexpected successes")
-              if (not executed or not result.wasSuccessful() or result.expectedFailures
-                      or result.unexpectedSuccesses or unexpected):
-                  raise SystemExit(f"{name} did not pass cleanly; unexpected skips: {unexpected}")
+              if (result.testsRun != expected_tests or not executed or not result.wasSuccessful()
+                      or result.expectedFailures or result.unexpectedSuccesses or unexpected):
+                  raise SystemExit(f"{name} did not pass cleanly; testsRun={result.testsRun}/{expected_tests}, "
+                                   f"unexpected skips: {unexpected}")
               total_run += executed
               total_skipped += len(result.skipped)
+          if (total_run, total_skipped) != (32, 1):
+              raise SystemExit(f"Textual totals changed: {total_run} executed, {total_skipped} skipped")
           print(f"Textual total: {total_run} executed, {total_skipped} skipped")
           PY
       - name: Headless web smoke
@@ -84,7 +96,15 @@ jobs:
         run: |
           browser="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
           test -n "$browser"
-          ABYSS_BROWSER_BIN="$browser" "$RUNNER_TEMP/textual-web-venv/bin/python" -B -m unittest serve.test_web_browser -v
+          ABYSS_BROWSER_BIN="$browser" "$RUNNER_TEMP/textual-web-venv/bin/python" -B - <<'PY'
+          import unittest
+          from serve import test_web_browser as web
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.loadTestsFromModule(web))
+          if result.testsRun != 5 or result.skipped or not result.wasSuccessful():
+              raise SystemExit(f"web smoke did not execute all 5 tests cleanly: {result.testsRun} run, "
+                               f"{len(result.skipped)} skipped")
+          PY
 
   gguf-oracle:
     # tools/gguf_io.py against llama.cpp's gguf-py (the writer the published packs were made with): the same bytes for
