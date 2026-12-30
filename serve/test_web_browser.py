@@ -64,8 +64,10 @@ class FakeWebServer(ThreadingHTTPServer):
         self.requests = []
         self.outside_prefix = []
         self.completions = 0
+        self.completion_bodies = []
         self.resume_from = []
         self.resume_ids = []
+        self.jobs = set()
         self.cancel_ids = []
         self.cancel_event = threading.Event()
         self.done_event = threading.Event()
@@ -196,12 +198,27 @@ class FakeWebHandler(BaseHTTPRequestHandler):
         if relative != "v1/chat/completions":
             self._json(404, {"error": {"message": "not found"}})
             return
+        try:
+            body = json.loads(body or b"{}")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._json(400, {"error": {"message": "invalid JSON request"}})
+            return
+        if (not isinstance(body, dict) or body.get("model") != "smoke-model"
+                or not isinstance(body.get("messages"), list) or not body["messages"]):
+            self._json(400, {"error": {"message": "invalid smoke completion request"}})
+            return
+        self.server.completion_bodies.append(body)
+        if body.get("stream") is not True:
+            # Mirror the server's non-streaming path: a plain JSON message, never SSE.
+            self._json(200, {"id": "job-nonstream", "choices": [{"message": {"role": "assistant",
+                                                                               "content": "non-streamed response"}}]})
+            return
         with self.server.lock:
             self.server.completions += 1
             number = self.server.completions
-        self._completion(number)
+        self._completion(number, body)
 
-    def _completion(self, number: int) -> None:
+    def _completion(self, number: int, body: dict) -> None:
         scenario = self.server.scenario
         if scenario == "stream":
             payload = b"".join((
@@ -219,6 +236,8 @@ class FakeWebHandler(BaseHTTPRequestHandler):
         elif scenario == "cancel_retry":
             self._stream([sse(delta("retried", "job-retry")), sse("[DONE]")])
         elif scenario == "disconnect":
+            if body.get("strata_resume") is True:
+                self.server.jobs.add("job-disconnect")
             self._stream([sse(delta("before", "job-disconnect"))])  # no [DONE]: the connection dropped
         elif scenario == "errors" and number == 1:
             self._json(500, {"error": {"message": "fake HTTP failure"}})
@@ -233,6 +252,9 @@ class FakeWebHandler(BaseHTTPRequestHandler):
         query = parse_qs(urlsplit(self.path).query)
         self.server.resume_from.append(query.get("from", [None])[0])
         self.server.resume_ids.append(query.get("id", [None])[0])
+        if query.get("id", [None])[0] not in self.server.jobs:
+            self._json(404, {"error": {"message": "no resumable answer"}})
+            return
         if len(self.server.resume_from) == 1:
             self._json(503, {"error": {"message": "fake retry"}})
             return
@@ -348,7 +370,8 @@ class WebBrowserSmoke(unittest.TestCase):
     def run_smoke(self, scenario: str):
         # Keep the driver inside the runner closure so it shares check() and waitFor().
         smoke_js = COMMON_JS.replace("  // __DRIVER__", DRIVERS[scenario])
-        with tempfile.TemporaryDirectory(prefix=".web-smoke-") as temporary:
+        short_root = "/tmp" if os.name != "nt" and Path("/tmp").is_dir() else None
+        with tempfile.TemporaryDirectory(prefix=".web-smoke-", dir=short_root) as temporary:
             server = FakeWebServer(scenario, smoke_js)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -381,7 +404,7 @@ class WebBrowserSmoke(unittest.TestCase):
                 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                            encoding="utf-8", errors="replace", env=env, start_new_session=True)
                 try:
-                    stdout, _ = process.communicate(timeout=45)
+                    stdout, stderr = process.communicate(timeout=45)
                 except subprocess.TimeoutExpired:
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
@@ -396,7 +419,9 @@ class WebBrowserSmoke(unittest.TestCase):
                 thread.join(5)
             match = re.search(r'<pre id="web-smoke-result">(.*?)</pre>', stdout, re.DOTALL)
             if not match:
-                self.fail(f"Chromium exited {process.returncode} without a smoke result")
+                detail = (stderr or "").strip()[-2000:]
+                self.fail(f"Chromium exited {process.returncode} without a smoke result" +
+                          (f": {detail}" if detail else ""))
             try:
                 result = json.loads(html.unescape(match.group(1)))
             except json.JSONDecodeError as error:
@@ -404,6 +429,13 @@ class WebBrowserSmoke(unittest.TestCase):
             if not result.get("ok"):
                 self.fail("browser smoke failed: " + (result.get("error") or "unknown error")[:4000])
             self.assertEqual(server.outside_prefix, [], "a browser request escaped the path prefix")
+            self.assertTrue(server.completion_bodies, "no completion request was recorded")
+            for body in server.completion_bodies:
+                self.assertEqual(body.get("model"), "smoke-model")
+                self.assertIs(body.get("stream"), True)
+                self.assertIs(body.get("strata_resume"), True)
+                self.assertIsInstance(body.get("messages"), list)
+                self.assertTrue(body["messages"])
             return result, server
 
     def test_stream_boundaries_and_safe_message_rendering(self):

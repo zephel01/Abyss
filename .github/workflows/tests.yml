@@ -68,8 +68,11 @@ jobs:
               allowed = {"tools.test_abyss_terminal.Screen.test_screenshots"} if cls is terminal.Screen else set()
               unexpected = [test.id() for test, _ in result.skipped if test.id() not in allowed]
               executed = result.testsRun - len(result.skipped)
-              print(f"{name}: {executed} executed, {len(result.skipped)} skipped")
-              if not executed or result.failures or result.errors or unexpected:
+              print(f"{name}: {executed} executed, {len(result.skipped)} skipped, "
+                    f"{len(result.expectedFailures)} expected failures, "
+                    f"{len(result.unexpectedSuccesses)} unexpected successes")
+              if (not executed or not result.wasSuccessful() or result.expectedFailures
+                      or result.unexpectedSuccesses or unexpected):
                   raise SystemExit(f"{name} did not pass cleanly; unexpected skips: {unexpected}")
               total_run += executed
               total_skipped += len(result.skipped)
