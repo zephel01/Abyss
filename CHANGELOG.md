@@ -7,6 +7,11 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+- `tools/mtp_greedy_check.py` and `tools/spec_exact_check.py` no longer call two failed, cut-off or cancelled answers "same": such a run is INVALID and the exit code is 1 (#97, by @nickles-lee).
+- README's PC table lists each model card's quality number and a DeepSeek V4.1 Flash 1214 pick for 16 GB VRAM + 96 GB RAM; docs/MODELS explains how to read the numbers (#96, by @nickles-lee).
+
 ## v1.3.327 - 2026-12-31
 
 **MiniCPM-o 5.5 by OpenBMB: text and tools.**
