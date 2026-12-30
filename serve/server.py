@@ -799,6 +799,7 @@ class StrataEngine:
             return
         if self.max_context <= 0:
             clear_run_marker(self.run_marker)
+            self._reap_child(self.proc)
             raise RuntimeError("the engine exited before it was ready" + (f" (see {log})" if log else ""))
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
@@ -914,11 +915,25 @@ class StrataEngine:
         self._routes_closed = False
         threading.Thread(target=run, daemon=True).start()
 
+    @staticmethod
+    def _reap_child(proc, timeout=5):
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        except OSError:
+            pass
+
     def _pump(self, proc, lines):
         for line in proc.stdout:
             lines.put(line)
+        self._reap_child(proc)
         if self.proc is proc:
-            self.ended = True                           # its output closed: it is gone, even before the OS says so
+            self.ended = True                           # its output closed and the child has been reaped
         lines.put(None)
 
     def death_note(self) -> str:
@@ -1498,6 +1513,15 @@ class Vision:
             self._stop()
             raise
 
+    @staticmethod
+    def _wait_after_kill(proc, timeout=10):
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            print("[abyss] the vision encoder is still running after a forced stop", flush=True)
+        except OSError:
+            pass
+
     def _stop(self):
         if self.proc is not None:
             try:
@@ -1506,7 +1530,7 @@ class Vision:
                 self.proc.wait(timeout=10)
             except Exception:
                 self.proc.kill()
-                self.proc.wait()
+                self._wait_after_kill(self.proc)
             self.proc = None
         if self.reclaim is not None:
             self.owed = True
@@ -1706,6 +1730,7 @@ class Vision:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+            self._wait_after_kill(self.proc)
 
 
 def vision_off(vcfg: dict) -> str | None:

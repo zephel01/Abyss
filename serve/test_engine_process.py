@@ -41,6 +41,8 @@ if mode == "warm-fault":   # (#66) the warm-up's GPU fault while STRATA_GLM_WARM
     if tries < int(os.environ.get("FAKE_FAULTS", "1")):
         print(f"RETRY STRATA_GLM_RESERVE_MB={reserve + 2048} STRATA_GLM_WARM_RETRY={tries + 1}", flush=True)
         sys.exit(1)
+if mode == "eof-before-ready":
+    sys.exit(0)
 print("INFO engine=fake kv=1", flush=True)
 print("READY 4096 stop", flush=True)
 if mode == "eof-after-ready":
@@ -216,6 +218,7 @@ class FakeEngineTests(unittest.TestCase):
         e.set_context(2048)
         with mock.patch.dict(os.environ, {"STRATA_ENGINE_QUIT_S": "10"}):
             e.restart()
+        self.children.assert_exited(first)
         self.assertIn("QUIT", self.lines(), "the running engine was not asked to end")
         self.assertEqual(first.wait(timeout=5), 0, "QUIT should end it with exit 0, a kill would not")
         self.assertTrue(e.alive())
@@ -240,8 +243,17 @@ class FakeEngineTests(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertTrue(getattr(e, "ended", False), "stdout EOF did not mark the engine as ended")
+        self.children.assert_exited(e.proc)
         self.assertEqual(e.proc.wait(timeout=5), 0)
         self.assertFalse(e.alive())
+
+    def test_eof_before_ready_reaps_the_child(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.engine("eof-before-ready")
+        self.assertIn("exited before it was ready", str(cm.exception))
+        child = self.children.processes[-1]
+        self.children.assert_exited(child)
+        self.assertEqual(child.returncode, 0)
 
     def test_quit_reaps_the_child_and_releases_the_tempdir(self):
         e = self.engine()
@@ -333,6 +345,7 @@ class FakeEngineTests(unittest.TestCase):
                 time.sleep(0.1)
         self.assertFalse(svc.reloading())
         self.assertEqual(svc.reload["state"], "done", svc.reload)
+        self.children.assert_exited(first)
         self.assertEqual(first.wait(timeout=5), 0)
         self.assertIn("QUIT", self.lines())
         self.assertEqual(e.max_context, 4096)             # (the fake always says 4096; the command carries 8192)
@@ -357,9 +370,27 @@ class VisionTimeout(unittest.TestCase):
                 self.assertIn("did not answer", str(cm.exception))
                 self.assertLess(time.monotonic() - t0, 15)
                 self.assertIsNone(v.proc)                  # ended: the next picture starts it again
+                children.assert_exited()
                 v.close()
                 self.assertEqual(children.commands[0][:2], [sys.executable, exe])
-                self.assertTrue(all(child.poll() is not None for child in children.processes))
+            finally:
+                children.reap()
+
+    def test_active_forced_close_reaps_the_child(self):
+        with tempfile.TemporaryDirectory(prefix="fake vision close ") as tmp_name:
+            tmp = Path(tmp_name)
+            exe = script(tmp, "fake vision close.py", FAKE_VISION)
+            children = FakeChildren(exe)
+            children.start()
+            try:
+                v = Vision({"exe": exe, "mmproj": "x", "model": "y"}, start=True)
+                self.addCleanup(shutil.rmtree, v.dir)
+                child = v.proc
+                t0 = time.monotonic()
+                v.close()
+                children.assert_exited(child)
+                self.assertIsNotNone(child.returncode)
+                self.assertLess(time.monotonic() - t0, 20)
             finally:
                 children.reap()
 
