@@ -49,6 +49,8 @@ double max_abs(const std::vector<float>& a, const std::vector<float>& b) {
 }
 
 double kl(const std::vector<float>& a, const std::vector<float>& b) {
+    auto checked = strata::core::numeric_compare::max_abs_checked(a, b);
+    require(checked.ok, "kl inputs: " + checked.error);
     double mx = *std::max_element(a.begin(), a.end());
     double mx2 = *std::max_element(b.begin(), b.end());
     double za = 0.0, zb = 0.0;
@@ -155,8 +157,14 @@ int main(int argc, char** argv) {
     // ---- C. vs the f64 oracle, with the calibrated acceptance rule
     std::vector<float> oracle((size_t) V * T);
     {
+        require(V > 0 && T > 0, "empty oracle geometry");
         FILE* f = std::fopen(expect.c_str(), "rb");
         require(f != nullptr, "cannot open " + expect);
+        std::fseek(f, 0, SEEK_END);
+        const long long bytes = std::ftell(f);
+        require(bytes >= 0 && (unsigned long long) bytes == (unsigned long long) oracle.size() * sizeof(float),
+                "oracle dump size mismatch on " + expect);
+        std::fseek(f, 0, SEEK_SET);
         require(std::fread(oracle.data(), sizeof(float), oracle.size(), f) == oracle.size(),
                 "short read on " + expect);
         std::fclose(f);

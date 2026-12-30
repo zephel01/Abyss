@@ -36,9 +36,15 @@ void require(bool ok, const std::string& what) {
 
 // the oracle's dump: (vocab, T) ggml order - element (v, t) at v + vocab*t
 std::vector<float> load_logits(const std::string& path, size_t vocab, size_t T) {
+    require(vocab > 0 && T > 0, "empty logit dump geometry");
     std::vector<float> v(vocab * T);
     FILE* f = std::fopen(path.c_str(), "rb");
     require(f != nullptr, "cannot open " + path);
+    std::fseek(f, 0, SEEK_END);
+    const long long bytes = std::ftell(f);
+    require(bytes >= 0 && (unsigned long long) bytes == (unsigned long long) v.size() * sizeof(float),
+            "dump size mismatch on " + path);
+    std::fseek(f, 0, SEEK_SET);
     require(std::fread(v.data(), sizeof(float), v.size(), f) == v.size(), "short read on " + path);
     std::fclose(f);
     require(strata::core::numeric_compare::all_finite(v), "non-finite value in dump " + path);
