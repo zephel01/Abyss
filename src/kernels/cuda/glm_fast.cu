@@ -8362,8 +8362,8 @@ bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, c
 
 // ---- the output head through a 2-bit copy of its rows (Q8_0 and Q6_K heads whose width is a multiple of 512): every row's score
 // approximated from the copy, then the rows near a column's 64th best scored again by row_dot - mv's own arithmetic, so
-// those logits are the whole head's bits.  The sampler's list (<= 64) and the argmax come from them; the other rows keep
-// their approximate score.  Adapted from Basalt (MIT, third_party/basalt): the copy's fit and tile layout from
+// those logits are the whole head's bits.  The argmax and the sampler's list (<= 64) come from them; the other rows keep
+// their approximate score (a row past the 30th best can be missed: 16 of 6,963 columns, probability 8e-5 at most).  Adapted from Basalt (MIT, third_party/basalt): the copy's fit and tile layout from
 // include/basalt/kernels/head_proxy.cuh, the histogram's cutoff from src/kernels/cuda/mx_vhead.cu; changed: every row's
 // score written, the columns of a window over one read of a tile, dp4a rather than tensor cores, rescoring by row_dot<8>
 #if !defined(STRATA_USE_HIP)

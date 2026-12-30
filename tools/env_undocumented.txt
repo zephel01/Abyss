@@ -303,7 +303,6 @@ STRATA_Q4X_DFLASH_MASK  # src/core/dflash2.cu
 STRATA_Q4X_GDN_CHAIN_CHECK  # src/core/dsv4_verify.cu
 STRATA_Q4X_GDN_MID_CHECK  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_HC_CHAIN_CHECK  # src/core/dsv4_verify.cu
-STRATA_Q4X_HEAD2  # src/core/dsv4_verify.cu
 STRATA_Q4X_MTP_DUMP  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_EH  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_FULLHEAD  # src/core/q4x_drafter.cu

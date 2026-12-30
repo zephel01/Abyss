@@ -3961,8 +3961,13 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
         return false;
     const WSlot& ow = ws_map_.at("output.weight");
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
-    // STRATA_Q4X_HEAD2=1: the window's logits through the drafter's 2-bit copy too - the 64 best rows exact, the others near
-    static const bool head2 = [] { const char* v = getenv("STRATA_Q4X_HEAD2"); return v != nullptr && std::atoi(v) != 0; }();
+    // STRATA_Q4X_HEAD2 (default 1): the window's logits through the drafter's 2-bit copy of the head too - the 64 best rows
+    // exact (all the argmax and the sampler's list read), the others near.  Not while a token set is banned (it reaches
+    // past the 64) nor for STRATA_GLM_SCORE (a softmax over every row)
+    static const bool head2 = [] {
+        const char* v = getenv("STRATA_Q4X_HEAD2");
+        return (v == nullptr || std::atoi(v) != 0) && getenv("STRATA_GLM_SCORE") == nullptr;
+    }();
     const void* h2 = head2 && strata::kernels::bias_active() == nullptr ? dfl_head2() : nullptr;
     if (h2 != nullptr && gf::head2(h2, ow.type, ow.q, V->head_xq, E, g.n_vocab, T, V->logits, g.n_vocab, s)) {
     } else if (gf::mvn_supported(ow.type)) {
