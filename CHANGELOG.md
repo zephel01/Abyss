@@ -7,6 +7,16 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.325 - 2026-12-30
+
+**Qwen4-35B-A3B writes another 5% faster with drafts on NVIDIA RTX 50 cards, with the same answers.**
+- Qwen4-35B-A3B UD-Q4_K_XL (unsloth) with the DFlash 2 drafter, RTX 5090 + Ryzen 9 9950X, through the server, six answers of 512 tokens, geometric mean of two alternating runs a version: 490 -> 516 tok/s (Japanese 328 -> 348 and
+  296 -> 301, chat 423 -> 451, code 583 -> 623, JSON 645 -> 677, an edit 897 -> 947). Generation without drafts and prompt reading (~20,000 tok/s) are unchanged.
+- A draft check's router, routes and shared expert (gate, up, activation) run in one GPU launch, and a check whose experts are all in VRAM makes its routes in one block. `STRATA_Q4X_HEAD_COLS=0` brings the separate launches
+  back. RTX 50 series only; only the RTX 5090 was measured.
+- The arithmetic is unchanged, whatever `STRATA_ROUNDING` says: greedy answers were identical to v1.3.324's, with `compat`, with VRAM capped at 14 and 8 GB, and with and without drafts; so were those of
+  Qwen3.8-Flash-Next, Ornith-1.5-35B, Nemotron Cascade-3, GigaChat4, NemoChonk-Flash and Xing4.1. AMD: unchanged paths, compiled, not run.
+
 ## v1.3.324 - 2026-12-30
 
 **Qwen4-35B-A3B writes 12% faster on the upper NVIDIA RTX 50 cards, and a setting chooses between speed and the earlier rounding.**

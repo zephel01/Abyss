@@ -377,16 +377,26 @@ void moe_route(const float* logits, const float* bias, int n_expert, int k, floa
                unsigned long long cpu_plan = 0, int promote_min = 0, int pf_rank = 0, int gating = 0,
                const int* hash_ids = nullptr, float skip_w = 0.0f, int skip_disk = 0, const void* xq = nullptr,
                int win_more = 0);
+/// moe_route_cols with the router's rows and the shared expert's gate / up + swiglu in its launch (Qwen4-35B-A3B's shapes:
+/// n_embd 2048, 256 experts, the shared expert's 512 in Q8_0, an F32 router; NVIDIA): the same bits as the launches one
+/// by one.  w_router [256][2048], w_shg [2048] (its logits to shg), w_sg / w_su Q8_0 [512][2048] over xq; sg, su scratch
+struct HeadCols {
+    const float *w_router, *w_shg;
+    const void *w_sg, *w_su, *xq;
+    float *shg, *sg, *su;
+    void* hq;
+    float limit;
+};
 /// moe_route for a verify window's nc (2..8) columns of one layer in one launch, the same plans and requests as nc
 /// launches in column order (each column's turn at the shared tables comes after the one before it): column t routes
 /// logits + t * logit_stride over x + t * x_stride (x_stride = n_embd) into mds[t]'s plan, hash_ids[t] its hash ids
-/// (null: none).  No shared expert, prediction or lookahead.  sync: 2 device words, zero (they are again after it).
+/// (null: none).  No shared expert, prediction or lookahead.  sync: 5 device words (head: 35; 8 experts by softmax, no bias), zero (they are again after it).
 /// false (nothing launched): a setting the batched launch does not take - route the columns one by one.
 bool moe_route_cols(const float* logits, size_t logit_stride, const float* bias, int n_expert, int k, float w_scale,
                     bool norm_w, int layer, const float* x, size_t x_stride, const MoeDev* mds, int nc,
                     unsigned int* sync, cudaStream_t s, int skip_from = 8, unsigned long long cpu_plan = 0,
                     int promote_min = 0, int pf_rank = 0, int gating = 0, const int* const* hash_ids = nullptr,
-                    float skip_w = 0.0f, int skip_disk = 0, bool quiet = false);
+                    float skip_w = 0.0f, int skip_disk = 0, bool quiet = false, const HeadCols* head = nullptr);
 /// The shared expert's swiglu + q8_1 alone (what moe_route's extra blocks do when it is given sh_gate / sh_up): for
 /// the token path's late shared expert, whose gate/up GEMV runs after the route (STRATA_GLM_SH_LATE).
 void sh_swiglu(const float* sh_gate, const float* sh_up, float sh_limit, int n_ff_sh, void* sh_hq, cudaStream_t s);

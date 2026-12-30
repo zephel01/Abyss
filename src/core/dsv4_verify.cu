@@ -537,7 +537,7 @@ bool Glm5Model::verify_alloc(std::string& err) {
         // tables - are fixed a column from here on)
         ok = ok && cudaMalloc((void**) &V->md_d, (size_t) TM * sizeof(gf::MoeDev)) == cudaSuccess &&
              cudaMemcpy(V->md_d, V->md.data(), (size_t) TM * sizeof(gf::MoeDev), cudaMemcpyHostToDevice) == cudaSuccess;
-        ok = ok && cudaMalloc((void**) &V->route_sync, 64) == cudaSuccess && cudaMemset(V->route_sync, 0, 64) == cudaSuccess;
+        ok = ok && cudaMalloc((void**) &V->route_sync, 256) == cudaSuccess && cudaMemset(V->route_sync, 0, 256) == cudaSuccess;
     }
     // the pipelined window's scratch slots (8 an extra column, an expert blob each): without them, the batched window
     size_t blob_max = 0;
@@ -877,8 +877,38 @@ static bool verify_sh_gate_early(const G& g, const L& Ly, bool router_alone) {
     return on && router_alone && g.qwen35() && Ly.sh_gate_w != nullptr &&
            (Ly.router_type == gf::kTypeF32 || Ly.router_type == gf::kTypeBF16);
 }
+// STRATA_Q4X_HEAD_COLS (default 1): a window's router, routes and shared expert's gate / up in one launch
+// (gf::moe_route_cols' head: the same bits), Qwen4-35B-A3B's shapes on NVIDIA sm_90+
+bool Glm5Model::q4x_head_cols(int il, int T) const {
+#if defined(STRATA_USE_HIP)
+    (void) il; (void) T;
+    return false;
+#else
+    static const bool on = [] {
+        const char* v = getenv("STRATA_Q4X_HEAD_COLS");
+        int dev = 0, cc = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&cc, cudaDevAttrComputeCapabilityMajor, dev);
+        // (the settings with which moe_route_cols does not launch, or is not asked to: the launches one by one)
+        const auto set = [](const char* n) { const char* e = getenv(n); return e != nullptr && std::atof(e) > 0.0; };
+        const char* rc = getenv("STRATA_GLM_ROUTE_COLS");
+        return cc >= 9 && (v == nullptr || std::atoi(v) != 0) && (rc == nullptr || std::atoi(rc) != 0) &&
+               !set("STRATA_GLM_ROUTE_EARLY") && !set("STRATA_GLM_ROUTE_AFFINITY") && !set("STRATA_GLM_ROUTE_AFFINITY_RAM");
+    }();
+    const Glm5Geometry& g = g_;
+    const auto& Ly = fast_->L[(size_t) il];
+    const auto* V = (const VerifyBuf*) vb_;
+    return on && g.q4x && T >= 2 && T <= 8 && g.n_embd == 2048 && g.n_expert == 256 && g.n_ff_exp * g.n_shared == 512 &&
+           Ly.router_type == gf::kTypeF32 && Ly.sh_gate_w != nullptr && Ly.sh_gate.type == 8 && Ly.sh_up.type == 8 &&
+           ((uintptr_t) Ly.sh_gate.q & 1) == 0 && ((uintptr_t) Ly.sh_up.q & 1) == 0 && Ly.sh_down.q != nullptr &&
+           Ly.sh_down.type != gf::kTypeBF16 && Ly.sh_down.type != gf::kTypeF32 && Ly.tid2eid == nullptr &&
+           g.n_exp_used == 8 && g.gating == 2 && Ly.router_bias == nullptr &&
+           verify_sh_late() && V->route_sync != nullptr && !fast_->prof_on;
+#endif
+}
 bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::string& err) {
     FastState* F = fast_;
+    if (tb == 0 && q4x_head_cols(il, T)) return true;   // (verify_moe's one launch)
     auto* V = (VerifyBuf*) vb_;
     const Glm5Geometry& g = g_;
     const auto& Ly = F->L[(size_t) il];
@@ -983,18 +1013,26 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // windows and DFlash 2's, RTX 5090)
     static const int route_quiet_min = [] { const char* v = getenv("STRATA_GLM_ROUTE_QUIET_MIN"); return v ? std::atoi(v) : -1; }();
     const int quiet_min = route_quiet_min >= 0 ? route_quiet_min : g.q4x ? 2 : 4;
-    bool routed = false;
+    bool routed = false, headed = false;
     if ((route_cols < 0 ? g.q4x || g.ink || g.gem4 || g.giga || g.is_hy4() : route_cols != 0) && !g.ling && T > 1 && (late || FFs == 0) && V->route_sync != nullptr &&
         !F->prof_on) {
         const int* hid[8] = {};
         for (int t = 0; t < T && t < 8; ++t)
             hid[t] = Ly.tid2eid != nullptr ? Ly.tid2eid + (size_t) toks[(size_t) (tb + t)] * k : nullptr;
+        gf::HeadCols hc{};
+        const bool head = tb == 0 && q4x_head_cols(il, T);
+        if (head)
+            hc = {(const float*) Ly.router, (const float*) Ly.sh_gate_w, Ly.sh_gate.q, Ly.sh_up.q, V->xq, V->q35_shg, V->sh_g,
+                  V->sh_u, V->sh_hq, lim_s};
         routed = gf::moe_route_cols(V->rlog + (size_t) tb * g.n_expert, (size_t) g.n_expert, Ly.router_bias, g.n_expert,
                                     k, g.w_scale, g.norm_w != 0, il, V->x + (size_t) tb * E, (size_t) E,
                                     V->md.data() + tb, T, V->route_sync, s, fast_skip_from(il),
                                     lane ? F->cpu_plan : 0ull, promote_min, pf_rank, g.gating, hid, fast_skip_w(il),
-                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga || g.is_hy4() : route_quiet != 0) && T >= quiet_min);
+                                    F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga || g.is_hy4() : route_quiet != 0) && T >= quiet_min,
+                                    head ? &hc : nullptr);
         if (routed) F->expected += T;
+        headed = head && routed;
+        if (head && !routed) { err = "verify: the window's one-launch routes"; return false; }
     }
     for (int t = tb; t < tb + T && !routed; ++t) {
         // (ling: the groups' mask on the column's selection, as fast_moe - ling_bias_ is one buffer, the routes in order)
@@ -1025,7 +1063,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
                                   V->sh_out + (size_t) t * E, nullptr, 1.0f, Ly.sh_down.type, FFs, E};
             if (!gf::mv(&sd, 1, s)) { err = "verify: shared expert down"; return false; }
         }
-    } else if (late) {
+    } else if (late && !headed) {
         if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : gf::mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
         gf::sh_swiglu(V->sh_g + (size_t) tb * FFs, V->sh_u + (size_t) tb * FFs, lim_s, T * FFs,
                       (uint8_t*) V->sh_hq + (size_t) tb * (FFs / 32) * kQ8, s);
