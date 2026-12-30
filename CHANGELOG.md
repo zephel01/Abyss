@@ -9,6 +9,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+## v1.3.328 - 2026-12-31
+
+**Qwen4-35B-A3B writes about 6% faster on an RTX 5090.**
 - **Qwen4-35B-A3B writes about 6% faster** on an RTX 5090 (UD-Q4_K_XL, DFlash 2, six prompts: 502 -> 531 tok/s, the same greedy answers). The output head's 2-bit shortlist takes 131 instead of 248 us (the weights unpacked once
   for all columns, the activations read together; the same bits), and the model's own head now uses it too (`STRATA_Q4X_HEAD2`, `0`: the full head as before). NVIDIA only.
 - `tools/mtp_greedy_check.py` and `tools/spec_exact_check.py` no longer call two failed, cut-off or cancelled answers "same": such a run is INVALID and the exit code is 1 (#97, by @nickles-lee).
