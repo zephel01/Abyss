@@ -1773,13 +1773,14 @@ class Vision:
 
 
 def vision_lazy(cfg: dict, vcfg: dict | None) -> bool:
-    """Whether the encoder starts per request and stops after it: explicit `lazy` wins; AMD/HIP cards default to
-    lazy unless the config explicitly asks for a resident encoder."""
+    """Whether the encoder starts per request and stops after it: explicit `lazy` wins; the native dsv41 encoder
+    defaults to lazy on AMD/HIP cards unless the config explicitly asks for a resident encoder.  Other encoders
+    stay on the on-demand path (the engine lends them memory) unless they opt in with `lazy: true`."""
     if not vcfg:
         return False
     if "lazy" in vcfg:
         return bool(vcfg.get("lazy"))
-    return cfg.get("backend") == "hip" and not vcfg.get("resident")
+    return cfg.get("backend") == "hip" and vcfg.get("prep") == "dsv41" and not vcfg.get("resident")
 
 
 def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple[int, int] | None:

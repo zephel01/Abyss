@@ -324,14 +324,24 @@ class VisionLazy(unittest.TestCase):
 
 
 class VisionLazyDefault(unittest.TestCase):
-    def test_amd_defaults_to_lazy_unless_resident_or_explicit(self):
+    def test_amd_dsv41_defaults_to_lazy_unless_resident_or_explicit(self):
         self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41"}))
-        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": False}))
-        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": True}))
-        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": False}))
-        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": True}))
-        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "resident": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "lazy": False}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "lazy": True}))
+        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True, "prep": "dsv41"}))
         self.assertFalse(S.vision_lazy({"backend": "hip"}, None))
+
+    def test_amd_other_encoders_keep_the_on_demand_path_unless_explicit(self):
+        # without prep "dsv41" a HIP config is not lazy by default: the engine lends the encoder its memory (a
+        # llama.cpp encoder needs more room than the engine may have left on a filled GPU)
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": False}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "ling3vl"}))
+        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True}))
+        # an explicit "lazy": true stays available for every encoder
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": True}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "ling3vl", "lazy": True}))
 
 
 class ServerEnv(unittest.TestCase):

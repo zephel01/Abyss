@@ -10,9 +10,10 @@
 // The BF16 weights live in host memory and stream to the GPU a block at a time (two slots, the next block's
 // copy under this one's work). Linux ROCm uses pageable storage and a pinned host buffer for each slot.
 // The GEMMs are cuBLAS (BF16 in, FP32 accumulation), the residual stream FP32. Nothing
-// of the tower stays on the GPU between pictures: an encode is handed its room (room_bytes(), ~320 MB - the engine's
-// idle prompt buffers, expert slots lent for it, or free memory), copies the small weights (norms, biases, the patch
-// embedding) in, lays its work buffers out there and is done with it when it returns.
+// of the tower stays on the GPU between pictures: an encode is handed its room (room_bytes(), ~476 MiB at the
+// 1024-token cap - the engine's idle prompt buffers, expert slots lent for it, or free memory), copies the small
+// weights (norms, biases, the patch embedding) in, lays its work buffers out there and is done with it when it
+// returns.
 #pragma once
 
 #include <cstddef>

@@ -869,9 +869,9 @@ public:
     const float* encode(const uint8_t* rgb, int w, int h, int& nx, int& ny) override {
         if (w <= 0 || h <= 0 || w % g_.patch != 0 || h % g_.patch != 0)
             fail("vision: prepared image sides must be multiples of " + std::to_string(g_.patch));
-        // Maya's tower holds no VRAM between pictures: borrow its ~320 MB room for this encode and give it back
-        // before returning (the weights stay in host RAM).  --measure keeps it until the process exits so the
-        // server's footprint probe sees it.
+        // Maya's tower holds no VRAM between pictures: borrow its ~476 MiB room (at the 1024-token cap) for this
+        // encode and give it back before returning (the weights stay in host RAM).  --measure keeps it until the
+        // process exits so the server's footprint probe sees it.
         uint8_t* room = nullptr;
         bool owned = false;
         if (hold_room_) {
