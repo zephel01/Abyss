@@ -8439,7 +8439,8 @@ __global__ void __launch_bounds__(128) hp_score_kernel(const uint4* __restrict__
                                                        const block_q8_1* __restrict__ x, float* __restrict__ y, long long ld,
                                                        int n_rows, HpScratch* __restrict__ hs) {
     constexpr int NW = NB / 8;   // uint4 a warp
-    __shared__ int xi[NC][NB * 8];
+    static_assert(NB <= 128);
+    __shared__ __align__(16) int xi[NC][NB * 8];
     __shared__ float xs[NC][NB], xd[NC][NB], red[NC][4][32];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, tile = blockIdx.x;
     const size_t base = ((size_t) tile * (NB / 2) + warp * NW) * 32 + lane;
@@ -8451,45 +8452,65 @@ __global__ void __launch_bounds__(128) hp_score_kernel(const uint4* __restrict__
         c[j] = __ldcs(sc + base + (size_t) j * 32);
     }
     STRATA_PDL_ENTRY();
+    // every column's activations are asked for before the first is stored: one wait a pass, not one a column
+    for (int i = tid; i < NB * 8; i += 128) {
+        int q[NC];
 #pragma unroll
-    for (int t = 0; t < NC; ++t) {
-        const block_q8_1* xt = x + (size_t) t * NB;
-        for (int i = tid; i < NB * 8; i += 128) xi[t][i] = ((const int*) xt[i / 8].qs)[i % 8];
-        for (int i = tid; i < NB; i += 128) {
-            const int* q = (const int*) xt[i].qs;
-            int sum = 0;
+        for (int t = 0; t < NC; ++t) q[t] = ((const int*) x[(size_t) t * NB + i / 8].qs)[i % 8];
 #pragma unroll
-            for (int k = 0; k < 8; ++k) sum = __dp4a(0x01010101, q[k], sum);
-            xd[t][i] = __low2float(xt[i].ds);
-            xs[t][i] = 1.5f * xd[t][i] * (float) sum;
-        }
+        for (int t = 0; t < NC; ++t) xi[t][i] = q[t];
+    }
+    if (tid < NB) {
+        float d[NC];
+#pragma unroll
+        for (int t = 0; t < NC; ++t) d[t] = __low2float(x[(size_t) t * NB + tid].ds);
+#pragma unroll
+        for (int t = 0; t < NC; ++t) xd[t][tid] = d[t];
     }
     __syncthreads();
+    if (tid < NB)
 #pragma unroll
-    for (int t = 0; t < NC; ++t) {
-        float acc = 0.0f;
+        for (int t = 0; t < NC; ++t) {
+            const int4 qa = *(const int4*) &xi[t][tid * 8], qb = *(const int4*) &xi[t][tid * 8 + 4];
+            int sum = __dp4a(0x01010101, qa.x, __dp4a(0x01010101, qa.y, __dp4a(0x01010101, qa.z, __dp4a(0x01010101, qa.w, 0))));
+            sum = __dp4a(0x01010101, qb.x, __dp4a(0x01010101, qb.y, __dp4a(0x01010101, qb.z, __dp4a(0x01010101, qb.w, sum))));
+            xs[t][tid] = 1.5f * xd[t][tid] * (float) sum;
+        }
+    __syncthreads();
+    // the weights' four byte lanes are taken apart once for all columns (the column loop is the inner one); a column's
+    // terms keep their order, so the sums are the same bits as column by column
+    float acc[NC];
 #pragma unroll
-        for (int j = 0; j < NW; ++j) {
-            const uint32_t v[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
+    for (int t = 0; t < NC; ++t) acc[t] = 0.0f;
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const int g = 2 * (warp * NW + j) + h;
+    for (int j = 0; j < NW; ++j) {
+        const uint32_t v[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int g = 2 * (warp * NW + j) + h;
+            int m[2][4];
+#pragma unroll
+            for (int k = 0; k < 2; ++k)
+#pragma unroll
+                for (int l = 0; l < 4; ++l) m[k][l] = (int) ((v[2 * h + k] >> (2 * l)) & 0x03030303u);
+            const float cs = __half2float(__ushort_as_half((unsigned short) (h ? c[j] >> 16 : c[j] & 0xffffu)));
+#pragma unroll
+            for (int t = 0; t < NC; ++t) {
                 int P = 0;
 #pragma unroll
                 for (int k = 0; k < 2; ++k) {
                     const int4 q = *(const int4*) &xi[t][g * 8 + k * 4];
-                    const uint32_t u = v[2 * h + k];
-                    P = __dp4a((int) (u & 0x03030303u), q.x, P);
-                    P = __dp4a((int) ((u >> 2) & 0x03030303u), q.y, P);
-                    P = __dp4a((int) ((u >> 4) & 0x03030303u), q.z, P);
-                    P = __dp4a((int) ((u >> 6) & 0x03030303u), q.w, P);
+                    P = __dp4a(m[k][0], q.x, P);
+                    P = __dp4a(m[k][1], q.y, P);
+                    P = __dp4a(m[k][2], q.z, P);
+                    P = __dp4a(m[k][3], q.w, P);
                 }
-                acc += __half2float(__ushort_as_half((unsigned short) (h ? c[j] >> 16 : c[j] & 0xffffu))) *
-                       (xd[t][g] * (float) P - xs[t][g]);
+                acc[t] += cs * (xd[t][g] * (float) P - xs[t][g]);
             }
         }
-        red[t][warp][lane] = acc;
     }
+#pragma unroll
+    for (int t = 0; t < NC; ++t) red[t][warp][lane] = acc[t];
     __syncthreads();
     for (int t = warp; t < NC; t += 4) {
         const int row = tile * 32 + lane;
