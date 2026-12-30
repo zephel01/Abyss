@@ -42,15 +42,32 @@ def metadata():
     }
 
 
-def write_table(root, type_id=43, type_name="F8_E4M3", physical=264, expected=256, short=False):
+def one_metadata():
+    m = metadata()
+    for key in [k for k in m if k.startswith("deepseek41.ple.")]:
+        del m[key]
+    m.update({
+        "deepseek41.engram.layers": [1, 14],
+        "deepseek41.engram.primes": [1] * 48,
+        "deepseek41.engram.multipliers": [1] * 8,
+        "deepseek41.engram.offsets": list(range(24)) * 2,
+        "deepseek41.engram.head_count": 8,
+        "deepseek41.engram.key_length": 256,
+        "deepseek41.engram.max_ngram_size": 4,
+    })
+    return m
+
+
+def write_table(root, type_id=43, type_name="F8_E4M3", physical=264, expected=256, short=False, trailing=0,
+                extra_tensors=0, one=False):
     rows = 48
     src = root / "engram.gguf"
-    size = 192 + rows * physical - (1 if short else 0)
+    size = 192 + rows * physical - (1 if short else 0) + trailing
     src.write_bytes(b"\0" * size)
     tensor = FakeTensor(type_id, type_name, rows, physical, expected)
-    gg = SimpleNamespace(data_start=192)
+    gg = SimpleNamespace(data_start=192, tensors=[tensor] + [object() for _ in range(extra_tensors)])
     model = SimpleNamespace(where={"per_layer_token_embd.weight": (gg, tensor, None, src)})
-    return src, SimpleNamespace(metadata=metadata()), model
+    return src, SimpleNamespace(metadata=one_metadata() if one else metadata()), model
 
 
 class Deepseek41EngramLayout(unittest.TestCase):
@@ -71,9 +88,30 @@ class Deepseek41EngramLayout(unittest.TestCase):
             self.assertIn(f"table 0 1 192 24 {src.resolve()}", lines)
             self.assertIn(f"table 1 14 6528 24 {src.resolve()}", lines)
 
+    def test_original_mxfp8_one_branch_rows_and_offsets(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, src, out = self.pack(pathlib.Path(d), one=True)
+            self.assertEqual(rc, 0)
+            lines = (out / "engram.txt").read_text().splitlines()
+            self.assertIn("format mxfp8 264", lines)
+            self.assertIn(f"table 0 1 192 24 {src.resolve()}", lines)
+            self.assertIn(f"table 1 14 6528 24 {src.resolve()}", lines)
+
     def test_original_mxfp8_short_file_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             rc, _, out = self.pack(pathlib.Path(d), short=True)
+            self.assertEqual(rc, 1)
+            self.assertFalse((out / "engram.txt").exists())
+
+    def test_plain_f8_rows_with_a_later_tensor_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, _, out = self.pack(pathlib.Path(d), physical=256, expected=256, trailing=48 * 8, extra_tensors=1)
+            self.assertEqual(rc, 1)
+            self.assertFalse((out / "engram.txt").exists())
+
+    def test_original_mxfp8_requires_a_single_tensor_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, _, out = self.pack(pathlib.Path(d), extra_tensors=1)
             self.assertEqual(rc, 1)
             self.assertFalse((out / "engram.txt").exists())
 

@@ -196,10 +196,12 @@ e4m3(b): e = (b>>3)&15, m = b&7; v = e ? (8+m)*2^(e-10) : m*2^-9; sign = b&0x80
 x[i] = bf16_round( e4m3(c[i]) * 2^(s[i/32] - 127) )
 ```
 
-The pack's `engram.txt` names the layout as `format row264 264` or `format mxfp8 264`. The packer recognizes
-unsloth's type-43 `per_layer_token_embd.weight` as MXFP8, checks the physical 264-byte-row extent, and leaves plain
-F8_E4M3 tensors elsewhere unchanged. The 24 rows of a table give a 6144-vector `emb[col*256 + d]`. Tables in a ggml
-type (llama.cpp's converter, or a Q2_K table) are decoded with ggml's `to_float` instead.
+The pack's `engram.txt` names the layout as `format row264 264` or `format mxfp8 264`. Type-43
+`per_layer_token_embd.weight` is only an MXFP8 candidate: the packer accepts it solely in a single-tensor GGUF whose
+exact physical size is `data_start + offset + rows * 264`. Ambiguous plain-F8 and multi-tensor files are refused;
+other row264/ggml layouts and plain F8_E4M3 tensors under other names are unchanged. The 24 rows of a table give a
+6144-vector `emb[col*256 + d]`. Tables in a ggml type (llama.cpp's converter, or a Q2_K table) are decoded with
+ggml's `to_float` instead.
 
 Original MXFP8 and a byte-reordered `row264` copy of the same table decode identically; teacher-forced full-vocabulary
 dumps were byte-identical on ISTA 1214 IQ1_S and IQ1_M (2026-12-30).

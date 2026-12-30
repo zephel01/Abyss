@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include "strata/kernels/qwen35_fast.hpp"
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -663,6 +664,10 @@ struct Glm5Model::FastState {
     float *q4_xn = nullptr, *q4_lo = nullptr, *q4_gate = nullptr, *q4_inj[2] = {nullptr, nullptr};
     void *q4_xnq = nullptr, *q4_loq = nullptr;
     float* q4_sc = nullptr;   // (q35::hc4_fused's stream scales)
+    // (Qwen4's one-launch steps, q4x_chain_init: 0 not checked, 1 on, -1 off; the reads' matrices by the down matrix)
+    struct HcC { strata::kernels::q35::HcCopy down, up, inject; int slot = 0; };
+    std::map<const void*, HcC> hcc;
+    int hcc_st = 0, gdn_chain_st = 0;
     // ---- sensenova_loop's decode: the second residual stream, the routers' gates ([0] the attention's, [1] the FFN's:
     // post 2, mix 4 a router)
     float* mhc_s1 = nullptr;
@@ -1183,6 +1188,14 @@ struct Glm5Model::FastState {
     }
     double slot_cover = -1.0;   // the expert pool's VRAM slots / the MoE layers' experts (fast_boundary step 5's swap bar)
     bool route_ok(std::string& err) const {
+        if (gdn_chain_st > 0) {   // (q35::gdn_chain: blocks of one launch wait for each other, with a bound)
+            if (const unsigned long long w = strata::kernels::q35::gdn_chain_abort(); w != 0) {
+                char b[128];
+                std::snprintf(b, sizeof b, "qwen4exp: a delta-net block's wait timed out (code %llx); STRATA_Q4X_GDN_CHAIN=0 runs it without", w);
+                err = b;
+                return false;
+            }
+        }
         const int e = route_error_h ? *route_error_h : 0;
         if (e == 0) return true;
         const char* kind = (e % 4 == 1) ? "decode" : (e % 4 == 2) ? "predicted" : "lookahead";

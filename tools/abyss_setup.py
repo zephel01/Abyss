@@ -2996,7 +2996,8 @@ def fetch_files(a, data: Path, groups) -> None:
     if todo:
         where = todo[0][0]
         free = shutil.disk_usage(where.parent if where.parent.exists() else data.parent).free
-        S.say(f"  to download: {sum(f[1] for _, f in todo) / 1e9:.1f} GB (free on that disk: {free / 1e9:.0f} GB)")
+        S.say(f"  files to download: {sum(f[1] for _, f in todo) / 1e9:.1f} GB "
+              f"(free on that disk: {free / 1e9:.0f} GB; separate side files are listed individually)")
         if not a.download_model and S.ask("  Download it now?", ["y", "n"], "n", a.yes) != "y":
             S.fail("the model is not downloaded", "run again with --download-model, or put the files into " +
                    " / ".join(str(g[1]) for g in groups))
@@ -3368,8 +3369,15 @@ def config_pack_differs(cfg: Path, pack: Path) -> bool:
         return False
 
 
+def config_rewrite_mode(cfg: Path, pack: Path, explicit: bool) -> tuple[bool, bool, bool]:
+    """(write, fresh, preserve-user) for an explicit rewrite or an automatic pack-path mismatch."""
+    differs = config_pack_differs(cfg, pack)
+    return explicit or differs, explicit or not cfg.exists(), differs and not explicit
+
+
 def write_config(name: str, pack: Path, ctx: int, port: int | None, rewrite: bool, gpus=None,
-                 extra: dict | None = None, model: dict | None = None) -> tuple[Path, Path]:
+                 extra: dict | None = None, model: dict | None = None,
+                 preserve_user: bool = False) -> tuple[Path, Path]:
     """port None: the existing config's (--rewrite-config), else 8082; a port given wins."""
     model = model or MODELS["v4"]
     cfg = ROOT / f"abyss-{name}.json"
@@ -3393,9 +3401,15 @@ def write_config(name: str, pack: Path, ctx: int, port: int | None, rewrite: boo
                 old = json.loads(cfg.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 old = {}
-            old = {k: old[k] for k in SERVER_KEYS if k in old} if isinstance(old, dict) else {}
+            if not isinstance(old, dict):
+                old = {}
+            elif not preserve_user:
+                old = {k: old[k] for k in SERVER_KEYS if k in old}
+            if preserve_user and old:
+                S.migrate_config_exe(cfg)
+                old = json.loads(cfg.read_text(encoding="utf-8"))
         port = port if port is not None else old.get("port", 8082)
-        cfg.write_text(json.dumps({
+        new = {
             "exe": str(S.engine_path(ROOT / "build")),
             "args": ["--glm-pack", str(pack), "--max-context", str(ctx), "--prefill", "auto"],
             "cwd": str(ROOT),
@@ -3408,9 +3422,33 @@ def write_config(name: str, pack: Path, ctx: int, port: int | None, rewrite: boo
             "log": str(ROOT / f"abyss-{name}.log"),
             **(extra or {}),
             **{k: v for k, v in old.items() if k != "port"},
-        }, indent=1) + "\n", encoding="utf-8")
+        }
+        if preserve_user and old:
+            # An automatic pack mismatch is not --rewrite-config: keep the user's context and settings.
+            new = dict(old)
+            args = list(new.get("args") or [])
+            try:
+                old_pack = Path(args[args.index("--glm-pack") + 1])
+                args[args.index("--glm-pack") + 1] = str(pack)
+            except (ValueError, IndexError):
+                old_pack = None
+                args = ["--glm-pack", str(pack), "--max-context", str(ctx), "--prefill", "auto"]
+            new["args"] = args
+            new["tokenizer"] = str(pack / "tokenizer")
+            new["port"] = port
+            vision = new.get("vision")
+            if old_pack is not None and isinstance(vision, dict) and \
+                    Path(vision.get("model") or "") == old_pack / "vision-vocab.gguf":
+                new["vision"] = {**vision, "model": str(pack / "vision-vocab.gguf")}
+            if (extra or {}).get("lib_dirs"):
+                new["lib_dirs"] = extra["lib_dirs"]
+        cfg.write_text(json.dumps(new, indent=1) + "\n", encoding="utf-8")
         kept = [k for k in old if k != "port" or old[k] == port]
-        S.ok(f"{cfg.name} written (context {ctx}, port {port})" +
+        try:
+            written_ctx = new["args"][new["args"].index("--max-context") + 1]
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            written_ctx = ctx
+        S.ok(f"{cfg.name} written (context {written_ctx}, port {port})" +
              (f" - kept from the old one: {', '.join(kept)}" if kept else ""))
     py = venv_bin("python")
     run.write_text("#!/bin/sh\n"
@@ -4275,6 +4313,13 @@ def side_file(a, repo: str, path: str, mdir: Path, what: str, known: tuple | Non
         if not a.download_model and S.ask("  Download it now?", ["y", "n"], "n", a.yes) != "y":
             S.fail(f"{path} is not downloaded", "run again with --download-model, or put it into " + str(dst.parent))
         dst.parent.mkdir(parents=True, exist_ok=True)
+        part = dst.with_name(dst.name + ".part")
+        have = part.stat().st_size if part.exists() else 0
+        free = shutil.disk_usage(dst.parent).free
+        need = max(0, size - have)
+        if need > free:
+            S.fail(f"{dst.name} needs {need / 1e9:.2f} GB on disk {dst.parent}, "
+                   f"{free / 1e9:.2f} GB is free", "free some space or use --data-dir on a larger disk")
         S.download(HF_FILE.replace("/main/", "/" + rev + "/").format(repo=repo, path=path) if rev else hf_file(repo, path),
                    dst, dst.name)
     if dst.stat().st_size != size or (sha and not verified(dst, sha)):
@@ -4588,8 +4633,19 @@ def vision_sv_step(a, data: Path, gguf: Path, pack: Path, cfg: Path, gpus, backe
         S.ok("images: not with the prebuilt engine yet (the vision encoder is compiled: the CUDA toolkit) - the model "
              "reads text only")
         return
-    if conf.get("vision") and Path(conf["vision"].get("exe", "")).exists() and Path(conf["vision"].get("mmproj", "")).exists():
-        S.ok(f"images: {conf['vision']['mmproj']} (already set up)")
+    vision = conf.get("vision") or {}
+    encoder_ready = bool(vision and vision.get("exe") and vision.get("mmproj")
+                         and Path(vision["exe"]).exists() and Path(vision["mmproj"]).exists())
+    vision_model = Path(vision.get("model") or "")
+    if encoder_ready and vision.get("model") and vision_model.exists():
+        S.ok(f"images: {vision['mmproj']} (already set up)")
+        return
+    expected_vocab = pack / "vision-vocab.gguf" if which in VISION_VOCAB_ARCH else gguf
+    if encoder_ready and vision_model == expected_vocab:
+        vocab = vision_vocab_gguf(gguf, which, expected_vocab) if which in VISION_VOCAB_ARCH else gguf
+        conf["vision"] = {**vision, "model": str(vocab)}
+        cfg.write_text(json.dumps(conf, indent=1) + "\n", encoding="utf-8")
+        S.ok(f"images: {vision['mmproj']} (vocabulary refreshed for {pack.name})")
         return
     fname, size, sha = pin["file"]
     dst = data / "models" / pin["repo"] / fname
@@ -5126,8 +5182,7 @@ def main() -> int:
 
     S.step(6, "the run config")
     cfg_path = ROOT / f"abyss-{name}.json"
-    rewrite = a.rewrite_config or config_pack_differs(cfg_path, pack)
-    fresh = rewrite or not cfg_path.exists()
+    rewrite, fresh, preserve_user = config_rewrite_mode(cfg_path, pack, a.rewrite_config)
     had = None
     if cfg_path.exists():
         try:
@@ -5175,7 +5230,8 @@ def main() -> int:
     # (one card named with --gpu goes into the config too: without "gpu" the server leaves the choice to CUDA's own
     # order, which need not be nvidia-smi's - on a PC with two cards --gpu 1 could run on the other one)
     cfg, _ = write_config(name, pack, ctx, a.port, rewrite,
-                          gpus if (len(gpus) > 1 or a.gpu is not None) and backend == "cuda" else None, extra or None, model)
+                          gpus if (len(gpus) > 1 or a.gpu is not None) and backend == "cuda" else None, extra or None, model,
+                          preserve_user=preserve_user)
 
     if a.uncensor or a.no_uncensor:
         uncensor_step(a, cfg)

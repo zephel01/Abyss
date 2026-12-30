@@ -1619,6 +1619,8 @@ public:
     int* glm_ids_h_ = nullptr;                             // (pinned: the rows' next tokens, staged)
     cudaEvent_t glm_ids_ev_ = nullptr;
     bool verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, std::string& err);   // qwen4exp's (one part)
+    void q4x_chain_init();
+    bool q4x_head_cols(int il, int T) const;
     bool q4x_mix_cols(float* R, int T, const float* norm, const WSlot& down, const WSlot& up, const WSlot* inject,
                       const float* out, const float* inj_prev, float* inj_out, float* x, void* xq, std::string& err);
     // qwen35moe's NextN block as the drafter (behind the dspark_* hooks; qwen35_fast_path.cu): a position's cache row
@@ -1882,6 +1884,7 @@ public:
     // STRATA_Q4X_DFLASH_FAST (default 1): with DFlash 2 loaded, qwen4exp's token keeps its early boundary and PLE
     // prefetch (STRATA_Q4X_EARLY_BOUNDARY / _PLE_SPEC); 0: both off with the drafter, as v1.3.246
     static bool dfl_fast_on();
+    const void* dfl_head2() const;   // the DFlash 2 drafter's 2-bit copy of the output head (null: none)
     int dflash_max() const;   // (drafts a step at most: the GGUF's block_size - 1, or STRATA_Q35_DFLASH_N)
     bool dspark_draft(int32_t y, int32_t* drafts, float* conf, std::string& err);
     /// Speculative sampling (spec_sampling.hpp; qwen35's NextN drafter on one part): with a request's sampler set,

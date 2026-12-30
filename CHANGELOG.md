@@ -7,24 +7,50 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## v1.3.324 - 2026-12-30
+## v1.3.326 - 2026-12-30
 
 **DeepSeek V4.1 Flash 1214: ISTA-DASLab IQ1_S and unsloth's original MXFP8 Engram table, for every ISTA 1214 quant.**
 - `v41-1214-ista-gsq` adds `--quant IQ1_S` (103.84 GB backbone, 52 Q1_0 / type-41 expert tensors) beside IQ1_M and
-  IQ2_XXS. `--engram mxfp8` selects the pinned 202.8 GB lossless checkpoint table instead of the default 110.6 GB
-  IQ4_NL table, for any of the three quants. The download is shared; `pack-mxfp8` and the default `-mxfp8` config name
-  keep an existing IQ4_NL pack and config separate.
-- The packer writes `format mxfp8 264` and checks the physical row extent. The engine reads unsloth's original eight
-  `[E8M0 scale][32 E4M3 codes]` blocks as well as the existing `row264` and ggml layouts; plain F8_E4M3 tensors
-  elsewhere are unchanged. The header check accepts these Engram tables (UD-Q8_K_XL remains unrun); BF16 remains
-  refused. Original and byte-reordered tables produced byte-identical teacher-forced dumps on IQ1_S and IQ1_M.
-  IQ2_XXS uses the same shared path but was not rerun with MXFP8.
+  IQ2_XXS. `--engram mxfp8` selects the pinned 202.8 GB table, lossless against the checkpoint (relative RMSE 0 versus
+  its BF16 upcast), instead of the default 110.6 GB IQ4_NL table, for any of the three quants. The download is shared;
+  `pack-mxfp8` and the default `-mxfp8` config name keep an existing IQ4_NL pack and config separate.
+- The packer writes `format mxfp8 264` only for the exact single-tensor 264-byte physical layout and refuses ambiguous
+  type-43 files. The engine reads unsloth's original eight `[E8M0 scale][32 E4M3 codes]` blocks as well as the existing
+  `row264` and ggml layouts; plain F8_E4M3 tensors under other names are unchanged. The header check recognizes the
+  MXFP8 candidate (UD-Q8_K_XL remains unrun); BF16 remains refused. Original and byte-reordered tables produced
+  byte-identical teacher-forced full-vocabulary dumps on IQ1_S and IQ1_M. IQ2_XXS uses the same shared path but was
+  not rerun with MXFP8.
+- An automatic pack-name mismatch updates pack-derived paths, including a pack-owned vision vocabulary, and engine
+  library paths while preserving existing context, sampling, vision settings, environment, and custom config keys.
+  Side-file downloads check free space before starting and stop immediately on ENOSPC.
 - IQ1_S on an RX 9070 XT 16 GB, tuned 64 GB RAM tier, text-only and without a mirror: 256K steady decode over three
   interleaved runs was 33.03 ± 0.58 tok/s (IQ4_NL) and 33.57 ± 0.72 (MXFP8); 5.9K-token prompts were 1,397 ± 21.5 and
   1,342 ± 37.0 tok/s. Single 1M runs were 31.4 / 1,231 and 31.7 / 1,274 tok/s (steady / prompt), so there is no
   consistent throughput winner. The candidates' direct top-token agreement was 97.165% over 1,023 positions; NLL and
-  perplexity against the local official IQ2_XS reference were effectively tied. Native vision was not in this base and
-  was not tested.
+  perplexity against the local official IQ2_XS reference were effectively tied. Native vision (PR #91) was not in the original
+  `7918e02` base and was not tested on this branch.
+
+## v1.3.325 - 2026-12-30
+
+**Qwen4-35B-A3B writes another 5% faster with drafts on NVIDIA RTX 50 cards, with the same answers.**
+- Qwen4-35B-A3B UD-Q4_K_XL (unsloth) with the DFlash 2 drafter, RTX 5090 + Ryzen 9 9950X, through the server, six answers of 512 tokens, geometric mean of two alternating runs a version: 490 -> 516 tok/s (Japanese 328 -> 348 and
+  296 -> 301, chat 423 -> 451, code 583 -> 623, JSON 645 -> 677, an edit 897 -> 947). Generation without drafts and prompt reading (~20,000 tok/s) are unchanged.
+- A draft check's router, routes and shared expert (gate, up, activation) run in one GPU launch, and a check whose experts are all in VRAM makes its routes in one block. `STRATA_Q4X_HEAD_COLS=0` brings the separate launches
+  back. RTX 50 series only; only the RTX 5090 was measured.
+- The arithmetic is unchanged, whatever `STRATA_ROUNDING` says: greedy answers were identical to v1.3.324's, with `compat`, with VRAM capped at 14 and 8 GB, and with and without drafts; so were those of
+  Qwen3.8-Flash-Next, Ornith-1.5-35B, Nemotron Cascade-3, GigaChat4, NemoChonk-Flash and Xing4.1. AMD: unchanged paths, compiled, not run.
+
+## v1.3.324 - 2026-12-30
+
+**Qwen4-35B-A3B writes 12% faster on the upper NVIDIA RTX 50 cards, and a setting chooses between speed and the earlier rounding.**
+- Qwen4-35B-A3B UD-Q4_K_XL (unsloth) with the DFlash 2 drafter, RTX 5090 + Ryzen 9 9950X, through the server, six answers of 512 tokens, geometric mean: 438 -> 489 tok/s (chat 354 -> 424, code 520 -> 584, JSON 566 -> 645,
+  an edit 794 -> 887; one Japanese prompt 259 -> 296, the other 330 -> 325: its new wording is drafted less well). Without drafts ~263 -> ~302. Reading prompts is unchanged (~20,000 tok/s).
+- A delta-net layer's projections, convolution, recurrence and output run in one GPU launch (`STRATA_Q4X_GDN_CHAIN`), and so does each hyper-connection read (`STRATA_Q4X_HC_CHAIN`, 364 MB more VRAM; off by itself when less than
+  1 GiB would stay free). The drafter picks its tokens with a 2-bit copy of the output head (`STRATA_Q4X_DFLASH_HEAD2`). Cards of compute capability 12 with 64 SMs or more; only the RTX 5090 was measured. AMD and older NVIDIA cards
+  keep the launches they had.
+- New: `STRATA_ROUNDING`. `fast` (default) uses the fastest kernels; `compat` rounds as v1.3.323 did, at its speed - six greedy answers were identical to v1.3.323's. With `fast` answers can differ in wording from v1.3.323's; the
+  quality measured the same (perplexity 4.1361 with both over 11,199 tokens), answers are the same with and without drafts, and a phrase hidden in prompts of 19,000, 36,000 and 56,000 tokens was found.
+- Greedy answers of Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5-35B, Nemotron Cascade-3, GigaChat4, NemoChonk-Flash and Gemma 4 were identical to v1.3.323's. AMD: compiled, not run. Parts are adapted from Basalt (MIT, `third_party/basalt`).
 
 ## v1.3.323 - 2026-12-30
 

@@ -7,6 +7,7 @@ engine's lib_dirs.  No GPU, no network.
     python -m unittest tools.test_abyss_setup
 """
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -4367,6 +4368,27 @@ class IstaEngramShard(unittest.TestCase):
                       A.SAME_BYTES_REPOS["ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF"])
 
 
+class DownloadErrors(unittest.TestCase):
+    """Local disk exhaustion is not a network failure and must not enter the retry loop."""
+
+    def test_enospc_stops_instead_of_retrying(self):
+        with tempfile.TemporaryDirectory() as d:
+            dst = Path(d) / "file.gguf"
+            head = mock.Mock()
+            head.headers = {"Content-Length": "100"}
+            with mock.patch.object(A.S.urllib.request, "urlopen",
+                                   side_effect=[head, OSError(errno.ENOSPC, "No space left")]) as opened, \
+                    mock.patch.object(A.S, "fail", side_effect=RuntimeError("stop")) as fail, \
+                    mock.patch.object(A.S, "hf_refused") as refused, \
+                    mock.patch.object(A.S.time, "sleep") as sleep, mock.patch.object(A.S, "progress"):
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    A.S.download("https://example.invalid/file", dst, "file")
+            self.assertEqual(opened.call_count, 2)
+            self.assertIn("disk space", fail.call_args.args[0])
+            refused.assert_not_called()
+            sleep.assert_not_called()
+
+
 class Ista1214Engram(unittest.TestCase):
     """ISTA-DASLab's 1214 GSQ-RCO: 5 backbone shards named of-00005 plus a separate Engram file, passed to the packer
     with --engram instead of linked as shard 6 (which would collide with shard 5)."""
@@ -4499,6 +4521,44 @@ class Ista1214Engram(unittest.TestCase):
             dl.assert_not_called()
             self.assertTrue(os.path.samefile(got, mirror))
 
+    def test_mxfp8_side_file_checks_free_space_before_download(self):
+        opt = A.MODELS[self.KEY]["engram_mxfp8"]
+        rel, size, sha = opt["file"]
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d) / "models" / self.REPO / "IQ1_S"
+            a = Namespace(download_model=True, yes=True)
+            with mock.patch.object(A.shutil, "disk_usage", return_value=Namespace(free=1)), \
+                    mock.patch.object(A.S, "download") as dl, \
+                    mock.patch.object(A.S, "fail", side_effect=SystemExit("space")) as fail, \
+                    mock.patch.object(A.S, "say"):
+                with self.assertRaises(SystemExit):
+                    A.side_file(a, opt["repo"], rel, mdir, "table", (rel, size, sha), opt["revision"])
+            dl.assert_not_called()
+            self.assertIn("needs", fail.call_args.args[0])
+
+    def test_side_file_space_check_allows_exact_remaining_space(self):
+        opt = A.MODELS[self.KEY]["engram_mxfp8"]
+        rel = opt["file"][0]
+        body = b"GGUF-data"
+        sha = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            mdir = Path(d) / "models" / self.REPO / "IQ1_S"
+            dst = mdir / rel
+            dst.parent.mkdir(parents=True)
+            dst.with_name(dst.name + ".part").write_bytes(body[:2])
+
+            def complete(url, path, what):
+                path.write_bytes(body)
+
+            a = Namespace(download_model=True, yes=True)
+            with mock.patch.object(A.shutil, "disk_usage", return_value=Namespace(free=len(body) - 2)), \
+                    mock.patch.object(A.S, "download", side_effect=complete) as dl, \
+                    mock.patch.object(A, "verified", return_value=True), \
+                    mock.patch.object(A.S, "say"), mock.patch.object(A.S, "ok"):
+                got = A.side_file(a, opt["repo"], rel, mdir, "table", (rel, len(body), sha), opt["revision"])
+            self.assertEqual(got, dst)
+            dl.assert_called_once()
+
     def test_a_config_naming_another_pack_is_rewritten(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "abyss-test.json"
@@ -4510,6 +4570,128 @@ class Ista1214Engram(unittest.TestCase):
             self.assertTrue(A.config_pack_differs(cfg, other))
             cfg.write_text("not json")
             self.assertFalse(A.config_pack_differs(cfg, other))
+
+    def test_automatic_pack_rewrite_preserves_user_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            pack = root / "pack-mxfp8"
+            old = {
+                "exe": "old/strata",
+                "args": ["--glm-pack", str(root / "pack"), "--max-context", "12345", "--prefill", "custom"],
+                "port": 9001,
+                "lib_dirs": ["/old/rocm"],
+                "vision": {"exe": "/vision", "mmproj": "/mmproj",
+                           "model": str(root / "pack" / "vision-vocab.gguf"), "prep": "dsv41", "max_tokens": 77},
+                "sampling": {"temperature": 0.3},
+                "env": {"CUSTOM": "keep"},
+                "custom": {"x": 1},
+            }
+            cfg.write_text(json.dumps(old), encoding="utf-8")
+
+            def migrate(path):
+                conf = json.loads(path.read_text(encoding="utf-8"))
+                conf["exe"] = "new/abyss"
+                path.write_text(json.dumps(conf), encoding="utf-8")
+                return True
+
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), \
+                    mock.patch.object(A.S, "migrate_config_exe", side_effect=migrate) as migrated, \
+                    mock.patch.object(A.S, "ok") as ok:
+                A.write_config("test", pack, 262144, None, True, None,
+                               {"env": {"NEW": "1"}, "lib_dirs": ["/new/rocm"]},
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(got["args"], ["--glm-pack", str(pack), "--max-context", "12345", "--prefill", "custom"])
+            self.assertEqual(got["tokenizer"], str(pack / "tokenizer"))
+            self.assertEqual(got["exe"], "new/abyss")
+            self.assertEqual(got["lib_dirs"], ["/new/rocm"])
+            self.assertEqual(got["vision"], {**old["vision"], "model": str(pack / "vision-vocab.gguf")})
+            for key in ("port", "sampling", "env", "custom"):
+                self.assertEqual(got[key], old[key], key)
+            migrated.assert_called_once_with(cfg)
+            messages = [call.args[0] for call in ok.call_args_list if call.args]
+            self.assertTrue(any("context 12345" in message for message in messages))
+            self.assertFalse(any("context 262144" in message for message in messages))
+
+    def test_automatic_pack_rewrite_keeps_external_vision(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            custom = root / "custom-vocab.gguf"
+            old = {"args": ["--glm-pack", str(root / "pack")],
+                   "vision": {"model": str(custom), "prep": "custom"}}
+            cfg.write_text(json.dumps(old), encoding="utf-8")
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), \
+                    mock.patch.object(A.S, "migrate_config_exe", return_value=False), mock.patch.object(A.S, "ok"):
+                A.write_config("test", root / "pack-mxfp8", 4096, None, True, None, None,
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertEqual(got["vision"], old["vision"])
+
+    def test_config_rewrite_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "abyss-test.json"
+            pack = Path(d) / "pack"
+            other = Path(d) / "pack-mxfp8"
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False), (False, True, False))
+            cfg.write_text(json.dumps({"args": ["--glm-pack", str(pack)]}), encoding="utf-8")
+            self.assertEqual(A.config_rewrite_mode(cfg, pack, False), (False, False, False))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False), (True, False, True))
+            self.assertEqual(A.config_rewrite_mode(cfg, other, True), (True, True, False))
+            cfg.write_text("not json", encoding="utf-8")
+            self.assertEqual(A.config_rewrite_mode(cfg, other, False), (False, False, False))
+
+    def test_preserve_user_with_invalid_config_writes_full_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "abyss-test.json"
+            cfg.write_text("not json", encoding="utf-8")
+            with mock.patch.object(A, "ROOT", root), \
+                    mock.patch.object(A.S, "engine_path", return_value=Path("/engine")), \
+                    mock.patch.object(A, "venv_bin", return_value="/python"), mock.patch.object(A.S, "ok"):
+                A.write_config("test", root / "pack", 4096, None, True, None, None,
+                               A.MODELS[self.KEY], preserve_user=True)
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            for key in ("exe", "cwd", "model_name", "sampling", "log", "args", "tokenizer"):
+                self.assertIn(key, got)
+
+    def test_pack_change_regenerates_missing_vision_vocab(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            pack = root / "pack-mxfp8"
+            pack.mkdir()
+            (pack / "exp_probs_b_vl.f32").write_bytes(b"")
+            exe = root / "vision-engine"
+            mmproj = root / "mmproj.gguf"
+            exe.write_bytes(b"engine")
+            mmproj.write_bytes(b"mmproj")
+            source = root / "model.gguf"
+            source.write_bytes(b"model")
+            vocab_path = pack / "vision-vocab.gguf"
+            cfg = root / "abyss-test.json"
+            cfg.write_text(json.dumps({"vision": {"exe": str(exe), "mmproj": str(mmproj),
+                                                   "model": str(vocab_path), "max_tokens": 77}}), encoding="utf-8")
+
+            def make_vocab(src, which, dst):
+                dst.write_bytes(b"vocab")
+                return dst
+
+            a = Namespace(no_vision=False, _prebuilt=False, yes=True)
+            with mock.patch.dict(sys.modules, {"abyss": mock.Mock()}), \
+                    mock.patch.object(A, "vision_vocab_gguf", side_effect=make_vocab) as vocab, \
+                    mock.patch.object(A.S, "ask") as ask, mock.patch.object(A.S, "step"), mock.patch.object(A.S, "ok"):
+                A.vision_sv_step(a, root, source, pack, cfg, [{"index": 0}], "cuda", {}, "dsv41", "title",
+                                 {"max_tokens": 77})
+            vocab.assert_called_once_with(source, "dsv41", vocab_path)
+            ask.assert_not_called()
+            got = json.loads(cfg.read_text(encoding="utf-8"))["vision"]
+            self.assertEqual(got["model"], str(vocab_path))
+            self.assertEqual(got["max_tokens"], 77)
 
     def test_second_quant_shares_the_checked_engram(self):
         m = A.MODELS[self.KEY]

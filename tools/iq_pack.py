@@ -986,11 +986,12 @@ def write_engram(out, g, model: Model) -> int:
         if one:
             rows = min(rows, need) if k == 0 else rows
         mxfp8 = t.type_id == 43 and name == "per_layer_token_embd.weight" and int(t.shape[0]) == 256
-        if mxfp8:   # unsloth's checkpoint table: 8 x [E8M0 scale][32 E4M3 values], 264 physical bytes a row
+        if mxfp8:   # unsloth's original single-file table; type 43 alone also means plain F8_E4M3
             rb = 264
             fmt = "mxfp8 264"
-            end = gg.data_start + t.offset + (base[k] + need) * rb
-            ok = rows >= need and end <= pathlib.Path(path).stat().st_size
+            physical_end = gg.data_start + t.offset + int(t.shape[1]) * rb
+            ok = (len(getattr(gg, "tensors", ())) == 1 and rows >= need
+                  and physical_end == pathlib.Path(path).stat().st_size)
             ok = ok and (llama or rows == int(m[p + "rows"][k]))
         elif llama or t.type_name != "I8":   # any ggml row type (Q8_0 in the PR's converter, Q2_K in mrfakename's Q2_K,
             # IQ4_NL in unsloth's); the engine decodes with ggml's to_float
@@ -1092,7 +1093,8 @@ def main() -> int:
                     help="a hybrid shard set: a tensor in several shards is taken from the first (e.g. shard 1 = "
                          "another file's dense weights, the rest = the experts' GGUF)")
     ap.add_argument("--engram", help="deepseek41: the GGUF holding the Engram tables when they are not in the shards "
-                                     "(blk.N.engram_embd, or per_layer_token_embd as unsloth's 1017 shards have them)")
+                                     "(blk.N.engram_embd, per_layer_token_embd in unsloth's 1017 shards, or the "
+                                     "single-file 1214 MXFP8 table; ambiguous type-43 layouts are refused)")
     ap.add_argument("--compat-bf16", action="store_true",
                     help="dequantize small non-native projections to BF16 for ordinary Qwen4Exp GGUFs "
                          "(rounds weights; leaves experts and the PLE table unchanged)")

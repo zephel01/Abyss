@@ -1830,6 +1830,19 @@ bool Glm5Model::fast_qwen35_gdn(int il, std::string& err) {
     const int E = g.n_embd, C = g.ssm_conv_dim(), V = g.ssm_inner, S = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
     static const bool old_step = getenv("STRATA_Q35_GDN_STEP") != nullptr;
     static const bool dumps = getenv("GLM_CB_DIR") != nullptr;
+    if (g.q4x && F->gdn_chain_st > 0) {   // (the window's one launch at T = 1)
+        q35::GdnChain a;
+        a.T = 1; a.type_q = Ly.qkv.type; a.type_z = Ly.zg.type; a.type_o = Ly.ssm_o.type; a.ab_type = Ly.alpha_w.type;
+        for (int i = l0_; i < il; ++i) a.ord += F->L[(size_t) i].recr ? 1 : 0;
+        a.xq = F->xq; a.wq = Ly.qkv.q; a.wz = Ly.zg.q; a.wo = Ly.ssm_o.q; a.w_alpha = Ly.alpha_w.q; a.w_beta = Ly.beta_w.q;
+        a.x = F->x; a.conv_w = Ly.conv1d; a.dt = Ly.dt_bias; a.ssm_a = Ly.ssm_a; a.ssm_norm = Ly.ssm_norm;
+        a.state = Ly.gdn_state; a.hist = Ly.gdn_conv;
+        a.qkv = F->q35_qkv; a.z = F->q35_z; a.h = F->q35_h; a.gate = F->q35_ab; a.beta = F->q35_ab + HV; a.out = F->mixer;
+        a.yq = F->q35_yq; a.eps = g.norm_eps;
+        if (!q35::gdn_chain(a, s)) { err = "qwen4exp: the delta-net block"; return false; }
+        if (F->prof_on) F->mark("q35_gdn");
+        return true;
+    }
     // qwen4exp on CUDA (sm_90+): alpha / beta, the conv + SiLU and gdn_core in ONE launch after the qkv / z GEMV
     // (q35::gdn_mid: the same arithmetic in the same order, the same bits - gdn_core_parity), which also pulls ssm_out's
     // weights toward L2 while the recurrence runs if STRATA_Q4X_GDN_MID_PF=1 (off: UD 3.1 decode 120.5 with it, 122.7
@@ -2205,6 +2218,18 @@ bool Glm5Model::q4x_mix(const float* norm, const WSlot& down, const WSlot& up, c
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
     const int E = g.n_embd, HE = g.hc * E, LR = g.hc_lr;
+    if (F->hcc_st > 0) {   // (the window's one launch at T = 1)
+        if (const auto it = F->hcc.find(down.q); it != F->hcc.end()) {
+            q35::HcChain a;
+            a.T = 1; a.slot = it->second.slot; a.R = state_; a.add = out; a.inj_prev = inj_prev; a.norm = norm;
+            a.down = it->second.down; a.up = it->second.up;
+            if (inject != nullptr) a.inject = it->second.inject;
+            a.eps = g.norm_eps; a.lo = F->q4_lo; a.rs = F->q4_sc; a.inj_out = inj_out; a.x = x; a.xn = F->q4_xn; a.xq = xq;
+            a.next_early = true;
+            if (!q35::hc_chain(a, s)) { err = "qwen4exp: the hyper-connection's launch"; return false; }
+            return true;
+        }
+    }
     // the five launches below in two (q35::hc4_fused: the same bits as CUDA's five - hc4_fused_parity).  RTX 5090,
     // Qwen3.8 ISTA IQ3_S: the mixes 2.98 -> 2.21 ms a token (STRATA_GLM_PROF), token by token ~+8%.
     // STRATA_Q4X_HC_FUSE=0: the five.  Off by default with HIP (unmeasured there, and HIP's mv takes down + inject in
@@ -2504,6 +2529,7 @@ void q4x_trace(cudaStream_t s, int64_t p, int il, const char* name, const float*
 // the head is the output mixer (no output norm)
 bool Glm5Model::fast_q4x_layers(int64_t p, std::string& err) {
     FastState* F = fast_;
+    q4x_chain_init();
     const Glm5Geometry& g = g_;
     cudaStream_t s = F->cs;
     bool pf_pending = false;

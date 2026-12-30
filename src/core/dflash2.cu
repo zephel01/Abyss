@@ -125,6 +125,10 @@ struct DflState {
     DflPar *par_h = nullptr, *par_d = nullptr;
     // the draft as one CUDA graph (STRATA_Q4X_DFLASH_GRAPH=0: launched kernel by kernel)
     bool graph_on = true;
+    // STRATA_Q4X_DFLASH_HEAD2 (default 1): the drafts' logits through a 2-bit copy of a Q8_0 / Q6_K output head, the best rows
+    // exact (glmf::head2) - the drafts only propose, the verify window decides every token
+    void* head2 = nullptr;
+    bool head2_made = false;
     cudaStream_t gs = nullptr;
     cudaGraphExec_t gexec = nullptr;
     size_t att_smem = 0;
@@ -1127,6 +1131,19 @@ bool Glm5Model::dflash_load(std::string& err) {
             return refuse(std::string("the graph stream did not create (") + cudaGetErrorString(e) + ")");
         }
     }
+    if (const char* v = getenv("STRATA_Q4X_DFLASH_HEAD2"); (v == nullptr || std::atoi(v) != 0) && !D->mq && D->nb <= 9) {
+        const WSlot& hw = ws_map_.at("output.weight");
+        if (gf::head2_supported(hw.type, E, V)) {
+            const size_t hb = gf::head2_bytes(E, V);
+            if (cudaMalloc(&D->head2, hb) == cudaSuccess) {
+                D->allocs.push_back(D->head2);
+                D->bytes += hb;
+            } else {
+                cudaGetLastError();
+                D->head2 = nullptr;
+            }
+        }
+    }
     D->launch_err0 = gf::launch_errors();
     if (const char* v = getenv("STRATA_Q4X_DFLASH_DUMP"); v != nullptr && v[0]) D->dump = std::fopen(v, "w");
     std::fprintf(stderr, "dflash: %s - %d layers over target layers %d/%d/%d/%d/%d, up to %d drafts a step (p_min %.2f), "
@@ -1144,6 +1161,11 @@ bool Glm5Model::dflash_load(std::string& err) {
 bool Glm5Model::dflash_cjk(int32_t t) const {
     const auto* D = (const DflState*) dfl_;
     return D != nullptr && t >= 0 && (size_t) t < D->cjk.size() && D->cjk[(size_t) t] != 0;
+}
+
+const void* Glm5Model::dfl_head2() const {
+    const auto* D = (const DflState*) dfl_;
+    return D != nullptr && D->head2_made ? D->head2 : nullptr;
 }
 
 bool Glm5Model::dfl_fast_on() {
@@ -1508,6 +1530,8 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
     if (ow.type == 0) o.w = ow.f32;
     if (q35d_head_split()) {   // (the dense qwen35 on a small card: the head's last rows on the CPU - no graph)
         if (!q35d_head(D->hnq, R, D->logits, s, err, D->hn)) return false;
+    } else if (D->head2 != nullptr) {
+        if (!gf::head2(D->head2, ow.type, ow.q, D->hnq, E, V, R, D->logits, V, s)) { err = "dflash: output head (2-bit copy)"; return false; }
     } else if (D->mq && ow.type != 0 && strata::prefill::mmq::supported(ow.type)) {
         if (!dmm(D, ow, E, V, D->hn, D->hnq, D->logits, R, s)) { err = "dflash: output head"; return false; }
     } else if (gf::mvn_supported(ow.type)) {
@@ -1533,6 +1557,11 @@ bool Glm5Model::dflash_draft(int32_t y, int32_t* drafts, float* conf, std::strin
     cudaMemcpyAsync(D->res_conf_h, D->res_conf_d, (size_t) R * sizeof(float), cudaMemcpyDeviceToHost, s);
     return true;
     };
+    if (D->head2 != nullptr && !D->head2_made) {   // (before the graph's capture)
+        const WSlot& hw = ws_map_.at("output.weight");
+        gf::head2_pack(hw.type, hw.q, E, V, D->head2, s);
+        D->head2_made = true;
+    }
     bool launched = false;
     if (q35d_head_split()) {   // (the CPU's head rows: launched one by one - a graph captured before the split goes)
         D->graph_on = false;

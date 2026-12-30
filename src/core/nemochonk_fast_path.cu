@@ -206,9 +206,9 @@ bool Glm5Model::nc_head2(const void* xq, int T, float* y, cudaStream_t s) {
     const WSlot& ow = ws_map_.at("output.weight");
     if (!nc_head2_made_) {
         nc_head2_made_ = true;
-        gf::head2_pack(ow.q, g_.n_embd, g_.n_vocab, nc_head2_, s);
+        gf::head2_pack(ow.type, ow.q, g_.n_embd, g_.n_vocab, nc_head2_, s);
     }
-    return gf::head2(nc_head2_, ow.q, xq, g_.n_embd, g_.n_vocab, T, y, g_.n_vocab, s);
+    return gf::head2(nc_head2_, ow.type, ow.q, xq, g_.n_embd, g_.n_vocab, T, y, g_.n_vocab, s);
 }
 
 bool Glm5Model::nc_alloc(std::string& err) {
