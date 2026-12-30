@@ -50,6 +50,8 @@ struct HcRead {
     const float *w = nullptr, *norm_w = nullptr;
     float* x = nullptr;
     void* xq = nullptr;
+    int ldx = 0;               // x's row stride (0: n_embd)
+    uint16_t* x16 = nullptr;   // FP16 of x, stride n_embd (null: none)
 };
 /// hc_write_rows (M null: none), then the reads a and b of the written streams, a block a row.  False: a shape it does
 /// not take (nothing ran).

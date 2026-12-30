@@ -228,6 +228,25 @@ void Glm5Model::nc_prompt_read(int il, int site, int T, float* R, const float* u
     const Glm5Geometry& g = g_;
     const int E = g.n_embd, hc = g.hc, ld = 4 * E;
     const auto& Ly = F->L[(size_t) il];
+    // STRATA_NC_FUSE (default 1): the write and the reads behind it in one launch, the same bits (nk::hc_step)
+    static const bool fuse = [] { const char* v = getenv("STRATA_NC_FUSE"); return v == nullptr || std::atoi(v) != 0; }();
+    if (fuse && (site == 0 || (site == 1 && Ly.nc_ffn != 0))) {
+        const auto* Lp = site == 0 && u != nullptr ? &F->L[(size_t) il - 1] : nullptr;
+        const float* M = site == 1 ? Ly.nc_mix[0] : Lp != nullptr ? Lp->nc_mix[1] : nullptr;
+        const float* w = site == 1 ? Ly.nc_wr[0] : Lp != nullptr ? Lp->nc_wr[1] : nullptr;
+        nk::HcRead a{}, b{};
+        if (site == 0 && Ly.nc_ffn == 2) {
+            a.w = Ly.nc_rd[2];
+            a.norm_w = Ly.nc_pre_norm;
+            a.x = R + (size_t) 3 * E;
+            a.ldx = ld;
+        }
+        b.w = Ly.nc_rd[site];
+        b.norm_w = site == 0 ? Ly.attn_norm : Ly.post_norm;
+        b.x = x;
+        b.x16 = x16;
+        if (hc <= 3 && nk::hc_step(R, ld, M, w, M != nullptr ? u : R, E, a, b, g.norm_eps, hc, E, T, s)) return;
+    }
     if (site == 0) {
         // the layer before's FFN into the streams (u: its rows; null - the first layer, or a layer without an FFN),
         // a MoE layer's shortcut read (before the mixer's write) into R's 4th slot, the attention's read

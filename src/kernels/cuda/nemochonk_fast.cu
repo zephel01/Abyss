@@ -748,13 +748,15 @@ __global__ void __launch_bounds__(1024) hc_step_kernel(float* __restrict__ R, in
     for (int j = 0; j < 2; ++j) {
         if (rd[j]->x == nullptr) continue;
         const float inv = rsqrtf(block_sum(ss[j], sred) / (float) n + eps);
-        float* x = rd[j]->x + (size_t) blockIdx.x * n;
+        float* x = rd[j]->x + (size_t) blockIdx.x * (rd[j]->ldx > 0 ? rd[j]->ldx : n);
+        __half* x16 = (__half*) rd[j]->x16;
         Q81* xq = (Q81*) rd[j]->xq;
         const float* nw = rd[j]->norm_w;
         it = 0;
         for (int i = threadIdx.x; i < n; i += 1024, ++it) {
             const float v = m[j][it] * inv * nw[i];
             x[i] = v;
+            if (x16 != nullptr) x16[(size_t) blockIdx.x * n + i] = __float2half(v);
             if (xq != nullptr) q81_store(v, xq + (size_t) blockIdx.x * (n / 32) + i / 32, threadIdx.x & 31);
         }
     }

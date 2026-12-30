@@ -7781,11 +7781,21 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 static const bool pieces = [] { const char* v = getenv("STRATA_GLM_PRESTAGE_PIECES"); return v == nullptr || std::atoi(v) != 0; }();
                 const int npre = (int) S->pre_e.size();
                 if (pieces) {
-                    for (int k0 = 0, k = 0; k0 < npre; k0 += PrefillState::kPreEv, ++k) {
-                        const int cnt = std::min(PrefillState::kPreEv, npre - k0);
-                        cudaStreamWaitEvent(s, S->ev_pdone[(size_t) k], 0);
+                    // nemochonk: the pieces whose copies have landed already run as one set (small sets leave the GPU's
+                    // tiles idle); STRATA_GLM_PRESTAGE_PIECES=1 or STRATA_DETERMINISTIC: always piece by piece
+                    static const bool join = getenv("STRATA_GLM_PRESTAGE_PIECES") == nullptr &&
+                                             !strata::core::env_on("STRATA_DETERMINISTIC");
+                    const int n_pc = (npre + PrefillState::kPreEv - 1) / PrefillState::kPreEv;
+                    for (int k = 0; k < n_pc;) {
+                        int k1 = k + 1;
+                        if (g.nc && join)
+                            for (int q = n_pc; q > k + 1 && k1 == k + 1; --q)   // (the copies land in order: the last one landed)
+                                if (cudaEventQuery(S->ev_pdone[(size_t) q - 1]) == cudaSuccess) k1 = q;
+                        const int k0 = k * PrefillState::kPreEv, cnt = std::min(k1 * PrefillState::kPreEv, npre) - k0;
+                        cudaStreamWaitEvent(s, S->ev_pdone[(size_t) k1 - 1], 0);
                         run_any(S->pbuf + (size_t) k0 * P.stride, cnt, P.stride, M.bounds + b_pre + k0,
                                 S->h_bounds + b_pre + k0, rows_res);
+                        k = k1;
                     }
                 } else {
                     cudaStreamWaitEvent(s, S->ev_pready, 0);
