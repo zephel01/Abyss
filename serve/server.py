@@ -1480,7 +1480,8 @@ class Vision:
 
     def _start(self):
         if self.lend is not None:
-            self.settle()
+            if not self.settle():
+                raise RuntimeError("the vision encoder's GPU memory is not back yet")
             self.lend()
         try:
             self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None else []),
@@ -1674,17 +1675,23 @@ class Vision:
             img.write_bytes(self.prepare(data, self.cap) if self.prep == "ling3vl" else
                             self.prepare(data, self.cap, 65536) if self.prep == "qwen3vl_merger" else
                             self.prepare_inkling(data, self.cap) if self.prep == "inkling2v" else data)
-            self.proc.stdin.write(f"ENC {img} {out}\n")
-            self.proc.stdin.flush()
-            try:   # (an encoder that never answers - a GPU hang - is ended and started again by the next picture)
+            try:   # (an encoder that never answers or stops is ended and started again by the next picture)
+                self.proc.stdin.write(f"ENC {img} {out}\n")
+                self.proc.stdin.flush()
                 line = readline_within(self.proc, env_seconds("STRATA_VISION_ENCODE_S", 120),
                                        "the vision encoder did not answer").strip()
             except TimeoutError as e:
                 img.unlink(missing_ok=True)
                 self._stop()
                 raise ValueError(f"the image could not be read: {e} (STRATA_VISION_ENCODE_S raises it)") from None
+            except OSError:
+                img.unlink(missing_ok=True)
+                self._stop()
+                raise ValueError("the image could not be read: the vision encoder stopped") from None
             img.unlink(missing_ok=True)
             if not line.startswith("OK"):
+                if not line or self.proc.poll() is not None:
+                    self._stop()
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))
             self.cache[key] = (out, int(line.split()[1]))
