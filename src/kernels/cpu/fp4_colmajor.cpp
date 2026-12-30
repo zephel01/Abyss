@@ -7,6 +7,7 @@
 #include "lane_q81_impl.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <vector>
 #if defined(__x86_64__) || defined(_M_X64)
@@ -77,13 +78,13 @@ void fp4_colmajor_rows(const uint8_t* w, int n_embd, int n, const void* const* a
                     __m512i I[4] = {_mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512(), _mm512_setzero_si512()};
                     if (g + 2 < ng)
                         for (uint32_t pm = mask[g + 2]; pm; pm &= pm - 1)
-                            _mm_prefetch((const char*) (C + 2 * gb + (size_t) __builtin_ctz(pm) * cs), _MM_HINT_T0);
+                            _mm_prefetch((const char*) (C + 2 * gb + (size_t) std::countr_zero(pm) * cs), _MM_HINT_T0);
                     while (m) {
                         __m512i b[4];
                         uint32_t q = 0;
                         for (int i = 0; i < 4; ++i) {
                             if (m == 0) { b[i] = _mm512_setzero_si512(); continue; }
-                            const int j = __builtin_ctz(m);
+                            const int j = std::countr_zero(m);
                             m &= m - 1;
                             q |= (uint32_t) (uint8_t) v.q[32 * g + j] << (8 * i);   // (relu^2: codes 0..127)
                             const __m256i x = _mm256_loadu_si256((const __m256i*) (C + (size_t) j * cs));
