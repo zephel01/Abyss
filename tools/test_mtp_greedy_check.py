@@ -117,6 +117,22 @@ class CompletionTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertIsNotNone(check.completion_error(candidate))
 
+    def test_cancelled_completion_is_invalid(self):
+        cancelled = completion(done="DONE 3 4 0.0 1.0 cancel")
+        self.assertIn("cancel", check.completion_error(cancelled))
+        self.assertIsNone(check.completion_error(completion()))
+        difference, error = check.compare_completions(cancelled, completion())
+        self.assertIsNone(difference)
+        self.assertIn("candidate", error)
+        self.assertIn("cancel", error)
+        difference, error = check.compare_completions(completion(), cancelled)
+        self.assertIsNone(difference)
+        self.assertIn("reference", error)
+        self.assertIn("cancel", error)
+        difference, error = check.compare_completions(cancelled, cancelled)
+        self.assertIsNone(difference)
+        self.assertIn("cancel", error)
+
     def test_one_sided_comparison_is_invalid(self):
         for candidate, reference in ((completion(), None), (None, completion()), (None, None)):
             with self.subTest(candidate=candidate, reference=reference):

@@ -97,6 +97,8 @@ def completion_error(completion):
                 f"{len(tokens)} streamed tokens")
     if completion.get("err"):
         return "completion marked as failed"
+    if info["finish"] == "cancel":
+        return "cancelled completion is not parity"
     return None
 
 
