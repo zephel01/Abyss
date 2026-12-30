@@ -69,6 +69,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <map>
 #include <vector>
 
 namespace strata::core {
@@ -3272,12 +3273,128 @@ bool Glm5Model::verify_part_ink(const std::vector<int32_t>& toks, int64_t p0, st
 // qwen4exp's hyper-connection over the window's T columns (R: [T][hc][n_embd], the columns contiguous) - the token
 // path's q4x_mix a column at a time in one launch each: R += out . 2 sigmoid(inj_prev / hc) (out null: none), the
 // streams normed, inject (inject non-null), lo = silu(down . xn / hc), gate = up . lo, x = mean_c xn sigmoid(gate)
+// The one-launch hyper-connection reads and delta-net blocks of Qwen4's window and token steps (the same kernels at every
+// width, so a token's bits do not depend on the step that ran it): checked and set up once, outside a graph capture
+void Glm5Model::q4x_chain_init() {
+    FastState* F = fast_;
+    if (F->gdn_chain_st != 0) return;
+    // STRATA_ROUNDING=compat: the separate launches, which round as v1.3.323 did; fast (default): these.  A switch of
+    // their own (STRATA_Q4X_GDN_CHAIN, STRATA_Q4X_HC_CHAIN) goes before it
+    const bool compat = [] {
+        const char* v = getenv("STRATA_ROUNDING");
+        if (v == nullptr || v[0] == 0 || std::strcmp(v, "fast") == 0) return false;
+        if (std::strcmp(v, "compat") == 0) return true;
+        std::fprintf(stderr, "STRATA_ROUNDING=%s: fast or compat - using fast\n", v);
+        return false;
+    }();
+    const Glm5Geometry& g = g_;
+    cudaStream_t s = F->cs;
+    const int E = g.n_embd, HE = g.hc * E, Sd = g.ssm_state, HK = g.ssm_k_heads, HV = g.ssm_v_heads;
+    // STRATA_Q4X_HC_CHAIN: the hyper-connections' reads in one launch each (q35::hc_chain), from copies of their Q8_0 rows
+    if (F->hcc_st == 0) {
+        F->hcc_st = -1;
+        const char* v = getenv("STRATA_Q4X_HC_CHAIN");   // (default on; unset: only with 1 GiB of VRAM left after the copies)
+        const auto ok3 = [&](const auto& d, const auto& u, const auto* i) { return d.type == 8 && u.type == 8 && (i == nullptr || i->type == 8); };
+        bool ok = (v == nullptr ? !compat : std::atoi(v) != 0) && E == 2048 && g.hc == 4 && g.hc_lr == 256 && l0_ == 0 && !split_next_ && q35::hc_chain_ready();
+        for (int il = l0_; il < l1_ && ok; ++il)
+            for (const auto& h : F->L[(size_t) il].hc4) ok = ok && ok3(h.down, h.up, &h.inject);
+        ok = ok && ok3(F->q4_head_w[0], F->q4_head_w[1], (const std::decay_t<decltype(F->q4_head_w[0])>*) nullptr);
+        const size_t one = q35::hc_chain_bytes(256, HE) + q35::hc_chain_bytes(HE, 256) + q35::hc_chain_bytes(4, HE);
+        const size_t all = one * (size_t) (2 * (l1_ - l0_) + 1);
+        char* at = nullptr;
+        size_t fr = 0, tot = 0;
+        cudaMemGetInfo(&fr, &tot);
+        if (v == nullptr && fr < all + ((size_t) 1 << 30)) ok = false;
+        if (E == 2048) std::fprintf(stderr, "qwen4exp: one-launch hyper-connections %s (%d %d %d, %.0f MB of copies, %.0f MB free)\n", ok ? "on" : "off",
+                     F->L[(size_t) l0_].hc4[0].down.type, F->L[(size_t) l0_].hc4[0].up.type, F->q4_head_w[0].type, all / 1e6, fr / 1e6);
+        if (ok && cudaMalloc(&at, all) == cudaSuccess) {
+            const auto add = [&](const auto& d, const auto& u, const auto* i) {
+                FastState::HcC c;
+                c.slot = (int) F->hcc.size();
+                c.down = q35::hc_chain_copy(d.q, 256, HE, at, s); at += q35::hc_chain_bytes(256, HE);
+                c.up = q35::hc_chain_copy(u.q, HE, 256, at, s); at += q35::hc_chain_bytes(HE, 256);
+                if (i != nullptr) c.inject = q35::hc_chain_copy(i->q, 4, HE, at, s);
+                at += q35::hc_chain_bytes(4, HE);
+                F->hcc[d.q] = c;
+            };
+            for (int il = l0_; il < l1_; ++il)
+                for (const auto& h : F->L[(size_t) il].hc4) add(h.down, h.up, &h.inject);
+            add(F->q4_head_w[0], F->q4_head_w[1], (const std::decay_t<decltype(F->q4_head_w[0])>*) nullptr);
+            cudaStreamSynchronize(s);
+            F->hcc_st = 1;
+        }
+        cudaGetLastError();
+    }
+    // STRATA_Q4X_GDN_CHAIN: the delta-net block of a window's rows in one launch (q35::gdn_chain)
+    F->gdn_chain_st = [&] {
+        const bool on = [&] { const char* v = getenv("STRATA_Q4X_GDN_CHAIN"); return v == nullptr ? !compat : std::atoi(v) != 0; }();   // (default on)
+        if (!on || E != 2048 || Sd != 128 || HK != 16 || HV != 32 || g.d_conv != 4 || split_next_ || l0_ != 0) return -1;
+        for (int il = l0_; il < l1_; ++il) {
+            const auto& Ly = F->L[(size_t) il];
+            if (!Ly.recr) continue;
+            const int ab = Ly.alpha_w.type;
+            const bool ok = ab == Ly.beta_w.type && (ab == 8 || ab == gf::kTypeBF16) && q35::gdn_chain_ready(Ly.qkv.type, Ly.zg.type, Ly.ssm_o.type);
+            static bool said = false;
+            if (!said) { said = true; std::fprintf(stderr, "qwen4exp: one-launch delta-net %s (types %d %d %d, gates %d)\n", ok ? "on" : "off", Ly.qkv.type, Ly.zg.type, Ly.ssm_o.type, ab); }
+            if (!ok) return -1;
+        }
+        return 1;
+    }();
+}
+
 bool Glm5Model::q4x_mix_cols(float* R, int T, const float* norm, const WSlot& down, const WSlot& up, const WSlot* inject,
                              const float* out, const float* inj_prev, float* inj_out, float* x, void* xq, std::string& err) {
     auto* V = (VerifyBuf*) vb_;
     const Glm5Geometry& g = g_;
     cudaStream_t s = fast_->cs;
     const int E = g.n_embd, HE = g.hc * E, LR = g.hc_lr;
+    if (fast_->hcc_st > 0 && T <= 8) {
+        if (const auto it = fast_->hcc.find(down.q); it != fast_->hcc.end()) {
+            q35::HcChain a;
+            a.T = T; a.slot = it->second.slot; a.R = R; a.add = out; a.inj_prev = inj_prev; a.norm = norm;
+            a.down = it->second.down; a.up = it->second.up;
+            if (inject != nullptr) a.inject = it->second.inject;
+            a.eps = g.norm_eps; a.lo = V->q4_lo; a.rs = V->q4_sc; a.inj_out = inj_out; a.x = x; a.xn = V->q4_xn; a.xq = xq;
+            a.next_early = true;
+            // STRATA_Q4X_HC_CHAIN_CHECK=<n> (debug): the first n reads outside a graph against the launches they replace
+            static const int chk = [] { const char* v = getenv("STRATA_Q4X_HC_CHAIN_CHECK"); return v ? std::atoi(v) : 0; }();
+            static int chk_n = 0;
+            cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+            if (chk_n < chk) cudaStreamIsCapturing(s, &cst);
+            if (chk_n < chk && cst == cudaStreamCaptureStatusNone) {
+                ++chk_n;
+                const auto host = [&](const float* p, size_t n) { std::vector<float> v(n); cudaMemcpy(v.data(), p, n * 4, cudaMemcpyDeviceToHost); return v; };
+                const auto dev = [&](const std::vector<float>& v, float* p) { cudaMemcpy(p, v.data(), v.size() * 4, cudaMemcpyHostToDevice); };
+                cudaStreamSynchronize(s);
+                const auto R0 = host(R, (size_t) T * HE);
+                fast_->hcc_st = -2;
+                q4x_mix_cols(R, T, norm, down, up, inject, out, inj_prev, inj_out, x, xq, err);
+                fast_->hcc_st = 1;
+                cudaStreamSynchronize(s);
+                const auto R1 = host(R, (size_t) T * HE), x1 = host(x, (size_t) T * E), q1 = host((const float*) xq, (size_t) T * E / 32 * 9);
+                const auto i1 = inj_out != nullptr ? host(inj_out, (size_t) T * g.hc) : std::vector<float>();
+                dev(R0, R);
+                cudaDeviceSynchronize();   // (a copy from pageable memory may return before it has landed)
+                if (!q35::hc_chain(a, s)) { err = "qwen4exp verify: the hyper-connection's launch"; return false; }
+                cudaStreamSynchronize(s);
+                const auto rel = [](const std::vector<float>& a, const std::vector<float>& b) {
+                    double d = 0.0, m = 0.0;
+                    for (size_t k = 0; k < a.size(); ++k) { d = std::max(d, (double) std::fabs(a[k] - b[k])); m = std::max(m, (double) std::fabs(a[k])); }
+                    return m > 0 ? d / m : d;
+                };
+                const auto q2 = host((const float*) xq, q1.size());
+                int far = 0, off = 0;
+                for (size_t k = 0; k < q1.size(); ++k)
+                    if (k % 9 != 0)
+                        for (int b = 0; b < 4; ++b) { const int e = std::abs((int) ((const int8_t*) &q1[k])[b] - (int) ((const int8_t*) &q2[k])[b]); far = std::max(far, e); off += e != 0; }
+                std::fprintf(stderr, "hc_chain check slot %d T%d: R %.1e x %.1e inject %.1e q8 codes off %d of %d, by %d at most\n", a.slot, T,
+                             rel(R1, host(R, R1.size())), rel(x1, host(x, x1.size())), inj_out != nullptr ? rel(i1, host(inj_out, i1.size())) : 0.0, off, T * E, far);
+                return true;
+            }
+            if (!q35::hc_chain(a, s)) { err = "qwen4exp verify: the hyper-connection's launch"; return false; }
+            return true;
+        }
+    }
     // the five launches below in two (q35::hc4_fused_cols: the same bits as CUDA's five - hc4_fused_parity, T 1..8),
     // as the token path's q4x_mix.  RTX 5090, Qwen3.8 ISTA IQ3_S: a window's 97 mixes 2.6 -> 1.8 ms (2 columns),
     // 5.5 -> 2.6 ms (5) - mvn's T columns of xn did not fit in L1.  STRATA_Q4X_HC_FUSE=0: the five; 2: the token
@@ -3383,6 +3500,8 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
     // window were ~170 us of its ~7 ms, RTX 5090); STRATA_Q4X_SNAP_COPY=1: the copies
     static const bool snap_copy = [] { const char* v = getenv("STRATA_Q4X_SNAP_COPY"); return v != nullptr && std::atoi(v) != 0; }();
     const bool snap_in = !snap_copy && gdn_fuse && Sd == 128;
+    q4x_chain_init();
+    const bool gdn_chain_on = F->gdn_chain_st > 0;
     for (int il = l0_; il < l1_ && !snap_in; ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (!Ly.recr) continue;
@@ -3505,6 +3624,69 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 float* rws = V->q35_rows + (size_t) li * TM * C;
                 float* alpha = V->q35_alpha + (size_t) li * TM * HV;
                 float* beta = V->q35_beta + (size_t) li * TM * HV;
+                if (gdn_chain_on && T <= 8) {
+                    q35::GdnChain a;
+                    a.T = T; a.type_q = Ly.qkv.type; a.type_z = Ly.zg.type; a.type_o = Ly.ssm_o.type; a.ab_type = Ly.alpha_w.type;
+                    a.ord = li;
+                    a.xq = V->xq; a.wq = Ly.qkv.q; a.wz = Ly.zg.q; a.wo = Ly.ssm_o.q;
+                    a.w_alpha = Ly.alpha_w.q; a.w_beta = Ly.beta_w.q;
+                    a.x = V->x; a.conv_w = Ly.conv1d; a.dt = Ly.dt_bias; a.ssm_a = Ly.ssm_a; a.ssm_norm = Ly.ssm_norm;
+                    a.state = Ly.gdn_state; a.hist = Ly.gdn_conv;
+                    if (snap_in) { a.save = V->q35_snap + (size_t) li * state_n; a.hsave = V->q35_csnap + (size_t) li * conv_n; }
+                    a.qkv = qkv; a.z = V->q35_z; a.h = rws; a.gate = alpha; a.beta = beta; a.out = V->mixer; a.yq = V->q35_yq;
+                    a.eps = g.norm_eps;
+                    // STRATA_Q4X_GDN_CHAIN_CHECK=<n> (debug): the first n launches outside a graph also run the launches it
+                    // replaces from the same state; the largest difference over the largest value, by output
+                    static const int chk = [] { const char* v = getenv("STRATA_Q4X_GDN_CHAIN_CHECK"); return v ? std::atoi(v) : 0; }();
+                    static int chk_n = 0;
+                    cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+                    cudaStreamIsCapturing(s, &cst);
+                    const bool check = chk_n < chk && cst == cudaStreamCaptureStatusNone;
+                    const auto host = [&](const float* p, size_t n) { std::vector<float> v(n); cudaMemcpy(v.data(), p, n * 4, cudaMemcpyDeviceToHost); return v; };
+                    std::vector<std::vector<float>> was;
+                    const std::pair<const float*, size_t> outs[] = {{qkv, (size_t) T * C}, {V->q35_z, (size_t) T * Vd}, {alpha, (size_t) T * HV},
+                        {beta, (size_t) T * HV}, {Ly.gdn_state, state_n}, {Ly.gdn_conv, conv_n}, {V->q35_snap + (size_t) li * state_n, state_n},
+                        {V->q35_csnap + (size_t) li * conv_n, conv_n}, {V->mixer, (size_t) T * E}};
+                    if (check) {
+                        ++chk_n;
+                        cudaStreamSynchronize(s);
+                        const auto st0 = host(Ly.gdn_state, state_n), cs0 = host(Ly.gdn_conv, conv_n);
+                        gf::MvJob j[4];
+                        j[0] = {Ly.qkv.q, V->xq, V->x, qkv, nullptr, 1.0f, Ly.qkv.type, E, C};
+                        j[1] = {Ly.zg.q, V->xq, V->x, V->q35_z, nullptr, 1.0f, Ly.zg.type, E, Vd};
+                        j[2] = {Ly.alpha_w.q, V->xq, V->x, alpha, nullptr, 1.0f, Ly.alpha_w.type, E, HV};
+                        j[3] = {Ly.beta_w.q, V->xq, V->x, beta, nullptr, 1.0f, Ly.beta_w.type, E, HV};
+                        q4x_mvn(j, 4, T, s);
+                        q35::conv_rows(qkv, T, C, Ly.conv1d, g.d_conv, Ly.gdn_conv, rws, s, V->q35_csnap + (size_t) li * conv_n);
+                        q35::gdn_prep_gates(rws, T, C, HK, Sd, g.norm_eps, alpha, beta, Ly.dt_bias, Ly.ssm_a, HV, s);
+                        q35::gdn_core(Ly.gdn_state, rws, T, C, alpha, beta, Sd, HK, HV, false, g.norm_eps, nullptr, nullptr, V->q35_z,
+                                      Ly.ssm_norm, g.norm_eps, V->q35_y, V->q35_yq, s, V->q35_snap + (size_t) li * state_n);
+                        gf::MvJob o = {Ly.ssm_o.q, V->q35_yq, V->q35_y, V->mixer, nullptr, 1.0f, Ly.ssm_o.type, Vd, E};
+                        q4x_mvn(&o, 1, T, s);
+                        cudaStreamSynchronize(s);
+                        for (const auto& [p, n] : outs) was.push_back(host(p, n));
+                        cudaMemcpy(Ly.gdn_state, st0.data(), state_n * 4, cudaMemcpyHostToDevice);
+                        cudaMemcpy(Ly.gdn_conv, cs0.data(), conv_n * 4, cudaMemcpyHostToDevice);
+                        cudaDeviceSynchronize();   // (a copy from pageable memory may return before it has landed)
+                    }
+                    if (!q35::gdn_chain(a, s)) { err = "qwen4exp verify: the delta-net block"; return false; }
+                    if (check) {
+                        cudaStreamSynchronize(s);
+                        std::string line;
+                        const char* nm[] = {"qkv", "z", "alpha", "beta", "state", "conv", "state0", "conv0", "out"};
+                        for (size_t i = 0; i < was.size(); ++i) {
+                            const auto now = host(outs[i].first, outs[i].second);
+                            double d = 0.0, m = 0.0;
+                            for (size_t k = 0; k < now.size(); ++k) { d = std::max(d, (double) std::fabs(now[k] - was[i][k])); m = std::max(m, (double) std::fabs(was[i][k])); if (now[k] != now[k]) d = 1e30; }
+                            char b[64];
+                            std::snprintf(b, sizeof b, " %s %.1e", nm[i], m > 0 ? d / m : d);
+                            line += b;
+                        }
+                        std::fprintf(stderr, "gdn_chain check L%d T%d abort %llx:%s\n", il, T, q35::gdn_chain_abort(), line.c_str());
+                    }
+                    if (prof) F->mark("q4w_gdn");
+                    ++li;
+                } else {
                 gf::MvJob j[4];
                 j[0] = {Ly.qkv.q, V->xq, V->x, qkv, nullptr, 1.0f, Ly.qkv.type, E, C};
                 j[1] = {Ly.zg.q, V->xq, V->x, V->q35_z, nullptr, 1.0f, Ly.zg.type, E, Vd};
@@ -3531,6 +3713,7 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
                 if (!q4x_mvn(&o, 1, T, s)) { err = "qwen4exp verify: ssm_out"; return false; }
                 if (prof) F->mark("q4w_gdn");
                 ++li;
+                }
             } else {
                 gf::MvJob j[3];
                 j[0] = {Ly.aq.q, V->xq, V->x, V->q35_qf, nullptr, 1.0f, Ly.aq.type, E, 2 * HD};
@@ -3740,7 +3923,11 @@ bool Glm5Model::verify_part_q4x(const std::vector<int32_t>& toks, int64_t p0, st
         return false;
     const WSlot& ow = ws_map_.at("output.weight");
     gf::MvJob o = {ow.q, V->head_xq, V->head_x, V->logits, nullptr, 1.0f, ow.type, E, g.n_vocab};
-    if (gf::mvn_supported(ow.type)) {
+    // STRATA_Q4X_HEAD2=1: the window's logits through the drafter's 2-bit copy too - the 64 best rows exact, the others near
+    static const bool head2 = [] { const char* v = getenv("STRATA_Q4X_HEAD2"); return v != nullptr && std::atoi(v) != 0; }();
+    const void* h2 = head2 && strata::kernels::bias_active() == nullptr ? dfl_head2() : nullptr;
+    if (h2 != nullptr && gf::head2(h2, ow.type, ow.q, V->head_xq, E, g.n_vocab, T, V->logits, g.n_vocab, s)) {
+    } else if (gf::mvn_supported(ow.type)) {
         if (!q4x_mvn(&o, 1, T, s)) { err = "qwen4exp verify: output head"; return false; }
     } else {
         const size_t q8e = (size_t) (E / 32) * kQ8;
@@ -3864,7 +4051,11 @@ void Glm5Model::verify_rewind_q35(int64_t pos) {
         cudaMemcpyAsync(Ly.gdn_conv, V->q35_csnap + (size_t) li * conv_n, conv_n * sizeof(float), cudaMemcpyDeviceToDevice, s);
         if (kept > 0) {
             q35::conv_state_rows(V->q35_qkv + (size_t) li * TM * C, kept, C, g.d_conv, Ly.gdn_conv, s);
-            q35::gdn_scan(Ly.gdn_state, V->q35_rows + (size_t) li * TM * C, kept, C, V->q35_alpha + (size_t) li * TM * HV,
+            if (g.q4x && F->gdn_chain_st > 0 && T <= 8)
+                q35::gdn_chain_replay(Ly.gdn_state, V->q35_snap + (size_t) li * state_n, V->q35_rows + (size_t) li * TM * C,
+                                      V->q35_alpha + (size_t) li * TM * HV, V->q35_beta + (size_t) li * TM * HV, kept, s);
+            else
+                q35::gdn_scan(Ly.gdn_state, V->q35_rows + (size_t) li * TM * C, kept, C, V->q35_alpha + (size_t) li * TM * HV,
                           V->q35_beta + (size_t) li * TM * HV, Sd, HK, HV, V->q35_o, s);
         }
         ++li;

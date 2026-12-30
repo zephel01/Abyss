@@ -8033,8 +8033,8 @@ bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, c
     return true;
 }
 
-// ---- the output head through a 2-bit copy of its rows (Q8_0 heads whose width is a multiple of 512): every row's score
-// approximated from the copy, then the rows near a column's 64th best scored again by row_dot<8> - mv's own arithmetic, so
+// ---- the output head through a 2-bit copy of its rows (Q8_0 and Q6_K heads whose width is a multiple of 512): every row's score
+// approximated from the copy, then the rows near a column's 64th best scored again by row_dot - mv's own arithmetic, so
 // those logits are the whole head's bits.  The sampler's list (<= 64) and the argmax come from them; the other rows keep
 // their approximate score.  Adapted from Basalt (MIT, third_party/basalt): the copy's fit and tile layout from
 // include/basalt/kernels/head_proxy.cuh, the histogram's cutoff from src/kernels/cuda/mx_vhead.cu; changed: every row's
@@ -8053,17 +8053,36 @@ struct HpScratch {   // left zeroed (hist, done) by the scoring's last block
 __device__ __forceinline__ int hp_level(float w, float sh) {
     return sh == 0.0f ? 2 : min(3, max(0, (int) floorf(w / sh + 2.0f)));
 }
+// weights 32 i .. 32 i + 31 of the head's rows as floats: Q8_0, or Q6_K (ggml's dequantize_row_q6_K: a scale a 16)
+template<int TY>
+__device__ __forceinline__ void hp_weights(const void* q, long long i, float* w) {
+    if constexpr (TY == 8) {
+        const block_q8_0* b = (const block_q8_0*) q + i;
+        const float d = __half2float(b->d);
+        for (int l = 0; l < 32; ++l) w[l] = d * (float) b->qs[l];
+    } else {
+        const block_q6_K* b = (const block_q6_K*) q + i / 8;
+        const int g = (int) (i % 8), half = g / 4, part = g % 4;   // (128 values a half: ql[64], qh[32]; part: which 2 bits)
+        const uint8_t* ql = b->ql + half * 64 + (part & 1) * 32;
+        const uint8_t* qh = b->qh + half * 32;
+        const float d = __half2float(b->d);
+        for (int l = 0; l < 32; ++l) {
+            const int lo = part < 2 ? ql[l] & 15 : ql[l] >> 4, hi = (qh[l] >> (2 * part)) & 3;
+            w[l] = d * (float) b->scales[2 * g + l / 16] * (float) ((lo | (hi << 4)) - 32);
+        }
+    }
+}
 // a thread a 32-weight group: four levels at the best of six steps, the scale then half unshrunk (sqrt(|w|^2 / <w, w^>))
-__global__ void hp_pack_kernel(const block_q8_0* __restrict__ q, long long n, int nb, uint32_t* __restrict__ wq,
+template<int TY>
+__global__ void hp_pack_kernel(const void* __restrict__ q, long long n, int nb, uint32_t* __restrict__ wq,
                                uint16_t* __restrict__ sc) {
     const long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n * nb) return;
     const long long row = i / nb;
     const int g = (int) (i % nb);
-    const block_q8_0* b = q + i;
-    const float d = __half2float(b->d);
     float w[32], amax = 1e-9f;
-    for (int l = 0; l < 32; ++l) { w[l] = d * (float) b->qs[l]; amax = fmaxf(amax, fabsf(w[l])); }
+    hp_weights<TY>(q, i, w);
+    for (int l = 0; l < 32; ++l) amax = fmaxf(amax, fabsf(w[l]));
     float best_s = amax / 1.5f, best_e = INFINITY;
     for (int t = 0; t < 6; ++t) {
         const float st = amax / 1.5f * (1.0f - 0.1f * (float) t), sh = __half2float(__float2half(st));
@@ -8185,8 +8204,9 @@ __global__ void __launch_bounds__(128) hp_score_kernel(const uint4* __restrict__
         if (lane == 0) hs->thr[t] = bin > 0 ? (float) (bin - HP_BINS / 2) / HP_BIN - HP_DELTA : -INFINITY;
     }
 }
-// the rows at or above their column's cutoff by row_dot<8>, a warp a row; a block takes every gridDim-th group of 4 rows
+// the rows at or above their column's cutoff by row_dot<TY>, a warp a row; a block takes every gridDim-th group of 4 rows
 // (the frequent tokens sit together at the front of the vocabulary)
+template<int TY>
 __global__ void __launch_bounds__(512) hp_rescore_kernel(const uint8_t* __restrict__ w, const block_q8_1* __restrict__ x,
                                                          float* __restrict__ y, long long ld, int n_in, int n_rows, int T,
                                                          HpScratch* __restrict__ hs, int stat) {
@@ -8194,7 +8214,7 @@ __global__ void __launch_bounds__(512) hp_rescore_kernel(const uint8_t* __restri
     __shared__ int cnt;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, n4 = n_rows / 4;
     STRATA_PDL_ENTRY();
-    const size_t rb = rbytes<8>(n_in);
+    const size_t rb = rbytes<TY>(n_in);
     for (int t = 0; t < T; ++t) {
         const float th = __ldcg(&hs->thr[t]);
         float* yt = y + (size_t) t * ld;
@@ -8218,7 +8238,7 @@ __global__ void __launch_bounds__(512) hp_rescore_kernel(const uint8_t* __restri
             const int n = cnt;
             for (int i = warp; i < n; i += 16) {
                 const int row = list[i];
-                const float s = row_dot<8>(w + (size_t) row * rb, x + (size_t) t * (n_in / 32), n_in, lane);
+                const float s = row_dot<TY>(w + (size_t) row * rb, x + (size_t) t * (n_in / 32), n_in, lane);
                 if (lane == 0) yt[row] = s;
             }
             if (stat && tid == 0 && n) atomicAdd(&hs->n_rows[t], (unsigned) n);
@@ -8231,18 +8251,20 @@ size_t hp_tiles(long long n) { return (size_t) (n + 31) / 32; }
 }  // namespace
 
 bool head2_supported(int type, int n_in, long long n) {
-    return type == 8 && (n_in == 2048 || n_in == 2560 || n_in == 3072 || n_in == 4096) && n % 4 == 0;
+    return (type == 8 || type == 14) && (n_in == 2048 || n_in == 2560 || n_in == 3072 || n_in == 4096) && n % 4 == 0;
 }
 size_t head2_bytes(int n_in, long long n) { return hp_tiles(n) * (size_t) (n_in / 64) * 32 * 20 + sizeof(HpScratch); }
-bool head2_pack(const void* q8, int n_in, long long n, void* copy, cudaStream_t s) {
+bool head2_pack(int type, const void* w, int n_in, long long n, void* copy, cudaStream_t s) {
     const size_t lv = hp_tiles(n) * (size_t) (n_in / 64) * 32 * 16;
     cudaMemsetAsync(copy, 0, head2_bytes(n_in, n), s);
-    hp_pack_kernel<<<(unsigned) ((n * (n_in / 32) + 255) / 256), 256, 0, s>>>((const block_q8_0*) q8, n, n_in / 32,
-                                                                            (uint32_t*) copy, (uint16_t*) ((char*) copy + lv));
+    const unsigned blocks = (unsigned) ((n * (n_in / 32) + 255) / 256);
+    uint16_t* sc = (uint16_t*) ((char*) copy + lv);
+    if (type == 14) hp_pack_kernel<14><<<blocks, 256, 0, s>>>(w, n, n_in / 32, (uint32_t*) copy, sc);
+    else hp_pack_kernel<8><<<blocks, 256, 0, s>>>(w, n, n_in / 32, (uint32_t*) copy, sc);
     launch_check("head2_pack");
     return true;
 }
-bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s) {
+bool head2(const void* copy, int type, const void* w, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s) {
     if (T < 1 || T > HP_COLS) return false;
     static const int stat = getenv("STRATA_NC_HEAD2_STAT") != nullptr;
     const size_t tiles = hp_tiles(n), lv = tiles * (size_t) (n_in / 64) * 32 * 16;
@@ -8255,8 +8277,8 @@ bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, in
     if (n_in == 3072) { HP_W(96) } else if (n_in == 4096) { HP_W(128) } else if (n_in == 2560) { HP_W(80) } else { HP_W(64) }
 #undef HP_W
 #undef HP_T
-    pdl_launch(hp_rescore_kernel, dim3((unsigned) ((n / 4 + 511) / 512)), dim3(512), 0, s, (const uint8_t*) q8, x, y, ld, n_in, n, T,
-               hs, stat);
+    pdl_launch(type == 14 ? hp_rescore_kernel<14> : hp_rescore_kernel<8>, dim3((unsigned) ((n / 4 + 511) / 512)), dim3(512), 0, s,
+               (const uint8_t*) w, x, y, ld, n_in, n, T, hs, stat);
     launch_check("head2");
     if (stat) {
         static int k = 0;
@@ -8273,8 +8295,8 @@ bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, in
 #else
 bool head2_supported(int, int, long long) { return false; }
 size_t head2_bytes(int, long long) { return 0; }
-bool head2_pack(const void*, int, long long, void*, cudaStream_t) { return false; }
-bool head2(const void*, const void*, const void*, int, int, int, float*, long long, cudaStream_t) { return false; }
+bool head2_pack(int, const void*, int, long long, void*, cudaStream_t) { return false; }
+bool head2(const void*, int, const void*, const void*, int, int, int, float*, long long, cudaStream_t) { return false; }
 #endif
 
 // strata/kernels/module_warm.hpp: this file's module loaded now (CUDA's lazy loading: else at its first launch)

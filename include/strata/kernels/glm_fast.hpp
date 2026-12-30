@@ -518,8 +518,8 @@ bool argmax_cols(const float* x, int n, size_t ld, int T, int* out, float* mx, c
 /// the others approximate ones - for the argmax and the sampler's list of at most 64, no bias set active.  false: not run
 bool head2_supported(int type, int n_in, long long n);
 size_t head2_bytes(int n_in, long long n);
-bool head2_pack(const void* q8, int n_in, long long n, void* copy, cudaStream_t s);
-bool head2(const void* copy, const void* q8, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s);
+bool head2_pack(int type, const void* w, int n_in, long long n, void* copy, cudaStream_t s);
+bool head2(const void* copy, int type, const void* w, const void* xq, int n_in, int n, int T, float* y, long long ld, cudaStream_t s);
 
 
 }  // namespace strata::kernels::glmf

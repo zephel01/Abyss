@@ -7,6 +7,18 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.324 - 2026-12-30
+
+**Qwen4-35B-A3B writes 12% faster on the upper NVIDIA RTX 50 cards, and a setting chooses between speed and the earlier rounding.**
+- Qwen4-35B-A3B UD-Q4_K_XL (unsloth) with the DFlash 2 drafter, RTX 5090 + Ryzen 9 9950X, through the server, six answers of 512 tokens, geometric mean: 438 -> 489 tok/s (chat 354 -> 424, code 520 -> 584, JSON 566 -> 645,
+  an edit 794 -> 887; one Japanese prompt 259 -> 296, the other 330 -> 325: its new wording is drafted less well). Without drafts ~263 -> ~302. Reading prompts is unchanged (~20,000 tok/s).
+- A delta-net layer's projections, convolution, recurrence and output run in one GPU launch (`STRATA_Q4X_GDN_CHAIN`), and so does each hyper-connection read (`STRATA_Q4X_HC_CHAIN`, 364 MB more VRAM; off by itself when less than
+  1 GiB would stay free). The drafter picks its tokens with a 2-bit copy of the output head (`STRATA_Q4X_DFLASH_HEAD2`). Cards of compute capability 12 with 64 SMs or more; only the RTX 5090 was measured. AMD and older NVIDIA cards
+  keep the launches they had.
+- New: `STRATA_ROUNDING`. `fast` (default) uses the fastest kernels; `compat` rounds as v1.3.323 did, at its speed - six greedy answers were identical to v1.3.323's. With `fast` answers can differ in wording from v1.3.323's; the
+  quality measured the same (perplexity 4.1361 with both over 11,199 tokens), answers are the same with and without drafts, and a phrase hidden in prompts of 19,000, 36,000 and 56,000 tokens was found.
+- Greedy answers of Qwen3.8-Flash-Next, Qwen3.8-27B, Ornith-1.5-35B, Nemotron Cascade-3, GigaChat4, NemoChonk-Flash and Gemma 4 were identical to v1.3.323's. AMD: compiled, not run. Parts are adapted from Basalt (MIT, `third_party/basalt`).
+
 ## v1.3.323 - 2026-12-30
 
 **Mistral 5 Nano (NemoChonk-Nano) reads long prompts twice as fast and writes 34% faster (NVIDIA RTX 50 series); DeepSeek V4.1 Flash 1214 from ISTA-DASLab's GSQ-RCO files.**

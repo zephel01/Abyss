@@ -256,7 +256,7 @@ STRATA_NC_WIN_ROUTES  # src/core/dsv4_verify.cu
 STRATA_NC_WIN_ROWS  # src/core/dsv4_verify.cu
 STRATA_NH_OWN_TAIL  # src/core/glm_prefill.cu
 STRATA_NH_PREFILL  # src/core/glm_prefill.cu
-STRATA_NH_Q8F  # src/core/nemotron_fast_path.cu
+STRATA_NH_Q8F  # src/core/dsv4_verify.cu
 STRATA_NO_AVXVNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_NO_IQ256  # src/kernels/cpu/lane_q81.cpp
 STRATA_NO_IQ4NL  # src/kernels/cpu/native_expert.cpp
@@ -295,11 +295,15 @@ STRATA_Q35_DFLASH_TRACE  # src/program/generate.cpp
 STRATA_Q35_GDN_NW  # src/kernels/cuda/qwen35_fast.cu
 STRATA_Q35_GDN_STEP  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_ARGMAX_MB  # src/core/glm_fast_path.cu
+STRATA_Q4X_CHAIN_SMS  # src/kernels/cuda/gdn_chain.cu
 STRATA_Q4X_DENSE  # src/core/qwen35_fast_path.cu
 STRATA_Q4X_DFLASH_DUMP  # src/core/dflash2.cu
 STRATA_Q4X_DFLASH_LAZY  # src/core/dflash2.cu
 STRATA_Q4X_DFLASH_MASK  # src/core/dflash2.cu
+STRATA_Q4X_GDN_CHAIN_CHECK  # src/core/dsv4_verify.cu
 STRATA_Q4X_GDN_MID_CHECK  # src/core/qwen35_fast_path.cu
+STRATA_Q4X_HC_CHAIN_CHECK  # src/core/dsv4_verify.cu
+STRATA_Q4X_HEAD2  # src/core/dsv4_verify.cu
 STRATA_Q4X_MTP_DUMP  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_EH  # src/core/q4x_drafter.cu
 STRATA_Q4X_MTP_FULLHEAD  # src/core/q4x_drafter.cu
