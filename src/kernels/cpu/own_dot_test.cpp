@@ -229,6 +229,29 @@ void run_known_answers(bool g) {
                     "Q8_0 activation pinned ggml ties");
     }
 
+    // A block whose largest magnitude is negative exercises signed codes and the same
+    // away-from-zero/RNE tie rules without any positive maximum.
+    std::fill(x.begin(), x.end(), 0.f);
+    x[0] = -127.f; x[1] = -63.5f; x[2] = -2.5f; x[3] = -0.5f; x[4] = -1.5f;
+    std::vector<int> neg_ref(32, 0), neg_own(32, 0);
+    neg_ref[0] = neg_own[0] = -127;
+    neg_ref[1] = neg_own[1] = -64;
+    neg_ref[2] = -3; neg_own[2] = -2;
+    neg_ref[3] = -1; neg_own[3] = 0;
+    neg_ref[4] = neg_own[4] = -2;
+    std::fill(ref.begin(), ref.end(), 0);
+    std::fill(own.begin(), own.end(), 0);
+    q8_traits->from_float_ref(x.data(), ref.data(), 32);
+    kc::own_quant_act(qt::Q8_0, x.data(), own.data(), 32);
+    known_check(ref == q8_expected(0x3C00, neg_ref), "Q8_0 negative-max reference ties away from zero");
+    known_check(own == q8_expected(0x3C00, neg_own), "Q8_0 negative-max activation ties to even");
+    if (g) {
+        known_check(kc::ggml_base_q8_0_ref(x.data(), gg.data(), 32) &&
+                    gg == q8_expected(0x3C00, neg_ref), "Q8_0 negative-max reference pinned ggml");
+        known_check(kc::ggml_cpu_quant(qt::Q8_0, x.data(), gg.data(), 32) &&
+                    gg == q8_expected(0x3C00, neg_own), "Q8_0 negative-max activation pinned ggml");
+    }
+
     std::fill(x.begin(), x.end(), 0.f);
     x[1] = -0.f;
     std::fill(ref.begin(), ref.end(), 0);
@@ -323,8 +346,10 @@ void run_known_answers(bool g) {
     std::vector<uint8_t> bad8 = w8;
     put16h(bad8.data() + 34, 0x3C00);                                // wrong scale: 1/2 -> 1, answer -2 -> 4
     const float bad8_dot = kc::own_dot(qt::Q8_0, 96, bad8.data(), a8.data());
-    negative_check(float_bits(bad8_dot) == float_bits(4.f) && float_bits(bad8_dot) != float_bits(-2.f),
-                   "wrong Q8_0 scale changes the known answer");
+    const float bad8_fast = kc::own_dot_fast(qt::Q8_0, 96, bad8.data(), a8.data());
+    negative_check(float_bits(bad8_dot) == float_bits(4.f) && float_bits(bad8_dot) != float_bits(-2.f) &&
+                   float_bits(bad8_fast) == float_bits(4.f) && float_bits(bad8_fast) != float_bits(-2.f),
+                   "wrong Q8_0 scale changes portable and fast known answer");
 
     // Q2_0 dot over three 64-value blocks (six activation blocks): 72 + 0 + 64 = 136.
     std::vector<uint8_t> w2(3 * 18, 0), a2(6 * 34, 0);
@@ -342,8 +367,10 @@ void run_known_answers(bool g) {
     std::vector<uint8_t> bad2 = w2;
     put16h(bad2.data() + 36, 0x3C00);                                // wrong scale: 1/2 -> 1, answer 136 -> 200
     const float bad2_dot = kc::own_dot(qt::Q2_0, 192, bad2.data(), a2.data());
-    negative_check(float_bits(bad2_dot) == float_bits(200.f) && float_bits(bad2_dot) != float_bits(136.f),
-                   "wrong Q2_0 scale changes the known answer");
+    const float bad2_fast = kc::own_dot_fast(qt::Q2_0, 192, bad2.data(), a2.data());
+    negative_check(float_bits(bad2_dot) == float_bits(200.f) && float_bits(bad2_dot) != float_bits(136.f) &&
+                   float_bits(bad2_fast) == float_bits(200.f) && float_bits(bad2_fast) != float_bits(136.f),
+                   "wrong Q2_0 scale changes portable and fast known answer");
 
     // Q4_0 dot uses the same hand-packed nibbles as the dequant vector: -46 in lane 0 and -32 in lane 4.
     std::vector<uint8_t> a4(34, 0);
@@ -353,8 +380,10 @@ void run_known_answers(bool g) {
     std::vector<uint8_t> bad4 = q4;
     put16h(bad4.data(), 0x4000);                                     // wrong scale: 1 -> 2, answer -78 -> -156
     const float bad4_dot = kc::own_dot(qt::Q4_0, 32, bad4.data(), a4.data());
-    negative_check(float_bits(bad4_dot) == float_bits(-156.f) && float_bits(bad4_dot) != float_bits(-78.f),
-                   "wrong Q4_0 scale changes the known answer");
+    const float bad4_fast = kc::own_dot_fast(qt::Q4_0, 32, bad4.data(), a4.data());
+    negative_check(float_bits(bad4_dot) == float_bits(-156.f) && float_bits(bad4_dot) != float_bits(-78.f) &&
+                   float_bits(bad4_fast) == float_bits(-156.f) && float_bits(bad4_fast) != float_bits(-78.f),
+                   "wrong Q4_0 scale changes portable and fast known answer");
 }
 
 const int kTypes[] = {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 40, 41, 42};
