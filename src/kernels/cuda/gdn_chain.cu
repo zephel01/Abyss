@@ -1825,7 +1825,7 @@ bool gdn_chain(const GdnChain& a, cudaStream_t s) {
     p.qkv = a.qkv; p.z = a.z; p.bo = a.out; p.abv = d.abv; p.cnt = d.cnt;
     p.out = 1; p.in_place = 1; p.ab_q8 = a.ab_type == 8;
     p.hist = a.hist; p.save = a.save; p.hsave = a.hsave;
-    CUtensorMap m;
+    alignas(128) CUtensorMap m;   // (as hc_chain.cu: MSVC drops the type's own)
     if (!tmap_2d(&m, a.state, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, (uint64_t) R_HV * S, S, (uint64_t) R_HV * S * 4, S, S)) return false;
     std::memcpy(&p.stm, &m, sizeof m);
     // (the launches of a window alternate between two counter sets, each clearing the next one's; the first clears both)
