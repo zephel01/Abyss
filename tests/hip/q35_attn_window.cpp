@@ -80,6 +80,52 @@ int main() {
     std::printf("parity: %s, the largest difference %.3g of the row scale\n",
                 bad ? "FAIL" : "ok (a token and windows of 2-8 rows, positions 0-40000)", worst_all);
 
+    // the prompt's kernel for the smaller groups (6 / 8 / 12 heads a KV head: attn_prompt_tcg_kernel), over more rows than a
+    // block takes, against the FP32 windows of up to 8 rows
+    float worst_g = 0.0f;
+    int bad_g = 0;
+    for (const int G : {6, 8, 12}) {
+        const int H = G * kHkv, TG = 45;
+        std::vector<float> qg((size_t) TG * H * kD), a(qg.size()), b(qg.size());
+        for (auto& x : qg) x = nd(rng);
+        float *dqg = nullptr, *dag = nullptr, *dbg = nullptr;
+        CHECK(hipMalloc(&dqg, qg.size() * 4));
+        CHECK(hipMalloc(&dag, qg.size() * 4));
+        CHECK(hipMalloc(&dbg, qg.size() * 4));
+        CHECK(hipMemcpy(dqg, qg.data(), qg.size() * 4, hipMemcpyHostToDevice));
+        for (const int64_t p0 : {0LL, 1LL, 31LL, 127LL, 1000LL, 5000LL, 20000LL}) {
+            for (const int T : {1, 7, 16, 17, TG}) {
+                q35::attn_prompt(dqg, k16, v16, H, kHkv, kD, p0, T, scale, dag, nullptr);
+                for (int t = 0; t < T; t += kRows)
+                    q35::attn_window(dqg + (size_t) t * H * kD, k16, v16, H, kHkv, kD, p0 + t, std::min(kRows, T - t), scale,
+                                     dpart, dbg + (size_t) t * H * kD, nullptr);
+                CHECK(hipDeviceSynchronize());
+                const size_t n = (size_t) T * H * kD;
+                CHECK(hipMemcpy(a.data(), dag, n * 4, hipMemcpyDeviceToHost));
+                CHECK(hipMemcpy(b.data(), dbg, n * 4, hipMemcpyDeviceToHost));
+                float worst = 0.0f;
+                for (size_t i0 = 0; i0 < n; i0 += kD) {
+                    float sc = 1e-6f;
+                    for (int d = 0; d < kD; ++d) sc = std::max(sc, std::fabs(b[i0 + d]));
+                    for (int d = 0; d < kD; ++d) {
+                        const float e = std::fabs(a[i0 + d] - b[i0 + d]) / sc;
+                        worst = e <= worst ? worst : e;   // (a NaN stays)
+                    }
+                }
+                worst_g = worst <= worst_g ? worst_g : worst;
+                if (!(worst < tol)) {
+                    std::printf("group %d p0 %lld T %d: relative difference %.3g\n", G, (long long) p0, T, worst);
+                    ++bad_g;
+                }
+            }
+        }
+        hipFree(dqg);
+        hipFree(dag);
+        hipFree(dbg);
+    }
+    std::printf("prompt groups of 6 / 8 / 12: %s, the largest difference %.3g of the row scale\n", bad_g ? "FAIL" : "ok", worst_g);
+    bad += bad_g;
+
     // times at the positions a long answer reaches: a single token (attn_decode) and windows of 2-4 rows
     for (const int64_t p0 : {300LL, 2000LL, 20000LL, 57600LL, 115000LL}) {
         std::printf("p0 %6lld:", (long long) p0);

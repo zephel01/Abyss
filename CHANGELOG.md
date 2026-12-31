@@ -9,6 +9,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+- **AMD: long prompts of MiniCPM-o 5.5 are read up to 2.7 times faster** (Radeon AI PRO R9700, Q4_K_M: 31K tokens 21.4 -> 7.8 s, 5K 1.3 -> 0.9 s). The prompt's attention for models with fewer than 16
+  query heads a KV head now runs on the GPU's matrix instructions by default; `STRATA_Q35_PATTN=1` brings back the FP32 kernel. NVIDIA is unchanged.
+
 ## v1.3.328 - 2026-12-31
 
 **Qwen4-35B-A3B writes about 6% faster on an RTX 5090.**
