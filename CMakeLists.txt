@@ -1494,10 +1494,17 @@ if(STRATA_BUILD_TESTS)
     target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)
     add_test(NAME expert_multi_test COMMAND expert_multi_test)
     set_tests_properties(expert_multi_test PROPERTIES SKIP_RETURN_CODE 77)
+
+    # Deterministic pack-free VNNI parity and pool job-accounting checks (no model or pack required).
+    add_executable(expert_synthetic_test src/kernels/cpu/expert_synthetic_test.cpp)
+    target_link_libraries(expert_synthetic_test PRIVATE strata_kernels_cpu)
+    add_test(NAME expert_synthetic_test COMMAND expert_synthetic_test)
+    set_tests_properties(expert_synthetic_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endif()
 
   # own_dot_test: the own GGUF arithmetic (qtypes.cpp, own_dot*.cpp) against ggml's, bit for bit (STRATA_GGML=ON;
-  # without ggml: the AVX2 build against the portable one).  --bench: one-row timings, own vs ggml-cpu
+  # without ggml: independent known answers plus the AVX2 build against the portable one).
+  # --bench: one-row timings, own vs ggml-cpu
   add_executable(own_dot_test src/kernels/cpu/own_dot_test.cpp)
   target_link_libraries(own_dot_test PRIVATE strata_kernels_cpu)
   add_test(NAME own_dot_test COMMAND own_dot_test)
