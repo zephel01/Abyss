@@ -185,6 +185,8 @@ Tencent's Hy4-flash (beta, NVIDIA, one GPU; images too from v1.3.277; [Hy4-flash
 ./setup-deepseek.sh --model hy4 --download-model         # Hy4-flash-32G96G-0000{1,2}-of-00002.gguf (92.9 GB)
 ```
 
+Xing4.1-Flash, its successor (beta, the same limits; [Xing4.1-Flash](#xing41-flash-beta)): `--model xing41-flash`, 32G96G (91.4 GB) or 32G128G (116.8 GB) by the PC's RAM.
+
 XingChen-AGI's Xing4.1-Preview (beta, NVIDIA, one GPU, text only; [Xing4.1-Preview](#xing41-preview-beta)): our 32G96G
 GGUF for a 32 GB GPU + 96 GB RAM, a 32,768 context, the model card's sampling (temperature 0.8, top_p 0.95) and V4.1's
 RAM tier (RAM - 34 GB: 60 on 94 GB, 89 on 123 GB):
@@ -2645,6 +2647,18 @@ Ling-3.2-air; `STRATA_LING_MTP` does not apply. NVIDIA, one GPU. What was measur
 It is slow - 4-5 tok/s on an RTX 5090 with a 60 GB RAM tier - and made for 192 GB of RAM; send `"reasoning_effort": "low"`, or it
 thinks at full effort. One conversation at a time, text only, no drafts, NVIDIA only. What was measured, and the skip's cost:
 [MODELS](MODELS.md#glm-54-beta).
+
+## Xing4.1-Flash (beta)
+
+XingChen-AGI's [Xing4.1-Flash](https://huggingface.co/XingChen-AGI/Xing4.1-Flash) (Apache-2.0, 285B with 17B active) has the shape of Xing4.1-Preview below, with **IndexShare**:
+12 of its 45 layers have a DSA indexer of their own, and the other 33 attend the positions the last of those chose (GGUF key `deepseek32.attention.indexer.types`).
+`./setup-deepseek.sh --model xing41-flash` sets up one of our two GGUFs ([zephel01/Xing4.1-Flash-GGUF](https://huggingface.co/zephel01/Xing4.1-Flash-GGUF), made from the official checkpoint), the one that suits the PC's RAM; `--quant` picks the other:
+
+- `32G96G` (91.4 GB, IQ2_XS experts): speed, for a 32 GB GPU + 96 GB RAM.
+- `32G128G` (116.8 GB, IQ3_XXS experts): quality, for a 32 GB GPU + 128 GB RAM.
+
+Everything but the routed experts is Q8_0. Measured on an RTX 5090 + 192 GB of DDR5-5200; the numbers are in [MODELS](MODELS.md#xing41-flash-beta). Sampling, thinking on / off and the limits
+(one GPU, NVIDIA only, one conversation, text only, no tool calls, a 32K context, `STRATA_DS32_MTP=1` opt-in) are Xing4.1-Preview's.
 
 ## Xing4.1-Preview (beta)
 

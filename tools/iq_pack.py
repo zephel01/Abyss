@@ -477,7 +477,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
             # a trailing ne3 of 1 adds no bytes: some converters write glm5-next's conv weights as
             # [4, 1, 8192, 1] instead of [4, 1, 8192], and index_shape packs both as (4, 8192)
             dims = len(t.shape) - (len(t.shape) == 4 and int(t.shape[3]) == 1)
-            if arch in ("nemochonk", "muse-glimmer", "nemotron_h_moe", "llama"):
+            if arch in ("nemochonk", "muse-glimmer", "nemotron_h_moe", "llama", "qwen4exp"):
                 # (the third-party files - llama-quantize's output - write every re-typed tensor with 4 dimensions,
                 # [3, 1, 1, 1] for a [3]: the trailing 1s add no bytes and the row records the shape without them)
                 while len(t.shape) > 1 and int(t.shape[-1]) == 1:

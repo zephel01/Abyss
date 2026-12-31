@@ -843,6 +843,16 @@ attention のスコアが +-746 まで行くため）。速度: RTX 5090、全�
 日本語 約 355（[MANUAL](MANUAL.ja.md#nemotron-labs-cascade-3-30b-a3bベータ)）。サーバー経由で、日本語の回答、思考のオン / オフ、
 ツールの往復は合格。まだのもの: RAM のエキスパート（CPU レーン）、2 枚目の GPU、会話スロット。
 
+### Xing4.1-Flash（ベータ）
+
+Xing4.1-Preview と同じ形に IndexShare を加えたもの（45 層のうち 12 層が位置を選び、33 層がそれを使い回す）。KL と top-1 は私たちの Q8_0 変換との比較で、1,199 トークンずつの 4 つの文章（日本語と英語、そのままとチャット形式）。
+質問は日本語の事実 24 問とコード 10 問（温度 0、思考なし、1 回）。速度は RTX 5090、DDR5-5200 192 GB、RAM 段 60 / 105 GB、512 トークン、6 種類のプロンプト。[MANUAL](MANUAL.ja.md#xing41-flashベータ)。
+
+| ファイル（[zephel01/Xing4.1-Flash-GGUF](https://huggingface.co/zephel01/Xing4.1-Flash-GGUF)、`--model xing41-flash`） | サイズ | 品質 | 速度 | 用途 |
+| --- | ---: | --- | --- | --- |
+| `32G96G`（エキスパートは IQ2_XS、ほかは Q8_0） | 91.4 GB | KL 0.695、top-1 68.5%。事実 18 / 24、コード 8 / 10。合言葉は 6 回中 1 回外れ（16K） | 生成 34〜41 tok/s、プロンプト 1,399〜1,648 | 速度優先。GPU 32 GB + RAM 96 GB |
+| `32G128G`（エキスパートは IQ3_XXS、ほかは Q8_0） | 116.8 GB | KL 0.255、top-1 80.7%。事実 21 / 24、コード 9 / 10。合言葉 3 / 3 | 生成 23〜28 tok/s、プロンプト 1,270〜1,680 | 精度優先。GPU 32 GB + RAM 128 GB |
+
 ### Xing4.1-Preview（ベータ）
 
 XingChen-AGI の Xing4.1-Preview（Apache-2.0、全体 285B・動くのは 17B。GGUF のアーキテクチャ `deepseek32`）: 形は DeepSeek V3.2 と

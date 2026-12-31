@@ -186,6 +186,8 @@ Tencent の Hy4-flash（ベータ、NVIDIA、GPU 1 枚。v1.3.277 から画像�
 ./setup-deepseek.sh --model hy4 --download-model         # Hy4-flash-32G96G-0000{1,2}-of-00002.gguf（92.9 GB）
 ```
 
+後継の Xing4.1-Flash（ベータ、制限は同じ。[Xing4.1-Flash](#xing41-flashベータ)）: `--model xing41-flash`。PC の RAM に合わせて 32G96G（91.4 GB）か 32G128G（116.8 GB）。
+
 XingChen-AGI の Xing4.1-Preview（ベータ、NVIDIA、GPU 1 枚、テキストだけ。[Xing4.1-Preview](#xing41-previewベータ)）: GPU 32 GB +
 RAM 96 GB 向けの私たちの 32G96G の GGUF。文脈は 32,768、サンプリングはモデルカードの値（temperature 0.8、top_p 0.95）、RAM 段は
 V4.1 と同じ（RAM − 34 GB。94 GB で 60、123 GB で 89）:
@@ -2519,6 +2521,18 @@ Ling-3.2-air と同じように使えます。`STRATA_LING_MTP` は効きませ�
 遅いモデルで、RTX 5090 + RAM 層 60 GB では 4〜5 tok/s です。RAM 192 GB の PC 向けです。`"reasoning_effort": "low"` を付けないと、
 最大の量で考えます。会話は 1 つずつ、テキストのみ、ドラフトなし、NVIDIA のみ。計測の結果と、飛ばす設定の影響は
 [MODELS](MODELS.ja.md#glm-54ベータ) にあります。
+
+## Xing4.1-Flash（ベータ）
+
+XingChen-AGI の [Xing4.1-Flash](https://huggingface.co/XingChen-AGI/Xing4.1-Flash)（Apache-2.0、全体 285B・動くのは 17B）は、下の Xing4.1-Preview と同じ形に **IndexShare** を加えたものです。
+45 層のうち 12 層だけが自分の DSA インデクサを持ち、残りの 33 層は直前のその層が選んだ位置を使います（GGUF のキーは `deepseek32.attention.indexer.types`）。
+`./setup-deepseek.sh --model xing41-flash` で、私たちの 2 つの GGUF（[zephel01/Xing4.1-Flash-GGUF](https://huggingface.co/zephel01/Xing4.1-Flash-GGUF)。公式のチェックポイントから作成）のうち、PC の RAM に合うほうが入ります。`--quant` でもう一方を選べます。
+
+- `32G96G`（91.4 GB、エキスパートは IQ2_XS）: 速度優先。GPU 32 GB + RAM 96 GB 向け。
+- `32G128G`（116.8 GB、エキスパートは IQ3_XXS）: 精度優先。GPU 32 GB + RAM 128 GB 向け。
+
+routed エキスパート以外はすべて Q8_0 です。RTX 5090 + DDR5-5200 192 GB で計測しました。数値は [MODELS](MODELS.ja.md#xing41-flashベータ) にあります。サンプリング、思考のオン／オフ、制限
+（GPU 1 枚、NVIDIA のみ、会話は 1 つずつ、テキストのみ、ツール呼び出しなし、文脈 32K、`STRATA_DS32_MTP=1` は希望するときだけ）は Xing4.1-Preview と同じです。
 
 ## Xing4.1-Preview（ベータ）
 

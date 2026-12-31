@@ -2199,6 +2199,25 @@ class Hy4(unittest.TestCase):
         self.assertNotIn("memory", fail.call_args.args[1])
 
 
+class Xing41Flash(unittest.TestCase):
+    """--model xing41-flash (zephel01's own GGUFs of Xing4.1-Flash): one repo, a folder a PC size, the size by the RAM."""
+
+    def test_the_entry(self):
+        m = A.MODELS["xing41-flash"]
+        self.assertEqual((m["quant"], m["quants"], m["context"], m["pack_args"]), ("32G96G", ("32G96G", "32G128G"), 32768, []))
+        self.assertTrue(m["nvidia_only"])
+        self.assertIn("xing41-flash", A.XING41_KEYS)
+        for q, v in m["variants"].items():
+            self.assertEqual((v["repo"], v["folder"], v["prefix_file"]),
+                             ("zephel01/Xing4.1-Flash-GGUF", q, f"Xing4.1-Flash-{q}-"))
+
+    def test_the_size_by_the_ram(self):
+        for vram, ram, q, fits in ((32.0, 94.0, "32G96G", True), (32.0, 124.0, "32G128G", True), (31.8, 188.0, "32G128G", True),
+                                   (24.0, 62.0, "32G96G", False)):
+            got = A.fit_quant("xing41-flash", vram, ram)
+            self.assertEqual((got["quant"], got["fits"]), (q, fits))
+
+
 class Xing41(unittest.TestCase):
     """--model xing41 (XingChen-AGI's Xing4.1-Preview, zephel01's 32G96G GGUF, BETA): the entry, the two shards by their
     prefix (the imatrix file beside them skipped), a plain mirror of the repo linked with nothing downloaded, the config

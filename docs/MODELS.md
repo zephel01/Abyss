@@ -868,6 +868,16 @@ drafter (`--dflash`) writes ahead, the same answers: code 352 -> 461 tok/s, JSON
 Japanese ~355 ([MANUAL](MANUAL.md#nemotron-labs-cascade-3-30b-a3b-beta)). Through the server: a Japanese answer, thinking on and off,
 a tool round trip pass. Not yet: the experts in RAM (CPU lane), a second GPU, conversation slots.
 
+### Xing4.1-Flash (beta)
+
+Xing4.1-Preview's shape with IndexShare (12 of 45 layers choose the positions, 33 reuse them). KL and top-1 against our Q8_0 conversion: 4 texts of 1,199 scored tokens (Japanese and English, plain and as chats).
+Questions: 24 Japanese facts and 10 code tasks, greedy, thinking off, one run. Speeds: RTX 5090, 192 GB DDR5-5200, RAM tier 60 / 105 GB, 512 tokens, six prompts. [MANUAL](MANUAL.md#xing41-flash-beta).
+
+| file ([zephel01/Xing4.1-Flash-GGUF](https://huggingface.co/zephel01/Xing4.1-Flash-GGUF); `--model xing41-flash`) | size | quality | speed | use |
+| --- | ---: | --- | --- | --- |
+| `32G96G` (IQ2_XS experts, the rest Q8_0) | 91.4 GB | KL 0.695, top-1 68.5%; facts 18 / 24, code 8 / 10; one of six needle runs missed (16K) | decode 34-41 tok/s, prompts 1,399-1,648 | speed; 32 GB GPU + 96 GB RAM |
+| `32G128G` (IQ3_XXS experts, the rest Q8_0) | 116.8 GB | KL 0.255, top-1 80.7%; facts 21 / 24, code 9 / 10; needles 3 / 3 | decode 23-28 tok/s, prompts 1,270-1,680 | quality; 32 GB GPU + 128 GB RAM |
+
 ### Xing4.1-Preview (beta)
 
 XingChen-AGI's Xing4.1-Preview (Apache-2.0, 285B with 17B active; GGUF architecture `deepseek32`): DeepSeek V3.2's
