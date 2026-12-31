@@ -341,6 +341,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/ernie_fast.cu
                           src/kernels/cuda/inkling_fast.cu
                           src/kernels/cuda/ling_fast.cu
+                          src/kernels/cuda/ling_fitq2_dense.cu
                           src/kernels/cuda/raon_fast.cu
                           src/kernels/cuda/nemochonk_fast.cu
                           src/kernels/cuda/fp4_sparse_down.cu

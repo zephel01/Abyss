@@ -11,6 +11,7 @@
 #include "strata/kernels/token_ban.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/kernels/exl3.hpp"
+#include "strata/kernels/ling_fitq2_dense.hpp"
 #if defined(STRATA_USE_HIP)
 #include "strata/kernels/glm_expert_bench.hpp"
 #include <cstring>
@@ -6057,6 +6058,7 @@ int mv_type_ok(int t) {
         case kTypeF32: case kTypeBF16: case 12: case 13: case 14: case 8: case 16: case 18: case 19: case 23: case 10: case 11:
         case 17: case 22: case 21: case 29: case 20: case 7: case 42: case 2: case 3: case 143: return 1;
         case exl3::kTypeEXL3: return 1;   // forwarded to the EXL3 kernels (mv below)
+        case fitq::kTypeFITQ: return 1;   // FITQ 2.0 dense projections (mv/mvn below)
         case kTypeQ8F: return 2;          // mv() only, and no file's type (mv_supported: false)
         default: return 0;
     }
@@ -6134,7 +6136,7 @@ size_t row_bytes(int type, int64_t n_in) {
 bool mvn_supported(int type) {   // (qwen4exp's i-quant projections too: IQ3_XXS, IQ4_NL, IQ3_S, IQ2_S)
     return type == 8 || type == 12 || type == 13 || type == 14 || type == 18 || type == 20 || type == 21 || type == 22 ||
            type == 23 || type == 7 || type == 42 || type == 2 || type == 3 || type == 143 ||   // (Q4_0 / Q4_1: Qwen3.8-27B's; PTQ1_0)
-           type == kTypeBF16 || type == kTypeF32 || type == kTypeQ8F;
+           type == kTypeBF16 || type == kTypeF32 || type == kTypeQ8F || type == fitq::kTypeFITQ;
 }
 
 // mvn's launches: PDL (pdl_launch) unless STRATA_GLM_MVN_PDL=0, the early L2 pull of the rows where mv takes it
@@ -6163,7 +6165,7 @@ bool mvn(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             for (int i = 0; i < n; ++i) {
                 const MvJob& J = jobs[i];
                 sub[i] = J;
-                const bool f = J.type == kTypeBF16 || J.type == kTypeF32;
+                const bool f = J.type == kTypeBF16 || J.type == kTypeF32 || J.type == fitq::kTypeFITQ;
                 const size_t xs = J.xs ? (size_t) J.xs : (size_t) (f ? J.n_in : J.n_in / 32);
                 if (f) {
                     if (J.xf != nullptr) sub[i].xf = J.xf + (size_t) c0 * xs;
@@ -6177,6 +6179,31 @@ bool mvn(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             c0 += take;
         }
         return true;
+    }
+    // FITQ dense projections: one call for nc rows (xf columns at xs floats, outputs at ys floats)
+    {
+        bool any_fq = false;
+        for (int i = 0; i < n; ++i)
+            if (jobs[i].type == fitq::kTypeFITQ) {
+                any_fq = true;
+                const auto* fw = (const fitq::DenseWeight*) jobs[i].w;
+                const int ldx = jobs[i].xs ? jobs[i].xs : jobs[i].n_in;
+                const int ldy = jobs[i].ys ? jobs[i].ys : jobs[i].n_out;
+                if (fw == nullptr || jobs[i].xf == nullptr || fw->k != jobs[i].n_in || fw->n != jobs[i].n_out ||
+                    !fitq::dense_run(*fw, jobs[i].xf, ldx, nc, jobs[i].y, ldy, jobs[i].alpha, jobs[i].bias,
+                                     fitq::Input::F32, s)) {
+                    std::fprintf(stderr, "glm_fast mvn: FITQ job failed (n_in %d n_out %d)\n", jobs[i].n_in, jobs[i].n_out);
+                    return false;
+                }
+            }
+        if (any_fq) {
+            MvJob rest[kMaxMvJobs];
+            int nr = 0;
+            for (int i = 0; i < n; ++i)
+                if (jobs[i].type != fitq::kTypeFITQ) rest[nr++] = jobs[i];
+            if (nr == 0) return true;
+            return mvn(rest, nr, nc, s);
+        }
     }
     // a type mvn has no multi-column kernel for (the i-quants of unsloth's Qwen3.8-27B IQ1 / IQ2 files: IQ2_XXS,
     // IQ2_XS, IQ1_S, IQ1_M, Q2_K): those jobs a column at a time through mv - the token path's own sums, so the verify
@@ -6369,7 +6396,7 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             for (int i = 0; i < m; ++i) {
                 const MvJob& J = js[i];
                 sub[i] = J;
-                const bool f = J.type == kTypeBF16 || J.type == kTypeF32;
+                const bool f = J.type == kTypeBF16 || J.type == kTypeF32 || J.type == fitq::kTypeFITQ;
                 const size_t xs = J.xs ? (size_t) J.xs : (size_t) (f ? J.n_in : J.n_in / 32);
                 if (f) {
                     if (J.xf != nullptr) sub[i].xf = J.xf + (size_t) c * xs;
@@ -6391,7 +6418,7 @@ bool mvn_mv(const MvJob* jobs, int n, int nc, cudaStream_t s) {
             for (int i = 0; i < n; ++i) {
                 const MvJob& J = jobs[i];
                 sub[i] = J;
-                const bool f = J.type == kTypeBF16 || J.type == kTypeF32;
+                const bool f = J.type == kTypeBF16 || J.type == kTypeF32 || J.type == fitq::kTypeFITQ;
                 const size_t xs = J.xs ? (size_t) J.xs : (size_t) (f ? J.n_in : J.n_in / 32);
                 if (f) {
                     if (J.xf != nullptr) sub[i].xf = J.xf + (size_t) c0 * xs;
@@ -6691,6 +6718,19 @@ bool mv(const MvJob* jobs, int n, cudaStream_t s) {
     static const int split_env = [] { const char* v = getenv("STRATA_GLM_MV_SPLIT"); return v ? std::atoi(v) : -1; }();
     constexpr int kTyped[] = {14, 8, 12, 13, 143};   // (143: PTQ1_0, the Ternary Bonsai GEMVs; Q2_0 stays generic - other models use it)
     bool done[kMaxMvJobs] = {};
+    // FITQ 2.0 dense projections: the float activation in xf, BF16-rounded output (own rot_in/stage1/epilogue)
+    for (int i = 0; i < n; ++i) {
+        if (jobs[i].type != fitq::kTypeFITQ) continue;
+        const auto* fw = (const fitq::DenseWeight*) jobs[i].w;
+        if (fw == nullptr || jobs[i].xf == nullptr || fw->k != jobs[i].n_in || fw->n != jobs[i].n_out ||
+            !fitq::dense_run(*fw, jobs[i].xf, jobs[i].n_in, 1, jobs[i].y, jobs[i].n_out, jobs[i].alpha,
+                             jobs[i].bias, fitq::Input::F32, s)) {
+            std::fprintf(stderr, "glm_fast mv: FITQ type %d failed (n_in %d n_out %d)\n", jobs[i].type, jobs[i].n_in,
+                         jobs[i].n_out);
+            return false;
+        }
+        done[i] = true;
+    }
     // EXL3 weights (w: an exl3::Mat): their own kernels, F32 input when the job has it, else the q8_1
     {
         exl3::MvJob xj[kMaxMvJobs];

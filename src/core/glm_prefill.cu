@@ -1419,7 +1419,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return own::needs_sums(t) && (own_type_l(t, g) || (hip_experts() == kXpAuto && (!hip_gfx12() || own::decode_once()) && own::supported(t)));
         };
         bool on = false, dense = getenv("STRATA_GLM_Q35_PROJ_MMQ") != nullptr;
-        for (int il = l0_; il < l1_; ++il) {
+        for (int il = l0_; il < exec_l1(); ++il) {
             const auto& Ly = F->L[(size_t) il];
             if (!Ly.moe) dense = true;
             else on = on || st(Ly.gu_type) || st(Ly.up_type) || st(Ly.d_type);
@@ -1442,7 +1442,8 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         // (qwen35 / qwen4exp: F32 rows too - unsloth's Qwen3.8 UD files keep ssm_alpha / ssm_beta F32 where ISTA's are
         // BF16, and hgemm_q widens F32 to FP16 as it does the injects; issue #25: they dropped the whole prompt path)
         const bool f32 = g.qwen35() && w.type == gf::kTypeF32;
-        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 && !iq && !f32 &&
+        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 &&
+                               w.type != strata::kernels::fitq::kTypeFITQ && !iq && !f32 &&
                                !strata::kernels::dequant_bf16_supported(w.type)))
             why += "blk." + std::to_string(il) + "." + nm + " (type " + std::to_string(w.type) + ") ";
     };
@@ -1526,7 +1527,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
-    for (int il = l0_; il < l1_; ++il) {
+    for (int il = l0_; il < exec_l1(); ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (g.is_hy4() || g.ink || g.giga || g.ds32 || g.nc || g.gem4) {
             // (hy4_prompt_ok / ink_prompt_ok / giga_prompt_ok / ds32_prompt_ok / nc_prompt_ok above)
@@ -2230,7 +2231,7 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
 #endif
     const bool dims_ok = any_int8 && E % 512 == 0 && FF % 512 == 0;
     bool types_ok = false;
-    for (int il = l0_; il < l1_ && dims_ok && !types_ok; ++il) {
+    for (int il = l0_; il < exec_l1() && dims_ok && !types_ok; ++il) {
         const auto& Ly = fast_->L[(size_t) il];
         types_ok = !Ly.moe && int8_dense(Ly.ffn_gate.type, FF, E) && int8_dense(Ly.ffn_up.type, FF, E) &&
                    int8_dense(Ly.ffn_down.type, E, FF);
@@ -4045,6 +4046,15 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto hgemm_q = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn,
                              float beta) {
+        if (w.type == strata::kernels::fitq::kTypeFITQ) {
+            const auto* fw = (const strata::kernels::fitq::DenseWeight*) w.q;
+            if (fw == nullptr || beta != 0.0f ||
+                !strata::kernels::fitq::dense_run(*fw, X16, ldx, Tn, Y, ldy, 1.0f, nullptr,
+                                                  strata::kernels::fitq::Input::F16, s))
+                std::fprintf(stderr, "glm prefill: FITQ projection failed (n %d k %d rows %d beta %.3f)\n", N, Kd, Tn,
+                             beta);
+            return;
+        }
         if (beta == 0.0f && gemm_i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) return;
 #if defined(STRATA_USE_HIP)
         if (!S->lt_tried) {
@@ -4786,7 +4796,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto pre_plan = [&](int il, PrePlan& pp) {
         pp = PrePlan{};
-        if (S->pbuf == nullptr || T < kPreMinT || il >= l1_ || !F->L[(size_t) il].moe || F->layer_rc[(size_t) F->tier_of(il)] < 0 ||
+        if (S->pbuf == nullptr || T < kPreMinT || il >= exec_l1() || !F->L[(size_t) il].moe || F->layer_rc[(size_t) F->tier_of(il)] < 0 ||
             (tail_skip && il == g.n_layers - 1))   // the skipped terminal FFN reads no experts
             return;
         const auto& P = F->lp[(size_t) F->tier_of(il)];
@@ -5046,7 +5056,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         S->dq_checked = true;
         static const bool forced = [] { const char* v = getenv("STRATA_Q35D_MMQ"); return v != nullptr && std::atoi(v) != 0; }();
         int il_c = -1;
-        for (int il = l0_; il < l1_ && il_c < 0 && !forced; ++il) {
+        for (int il = l0_; il < exec_l1() && il_c < 0 && !forced; ++il) {
             const auto& Ly = F->L[(size_t) il];
             if (!Ly.moe && !q35d_prompt_ram(il) && Ly.ffn_gate.q != nullptr &&
                 int8_dense(Ly.ffn_gate.type, g.n_ff_dense, E) && S->w16_elems >= E)
@@ -5501,16 +5511,16 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         return true;
     };
 #endif
-    prestage(next_moe(l0_));   // (the dense layers before the first MoE one run meanwhile)
+    if (!fitq_dense_only()) prestage(next_moe(l0_));   // (the dense layers before the first MoE one run meanwhile)
     for (auto& t : S->tr) t.on = false;
     // the layer applications in a token's order: the layers themselves, or (inkling) its 48 applications of 24
     // physical layers (ink_app_phys: the looped core runs ink_passes times); il is the physical layer, il_next the
     // next application's (its experts are the ones to stage next)
-    const int n_app = g.ink ? g.ink_slots() : g.gl_hi > 0 ? g.n_apps() : l1_;   // (glm-loop: its looped block twice)
+    const int n_app = fitq_dense_only() ? exec_l1() : g.ink ? g.ink_slots() : g.gl_hi > 0 ? g.n_apps() : l1_;   // (glm-loop: its looped block twice)
     if (g.ink && !ink_prompt_embed(p0, T, hy4_io(S, (size_t) S->T * E), err)) return false;
     for (int ia = l0_; ia < n_app; ++ia) {
         const int il = g.ink ? g.ink_app_phys(ia) : g.app_phys(ia);
-        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : l1_) : g.app_phys(ia + 1);
+        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : exec_l1()) : (ia + 1 < n_app ? g.app_phys(ia + 1) : exec_l1());
         progress_at("the prompt: layer", ia);   // a layer is the serve watchdog's heartbeat (issue #40)
         progress_beat();
         S->wc_at.clear();

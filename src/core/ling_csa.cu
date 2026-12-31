@@ -230,7 +230,9 @@ bool Glm5Model::ling_csa_prompt_ok(std::string& why) {
         return false;
     }
     const auto ck = [&](const WSlot& w, const char* nm, int il) {
-        if (w.q == nullptr || !(w.type == gf::kTypeBF16 || w.type == gf::kTypeF32 || strata::kernels::dequant_bf16_supported(w.type)))
+        if (w.q == nullptr || !(w.type == gf::kTypeBF16 || w.type == gf::kTypeF32 ||
+                                w.type == strata::kernels::fitq::kTypeFITQ ||
+                                strata::kernels::dequant_bf16_supported(w.type)))
             why += "blk." + std::to_string(il) + "." + nm + " (type " + std::to_string(w.type) + ") ";
     };
     for (int il = l0_; il < l1_; ++il) {
@@ -261,6 +263,15 @@ bool Glm5Model::ling_csa_prompt_mixer(int il, int64_t p0, int tn, const uint16_t
     bool blas_ok = true;
     // Y[t][N] = X16[t][Kd] . deq(W)[N][Kd]^T (tensor cores, F32 sums), the weight decoded to FP16 in slices
     const auto hgemm = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, float* Y, int ldy, int Tn) {
+        if (w.type == strata::kernels::fitq::kTypeFITQ) {
+            const auto* fw = (const strata::kernels::fitq::DenseWeight*) w.q;
+            if (fw == nullptr || !strata::kernels::fitq::dense_run(*fw, X16, Kd, Tn, Y, ldy, 1.0f, nullptr,
+                                                                    strata::kernels::fitq::Input::F16, s)) {
+                std::fprintf(stderr, "ling prompt: FITQ projection failed (n %d k %d rows %d)\n", N, Kd, Tn);
+                blas_ok = false;
+            }
+            return;
+        }
         const int rows = (int) std::max<int64_t>(1, std::min<int64_t>(N, io.w16_elems / Kd));
         for (int r0 = 0; r0 < N; r0 += rows) {
             const int n = std::min(rows, N - r0);

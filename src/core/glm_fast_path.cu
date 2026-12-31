@@ -1120,6 +1120,11 @@ bool Glm5Model::fast_setup(std::string& err) {
             const auto& nl = pack_layers_[(size_t) il];
             if (nl.layer < 0) {
                 missing += P + "native experts ";
+            } else if (nl.fitq) {
+                Ly.gu_type = Ly.up_type = Ly.d_type = strata::kernels::fitq::kTypeFITQ;
+                Ly.gu_bytes = Ly.up_bytes = Ly.dn_bytes = 0;
+                Ly.down_off = 0;
+                Ly.blob = 0;
             } else if (nl.x_cb >= 0) {
                 // EXL3: the blob is [gate | up | down], a part [trellis | suh | svh]
                 Ly.exl3 = true;
@@ -1221,6 +1226,17 @@ bool Glm5Model::fast_setup(std::string& err) {
         return false;
     }
     find_shared_layers();
+    if (!fitq_mats_.empty()) {
+        int fk = 0, fn = 0;
+        for (const auto& kv : fitq_mats_) {
+            fk = std::max(fk, kv.second.k);
+            fn = std::max(fn, kv.second.n);
+        }
+        if (!strata::kernels::fitq::prepare(256, fk, fn)) {
+            err = "glm fast: the FITQ dense scratch did not allocate";
+            return false;
+        }
+    }
     if (g.dsv4() && !g.v41 && (!dsv4_bind(err) || !dsv4_alloc(err))) return false;
     if (g.ernie && !ernie_setup(err)) return false;
     if (g.v41 && (!dsv41_bind(err) || !dsv41_alloc(err))) return false;
@@ -1468,7 +1484,16 @@ bool Glm5Model::fast_setup(std::string& err) {
         }
     F->lp.assign((size_t) NL, FastState::LayerPool{});
     F->slot_of.assign((size_t) NL * g.n_expert, -1);
-    if (n_moe > 0) {
+    if (n_moe > 0 && fitq_dense_only()) {
+        if (!prefill_setup_own(err)) return false;
+        std::fprintf(stderr, "glm fast: CUDA%d FITQ dense-only (STRATA_FITQ_DENSE_ONLY): layers 0..%d only, no expert pool\n",
+                     dev_, g.dense_lead - 1);
+    } else if (n_moe > 0) {
+        if (fitq_dense_ && g.ling) {
+            err = "glm fast: FITQ experts need stage 3; set STRATA_FITQ_DENSE_ONLY=1 to run the dense layers 0.." +
+                  std::to_string(g.dense_lead - 1);
+            return false;
+        }
         // the scratch slots: a fetched expert that found no spare lands here (one per routed entry)
         const size_t sstride = (blob_max + 255u) & ~(size_t) 255u;
         if (cudaMalloc(&F->scratch, (size_t) k_slots(g) * sstride) != cudaSuccess) {
@@ -2697,10 +2722,11 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (!fast_cpu_lane_setup(err)) return false;
         F->svc = std::thread([this] { fast_service(); });
         glmfast::pin_thread(F->svc.native_handle(), F->cpu_pin);   // (the CPU lane's last worker: on its pool's node)
-    } else if (g.q35_dense()) {
+    } else if (g.q35_dense() || (g.ling && fitq_dense_)) {
         // the dense qwen35: no experts, so no pool, tiers, lanes or service thread - every weight is in the dense
         // arena; the prompt path gets a region of its own
         if (!prefill_setup_own(err)) return false;
+        if (g.q35_dense()) {
         // DFlash 2 (STRATA_Q35_DFLASH, Qwen3.8-27B's z-lab drafter): its weights before q35d_place sizes what of the
         // trunk's FFN stays in VRAM
         if (!dflash_load(err)) return false;
@@ -2713,6 +2739,15 @@ bool Glm5Model::fast_setup(std::string& err) {
                              "%.2f, activations %.2f, prompt path %.2f\n", dev_, (double) (total_b - free_b) / G,
                      (double) total_b / G, (double) w_arena_bytes_ / G, (long long) max_ctx_, (double) state_bytes_ / G,
                      (double) (sc_bytes_ + F->arena_bytes) / G, (double) prefill_borrow_bytes() / G);
+        } else {
+        size_t free_b = 0, total_b = 0;
+        cudaMemGetInfo(&free_b, &total_b);
+        const double G = 1073741824.0;
+        std::fprintf(stderr, "glm fast: CUDA%d dense Ling: %.2f of %.2f GB in use - weights %.2f, state/KV (%lld ctx) %.2f, "
+                             "activations %.2f, prompt path %.2f\n", dev_, (double) (total_b - free_b) / G,
+                     (double) total_b / G, (double) w_arena_bytes_ / G, (long long) max_ctx_, (double) state_bytes_ / G,
+                     (double) (sc_bytes_ + F->arena_bytes) / G, (double) prefill_borrow_bytes() / G);
+        }
     }
     // Lazily allocate the opt-in tier after Prefill, so it cannot change the primary pool or prompt buffers.
     if (const char* helper = getenv("STRATA_GLM_EXPERT_HELPER"); helper && std::strcmp(helper, "0") != 0) {
@@ -8566,7 +8601,8 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     // a BF16 / F32 shared down (hy_v3's GGUFs keep the shared expert in BF16) reads h as floats, which the fused
     // gate/up launch does not carry: gate/up late, the SwiGLU in floats and down as its own GEMV (sh_f)
     const bool sh_f = FFs > 0 && Ly.sh_down.q != nullptr &&
-                      (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32);
+                      (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32 ||
+                       Ly.sh_down.type == strata::kernels::fitq::kTypeFITQ);
     const bool late = (sh_late || sh_f) && FFs > 0;
     int nj = late || FFs == 0 ? 1 : 3;   // (no shared expert: the router alone)
     // (gemma4: the router reads its own input - rms(R) * scale / sqrt(n_embd) - beside the experts' x; null: x)
