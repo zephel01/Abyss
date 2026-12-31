@@ -96,7 +96,8 @@ def main() -> int:
         val = np.take_along_axis(lp, top, axis=1).astype(np.float32)
     stem = f"{name}.{a.variant}" if a.variant else name
     topk = out / f"{stem}.topk"
-    with open(topk, "wb") as f:
+    part = topk.with_name(topk.name + ".part")   # (an interrupted run leaves the old reference as it was)
+    with open(part, "wb") as f:
         np.array([a.k], dtype=np.int32).tofile(f)
         for i in range(n):
             top[i].tofile(f)
@@ -109,7 +110,10 @@ def main() -> int:
            "made_with": f"Abyss v{(ROOT / 'VERSION').read_text().strip()}, {gpu}, {Path(a.config).name}"}
     if a.beta:
         ref["beta"] = True
-    (out / f"{stem}.json").write_text(json.dumps(ref) + "\n", encoding="utf-8")
+    part_json = out / f"{stem}.json.part"
+    part_json.write_text(json.dumps(ref) + "\n", encoding="utf-8")
+    os.replace(part, topk)
+    os.replace(part_json, out / f"{stem}.json")
     print(f"written: {out / (stem + '.json')} and {topk.name} ({os.path.getsize(topk) / 1024:.0f} KB)")
     if a.check:
         print("check:", score({"STRATA_GLM_SCORE_TOPK": str(topk)}))

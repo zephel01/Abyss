@@ -16,7 +16,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 - **An image encoder that breaks off or never answers is ended and reaped**, and the next picture starts it again (#101, #103).
 - **Linux: a thread gets all of its allowed CPUs back after pinning, also on machines with more than 64** (only the first 64 were kept), and a failed restore can be tried again (#105).
 - **Tests that need no GPU** for the memory, storage and expert-source rules, the CPU quantization kernels, the screens and the web page now run in the CI (#98, #99, #100, #102, #104).
-- **The check tools end a silent engine** (`--silence`, `--timeout`), `bench_ref.py` refuses a failed run or a dump with NaN, and one llama.cpp commit in every place is checked (from the ideas in #106 and #107).
+- **The check tools end a silent engine** (`--silence`, `--timeout`); `bench_ref.py` refuses a failed run or a dump with NaN and never leaves half a reference; one llama.cpp commit in every place is checked, and an oracle test build that cannot be made is an error (from the ideas in #106 and #107).
 
 ## v1.3.330 - 2026-12-31
 
