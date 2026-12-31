@@ -75,6 +75,47 @@ endif()
 if(STRATA_ENABLE_CUDA AND STRATA_ENABLE_HIP)
   message(FATAL_ERROR "STRATA_ENABLE_CUDA and STRATA_ENABLE_HIP are separate backends; enable only one")
 endif()
+# Independent CUDA parity tests are opt-in. Fail at configure time when the
+# request cannot be satisfied; silently omitting an explicitly requested oracle
+# makes a green CTest run look like coverage that is not there.
+set(STRATA_ORACLE_SOURCE_DIR "" CACHE PATH "Pinned llama.cpp source for independent CUDA parity tests")
+set(STRATA_ORACLE_BUILD_DIR "" CACHE PATH "Matching existing shared llama.cpp build")
+set(_strata_oracle_parity_tests
+  native_mmvq native_bf16 native_shared native_gr_norm native_moe native_gdn
+  native_gr_postops native_router native_gdn_preprocess native_gdn_pipeline
+  native_qsa native_rope native_ple_postops native_flash_attn native_qsa_indexer
+  native_qsa_score)
+if(NOT STRATA_ORACLE_SOURCE_DIR STREQUAL "" OR NOT STRATA_ORACLE_BUILD_DIR STREQUAL "")
+  if(NOT STRATA_ENABLE_CUDA)
+    message(FATAL_ERROR
+      "STRATA_ORACLE_SOURCE_DIR and STRATA_ORACLE_BUILD_DIR explicitly request the CUDA oracle parity suite, "
+      "but STRATA_ENABLE_CUDA is OFF. Reconfigure with -DSTRATA_ENABLE_CUDA=ON and a CUDA toolkit, "
+      "or clear both oracle variables.")
+  endif()
+  if(NOT STRATA_ORACLE_SOURCE_DIR OR NOT STRATA_ORACLE_BUILD_DIR)
+    message(FATAL_ERROR
+      "The CUDA oracle parity suite needs both -DSTRATA_ORACLE_SOURCE_DIR=<pinned llama.cpp checkout> "
+      "and -DSTRATA_ORACLE_BUILD_DIR=<matching shared llama.cpp build>; one of them is empty or false.")
+  endif()
+  if(NOT IS_DIRECTORY "${STRATA_ORACLE_SOURCE_DIR}/ggml/include")
+    message(FATAL_ERROR
+      "STRATA_ORACLE_SOURCE_DIR='${STRATA_ORACLE_SOURCE_DIR}' has no ggml/include directory. "
+      "Point it at the pinned llama.cpp checkout (the same pin as setup.py/third_party/ggml/VERSION.txt).")
+  endif()
+  if(NOT IS_DIRECTORY "${STRATA_ORACLE_BUILD_DIR}")
+    message(FATAL_ERROR
+      "STRATA_ORACLE_BUILD_DIR='${STRATA_ORACLE_BUILD_DIR}' does not exist. "
+      "Point it at a matching shared llama.cpp build containing ggml, ggml-base, ggml-cpu and ggml-cuda.")
+  endif()
+  foreach(_parity IN LISTS _strata_oracle_parity_tests)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/${_parity}_parity.cpp")
+      message(FATAL_ERROR
+        "The CUDA oracle parity suite was explicitly requested, but "
+        "bench/micro/${_parity}_parity.cpp is absent. Public source snapshots omit bench/micro; "
+        "use a full source checkout or clear STRATA_ORACLE_SOURCE_DIR and STRATA_ORACLE_BUILD_DIR.")
+    endif()
+  endforeach()
+endif()
 if(STRATA_ENABLE_HIP)
   include(cmake/hip_backend.cmake)
 endif()
@@ -455,23 +496,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
   endif()
 
-  set(STRATA_ORACLE_SOURCE_DIR "" CACHE PATH "Pinned llama.cpp source for independent CUDA parity tests")
-  set(STRATA_ORACLE_BUILD_DIR "" CACHE PATH "Matching existing shared llama.cpp build")
   # This oracle is a CUDA ggml build; do not pull CUDA libraries into a HIP build.
   if(STRATA_ENABLE_CUDA AND STRATA_ORACLE_SOURCE_DIR AND STRATA_ORACLE_BUILD_DIR)
-    foreach(parity IN ITEMS native_mmvq native_bf16 native_shared native_gr_norm native_moe native_gdn native_gr_postops native_router native_gdn_preprocess native_gdn_pipeline native_qsa native_rope native_ple_postops native_flash_attn native_qsa_indexer native_qsa_score)
+    enable_testing()
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/oracle_libraries.cmake)
+    strata_find_oracle_libraries("${STRATA_ORACLE_BUILD_DIR}" STRATA_ORACLE)
+    foreach(parity IN LISTS _strata_oracle_parity_tests)
     add_executable(${parity}_parity bench/micro/${parity}_parity.cpp)
     target_include_directories(${parity}_parity PRIVATE
       "${STRATA_ORACLE_SOURCE_DIR}/ggml/include" ${_strata_gpu_include_directories})
     target_compile_definitions(${parity}_parity PRIVATE GGML_SHARED GGML_BACKEND_SHARED)
-    target_link_libraries(${parity}_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-    foreach(component IN ITEMS ggml ggml-base ggml-cpu ggml-cuda)
-      string(REPLACE "-" "_" variable "STRATA_ORACLE_${component}")
-      find_library(${variable} NAMES ${component} PATHS
-        "${STRATA_ORACLE_BUILD_DIR}/ggml/src" "${STRATA_ORACLE_BUILD_DIR}/ggml/src/${component}"
-        "${STRATA_ORACLE_BUILD_DIR}/bin" NO_DEFAULT_PATH REQUIRED)
-      target_link_libraries(${parity}_parity PRIVATE "${${variable}}")
-    endforeach()
+    target_link_libraries(${parity}_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target}
+      "${STRATA_ORACLE_ggml}" "${STRATA_ORACLE_ggml_base}"
+      "${STRATA_ORACLE_ggml_cpu}" "${STRATA_ORACLE_ggml_cuda}")
     add_test(NAME ${parity}_parity COMMAND ${parity}_parity --selftest)
     if(WIN32)
       set_tests_properties(${parity}_parity PROPERTIES

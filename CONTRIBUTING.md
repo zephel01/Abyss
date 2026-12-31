@@ -59,9 +59,24 @@ too - its quality check tells a broken kernel on your GPU from a prompt problem.
 - **Every branch push and pull request runs the checks** (GitHub Actions, `.github/workflows/tests.yml`), with no GPU needed:
   - the AMD-mapping check;
   - the server tests;
-  - the installer and tools tests.
-  
-  A pull request is merged only when they pass.
+  - the installer and tools tests;
+  - the public CPU build, its CTest inventory and declared llama.cpp pin consistency.
+
+  A pull request is merged only when they pass. After configuring, run
+  `python3 tools/ctest_inventory.py build --check-pins` to check CTest discovery without running test binaries;
+  CI adds `--strict` to reject unlisted registrations. Keep `TEST_SPECS` in `tools/ctest_inventory.py` aligned with
+  intentional registration changes; absences in the optional public-snapshot locations and fixtures are notes,
+  while `--require` and `--require-feature` make them actionable failures. `--check-pins` compares the declared llama.cpp commit in
+  `setup.py`, the CMake `FetchContent_Declare`, `third_party/ggml/VERSION.txt` and GitHub workflow/action checkout
+  refs or `LLAMA_CPP_COMMIT` env declarations; unsupported declaration forms fail closed. Any function/macro-local
+  `include()`/`add_subdirectory()` is rejected even in an unused body; move it to file scope or use a literal pin
+  declaration. Reachable `block()`/`endblock()` and `return()` with arguments also fail closed. Literal builtin
+  `include(GoogleTest)` is allowed only without a repo-local shadow or source-level `CMAKE_MODULE_PATH` override/taint;
+  other module includes and externally supplied module paths remain unverified. The pre-existing explicit `FetchContent`
+  builtin allowance is unchanged. This is a consistency check of those declarations, not a claim of full-source
+  compatibility or a security audit of arbitrary scripts. Public CI checks the public-root registrations; model-level
+  tests in `tests/CMakeLists.txt` are not modeled as default expectations and need explicit `TEST_SPECS` entries when
+  a full-source checkout is checked with `--strict`.
 - **A release is built on its `ci-v<version>` branch before the tag:** a push there runs every workflow (tests,
   arm-build, prebuilt with the Windows and Linux CUDA archives). The tag then runs only prebuilt, which attaches that
   branch run's archives to the release (checked against their SHA-256) instead of building them again; it builds them

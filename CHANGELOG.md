@@ -19,6 +19,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 - **AMD: the dense FFN's prompt products use FP16 where that is no slower than the 8-bit ones** (Muse-Glimmer Q4_K_XL against llama.cpp: KL 0.0029 -> 0.0003).
 - **AMD: Gemma 4 26B-A4B writes about 4% faster** (R9700: 91 -> 95 tok/s, the same answers).
 
+- The CPU build's configured CTest inventory now reports missing or unlisted test registrations, and the declared llama.cpp pin checks report mismatched or unsupported pin declarations; unavailable oracle prerequisites fail actionably (by @nickles-lee).
+
 ## v1.3.329 - 2026-12-31
 
 **MiniCPM-o 5.5 reads long prompts up to 2.7 times faster on AMD; on NVIDIA, Qwen3.5-MoE answers no longer change with drafts.**

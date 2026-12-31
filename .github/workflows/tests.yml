@@ -70,11 +70,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3-yaml
       - name: Configure (no llama.cpp)
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DSTRATA_ENABLE_CUDA=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_GGML=OFF -DSTRATA_BUILD_TESTS=ON
+      - name: CTest inventory and llama.cpp pins
+        run: python3 tools/ctest_inventory.py build --check-pins --strict
       - name: Nothing from llama.cpp was fetched
         run: '! test -e build/_deps/strata_llamacpp-src'
       - name: Build
