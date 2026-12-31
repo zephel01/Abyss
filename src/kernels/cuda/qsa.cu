@@ -116,6 +116,21 @@ void validate(const QsaShapes& s, const char* who) {
 
 __device__ __forceinline__ float h2f(uint16_t bits) { return f32_from_f16(bits); }
 
+/// 1 / sqrt(mean(v[d]^2) + eps) in double, every thread's v[d] squared by itself (idx_dim threads a block), the squares
+/// added by thread 0 alone in the order d = 0, 1, ...: the bits of a sequential sum a thread.  (Every thread used to run
+/// the whole sum: idx_dim^2 double operations on an SM that has 2 double units on a GeForce - 12 us a launch, RTX 5090.)
+__device__ __forceinline__ double rms_inv(double v, double* s_sq, double* s_inv, int d, int idx_dim, float eps) {
+    s_sq[d] = __dmul_rn(v, v);
+    __syncthreads();
+    if (d == 0) {
+        double ss = 0.0;
+        for (int i = 0; i < idx_dim; ++i) ss = __dadd_rn(ss, s_sq[i]);
+        *s_inv = __ddiv_rn(1.0, __dsqrt_rn(ss / (double) idx_dim + (double) eps));
+    }
+    __syncthreads();
+    return *s_inv;
+}
+
 // ================= 1. kv_append =================
 
 __global__ void kv_append_kernel(uint16_t* __restrict__ k_pool, uint16_t* __restrict__ v_pool,
@@ -144,7 +159,7 @@ __global__ void kv_append_kernel(uint16_t* __restrict__ k_pool, uint16_t* __rest
 // ================= 2. indexer_key_append =================
 
 /// Appends the raw key, and on a block completion pools AND ROTATES the pooled row.  One thread per indexer
-/// dim, shared `mean` in double.
+/// dim, the mean in double.
 ///
 /// **THE ROTATION IS INSIDE THIS KERNEL, AND THAT IS WHAT MAKES THE WHOLE FUNCTION CAPTURABLE.**  It used to be
 /// a second launch from the host wrapper, guarded by `if (pos % idx_block == idx_block - 1)` - a HOST branch on
@@ -157,7 +172,8 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
                                           float* __restrict__ pooled, int32_t* __restrict__ block_pos,
                                           int idx_dim, int r, int n_rot, const float* __restrict__ cos_tab,
                                           const float* __restrict__ sin_tab, const int32_t* __restrict__ mtab) {
-    extern __shared__ double s_mean[];   // idx_dim doubles
+    extern __shared__ double s_sq[];   // idx_dim doubles
+    __shared__ double s_inv;
     const int d = threadIdx.x;
     const int pos = (int) __ldg(pos_dev);
     const int slot = pos % r;
@@ -199,13 +215,8 @@ __global__ void indexer_key_append_kernel(const float* __restrict__ raw, const i
     double m = 0.0;
     for (int j = 0; j < r - 1; ++j) m = __dadd_rn(m, (double) tail[(size_t) j * idx_dim + d]);
     m = __dadd_rn(m, (double) raw[d]);
-    m = m / (double) r;
-    s_mean[d] = m;
-    __syncthreads();
-
-    double ss = 0.0;
-    for (int i = 0; i < idx_dim; ++i) ss = __dadd_rn(ss, __dmul_rn(s_mean[i], s_mean[i]));
-    const double inv = __ddiv_rn(1.0, __dsqrt_rn(ss / (double) idx_dim + (double) eps));
+    m = (r & (r - 1)) == 0 ? __dmul_rn(m, __longlong_as_double((long long) (1023 - (__ffs(r) - 1)) << 52)) : m / (double) r;   // (a power of two: the same bits)
+    const double inv = rms_inv(m, s_sq, &s_inv, d, idx_dim, eps);
 
     const int b = pos / r;
     pooled[(size_t) b * idx_dim + d] = (float) (m * inv * (double) w_k_norm[d]);
@@ -243,7 +254,8 @@ __global__ void indexer_pool_rows_kernel(const float* __restrict__ raw, int ld, 
                                          float* __restrict__ pooled, int idx_dim, int r, int n_rot,
                                          const float* __restrict__ cos_tab, const float* __restrict__ sin_tab,
                                          const int32_t* __restrict__ mtab) {
-    extern __shared__ double s_mean[];   // idx_dim doubles
+    extern __shared__ double s_sq[];   // idx_dim doubles
+    __shared__ double s_inv;
     const int d = threadIdx.x;
     const int b = b0 + (int) blockIdx.x, c0 = b * r;
     const auto cell = [&](int c) {
@@ -252,12 +264,8 @@ __global__ void indexer_pool_rows_kernel(const float* __restrict__ raw, int ld, 
     double m = 0.0;
     for (int j = 0; j < r - 1; ++j) m = __dadd_rn(m, (double) cell(c0 + j));
     m = __dadd_rn(m, (double) cell(c0 + r - 1));
-    m = m / (double) r;
-    s_mean[d] = m;
-    __syncthreads();
-    double ss = 0.0;
-    for (int i = 0; i < idx_dim; ++i) ss = __dadd_rn(ss, __dmul_rn(s_mean[i], s_mean[i]));
-    const double inv = __ddiv_rn(1.0, __dsqrt_rn(ss / (double) idx_dim + (double) eps));
+    m = (r & (r - 1)) == 0 ? __dmul_rn(m, __longlong_as_double((long long) (1023 - (__ffs(r) - 1)) << 52)) : m / (double) r;   // (a power of two: the same bits)
+    const double inv = rms_inv(m, s_sq, &s_inv, d, idx_dim, eps);
     pooled[(size_t) b * idx_dim + d] = (float) (m * inv * (double) w_k_norm[d]);
     __syncthreads();
     const int half = n_rot / 2;
