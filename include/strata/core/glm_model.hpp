@@ -828,6 +828,7 @@ public:
     bool fitq_dense_ = false;
     std::map<std::string, strata::kernels::fitq::DenseWeight> fitq_mats_;
     std::map<std::string, const uint32_t*> fitq_signs_;
+    std::map<std::string, std::vector<uint8_t>> fitq_signs_host_;   // CPU lane copies of the sign masks
     void* fitq_signs_arena_ = nullptr;
     std::vector<float> host_x_, host_moe_, host_h_;        // per-token CPU MoE scratch
     std::vector<float> host_probs_b_;                      // the per-layer router bias (prefetch ranking)

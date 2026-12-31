@@ -37,6 +37,7 @@
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/exl3_cpu.hpp"
 #include "strata/kernels/cpu/exl3_ref.hpp"
+#include "strata/kernels/cpu/fitq_cpu.hpp"
 
 #include "strata/qtypes.hpp"
 
@@ -1125,13 +1126,16 @@ bool Glm5Model::fast_setup(std::string& err) {
                 if (fl.blob_bytes == 0 || fl.part_bytes[0] != fl.part_bytes[1] ||
                     fl.part_off[1] != fl.part_bytes[0] || fl.part_off[2] != fl.part_bytes[0] + fl.part_bytes[1]) {
                     missing += P + "FITQ expert blob layout ";
-                } else if (fitq_signs_.count(nl.fq_gu_sign) == 0 || fitq_signs_.count(nl.fq_dn_sign) == 0) {
+                } else if (fitq_signs_.count(nl.fq_gu_sign) == 0 || fitq_signs_.count(nl.fq_dn_sign) == 0 ||
+                           fitq_signs_host_.count(nl.fq_gu_sign) == 0 || fitq_signs_host_.count(nl.fq_dn_sign) == 0) {
                     missing += P + "FITQ expert sign masks ";
                 } else {
                     Ly.fitq = true;
                     Ly.fq_lay = fl;
                     Ly.fq_gu_sign = fl.rot_in[0] > 1 ? fitq_signs_.at(nl.fq_gu_sign) : nullptr;
                     Ly.fq_dn_sign = fl.rot_in[2] > 1 ? fitq_signs_.at(nl.fq_dn_sign) : nullptr;
+                    Ly.fq_gu_sign_h = fl.rot_in[0] > 1 ? (const uint32_t*) fitq_signs_host_.at(nl.fq_gu_sign).data() : nullptr;
+                    Ly.fq_dn_sign_h = fl.rot_in[2] > 1 ? (const uint32_t*) fitq_signs_host_.at(nl.fq_dn_sign).data() : nullptr;
                     Ly.gu_type = Ly.up_type = Ly.d_type = strata::kernels::fitq::kTypeFITQ;
                     Ly.gu_bytes = Ly.up_bytes = fl.part_bytes[0];
                     Ly.dn_bytes = fl.part_bytes[2];
@@ -3630,6 +3634,68 @@ bool Glm5Model::fast_cpu_experts(int il, int ne, const uint8_t* const* blob, con
             o[r] = m;
         }
     };
+    // FITQ 2.0 routed experts (code 7, rot 128): the CPU lane's copy of the device decode chain.
+    if (Ly.fitq) {
+        if (ne <= 0 || F->cpu_pool == nullptr) return false;
+        const auto& L = Ly.fq_lay;
+        std::vector<kc::FitqCpuExpert> ex((size_t) ne);
+        for (int i = 0; i < ne; ++i) {
+            for (int r = 0; r < 3; ++r) {
+                ex[(size_t) i].w[r] = blob[i] + L.w_off[r];
+                ex[(size_t) i].s[r] = reinterpret_cast<const float*>(blob[i] + L.s_off[r]);
+                ex[(size_t) i].os[r] = L.os_bytes[r] != 0 ? reinterpret_cast<const uint32_t*>(blob[i] + L.os_off[r])
+                                                          : nullptr;
+            }
+        }
+        static thread_local std::vector<float> xrot, pg, pu, act, pd;
+        static thread_local std::vector<int8_t> x8v, act8v;
+        const size_t nff = (size_t) n_ff, ne_len = (size_t) ne;
+        if (xrot.size() < (size_t) n_embd) xrot.resize((size_t) n_embd);
+        if (pg.size() < ne_len * nff) pg.resize(ne_len * nff);
+        if (pu.size() < ne_len * nff) pu.resize(ne_len * nff);
+        if (act.size() < ne_len * nff) act.resize(ne_len * nff);
+        if (pd.size() < ne_len * (size_t) n_embd) pd.resize(ne_len * (size_t) n_embd);
+        if (x8v.size() < (size_t) n_embd) x8v.resize((size_t) n_embd);
+        if (act8v.size() < ne_len * nff) act8v.resize(ne_len * nff);
+        float lim = g.lim_exp(il);
+        if (lim <= -1048576.0f) lim = -lim - 1048576.0f;
+        else if (!(lim > 0.0f) || !std::isfinite(lim)) lim = 0.0f;
+        const float unit_g = L.unit[0], unit_d = L.unit[2];
+        kc::fitq_rot_in(x, Ly.fq_gu_sign_h, xrot.data(), n_embd);
+        float* const xrot_p = xrot.data();
+        float* const pg_p = pg.data();
+        float* const pu_p = pu.data();
+        float* const act_p = act.data();
+        float* const pd_p = pd.data();
+        int8_t* const x8_p = x8v.data();
+        const kc::FitqAct8 xa = kc::fitq_quant_act8(xrot_p, n_embd, x8_p);
+        const int nt_gu = n_ff / 16, nb_gu = n_ff / 128, nt_dn = n_embd / 16, nb_dn = n_embd / 128;
+        F->cpu_pool->run(ne * nt_gu * 2, [&](int job) {
+            const int i = job / (nt_gu * 2), rem = job % (nt_gu * 2), tile = rem >> 1, half = rem & 1;
+            kc::fitq_gu_tile8(ex[(size_t) i], x8_p, xa, pg_p + (size_t) i * nff, pu_p + (size_t) i * nff, n_ff, n_embd,
+                              tile, half);
+        });
+        F->cpu_pool->run(ne * nb_gu, [&](int job) {
+            const int i = job / nb_gu, block = job % nb_gu;
+            kc::fitq_gu_epilogue_block(ex[(size_t) i], pg_p + (size_t) i * nff, pu_p + (size_t) i * nff,
+                                       Ly.fq_dn_sign_h, n_ff, block, unit_g, lim, act_p + (size_t) i * nff);
+        });
+        std::vector<kc::FitqAct8> ainfo((size_t) ne);
+        int8_t* const act8_p = act8v.data();
+        for (int i = 0; i < ne; ++i) ainfo[(size_t) i] = kc::fitq_quant_act8(act_p + (size_t) i * nff, n_ff,
+                                                                              act8_p + (size_t) i * nff);
+        F->cpu_pool->run(ne * nt_dn * 2, [&](int job) {
+            const int i = job / (nt_dn * 2), rem = job % (nt_dn * 2), tile = rem >> 1, half = rem & 1;
+            kc::fitq_dn_tile8(ex[(size_t) i], act8_p + (size_t) i * nff, ainfo[(size_t) i],
+                              pd_p + (size_t) i * n_embd, n_embd, n_ff, tile, half);
+        });
+        std::vector<const float*> pdp((size_t) ne);
+        for (int i = 0; i < ne; ++i) pdp[(size_t) i] = pd_p + (size_t) i * n_embd;
+        F->cpu_pool->run(nb_dn, [&](int block) {
+            kc::fitq_dn_combine_block(ex.data(), pdp.data(), w, ne, n_embd, block, unit_d, out);
+        });
+        return false;
+    }
     // EXL3 on the iGPU AND the CPU threads at once (F->x3_frac > 0, set by the lane's start-up timing): the CPU's share
     // of the route (the first experts) while the iGPU computes the rest - EXL3's trellis decode costs both about the
     // same (Radeon 8060S 0.088 ms an expert, 16 Zen 5 threads 0.118), where a ggml type's is 2.5x apart.  A late or
@@ -4048,8 +4114,8 @@ bool Glm5Model::fast_cpu_experts_multi(int il, int n, const int* ne, const uint8
     };
     // the iGPU lane's columns call (abyss_igpu_experts_cols): the window's columns in one call; 1 (busy, a blob it
     // cannot see, ...): a call a column below; < 0: the lane is gone, the CPU takes over as fast_cpu_experts does
-    if (n >= 2 && !Ly.exl3 && !Ly.mixed() && F->igpu_experts != nullptr && F->igpu_cols != nullptr && n <= kVerifyMax &&
-        gs == nullptr) {
+    if (n >= 2 && !Ly.exl3 && !Ly.fitq && !Ly.mixed() && F->igpu_experts != nullptr && F->igpu_cols != nullptr &&
+        n <= kVerifyMax && gs == nullptr) {
         const int rc = F->igpu_cols(Ly.gu_type, Ly.d_type, n_embd, n_ff, Ly.down_off, g.lim_exp(il), n, ne,
                                     (const void* const*) blob, w, x, xq, out);
         if (rc == 0) {
@@ -4065,7 +4131,7 @@ bool Glm5Model::fast_cpu_experts_multi(int il, int n, const int* ne, const uint8
         }
         F->igpu_cols_falls.fetch_add(1, std::memory_order_relaxed);
     }
-    if (n <= 1 || Ly.exl3 || (F->igpu_experts != nullptr && !Ly.mixed())) {
+    if (n <= 1 || Ly.exl3 || Ly.fitq || (F->igpu_experts != nullptr && !Ly.mixed())) {
         bool all = fx != nullptr;
         for (int t = 0; t < n; ++t)
             all = fast_cpu_experts(il, ne[t], blob + gf::kMaxK * t, w + gf::kMaxK * t, x[t], out[t], xq ? xq[t] : nullptr,
@@ -4498,7 +4564,21 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             }
             continue;
         }
-        if (Ly.fitq) continue;   // FITQ experts have no CPU-lane kernel yet: their RAM-tier experts are fetched over PCIe
+        if (Ly.fitq) {
+            // FITQ 2.0 experts: code 7 (fq2p5) with 128-wide rotations, the CPU lane's copy of the decode chain
+            const auto& fl = Ly.fq_lay;
+            if (kc::fitq_cpu_available() && fl.code[0] == 7 && fl.code[1] == 7 && fl.code[2] == 7 &&
+                fl.rot_in[0] == 128 && fl.rot_out[0] == 128 && fl.rot_in[1] == 128 && fl.rot_out[1] == 128 &&
+                fl.rot_in[2] == 128 && fl.rot_out[2] == 128 && Ly.fq_gu_sign_h != nullptr && Ly.fq_dn_sign_h != nullptr &&
+                g.n_embd % 128 == 0 && g.n_ff_exp % 128 == 0) {
+                auto& f = F->cpu_fmt[(size_t) il];
+                f.gu_type = f.up_type = f.d_type = strata::kernels::fitq::kTypeFITQ;
+                f.n_embd = g.n_embd;
+                f.n_ff = g.n_ff_exp;
+                if (il_cal < 0) il_cal = il;
+            }
+            continue;
+        }
         std::string e2;
         kc::NativeFmt f;
         if (kc::native_fmt(Ly.gu_type, Ly.up_type, Ly.d_type, XE, g.n_ff_exp, f, e2, g.nc) &&

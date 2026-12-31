@@ -623,6 +623,8 @@ struct Glm5Model::FastState {
         strata::kernels::fitq::ExpertLayout fq_lay;
         const uint32_t* fq_gu_sign = nullptr;
         const uint32_t* fq_dn_sign = nullptr;
+        const uint32_t* fq_gu_sign_h = nullptr;   // host copies for the CPU lane
+        const uint32_t* fq_dn_sign_h = nullptr;
     };
     std::vector<Layer> L;
     // ---- deepseek4 activations (dsv4_fast_path.cu)

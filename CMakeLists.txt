@@ -1048,11 +1048,12 @@ endif()
 if(STRATA_X86)
   add_library(strata_kernels_cpu STATIC src/kernels/cpu/expert.cpp src/kernels/cpu/pool.cpp
               src/kernels/cpu/expert_layout.cpp src/kernels/cpu/q2_avx2.cpp src/kernels/cpu/exl3_ref.cpp
-              src/kernels/cpu/exl3_cpu.cpp)
+              src/kernels/cpu/exl3_cpu.cpp src/kernels/cpu/fitq_cpu.cpp)
 else()
   # not x86: the probes answer no and expert_portable.cpp stands in for expert.cpp and every AVX kernel file
   add_library(strata_kernels_cpu STATIC src/kernels/cpu/expert_portable.cpp src/kernels/cpu/pool.cpp
-              src/kernels/cpu/expert_layout.cpp src/kernels/cpu/exl3_ref.cpp src/kernels/cpu/exl3_cpu.cpp)
+              src/kernels/cpu/expert_layout.cpp src/kernels/cpu/exl3_ref.cpp src/kernels/cpu/exl3_cpu.cpp
+              src/kernels/cpu/fitq_cpu.cpp)
 endif()
 target_include_directories(strata_kernels_cpu PUBLIC include)
 # the GGUF types without ggml (include/strata/qtypes.hpp) and the CPU experts' own dot products and activation
@@ -1081,11 +1082,13 @@ if(NOT STRATA_X86)
 elseif(MSVC)
   set_source_files_properties(src/kernels/cpu/expert.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
   set_source_files_properties(src/kernels/cpu/q2_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  set_source_files_properties(src/kernels/cpu/fitq_cpu.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
 else()
   # GCC/Clang spell it differently, and `-mavx512vnni` alone is not enough: VBMI is a separate feature bit.
   set_source_files_properties(src/kernels/cpu/expert.cpp
                               PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mf16c;-mfma")
   set_source_files_properties(src/kernels/cpu/q2_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+  set_source_files_properties(src/kernels/cpu/fitq_cpu.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mavxvnni;-ffp-contract=off")
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(strata_kernels_cpu PUBLIC Threads::Threads)

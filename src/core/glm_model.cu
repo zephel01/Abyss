@@ -5340,6 +5340,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             fitq_dense_ = true;
             fitq_mats_.clear();
             fitq_signs_.clear();
+            fitq_signs_host_.clear();
             if (fitq_signs_arena_ != nullptr) {
                 cudaFree(fitq_signs_arena_);
                 fitq_signs_arena_ = nullptr;
@@ -5370,6 +5371,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
                     return false;
                 }
                 fitq_signs_[kv.first] = (const uint32_t*) dst;
+                fitq_signs_host_[kv.first].assign(sh.base + sg.off, sh.base + sg.off + sg.bytes);
                 sat += ((sg.bytes + 255u) & ~(uint64_t) 255u);
             }
             int n_layers = 0, n_experts = 0;
