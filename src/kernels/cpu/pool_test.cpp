@@ -15,6 +15,7 @@
 //      nothing and `n > workers` is the real case (10 experts, 5 workers).
 #include "strata/kernels/cpu/pool.hpp"
 #include "strata/kernels/cpu/expert.hpp"
+#include "strata/arch.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -63,12 +64,22 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "usage: pool_test [--selftest] [--file P] [--layer N]\n"); return 2; }
     }
 
+    // On x86 the pack is a required input: a missing pack fails even if ISA support is absent.
+    // On non-x86 the x86 kernel tests are not applicable; they skip without requiring a pack.
+#if STRATA_X86
+    if (std::FILE* f = std::fopen(path, "rb")) std::fclose(f);
+    else {
+        std::fprintf(stderr, "cannot read expert 0 of layer %lld from %s\n", layer, path);
+        return 2;
+    }
+#endif
+
     const cpu::CpuFeatures feat = cpu::cpu_features();
     if (!feat.usable()) {
         std::printf("  CPU lacks %s - the VNNI path cannot run here; pool test SKIPPED, not passed.\n",
                     feat.reason());
         std::printf("\npool: 0 failures, 1 SKIPPED\n");
-        return 0;
+        return 77;
     }
 
     int bad = 0;

@@ -1496,14 +1496,17 @@ if(STRATA_BUILD_TESTS)
   # missing file would otherwise be reported as a pass by a test that skipped everything.
   add_test(NAME expert_parity COMMAND expert_parity --selftest
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(expert_parity PROPERTIES SKIP_RETURN_CODE 77)
 
   add_executable(pool_test src/kernels/cpu/pool_test.cpp)
   target_link_libraries(pool_test PRIVATE strata_kernels_cpu)
   add_test(NAME pool_test COMMAND pool_test --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(pool_test PROPERTIES SKIP_RETURN_CODE 77)
   # issue #29: tiny batches with sleeping workers, as on a big-VRAM card; a hang fails it
   add_executable(pool_stress src/kernels/cpu/pool_stress.cpp)
   target_link_libraries(pool_stress PRIVATE strata_kernels_cpu)
   add_test(NAME pool_stress COMMAND pool_stress 20)
+  set_tests_properties(pool_stress PROPERTIES SKIP_RETURN_CODE 77)
   # the EXL3 CPU lane's tiers on random experts: a band's compute speed, and an expert's time on T threads from DRAM
   # in the engine's jobs (what the start-up timing compares with a copy over PCIe) - a benchmark, not a test
   add_executable(exl3_cpu_bench src/kernels/cpu/exl3_cpu_bench.cpp)
