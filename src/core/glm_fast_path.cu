@@ -1121,10 +1121,23 @@ bool Glm5Model::fast_setup(std::string& err) {
             if (nl.layer < 0) {
                 missing += P + "native experts ";
             } else if (nl.fitq) {
-                Ly.gu_type = Ly.up_type = Ly.d_type = strata::kernels::fitq::kTypeFITQ;
-                Ly.gu_bytes = Ly.up_bytes = Ly.dn_bytes = 0;
-                Ly.down_off = 0;
-                Ly.blob = 0;
+                const auto& fl = nl.fq_lay;
+                if (fl.blob_bytes == 0 || fl.part_bytes[0] != fl.part_bytes[1] ||
+                    fl.part_off[1] != fl.part_bytes[0] || fl.part_off[2] != fl.part_bytes[0] + fl.part_bytes[1]) {
+                    missing += P + "FITQ expert blob layout ";
+                } else if (fitq_signs_.count(nl.fq_gu_sign) == 0 || fitq_signs_.count(nl.fq_dn_sign) == 0) {
+                    missing += P + "FITQ expert sign masks ";
+                } else {
+                    Ly.fitq = true;
+                    Ly.fq_lay = fl;
+                    Ly.fq_gu_sign = fl.rot_in[0] > 1 ? fitq_signs_.at(nl.fq_gu_sign) : nullptr;
+                    Ly.fq_dn_sign = fl.rot_in[2] > 1 ? fitq_signs_.at(nl.fq_dn_sign) : nullptr;
+                    Ly.gu_type = Ly.up_type = Ly.d_type = strata::kernels::fitq::kTypeFITQ;
+                    Ly.gu_bytes = Ly.up_bytes = fl.part_bytes[0];
+                    Ly.dn_bytes = fl.part_bytes[2];
+                    Ly.down_off = fl.part_off[2];
+                    Ly.blob = fl.blob_bytes;
+                }
             } else if (nl.x_cb >= 0) {
                 // EXL3: the blob is [gate | up | down], a part [trellis | suh | svh]
                 Ly.exl3 = true;
@@ -1234,6 +1247,11 @@ bool Glm5Model::fast_setup(std::string& err) {
         }
         if (!strata::kernels::fitq::prepare(256, fk, fn)) {
             err = "glm fast: the FITQ dense scratch did not allocate";
+            return false;
+        }
+        if (g.ling && g.n_expert > 0 &&
+            !strata::kernels::fitq::prepare_moe(std::max(8, g.n_exp_used), g.n_embd, g.n_ff_exp)) {
+            err = "glm fast: the FITQ expert scratch did not allocate";
             return false;
         }
     }
@@ -1489,11 +1507,6 @@ bool Glm5Model::fast_setup(std::string& err) {
         std::fprintf(stderr, "glm fast: CUDA%d FITQ dense-only (STRATA_FITQ_DENSE_ONLY): layers 0..%d only, no expert pool\n",
                      dev_, g.dense_lead - 1);
     } else if (n_moe > 0) {
-        if (fitq_dense_ && g.ling) {
-            err = "glm fast: FITQ experts need stage 3; set STRATA_FITQ_DENSE_ONLY=1 to run the dense layers 0.." +
-                  std::to_string(g.dense_lead - 1);
-            return false;
-        }
         // the scratch slots: a fetched expert that found no spare lands here (one per routed entry)
         const size_t sstride = (blob_max + 255u) & ~(size_t) 255u;
         if (cudaMalloc(&F->scratch, (size_t) k_slots(g) * sstride) != cudaSuccess) {
@@ -2243,6 +2256,13 @@ bool Glm5Model::fast_setup(std::string& err) {
             if (F->shadow_on) F->shadow_of.assign((size_t) NL * g.n_expert, -1);
         }
         F->left.assign((size_t) NL * g.n_expert, 0);
+        // STRATA_GLM_RAM_CLASS_GB: cap one RAM class's bytes so a class can use cudaHostAlloc
+        // (a single pinned allocation past ~111 GB on the 183 GB host fails, and the tier would shrink)
+        const double ram_class_cap = [] {
+            const char* v = getenv("STRATA_GLM_RAM_CLASS_GB");
+            const double gb = v != nullptr ? std::atof(v) : 0.0;
+            return gb > 0.0 ? gb * 1073741824.0 : 0.0;
+        }();
         std::vector<size_t> cls_stride;
         std::vector<double> cls_weight, cls_full;   // (cls_full: every expert of the class)
         for (int il = l0_; il < lt_; ++il) {
@@ -2250,7 +2270,9 @@ bool Glm5Model::fast_setup(std::string& err) {
             const size_t st = (F->L[(size_t) il].blob + 4095u) & ~(size_t) 4095u;
             int c = -1;
             for (size_t k = 0; k < cls_stride.size(); ++k)
-                if (cls_stride[k] == st) c = (int) k;
+                if (cls_stride[k] == st &&
+                    (ram_class_cap <= 0.0 || cls_full[k] + (double) g.n_expert * (double) st <= ram_class_cap))
+                    c = (int) k;
             if (c < 0) {
                 c = (int) cls_stride.size();
                 cls_stride.push_back(st);
@@ -4476,6 +4498,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             }
             continue;
         }
+        if (Ly.fitq) continue;   // FITQ experts have no CPU-lane kernel yet: their RAM-tier experts are fetched over PCIe
         std::string e2;
         kc::NativeFmt f;
         if (kc::native_fmt(Ly.gu_type, Ly.up_type, Ly.d_type, XE, g.n_ff_exp, f, e2, g.nc) &&
@@ -5620,14 +5643,17 @@ bool Glm5Model::fast_warm(std::string& err) {
             ++n_shadow;
         }
     }
-    // EXL3 experts in file order: the warm-up reads whole experts (fast_read_expert_x3), and in the order the
-    // routes rank them the reads seek all over the model's files (a cold read from a disk at ~0.05 GB/s)
-    if (exl3_)
+    // EXL3 / FITQ experts in file order: the warm-up reads whole experts (fast_read_expert_x3 / _fitq), and in the
+    // order the routes rank them the reads seek all over the model's files (a cold read from a disk at ~0.05 GB/s)
+    if (exl3_ || fitq_dense_)
         std::stable_sort(jobs.begin(), jobs.end(), [&](const Job& a, const Job& b) {
             const auto& na = pack_layers_[(size_t) a.il];
             const auto& nb2 = pack_layers_[(size_t) b.il];
-            if (na.x_cb < 0 || nb2.x_cb < 0) return false;
             const size_t ia = (size_t) a.e * 9, ib = (size_t) b.e * 9;
+            if (na.fitq && nb2.fitq)
+                return std::make_pair(na.fq_shard[ia], na.fq_off[ia]) <
+                       std::make_pair(nb2.fq_shard[ib], nb2.fq_off[ib]);
+            if (na.x_cb < 0 || nb2.x_cb < 0) return false;
             return std::make_pair(na.x_shard[ia], na.x_off[ia]) < std::make_pair(nb2.x_shard[ib], nb2.x_off[ib]);
         });
     // a CUDA error here is almost always the GPU itself gone (2026-11-10: an RTX 5090 on OCuLink fell off the bus at the
@@ -5707,6 +5733,10 @@ bool Glm5Model::fast_warm(std::string& err) {
             const auto& nl = pack_layers_[(size_t) J.il];
             if (nl.x_cb >= 0) {   // EXL3: the expert's nine pieces in as few reads as they allow (the first job of 3)
                 if (role == 0) fast_read_expert_x3(J.il, J.e, J.vram ? F->stage[(size_t) (job / 3)] : J.dst);
+                return;
+            }
+            if (nl.fitq) {   // FITQ 2.0: its nine pieces (w | s_row | out_signs x gate/up/down)
+                if (role == 0) fast_read_expert_fitq(J.il, J.e, J.vram ? F->stage[(size_t) (job / 3)] : J.dst);
                 return;
             }
             const Shard& sh = pack_shards_[(size_t) (role == 0 ? nl.gate_shard : role == 1 ? nl.up_shard : nl.down_shard)];
@@ -7274,11 +7304,76 @@ void Glm5Model::fast_read_expert_x3(int il, int e, uint8_t* blob) {
     }
 }
 
+// a whole FITQ 2.0 expert into its blob: the nine pieces (gate/up/down x w, s_row, out_signs) sorted by file offset,
+// those less than 64 KB apart read as one range through a bounce buffer
+void Glm5Model::fast_read_expert_fitq(int il, int e, uint8_t* blob) {
+    const auto& nl = pack_layers_[(size_t) il];
+    const auto& L = nl.fq_lay;
+    struct Piece {
+        int sh;
+        uint64_t off;
+        size_t len;
+        uint8_t* dst;
+    };
+    Piece p[9];
+    int np = 0;
+    for (int r = 0; r < 3; ++r) {
+        const size_t poff[3] = {L.w_off[r], L.s_off[r], L.os_off[r]};
+        const size_t psz[3] = {L.w_bytes[r], L.s_bytes[r], L.os_bytes[r]};
+        for (int j = 0; j < 3; ++j) {
+            if (psz[j] == 0) continue;
+            const size_t idx = (size_t) e * 9 + (size_t) r * 3 + (size_t) j;
+            p[np++] = Piece{nl.fq_shard[idx], nl.fq_off[idx], psz[j], blob + poff[j]};
+        }
+    }
+    if (np == 0) return;
+    std::sort(p, p + np, [](const Piece& a, const Piece& b) { return std::make_pair(a.sh, a.off) < std::make_pair(b.sh, b.off); });
+    static thread_local std::vector<uint8_t> bounce;
+    for (int a = 0; a < np;) {
+        int b = a + 1;
+        uint64_t end = p[a].off + p[a].len;
+        while (b < np && p[b].sh == p[a].sh && p[b].off <= end + (64u << 10)) {
+            end = std::max<uint64_t>(end, p[b].off + p[b].len);
+            ++b;
+        }
+        const Shard& sh = pack_shards_[(size_t) p[a].sh];
+        if (b == a + 1) {
+            read_slice(sh, p[a].off, p[a].len, p[a].dst);
+        } else {
+            bounce.resize((size_t) (end - p[a].off));
+            read_slice(sh, p[a].off, (size_t) (end - p[a].off), bounce.data());
+            for (int k = a; k < b; ++k) std::memcpy(p[k].dst, bounce.data() + (p[k].off - p[a].off), p[k].len);
+        }
+        a = b;
+    }
+}
+
 // one part (0 gate, 1 up, 2 down) of expert e of layer il - or its chunk-th of n_chunks equal pieces - from the shards
 // into its place in the blob at `blob`
 void Glm5Model::fast_read_part(int il, int e, int role, uint8_t* blob, int chunk, int n_chunks) {
     const auto& Ly = fast_->L[(size_t) il];
     const auto& nl = pack_layers_[(size_t) il];
+    if (nl.fitq) {
+        // FITQ 2.0: the part [w | s_row | out_signs] from its three pieces; chunks are byte ranges of the part as the
+        // streamed fetch kernel copies them
+        const auto& L = nl.fq_lay;
+        const size_t base = role == 0 ? 0 : role == 1 ? Ly.gu_bytes : Ly.down_off;
+        const size_t len = role == 0 ? Ly.gu_bytes : role == 1 ? Ly.up_bytes : Ly.dn_bytes;
+        const size_t piece = ((len + (size_t) n_chunks - 1) / (size_t) n_chunks + 4095) & ~(size_t) 4095;
+        const size_t c0 = std::min(len, (size_t) chunk * piece), c1 = std::min(len, c0 + piece);
+        if (c1 <= c0) return;
+        const size_t poff[3] = {L.w_off[role] - base, L.s_off[role] - base, L.os_off[role] - base};
+        const size_t psz[3] = {L.w_bytes[role], L.s_bytes[role], L.os_bytes[role]};
+        for (int j = 0; j < 3; ++j) {
+            if (psz[j] == 0) continue;
+            const size_t idx = (size_t) e * 9 + (size_t) role * 3 + (size_t) j;
+            const size_t a = std::max(c0, poff[j]), b = std::min(c1, poff[j] + psz[j]);
+            if (b > a)
+                read_slice(pack_shards_[(size_t) nl.fq_shard[idx]], nl.fq_off[idx] + (a - poff[j]), b - a,
+                           blob + base + a);
+        }
+        return;
+    }
     if (nl.x_cb >= 0) {
         // EXL3: the part's three pieces (trellis, suh, svh) from wherever the safetensors keep them; a chunk is the
         // same byte range of the part [trellis | suh | svh] as a GGUF part's - the streamed fetch kernel copies a
@@ -8778,6 +8873,38 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
         strata::kernels::exl3::moe_gate_up(xa, F->x, nullptr, s);
         if (F->prof_on) F->mark("moe_gate_up");
         strata::kernels::exl3::moe_down(xa, nullptr, Ly.sh_down.q != nullptr ? F->sh_out : nullptr, F->ffn, s);
+        if (F->prof_on) F->mark("moe_down");
+    } else if (Ly.fitq) {
+        // FITQ 2.0: the shared expert's down first when it did not run in the late branch (its gate/up are FITQ dense
+        // projections above); then the routed experts over the plan blobs, weighted sum + shared expert -> F->ffn
+        if (Ly.sh_down.q != nullptr && !sh_f) {
+            const gf::MvJob sd = {Ly.sh_down.q, F->sh_hq, nullptr, F->sh_out, nullptr, 1.0f, Ly.sh_down.type, FFs,
+                                  g.n_embd};
+            if (!gf::mv(&sd, 1, s)) { err = "glm fast: shared expert down"; return false; }
+        }
+        float lim = g.lim_exp(il);
+        if (lim <= -1048576.0f) lim = -lim - 1048576.0f;   // Ling codes the llama.cpp clamp as -(base + l)
+        else if (!(lim > 0.0f) || !std::isfinite(lim)) lim = 0.0f;
+        strata::kernels::fitq::MoeArgs fa;
+        fa.plan_ptr = md.plan_ptr;
+        fa.plan_w = md.plan_w;
+        fa.lay = Ly.fq_lay;
+        fa.gu_sign_in = Ly.fq_gu_sign;
+        fa.dn_sign_in = Ly.fq_dn_sign;
+        fa.k = g.n_exp_used;
+        fa.n_embd = (int) g.n_embd;
+        fa.n_ff = (int) g.n_ff_exp;
+        fa.limit = lim;
+        if (Ly.sh_down.q != nullptr) abl_apply(il, 1, F->sh_out, 1, g.n_embd, s);
+        if (!strata::kernels::fitq::moe_gate_up(fa, F->x, s)) {
+            err = "glm fast: FITQ expert gate/up";
+            return false;
+        }
+        if (F->prof_on) F->mark("moe_gate_up");
+        if (!strata::kernels::fitq::moe_down(fa, Ly.sh_down.q != nullptr ? F->sh_out : nullptr, F->ffn, s)) {
+            err = "glm fast: FITQ expert down";
+            return false;
+        }
         if (F->prof_on) F->mark("moe_down");
     } else {
     // (the shared expert's down rides the gate/up launch: sh_out)

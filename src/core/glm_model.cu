@@ -5329,7 +5329,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
     //     payload offsets in the model's safetensors.  The dense weights are uploaded below; sign masks stay in one
     //     device arena and are shared by name (KDA q/k/v/f/g and FFN gate/up reuse their input rotation's mask).
     FitqTable fqt;
-    FitqShardMaps fitq_maps;
+    int fitq_shard0 = -1;
     {
         std::string fe;
         if (FitqTable::read(pack_dir, fqt, fe)) {
@@ -5344,19 +5344,11 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
                 cudaFree(fitq_signs_arena_);
                 fitq_signs_arena_ = nullptr;
             }
-            for (const auto& kv : fqt.layers) {
-                const int il = kv.first;
-                if (il < 0 || il >= (int) pack_layers_.size()) continue;
-                if (pack_layers_[(size_t) il].layer < 0) {
-                    NativeLayer nl;
-                    nl.layer = il;
-                    nl.fitq = true;
-                    pack_layers_[(size_t) il] = std::move(nl);
-                }
-            }
-            fitq_maps.v.resize(fqt.files.size());
+            fitq_shard0 = (int) pack_shards_.size();
             for (size_t i = 0; i < fqt.files.size(); ++i) {
-                if (!pack_shard_mmap(dir2 + "/" + fqt.files[i], fitq_maps.v[i], 0, err)) return false;
+                Shard s;
+                if (!pack_shard_mmap(dir2 + "/" + fqt.files[i], s, 0, err)) return false;
+                pack_shards_.push_back(s);
             }
             uint64_t sign_total = 0;
             for (const auto& kv : fqt.signs) sign_total += ((kv.second.bytes + 255u) & ~(uint64_t) 255u);
@@ -5367,7 +5359,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             uint64_t sat = 0;
             for (const auto& kv : fqt.signs) {
                 const auto& sg = kv.second;
-                const auto& sh = fitq_maps.v[(size_t) sg.file];
+                const auto& sh = pack_shards_[(size_t) (fitq_shard0 + sg.file)];
                 if (sg.off > sh.size || sg.bytes > sh.size - sg.off) {
                     err = "pack: FITQ sign " + sg.name + " lies past the end of " + fqt.files[(size_t) sg.file];
                     return false;
@@ -5380,6 +5372,80 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
                 fitq_signs_[kv.first] = (const uint32_t*) dst;
                 sat += ((sg.bytes + 255u) & ~(uint64_t) 255u);
             }
+            int n_layers = 0, n_experts = 0;
+            uint64_t blob_sum = 0;
+            for (const auto& kv : fqt.layers) {
+                const int il = kv.first;
+                const FitqTable::Layer& X = kv.second;
+                if (il < 0 || il >= (int) pack_layers_.size()) continue;
+                if (g_.n_expert <= 0 || X.n_expert != g_.n_expert || X.n_gu != g_.n_ff_exp || X.k_gu != g_.n_embd ||
+                    X.n_dn != g_.n_embd || X.k_dn != g_.n_ff_exp) {
+                    err = "pack: fitq.txt layer " + std::to_string(il) + "'s expert shapes disagree with the geometry";
+                    return false;
+                }
+                const auto lay = strata::kernels::fitq::make_expert_layout(
+                    X.n_gu, X.k_gu, X.gu_code, (float) X.gu_unit, X.n_dn, X.k_dn, X.dn_code, (float) X.dn_unit,
+                    X.rot_in, X.rot_out);
+                if (lay.blob_bytes == 0 || lay.part_bytes[0] != lay.part_bytes[1] ||
+                    lay.part_off[2] != lay.part_bytes[0] + lay.part_bytes[1] ||
+                    lay.part_off[1] != lay.part_bytes[0]) {
+                    err = "pack: fitq.txt layer " + std::to_string(il) + " has a non-uniform expert blob layout";
+                    return false;
+                }
+                if (X.rot_in > 1 && (fitq_signs_.count(X.gu_sign_in) == 0 || fitq_signs_.count(X.dn_sign_in) == 0)) {
+                    err = "pack: fitq.txt layer " + std::to_string(il) + "'s input rotation sign masks are missing";
+                    return false;
+                }
+                NativeLayer nl;
+                nl.layer = il;
+                nl.fitq = true;
+                nl.fq_lay = lay;
+                nl.fq_gu_sign = X.gu_sign_in;
+                nl.fq_dn_sign = X.dn_sign_in;
+                const size_t n_piece = (size_t) 9 * (size_t) X.n_expert;
+                nl.fq_shard.resize(n_piece);
+                nl.fq_off.resize(n_piece);
+                for (int e = 0; e < X.n_expert; ++e) {
+                    const FitqTable::Expert& Xe = X.experts[(size_t) e];
+                    for (int r = 0; r < 3; ++r) {
+                        for (int j = 0; j < 3; ++j) {
+                            const int pi = r * 3 + j;
+                            const int idx = e * 9 + pi;
+                            const size_t psz = X.piece_bytes(pi);
+                            const size_t lsz = j == 0 ? lay.w_bytes[r] : j == 1 ? lay.s_bytes[r] : lay.os_bytes[r];
+                            if (psz != lsz) {
+                                err = "pack: fitq.txt layer " + std::to_string(il) + " expert " + std::to_string(e) +
+                                      " piece " + std::to_string(pi) + " has the wrong size";
+                                return false;
+                            }
+                            const int f = Xe.file[pi];
+                            const uint64_t off = Xe.off[pi];
+                            if (f < 0 || f >= (int) fqt.files.size()) {
+                                err = "pack: fitq.txt layer " + std::to_string(il) + " expert " + std::to_string(e) +
+                                      " names an unknown file";
+                                return false;
+                            }
+                            const auto& sh = pack_shards_[(size_t) (fitq_shard0 + f)];
+                            if (off > sh.size || psz > sh.size - off) {
+                                err = "pack: fitq.txt layer " + std::to_string(il) + " expert " + std::to_string(e) +
+                                      " piece " + std::to_string(idx) + " lies past the end of " + fqt.files[(size_t) f];
+                                return false;
+                            }
+                            nl.fq_shard[idx] = fitq_shard0 + f;
+                            nl.fq_off[idx] = off;
+                        }
+                    }
+                }
+                pack_layers_[(size_t) il] = std::move(nl);
+                ++n_layers;
+                n_experts += X.n_expert;
+                blob_sum += (uint64_t) lay.blob_bytes * (uint64_t) X.n_expert;
+            }
+            if (n_layers > 0)
+                std::fprintf(stderr, "glm pack: CUDA%d FITQ experts: %d layers, %d experts, %.2f MB a blob (%.2f GB)\n",
+                             dev_, n_layers, n_experts,
+                             n_experts > 0 ? (double) blob_sum / (double) n_experts / 1048576.0 : 0.0,
+                             (double) blob_sum / 1073741824.0);
         } else if (!fe.empty()) {
             err = "pack: " + fe;
             return false;
@@ -5622,7 +5688,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
                 err = "pack: FITQ row " + r.name + " shape disagrees with fitq.txt";
                 return false;
             }
-            const auto& sh = fitq_maps.v[(size_t) m.file];
+            const auto& sh = pack_shards_[(size_t) (fitq_shard0 + m.file)];
             if (m.w_off > sh.size || m.w_bytes > sh.size - m.w_off || m.s_off > sh.size || m.s_bytes > sh.size - m.s_off ||
                 (m.os_bytes > 0 && (m.os_off > sh.size || m.os_bytes > sh.size - m.os_off))) {
                 err = "pack: FITQ parts of " + r.name + " lie past the end of " + fqt.files[(size_t) m.file];
@@ -5892,9 +5958,6 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             std::fprintf(stderr, "fitq2 dense: %d projections (fq4=%d, plain8=%d, exact=%d)\n",
                          fq4 + plain8, fq4, plain8, exact);
     }
-    for (auto& s : fitq_maps.v) pack_shard_unmap(s);
-    fitq_maps.v.clear();
-
     // 4a. llama.cpp's merged tensors (its converters since PR #33626, from an unquantized checkpoint): one [a | b]
     //     tensor where the file used to hold two - hc_{attn,ffn}_down_inject, and on the delta-net layers
     //     attn_qkv_gate and ssm_beta_alpha.  Each becomes two views of its bytes (a's rows, then b's) under the pair's

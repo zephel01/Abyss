@@ -292,7 +292,9 @@ void read_slice(const Glm5Model::Shard& sh, uint64_t off, size_t len, uint8_t* d
 // counted as 512 for every type), so with n_ff not a multiple of 512 (qwen4exp's 640) the last row's last tile runs
 // past the matrix.  The prompt path zeroes those bytes in the slot's padding (glm_prefill.cu, zero_tails).
 inline size_t mmq_down_over(int d_type, int64_t n_ff) {
-    if (n_ff <= 0 || n_ff % 512 == 0 || d_type == strata::kernels::exl3::kTypeEXL3) return 0;
+    if (n_ff <= 0 || n_ff % 512 == 0 ||
+        d_type == strata::kernels::exl3::kTypeEXL3 || d_type == strata::kernels::fitq::kTypeFITQ)
+        return 0;
     const int64_t qk = strata::qt::blck_size((strata::qt::Type) d_type);
     if (qk <= 0) return 0;
     return (size_t) ((512 - n_ff % 512) / qk) * strata::qt::type_size((strata::qt::Type) d_type);
@@ -307,6 +309,10 @@ inline size_t expert_stride(size_t blob, int gu_type, int d_type, int64_t n_ff, 
     // an EXL3 blob: every piece is a multiple of 256 bytes, no ggml blocks to keep whole (the prompt path does not
     // multiply these with MMQ)
     if (gu_type == strata::kernels::exl3::kTypeEXL3 || d_type == strata::kernels::exl3::kTypeEXL3)
+        return (blob + 255) / 256 * 256;
+    // a FITQ 2.0 blob: [gate | up | down] pieces 16-byte aligned; 256-byte slot stride keeps every blob base aligned
+    if (gu_type == strata::kernels::fitq::kTypeFITQ || d_type == strata::kernels::fitq::kTypeFITQ ||
+        up_type == strata::kernels::fitq::kTypeFITQ)
         return (blob + 255) / 256 * 256;
     size_t a = 16;
     const size_t b1 = strata::qt::type_size((strata::qt::Type) gu_type), b2 = strata::qt::type_size((strata::qt::Type) d_type);
@@ -612,6 +618,11 @@ struct Glm5Model::FastState {
         bool exl3 = false;
         strata::kernels::exl3::ExpertLayout xl;
         WSlot idx_q_b_x;
+        // FITQ 2.0 (fitq.txt): routed experts' blob layout and the layer-shared input rotation sign masks
+        bool fitq = false;
+        strata::kernels::fitq::ExpertLayout fq_lay;
+        const uint32_t* fq_gu_sign = nullptr;
+        const uint32_t* fq_dn_sign = nullptr;
     };
     std::vector<Layer> L;
     // ---- deepseek4 activations (dsv4_fast_path.cu)

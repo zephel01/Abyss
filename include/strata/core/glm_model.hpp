@@ -23,6 +23,7 @@
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/exl3.hpp"
 #include "strata/kernels/ling_fitq2_dense.hpp"
+#include "strata/kernels/ling_fitq2_moe.hpp"
 #include "strata/kernels/sampler.hpp"
 #include "strata/core/hop_link.hpp"
 #include "strata/core/part_port.hpp"
@@ -805,6 +806,14 @@ public:
                           : 2 * (size_t) (j == 1 ? x_k[r] : x_n[r]);
         }
         size_t x_part(int r) const { return x_piece(r, 0) + x_piece(r, 1) + x_piece(r, 2); }
+        // FITQ 2.0 experts (fitq.txt, fitq == true): expert e's nine pieces (gate w/s_row/out_signs, up..., down...)
+        // lie at fq_off[9 e + 3 r + j] of pack_shards_[fq_shard[9 e + 3 r + j]]; fq_lay is the blob layout of one
+        // expert ([gate | up | down], each [w | s_row | out_signs] 16-byte aligned); the layer's input rotation
+        // sign masks stay in fitq_signs_ by name.
+        strata::kernels::fitq::ExpertLayout fq_lay;
+        std::string fq_gu_sign, fq_dn_sign;
+        std::vector<int> fq_shard;
+        std::vector<uint64_t> fq_off;
     };
     std::vector<NativeLayer> pack_layers_;                 // indexed by layer id (dense lead = null)
     void find_shared_layers();   // FastState::tl: the layers whose experts are the same bytes (glm_shared_layers.cu)
@@ -1774,6 +1783,7 @@ public:
     // gate / up / down of one expert from the shards (or its chunk-th of n_chunks pieces)
     void fast_read_part(int il, int e, int role, uint8_t* blob, int chunk = 0, int n_chunks = 1);
     void fast_read_expert_x3(int il, int e, uint8_t* blob);   // a whole EXL3 expert in as few reads as it allows
+    void fast_read_expert_fitq(int il, int e, uint8_t* blob);   // a whole FITQ 2.0 expert in as few reads as it allows
     void fast_ahead_route(int il, const int* ids, unsigned int miss, const short (*ahead)[16]);   // [glmf::kMaxK]   // LOOKAHEAD
     void fast_ahead_reader();
     bool fast_boundary(std::string& err, bool early = false);   // between tokens: apply finished promotions
