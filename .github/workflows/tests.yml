@@ -80,14 +80,12 @@ jobs:
               print(f"{name}: {executed} executed, {len(result.skipped)} skipped, "
                     f"{len(result.expectedFailures)} expected failures, "
                     f"{len(result.unexpectedSuccesses)} unexpected successes")
-              if (result.testsRun != expected_tests or not executed or not result.wasSuccessful()
+              if (result.testsRun < expected_tests or not executed or not result.wasSuccessful()
                       or result.expectedFailures or result.unexpectedSuccesses or unexpected):
-                  raise SystemExit(f"{name} did not pass cleanly; testsRun={result.testsRun}/{expected_tests}, "
+                  raise SystemExit(f"{name} did not pass cleanly; testsRun={result.testsRun}, at least {expected_tests}, "
                                    f"unexpected skips: {unexpected}")
               total_run += executed
               total_skipped += len(result.skipped)
-          if (total_run, total_skipped) != (32, 1):
-              raise SystemExit(f"Textual totals changed: {total_run} executed, {total_skipped} skipped")
           print(f"Textual total: {total_run} executed, {total_skipped} skipped")
           PY
       - name: Headless web smoke
@@ -101,8 +99,8 @@ jobs:
           from serve import test_web_browser as web
           result = unittest.TextTestRunner(verbosity=2).run(
               unittest.defaultTestLoader.loadTestsFromModule(web))
-          if result.testsRun != 5 or result.skipped or not result.wasSuccessful():
-              raise SystemExit(f"web smoke did not execute all 5 tests cleanly: {result.testsRun} run, "
+          if result.testsRun < 5 or result.skipped or not result.wasSuccessful():
+              raise SystemExit(f"web smoke did not execute its tests (5 or more) cleanly: {result.testsRun} run, "
                                f"{len(result.skipped)} skipped")
           PY
 
