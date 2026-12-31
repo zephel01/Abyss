@@ -16,6 +16,7 @@
 
 #include "strata/core/hit_hook.hpp"
 #include "strata/core/layer.hpp"
+#include "strata/core/thread_affinity.hpp"
 
 #include <cuda_runtime.h>
 
@@ -341,16 +342,32 @@ using PoolFn = void (*)(void* user, const float* x_f, const int32_t* ids, const 
 /// Own one of these at session setup and pass it in.  **Passing `nullptr` keeps the old behaviour** - the loop
 /// allocates and frees locally - so every existing caller and test is unaffected, but the allocation is then
 /// visible at the call site instead of hidden inside a hot function.
+/// Single-owner scratch: copy/move are deleted because this owns raw CUDA resources and an affinity pin.
+/// Affinity acquisition and teardown must run on the same thread (handles are thread-local).
+/// This replaces the public `pinned_core`/`pinned` fields with `ThreadAffinityPin affinity`; field
+/// names/API changed, so rebuild all dependents and update any external field users. Copy/move
+/// deletion and the destructor add no data members; no ABI-compatibility claim is made.
 struct SessionLoopScratch {
     float* y_miss = nullptr;        ///< pinned host staging for the pool's answer, `parts_bytes` long
     size_t parts_bytes = 0;
     cudaEvent_t probe = nullptr;
-    long long pinned_core = -1;     ///< the affinity to restore, or -1 if the host was never pinned
-    bool pinned = false;
+    ThreadAffinityPin affinity;      ///< saved host pin; a failed restore stays pending for retry
 
-    /// Allocates the buffers and pins the host thread.  Call ONCE, at session setup.
+    SessionLoopScratch() = default;
+    ~SessionLoopScratch();
+    SessionLoopScratch(const SessionLoopScratch&) = delete;
+    SessionLoopScratch& operator=(const SessionLoopScratch&) = delete;
+    SessionLoopScratch(SessionLoopScratch&&) = delete;
+    SessionLoopScratch& operator=(SessionLoopScratch&&) = delete;
+
+    /// Allocates the buffers and attempts to pin the host thread. Call ONCE, at session setup.
+    /// CUDA allocation/event initialization failures return false. Pinning is best-effort: no available
+    /// core or a pin_current_thread failure still returns true and leaves affinity non-pending. Core
+    /// discovery allocation failure (std::bad_alloc in physical_cores) is not converted to false.
     bool init(size_t parts_bytes_in, std::string& err);
-    /// Frees everything and restores the affinity.  Safe to call twice, or on a default-constructed object.
+    /// Frees everything and attempts to restore affinity. Safe to call repeatedly or on a default object.
+    /// A failed restore preserves the pending state/handle so free() can be retried before destruction.
+    /// The destructor calls free() as a final attempt when the caller forgets explicit teardown.
     void free();
 };
 
