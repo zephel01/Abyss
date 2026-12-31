@@ -44,6 +44,7 @@
 #include "strata/kernels/laguna_fast.hpp"
 #include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/ling_fast.hpp"
+#include "strata/kernels/ling_fitq2_moe.hpp"
 #include "strata/kernels/giga_fast.hpp"
 #include "strata/kernels/ds32_fast.hpp"
 #include "strata/kernels/raon_fast.hpp"
@@ -273,9 +274,9 @@ bool Glm5Model::verify_ready() const {
         if ((m->g_.v41 || m->g_.qwen35()) && F->defer) return false;   // (no deferral)
         // (one part; qwen4exp's window crosses a split as its token does: verify_part_q4x's hop)
         if ((m->g_.v41 || (m->g_.qwen35() && !m->g_.q4x)) && (m->split_next_ != nullptr || m != this)) return false;
-        // (ling: the window only with its NextN drafter - STRATA_LING_MTP - so nothing changes without it; one part,
-        // no refusal edit)
-        if (m->g_.ling && (m->mtp_il_ < 0 || m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;
+        // (ling: one part, no refusal edit; the window serves its NextN drafter and the n-gram/copy repeats even
+        // without a drafter - FITQ layers run through the FITQ expert path below)
+        if (m->g_.ling && (m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;
         // (nemochonk: the window only with its MTP drafter - verify_part_nc; one part, no refusal edit)
         if (m->g_.nh) {   // (nemotron_h: verify_part_nh - with or without a drafter; STRATA_NH_WINDOW=0: a token at a time)
             static const bool on = [] { const char* v = getenv("STRATA_NH_WINDOW"); return v == nullptr || std::atoi(v) != 0; }();
@@ -919,10 +920,12 @@ bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::st
     gf::MvJob j[3];
     j[0] = {Ly.router, nullptr, V->x + (size_t) tb * E, V->rlog + (size_t) tb * g.n_expert, nullptr, 1.0f,
             Ly.router_type, E, g.n_expert};   // (as fast_moe: deepseek4's BF16, deepseek41's F32)
-    j[1] = {Ly.sh_gate.q, (uint8_t*) V->xq + tb * q8e, nullptr, V->sh_g + (size_t) tb * FFs, nullptr, 1.0f,
-            Ly.sh_gate.type, E, FFs};
-    j[2] = {Ly.sh_up.q, (uint8_t*) V->xq + tb * q8e, nullptr, V->sh_u + (size_t) tb * FFs, nullptr, 1.0f,
-            Ly.sh_up.type, E, FFs};
+    j[1] = {Ly.sh_gate.q, (uint8_t*) V->xq + tb * q8e,
+            Ly.sh_gate.type == strata::kernels::fitq::kTypeFITQ ? V->x + (size_t) tb * E : nullptr,
+            V->sh_g + (size_t) tb * FFs, nullptr, 1.0f, Ly.sh_gate.type, E, FFs};
+    j[2] = {Ly.sh_up.q, (uint8_t*) V->xq + tb * q8e,
+            Ly.sh_up.type == strata::kernels::fitq::kTypeFITQ ? V->x + (size_t) tb * E : nullptr,
+            V->sh_u + (size_t) tb * FFs, nullptr, 1.0f, Ly.sh_up.type, E, FFs};
     int nj = verify_sh_late() && FFs > 0 ? 1 : 3;
     // the shared expert's gate row with the router's (as fast_moe): a launch of its own - one block, one row - held the
     // experts' launch back ~6 us a layer (RTX 5090)
@@ -963,6 +966,13 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     const auto* shd_q = own_sh ? nullptr : Ly.sh_down.q;
     // (ling: its per-layer SwiGLU limits, as fast_moe - the other models keep the one value they always passed)
     const float lim_e = g.ling ? g.lim_exp(il) : g.swiglu_exp, lim_s = g.ling ? g.lim_shexp(il) : g.swiglu_shexp;
+    const bool fitq_l = Ly.fitq;
+    const float lim_fq = [&] {
+        float lim = lim_e;
+        if (lim <= -1048576.0f) lim = -lim - 1048576.0f;
+        else if (!(lim > 0.0f) || !std::isfinite(lim)) lim = 0.0f;
+        return lim;
+    }();
     gf::MvJob j[3];
     j[0] = {Ly.router, nullptr, V->x + (size_t) tb * E, V->rlog + (size_t) tb * g.n_expert, nullptr, 1.0f,
             Ly.router_type, E, g.n_expert};   // (as fast_moe: deepseek4's BF16, deepseek41's F32)
@@ -974,7 +984,8 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // a BF16 / F32 shared expert (hy_v3's GGUFs): its GEMVs read floats - a column at a time below (fast_moe's sh_f),
     // its down not in the experts' launches
     const bool sh_f = FFs > 0 && shd_q != nullptr &&
-                      (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32);
+                      (Ly.sh_down.type == gf::kTypeBF16 || Ly.sh_down.type == gf::kTypeF32 ||
+                       Ly.sh_down.type == strata::kernels::fitq::kTypeFITQ);
     const bool late = (verify_sh_late() || sh_f) && FFs > 0;
     const void* sh_dn = sh_f ? nullptr : shd_q;   // (the down the experts' launches compute)
     if (!router_done && !verify_moe_router(il, tb, T, s, err)) return false;
@@ -1088,7 +1099,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     }();
     // (deepseek41: its SSD reads land in the column's scratch set - a column a set up to 1 + n_scr columns; a longer
     // window keeps each column's experts right after its own fetch)
-    bool cols = win_cols && T > 1 && V->cols_d != nullptr && !F->prof_on && T <= 1 + V->n_scr;
+    bool cols = win_cols && T > 1 && V->cols_d != nullptr && !F->prof_on && T <= 1 + V->n_scr && !fitq_l;
     for (int a = tb; a < tb + T && cols; ++a)   // (and each column its own scratch set - see verify_part)
         for (int b = tb; b < a && cols; ++b) cols = V->md[(size_t) a].scratch != V->md[(size_t) b].scratch;
     // (any model: a fetch with no spare left lands in its column's scratch set, so two columns sharing a set would
@@ -1141,14 +1152,36 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         // the next route may find this one's promotions resident: it goes after their copies have landed
         if (done_ev != nullptr && t == tb + T - 1) cudaEventRecord(done_ev, s);
         if (cols) continue;   // (the batched launches below; the check runs these after them)
-        gf::moe_gate_up(Ly.gu_type, md, k, E, g.n_ff_exp, lim_e, (const uint8_t*) V->xq + (size_t) t * q8e,
-                        hq, sh_dn, Ly.sh_down.type, (const uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8,
-                        FFs, sh_out, s, Ly.up_type);
-        if (shd_q != nullptr) abl_apply(il, 1, sh_out, 1, E, s);
-        if (g.qwen35() && shd_q != nullptr && Ly.sh_gate_w != nullptr)   // (as fast_moe)
-            q35::scale_sigmoid(sh_out, E, V->q35_shg + t, s);
-        gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq, shd_q != nullptr ? sh_out : nullptr,
-                     V->ffn + (size_t) t * E, s);
+        if (fitq_l) {
+            strata::kernels::fitq::MoeArgs fa;
+            fa.plan_ptr = md.plan_ptr;
+            fa.plan_w = md.plan_w;
+            fa.lay = Ly.fq_lay;
+            fa.gu_sign_in = Ly.fq_gu_sign;
+            fa.dn_sign_in = Ly.fq_dn_sign;
+            fa.k = k;
+            fa.n_embd = (int) E;
+            fa.n_ff = (int) g.n_ff_exp;
+            fa.limit = lim_fq;
+            if (shd_q != nullptr) abl_apply(il, 1, sh_out, 1, E, s);
+            if (!strata::kernels::fitq::moe_gate_up(fa, V->x + (size_t) t * E, s)) {
+                err = "ling verify: FITQ expert gate/up";
+                return false;
+            }
+            if (!strata::kernels::fitq::moe_down(fa, shd_q != nullptr ? sh_out : nullptr, V->ffn + (size_t) t * E, s)) {
+                err = "ling verify: FITQ expert down";
+                return false;
+            }
+        } else {
+            gf::moe_gate_up(Ly.gu_type, md, k, E, g.n_ff_exp, lim_e, (const uint8_t*) V->xq + (size_t) t * q8e,
+                            hq, sh_dn, Ly.sh_down.type, (const uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8,
+                            FFs, sh_out, s, Ly.up_type);
+            if (shd_q != nullptr) abl_apply(il, 1, sh_out, 1, E, s);
+            if (g.qwen35() && shd_q != nullptr && Ly.sh_gate_w != nullptr)   // (as fast_moe)
+                q35::scale_sigmoid(sh_out, E, V->q35_shg + t, s);
+            gf::moe_down(Ly.d_type, md, k, E, g.n_ff_exp, Ly.down_off, hq, shd_q != nullptr ? sh_out : nullptr,
+                         V->ffn + (size_t) t * E, s);
+        }
         if (F->prof_on) F->mark("vm_experts");
     }
     if (cols) {
@@ -2578,7 +2611,10 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
     const auto Rt = [&](int t) { return V->R + (size_t) t * 2 * E; };
     const auto xq_t = [&](int t) { return (uint8_t*) V->xq + (size_t) t * q8e; };
     V->q35_p0 = p0;
-    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    for (int t = 0; t < T; ++t) {
+        V->q35_toks[t] = toks[(size_t) t];
+        V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    }
     if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
     int li = 0;
     for (int il = l0_; il < l1_; ++il) {
@@ -2614,11 +2650,19 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
                              g.kda_lb, V->lg_scr + C, H, g.kda_head_dim, g.d_conv, s);
                 gf::kda_rec(V->lg_scr, V->lg_scr + DI, V->lg_scr + 2 * DI, V->lg_scr + C, beta + (size_t) t * H,
                             Ly.gdn_state, V->q35_z + (size_t) t * DI, Ly.ssm_norm, g.norm_eps, H, g.kda_head_dim,
-                            (uint8_t*) V->q35_yq + (size_t) t * q8d, s);
+                            (uint8_t*) V->q35_yq + (size_t) t * q8d, s, nullptr, V->q35_o + (size_t) t * DI);
             }
-            gf::MvJob o = {Ly.out.q, V->q35_yq, nullptr, V->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
+            gf::MvJob o = {Ly.out.q, V->q35_yq, V->q35_o, V->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
             if (!glm_mvn(&o, 1, T, s)) { err = "ling verify: the KDA output"; return false; }
             ++li;
+        } else if (g.ling_csa) {
+            // (the token path a column: the prompt mixer's tensor-core GEMMs and prompt attention part from it)
+            for (int t = 0; t < T; ++t) {
+                cudaMemcpyAsync(F->x, V->x + (size_t) t * E, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+                cudaMemcpyAsync(F->xq, xq_t(t), q8e, cudaMemcpyDeviceToDevice, s);
+                if (!fast_ling_csa(il, p0 + t, err)) return false;
+                cudaMemcpyAsync(V->mixer + (size_t) t * E, F->mixer, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            }
         } else {
             gf::MvJob j[3];
             j[0] = {Ly.lg_wq.q, V->xq, V->x, V->q35_qf, nullptr, 1.0f, Ly.lg_wq.type, E, HQ};
@@ -2648,7 +2692,8 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
             jd[0] = {Ly.ffn_gate.q, V->xq, V->x, V->glm_dg, nullptr, 1.0f, Ly.ffn_gate.type, E, FF};
             jd[1] = {Ly.ffn_up.q, V->xq, V->x, V->glm_du, nullptr, 1.0f, Ly.ffn_up.type, E, FF};
             if (!glm_mvn(jd, 2, T, s)) { err = "ling verify: the dense FFN's gate / up"; return false; }
-            const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32;
+            const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32 ||
+                            Ly.ffn_down.type == strata::kernels::fitq::kTypeFITQ;
             for (int t = 0; t < T; ++t) {
                 if (hf)
                     gf::swiglu_f32(V->glm_dg + (size_t) t * FF, V->glm_du + (size_t) t * FF, g.swiglu_shexp, FF,
