@@ -4236,16 +4236,18 @@ bool Glm5Model::ds_mvn(const void* jobs, int n, int T, cudaStream_t s) {
 // type summed some columns in another order than the token path's mv() (UD-IQ2_XXS / UD-IQ3_XXS: greedy answers with
 // drafts parted from the ones without at token 100-160 of a 4K prompt), so glm_mvn gives each column mv()'s sums -
 // (the MoE ones since v1.3.329: Ornith-1.5-35B-A3B and MiniCPM-o 5.5 Q4_K_M parted at tokens 19-95 with copy drafts).
-// STRATA_Q35_VERIFY_EXACT=0: gf::mvn (default on CUDA; HIP 0, as Qwen3.8-Flash-Next's STRATA_Q4X_VERIFY_EXACT; STRATA_DETERMINISTIC sets 1)
+// STRATA_Q35_VERIFY_EXACT=0: gf::mvn (default 1 on CUDA; on HIP 1 for the MoE models - MiniCPM-o 5.5
+// on an R9700: 150.4 -> 150.3 tok/s - and 0 for the dense ones, not measured there; STRATA_DETERMINISTIC sets 1)
 static bool q35_exact(const Glm5Geometry& g) {
-    static const bool on = [] {
+    static const int env = [] {
         const char* v = getenv("STRATA_Q35_VERIFY_EXACT");
-#if defined(STRATA_USE_HIP)
-        return v != nullptr && std::atoi(v) != 0;
-#else
-        return v == nullptr || std::atoi(v) != 0;
-#endif
+        return v == nullptr ? -1 : (std::atoi(v) != 0 ? 1 : 0);
     }();
+#if defined(STRATA_USE_HIP)
+    const bool on = env >= 0 ? env != 0 : g.n_expert > 0;
+#else
+    const bool on = env != 0;
+#endif
     return on && g.qwen35() && (!g.laguna || g.lag_dense()) && !g.q4x;   // (muse: as the dense qwen35)
 }
 

@@ -9,6 +9,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+- **AMD: Qwen3.5-MoE models (MiniCPM-o 5.5, Ornith-1.5, Qwen3.5 / 3.6) now give the same greedy answers with and without drafts**: `STRATA_Q35_VERIFY_EXACT` is on by default for them on HIP too (MiniCPM-o 5.5 Q4_K_M on a Radeon AI PRO R9700:
+  2 of 8 answers had parted, now none; 150.4 -> 150.3 tok/s). The dense models (Qwen3.8-27B) keep `0` there.
+
 ## v1.3.329 - 2026-12-31
 
 **MiniCPM-o 5.5 reads long prompts up to 2.7 times faster on AMD; on NVIDIA, Qwen3.5-MoE answers no longer change with drafts.**
@@ -19,6 +22,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   answers parted, MiniCPM-o 5.5 Q4_K_M: 4 of 8), and so did its attention in a window across a change of the chunk size. `STRATA_Q35_VERIFY_EXACT`, until now for the dense models only, covers them. The speed is unchanged (Ornith-1.5-35B-A3B Q4_K_M on an RTX 5090: 373 -> 376 tok/s).
 - **AMD: long prompts of MiniCPM-o 5.5 are read up to 2.7 times faster** (Radeon AI PRO R9700, Q4_K_M: 31K tokens 21.4 -> 7.8 s, 5K 1.3 -> 0.9 s). The prompt's attention for models with fewer than 16
   query heads a KV head now runs on the GPU's matrix instructions by default; `STRATA_Q35_PATTN=1` brings back the FP32 kernel. NVIDIA is unchanged.
+  On AMD the greedy answers of Qwen4 and other models of this family can change too (Qwen4-35B-A3B: 5 of 6 prompts); `STRATA_Q35_PATTN=0` brings the earlier ones back.
 
 ## v1.3.328 - 2026-12-31
 
