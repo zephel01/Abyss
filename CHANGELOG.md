@@ -9,6 +9,10 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+## v1.3.329 - 2026-12-31
+
+**MiniCPM-o 5.5 reads long prompts up to 2.7 times faster on AMD; on NVIDIA, Qwen3.5-MoE answers no longer change with drafts.**
+
 - **Qwen4-35B-A3B writes about 1% faster** on an RTX 5090 (UD-Q4_K_XL, DFlash 2, six prompts: 527 -> 534 tok/s, the same answers): the attention indexer's key pooling adds its double-precision squares once a block instead of
   once in each of its 128 threads (11.7 -> 6.1 us a launch, the same bits).
 - **Qwen3.5-MoE models (Ornith-1.5, Qwen3.5 / 3.6, MiniCPM-o 5.5): greedy answers with drafts now equal the ones without** on NVIDIA. The verify window's dense GEMVs summed in another order than the token path (Ornith-1.5-35B-A3B Q4_K_M: 5 of 8
