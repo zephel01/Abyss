@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 
@@ -677,14 +678,16 @@ fitq_prompt_rot_gather_kernel(const float* __restrict__ x, int x_stride, const i
     y[(size_t) r * K + col + tid] = fwht128(v, sm, tid) * inv_sqrt_pow2(128u);
 }
 
-// Code-7 BF16 MMA for one expert's rows: grid (n_dim/64, 1, grid_z), block 128.  out_mul 2: gate/up part layout
-// [row][which][n_dim]; out_mul 1: down layout [row][n_dim].
+// Code-7 BF16 MMA for one expert's rows: grid (n_dim/64, ceil(rows/m_chunk), grid_z), block 128.  out_mul 2: gate/up
+// part layout [row][which][n_dim]; out_mul 1: down layout [row][n_dim].
 __global__ void __launch_bounds__(128)
 fitq_prompt_mma_kernel(const float* __restrict__ xrot, const uint8_t* __restrict__ w0, const uint8_t* __restrict__ w1,
-                       float* __restrict__ part, int rows, int k_dim, int n_dim, int out_mul) {
+                       float* __restrict__ part, int rows, int k_dim, int n_dim, int out_mul, int m_chunk) {
     using namespace ::ling_fitq2;
     const uint32_t blk_n = blockIdx.x, which = blockIdx.z;
     if ((n_dim & 63) != 0 || (k_dim & 31) != 0 || (int) (blk_n * 64u) >= n_dim) return;
+    const uint32_t m_begin = blockIdx.y * (uint32_t) m_chunk;
+    if ((int) m_begin >= rows) return;
     const uint8_t* wb = (out_mul == 2 && which == 1u) ? w1 : w0;
 
     __shared__ __align__(16) __nv_bfloat16 s_a[32][40];
@@ -702,7 +705,8 @@ fitq_prompt_mma_kernel(const float* __restrict__ xrot, const uint8_t* __restrict
     const uint32_t a_row = tid >> 2;
     const uint32_t a_col = (tid & 3u) << 3;
 
-    for (uint32_t m0 = 0u; m0 < (uint32_t) rows; m0 += 32u) {
+    const uint32_t m_end = (m_begin + (uint32_t) m_chunk < (uint32_t) rows) ? m_begin + (uint32_t) m_chunk : (uint32_t) rows;
+    for (uint32_t m0 = m_begin; m0 < m_end; m0 += 32u) {
         const uint32_t nm = (rows - (int) m0 < 32) ? (uint32_t) (rows - (int) m0) : 32u;
         const uint32_t r_in = m0 + (a_row < nm ? a_row : 0u);
         const float* xp_a = xrot + (size_t) r_in * k_dim;
@@ -1131,19 +1135,24 @@ bool prompt_expert(const float* x_tokens, int x_stride, const int* row_tok, int 
         sc = &p;
     }
     const int E = e.n_embd, I = e.n_ff;
+    static const int m_chunk = [] {
+        const char* v = getenv("STRATA_FITQ_PROMPT_M");
+        const int m = v != nullptr ? std::atoi(v) : 32;
+        return m == 16 || m == 32 || m == 64 || m == 128 ? m : 32;
+    }();
     for (int r0 = 0; r0 < rows; r0 += kPromptRows) {
         const int slice = std::min(kPromptRows, rows - r0);
         fitq_prompt_rot_gather_kernel<<<dim3((unsigned) (E / 128), (unsigned) slice), 128, 0, s>>>(
             x_tokens, x_stride, row_tok + r0, e.gu_sign_in, sc->xrot, slice, E);
         if (cudaGetLastError() != cudaSuccess) return false;
-        fitq_prompt_mma_kernel<<<dim3((unsigned) (I / 64), 1u, 2u), 128, 0, s>>>(
-            sc->xrot, e.w[0], e.w[1], sc->pg, slice, E, I, 2);
+        fitq_prompt_mma_kernel<<<dim3((unsigned) (I / 64), (unsigned) cdiv_i(slice, m_chunk), 2u), 128, 0, s>>>(
+            sc->xrot, e.w[0], e.w[1], sc->pg, slice, E, I, 2, m_chunk);
         if (cudaGetLastError() != cudaSuccess) return false;
         fitq_prompt_gu_epi_kernel<<<dim3((unsigned) (I / 128), (unsigned) slice), 128, 0, s>>>(
             sc->pg, sc->act, e.s[0], e.s[1], e.os[0], e.os[1], e.dn_sign_in, slice, I, e.unit[0], e.limit);
         if (cudaGetLastError() != cudaSuccess) return false;
-        fitq_prompt_mma_kernel<<<dim3((unsigned) (E / 64), 1u, 1u), 128, 0, s>>>(
-            sc->act, e.w[2], e.w[2], sc->pd, slice, I, E, 1);
+        fitq_prompt_mma_kernel<<<dim3((unsigned) (E / 64), (unsigned) cdiv_i(slice, m_chunk), 1u), 128, 0, s>>>(
+            sc->act, e.w[2], e.w[2], sc->pd, slice, I, E, 1, m_chunk);
         if (cudaGetLastError() != cudaSuccess) return false;
         fitq_prompt_dn_epi_kernel<<<dim3((unsigned) (E / 128), (unsigned) slice), 128, 0, s>>>(
             sc->pd, e.s[2], e.os[2], out + (size_t) r0 * (size_t) out_ld, slice, E, out_ld, e.unit[2]);
