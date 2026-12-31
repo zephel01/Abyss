@@ -90,6 +90,24 @@ for line in sys.stdin:
     time.sleep(30)
 """
 
+FAKE_VISION_ENC = r"""#!/usr/bin/env python3
+import struct, sys
+if "--no-warmup" not in sys.argv:
+    print("ERR missing --no-warmup", flush=True)
+    sys.exit(1)
+print("READY 8", flush=True)
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if line == "QUIT":
+        break
+    if line.startswith("ENC "):
+        out = line.rsplit(" ", 1)[1]
+        with open(out, "wb") as f:
+            f.write(struct.pack("<5i", 0x31455653, 1, 1, 1, 8))
+            f.write(struct.pack("<8f", *([0.0] * 8)))
+        print("OK 1 1 1 0", flush=True)
+"""
+
 
 def script(dir: Path, name: str, text: str) -> str:
     p = dir / name
@@ -412,6 +430,57 @@ class VisionTimeout(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 20)
             finally:
                 children.reap()
+
+
+@unittest.skipIf(os.name == "nt", "the fake encoder is a #! script")
+class VisionLazy(unittest.TestCase):
+    def test_lazy_encoder_starts_and_stops_with_the_request(self):
+        import base64
+        tmp = Path(tempfile.mkdtemp(prefix="fake-vision-lazy-"))
+        exe = script(tmp, "fake-vision-lazy", FAKE_VISION_ENC)
+        children = FakeChildren(exe)
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.addCleanup(children.reap)
+        children.start()
+        v = Vision({"exe": exe, "mmproj": "x", "model": "y", "lazy": True}, start=False)
+        pic = "data:image/bmp;base64," + base64.b64encode(b"BM" + bytes(60)).decode()
+        self.assertIsNone(v.proc)
+        with v.active():
+            path, n = v.encode(pic)
+            self.assertIsNotNone(v.proc)
+            self.assertEqual(n, 1)
+        self.assertIsNone(v.proc)                          # stopped after the request's pictures
+        with v.active():                                   # the same picture is cached: no encoder starts
+            path2, n2 = v.encode(pic)
+            self.assertIsNone(v.proc)
+        self.assertEqual((path2, n2), (path, 1))
+        other = "data:image/bmp;base64," + base64.b64encode(b"BM" + bytes(61)).decode()
+        with v.active():
+            v.encode(other)
+            self.assertIsNotNone(v.proc)
+        self.assertIsNone(v.proc)
+        v.close()
+
+
+class VisionLazyDefault(unittest.TestCase):
+    def test_amd_dsv41_defaults_to_lazy_unless_resident_or_explicit(self):
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41"}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "resident": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "lazy": False}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "dsv41", "lazy": True}))
+        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True, "prep": "dsv41"}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, None))
+
+    def test_amd_other_encoders_keep_the_on_demand_path_unless_explicit(self):
+        # without prep "dsv41" a HIP config is not lazy by default: the engine lends the encoder its memory (a
+        # llama.cpp encoder needs more room than the engine may have left on a filled GPU)
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "resident": False}))
+        self.assertFalse(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "ling3vl"}))
+        self.assertFalse(S.vision_lazy({"backend": "cuda"}, {"gpu": True}))
+        # an explicit "lazy": true stays available for every encoder
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "lazy": True}))
+        self.assertTrue(S.vision_lazy({"backend": "hip"}, {"gpu": True, "prep": "ling3vl", "lazy": True}))
 
 
 class ServerEnv(unittest.TestCase):

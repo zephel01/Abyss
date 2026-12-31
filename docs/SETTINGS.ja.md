@@ -182,7 +182,7 @@ grep -o -- '--config" "[^"]*' ~/llm/apps/Abyss/run-abyss-dsv4-q2_k_xl.sh
 | `mcp_servers` | チャット画面から使う MCP サーバー（Claude Desktop と同じ形式）。サーバーの秘密（`*TOKEN*`・`*KEY*`・`*SECRET*`・`*PASSWORD*`・`*AUTH*` という名前の環境変数と、パスワード入りのプロキシ URL）は MCP サーバーに渡さない。必要なものはそのサーバーの `"env"` に書くか、`"inherit_secrets": true` にする | `{"name": {...}}` |
 | `installer` | セットアップが選んだもの（モデルと量子化。Monitor の表示名用）。セットアップが書き、判断には使わない | `{"quant": "UD-IQ2_XXS"}` |
 
-**画像（セットアップが入れるのは GLM-5.3-Flash。DeepSeek V4.1 は手で設定、下記）**: `vision` に画像エンコーダーの設定が入ります（`exe`、`mmproj`、`model`、`gpu`、`resident`、
+**画像（セットアップが入れるのは GLM-5.3-Flash。DeepSeek V4.1 は手で設定、下記）**: `vision` に画像エンコーダーの設定が入ります（`exe`、`mmproj`、`model`、`gpu`、`resident`、`lazy`、
 `threads`、`max_tokens`、`no_flash_attn`、`prep`）。`./abyss.sh` が書くので、通常は触りません。
 
 知らない項目は無視されます。ただし `sampling` の値が間違っていると、サーバーは起動しません（設定の書き間違いで答え方が
@@ -217,6 +217,8 @@ grep -o -- '--config" "[^"]*' ~/llm/apps/Abyss/run-abyss-dsv4-q2_k_xl.sh
 ### DeepSeek V4.1 の画像
 
 v1.3.277 から、`./setup-deepseek.sh` の DeepSeek V4.1 のキー（`v41`、`v41-gsq`、`v41-coder`、`v41-1214`、`v41-1214-gsq`、`v41-1214-ista-gsq`、`v41-1214-ud`、`v41-1214-abl`、`v41-1214-huihui`、`v41-1214-gsq-unc`、`v41-1214-gsq-hh`、`v41-1214-atomic`、`v41-1214-maya`）はすべて、画像を使えるようにするかを聞きます（既定は「はい」。`--no-vision` で飛ばす）。チェックポイントごとの unsloth の `mmproj-BF16.gguf`（0.97 GB。コミットに固定し、大きさと SHA-256 を確かめる。`v41`、`v41-gsq`、`v41-coder` は 1017 のもの、1214 のキーは 1214 のもの。1214 は画像の塔を学習し直しているので、2 つのファイルは入れ替えられません）を `<data>/models/unsloth/<リポジトリ>/` に 1 つだけ置き、`strata-vision` を 1 回だけ作り（llama.cpp の画像ライブラリに `tools/vision/dsv41v_patch.py` で `deepseek41v` の変換器を足したもの。固定している llama.cpp はこれより古いため。10～20 分）、`vision` を書きます。`exe` はエンコーダー、`mmproj` はそのファイル、`model` は `<パック>/vision-vocab.gguf`（モデルのトークナイザーを、固定している llama.cpp が知っているアーキテクチャーの名前で書いたもの。`deepseek41` は知らないため）、`"gpu": true`、`"no_flash_attn": true` です（fp16 の注意では、1017 の塔で新聞のページの数行が llama.cpp 自身のエンコーダーに対してコサイン 0.63 までずれた。全精度なら 0.9995）。エンコーダーは画像が来たときに起動し、エンジンがエキスパートのキャッシュから貸す GPU メモリで動き（RTX 5090 で、画像 1 枚の上限 1,024 トークンのとき 6.5 GB）、その要求の画像が終わると止まります。画像 1 枚は最大 1,024 行になり、読む順に並びます（開始、格子の各行とその改行、終了）。
+
+Abyss には DeepSeek V4.1 用の自前エンコーダーもあります（`abyss-vision`、`"prep": "dsv41"`。HIP でもエンジンと一緒にビルドされます。`src/vision/dsv41_vision.cu`）。手で設定するには、`args` に `--vision` を足し、`vision` に `abyss-vision` 実行ファイル、mmproj GGUF、語彙 GGUF（`vision-vocab.gguf`。`tools/abyss_setup.py` の `vision_vocab_gguf` でモデルのトークナイザーから作る）、`"prep": "dsv41"`、`"gpu": true`、`"max_tokens": 1024` を書きます。塔の重みはホスト RAM に置かれ、画像 1 枚ごとに約 476 MiB の GPU メモリを借りて符号化後に返します（1024 トークン上限）。AMD/HIP（`"backend": "hip"`）では、この自前エンコーダーに限り `lazy` が既定です。エンコーダーのプロセスは要求の最初の新しい画像で起動し、その要求の画像を符号化してプロンプトの前に止まります。キャッシュ済みの画像では起動しません。常駐させるには `"lazy": false` か `"resident": true` を書きます。他のエンコーダーは AMD/HIP でも既定はオンデマンドのままです（エンジンが GPU メモリを貸します）。`"lazy": true` を明示すると lazy にできます。lazy ではエンジンはエキスパートのプールを丸ごと保ち、文字だけの要求は変わりません。
 
 `STRATA_GLM_VL_BIAS` は、画像の位置で専門家を選ぶときの偏り（`exp_probs_b_vl`。層数 × 専門家数、リトルエンディアンの F32、ヘッダーなし）のファイルを指します。指定がなければ、パックの横の `exp_probs_b_vl.f32` を読みます。これは GGUF に `exp_probs_b_vl.bias` があるとき `tools/iq_pack.py` が書き出します。セットアップが扱う V4.1 の GGUF（zephel01、unsloth、AtomicChat、orcarouter、peasantsmith のもの）にはすべて入っていて、値は 1017 も 1214 も同じです。どちらも無ければモデルは普通に起動し、画像つきの要求は断られ、セットアップも画像を設定しません。画像の位置では、この偏りで専門家を選び、Engram は何も足しません。文字の位置は変わりません。NVIDIA、GPU 1 枚だけです。HIP のビルドでは画像は使えません。
 
