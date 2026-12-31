@@ -5,7 +5,7 @@ holder (a reload) waits for them and keeps new ones out."""
 from __future__ import annotations
 
 import os
-import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,9 +20,11 @@ from serve.server import EngineGate, StrataEngine  # noqa: E402
 
 # the fake engine: READY 4096 stop par=4; GEN <n> rid=<r> ... -> "@r T <1000*r + i>" every 20 ms, interleaved across
 # requests, then "@r DONE"; STOP <r> ends r ("cancel"); BIAS -> BIASOK; QUIT ends it.  Lines it gets go to FAKE_LOG.
-FAKE = r"""#!/usr/bin/env python3
-import os, sys, threading, time
+FAKE = r"""import os, sys, threading, time
 log = open(os.environ["FAKE_LOG"], "a")
+if os.environ.get("FAKE_NO_READY"):
+    time.sleep(30)
+    sys.exit(0)
 print("READY 4096 stop par=4", flush=True)
 reqs, stop, lock = {}, set(), threading.Lock()
 def reader():
@@ -57,31 +59,88 @@ while True:
 """
 
 
-@unittest.skipIf(os.name == "nt", "the fake engine is a #! script")
+def script(dir: Path, name: str, text: str) -> str:
+    p = dir / name
+    p.write_text(text, encoding="utf-8")
+    return str(p)
+
+
+class FakeChildren:
+    """Run fake scripts through the current Python and reap every child they start."""
+    def __init__(self, script: str):
+        self.script = script
+        self.commands = []
+        self.processes = []
+        self._real_popen = subprocess.Popen
+        self._patch = mock.patch.object(S.subprocess, "Popen", new=self._popen)
+        self._started = False
+
+    def start(self):
+        self._patch.start()
+        self._started = True
+
+    def _popen(self, argv, *args, **kwargs):
+        argv = list(argv)
+        fake = bool(argv) and os.fspath(argv[0]) == self.script
+        if fake:
+            argv = [sys.executable, self.script, *argv[1:]]
+            self.commands.append(argv)
+        child = self._real_popen(argv, *args, **kwargs)
+        if fake:
+            self.processes.append(child)
+        return child
+
+    def reap(self):
+        try:
+            for child in self.processes:
+                if child.poll() is None:
+                    try:
+                        child.kill()
+                    except OSError:
+                        pass
+            for child in self.processes:
+                child.wait(timeout=10)
+                for stream in (child.stdin, child.stdout, child.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+        finally:
+            if self._started:
+                self._patch.stop()
+                self._started = False
+
+    def assert_exited(self, child=None):
+        """Check production reaped its child before teardown cleanup can hide a leak."""
+        targets = [child] if child is not None else self.processes
+        for process in targets:
+            if process.returncode is None:
+                raise AssertionError("a fake engine child was not reaped by production")
+
+
 class ParallelEngineTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fake-par-"))
-        p = self.tmp / "fake-strata"
-        p.write_text(FAKE)
-        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+        self._tmp = tempfile.TemporaryDirectory(prefix="fake parallel ")
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.exe = script(self.tmp, "fake strata parallel.py", FAKE)
+        self.children = FakeChildren(self.exe)
+        self.addCleanup(self.children.reap)
+        self.children.start()
         self.log = self.tmp / "lines.txt"
-        self.log.write_text("")
+        self.log.write_text("", encoding="utf-8")
         self.patches = [mock.patch.object(S, "wait_gpu_release", lambda pid, timeout=60.0: None),
                         mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "cache")})]
         for x in self.patches:
             x.start()
-        self.e = StrataEngine(str(p), ["--glm-pack", str(self.tmp / "pack.txt")],
+            self.addCleanup(x.stop)
+        self.e = StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "pack.txt")],
                               env={**os.environ, "FAKE_LOG": str(self.log)})
 
-    def tearDown(self):
-        for x in self.patches:
-            x.stop()
-        try:
-            self.e.proc.kill()
-        except OSError:
-            pass
-
     def test_two_requests_side_by_side(self):
+        self.assertIn(" ", self.exe)
+        self.assertEqual(self.children.commands[0][:3], [sys.executable, self.exe, "--serve"])
         self.assertEqual(self.e.parallel, 4)
         out, lasts = {}, {}
 
@@ -131,6 +190,25 @@ class ParallelEngineTests(unittest.TestCase):
         self.assertTrue(self.e.command("BIAS x 1:ban", "BIASOK", timeout=5).startswith("BIASOK"))
         th.join(10)
         self.assertEqual(len([t for t in got if t is not None]), 20)
+
+    def test_quit_reaps_the_child_and_releases_the_tempdir(self):
+        child = self.e.proc
+        self.e.close()
+        self.children.assert_exited(child)
+        self.assertEqual(child.wait(timeout=5), 0)
+        self._tmp.cleanup()
+        self.assertFalse(self.tmp.exists())
+
+    def test_start_failure_reaps_the_child(self):
+        with mock.patch.dict(os.environ, {"STRATA_ENGINE_START_S": "1"}):
+            t0 = time.monotonic()
+            with self.assertRaises(RuntimeError) as cm:
+                StrataEngine(self.exe, ["--glm-pack", str(self.tmp / "pack.txt")],
+                             env={**os.environ, "FAKE_LOG": str(self.log), "FAKE_NO_READY": "1"})
+        self.assertIn("STRATA_ENGINE_START_S", str(cm.exception))
+        self.assertLess(time.monotonic() - t0, 10)
+        child = self.children.processes[-1]
+        self.children.assert_exited(child)
 
 
 class ConfigTests(unittest.TestCase):
