@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 import strata_tokenizer as ST  # noqa: E402
+from engine_watchdog import DEFAULT_SECONDS, Watchdog, seconds_arg  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 
 SWE = '''Here is a Python module with a bug:
@@ -140,56 +141,60 @@ def compare_completions(candidate, reference):
     return first_diff(candidate["tokens"], reference["tokens"]), None
 
 
-def run_engine(exe, args, cwd, env, ids, reps, max_new, log):
+def run_engine(exe, args, cwd, env, ids, reps, max_new, log, silence=DEFAULT_SECONDS):
     p = subprocess.Popen([exe, "--serve", *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open(log, "w"), text=True, bufsize=1)
-    for line in p.stdout:
-        if line.startswith("READY"):
-            break
-    else:
-        raise SystemExit(f"the engine ended before READY (see {log})")
-
-    def gen(i, k=""):
-        p.stdin.write(f"GEN {max_new} temperature=0 {k}{','.join(map(str, i))}\n")
-        p.stdin.flush()
-        toks, done, parse_error = [], "", None
-        for line in p.stdout:
-            fields = line.split()
-            if fields and fields[0] == "T":
-                if len(fields) != 2:
-                    parse_error = "malformed T line"
-                    continue
-                if not fields[1].isascii() or not fields[1].isdigit():
-                    parse_error = "malformed T token id"
-                    continue
-                toks.append(int(fields[1]))
-            elif fields and (fields[0].startswith("DONE") or fields[0].startswith("ERR")):
-                done = line.strip()
+    with Watchdog(p, silence) as w:
+        for line in w.lines():
+            if line.startswith("READY"):
                 break
         else:
-            parse_error = "EOF before DONE/ERR"
-        result = {"tokens": toks, "done": done, "tps": 0.0, "err": False}
-        if parse_error:
-            result["parse_error"] = parse_error
-        info, _ = _done_info(done)
-        if info:
-            dms = info["decode_ms"]
-            result["tps"] = round(len(toks) / dms * 1000, 2) if dms else 0.0
-        result["err"] = bool(completion_error(result))
-        return result
+            raise SystemExit(f"the engine ended before READY (see {log})")
 
-    out = {k: {"on": [], "ref": None} for k in ids}
-    for _ in range(reps):
+        def gen(i, k=""):
+            w.feed()
+            try:
+                p.stdin.write(f"GEN {max_new} temperature=0 {k}{','.join(map(str, i))}\n")
+                p.stdin.flush()
+            except OSError:   # (the engine is gone: no lines follow, the answer is marked)
+                pass
+            toks, done, parse_error = [], "", None
+            for line in w.lines():
+                fields = line.split()
+                if fields and fields[0] == "T":
+                    if len(fields) != 2:
+                        parse_error = "malformed T line"
+                        continue
+                    if not fields[1].isascii() or not fields[1].isdigit():
+                        parse_error = "malformed T token id"
+                        continue
+                    toks.append(int(fields[1]))
+                elif fields and (fields[0].startswith("DONE") or fields[0].startswith("ERR")):
+                    done = line.strip()
+                    break
+            else:
+                parse_error = "EOF before DONE/ERR" + (f": no line for {silence:g} s, ended" if w.expired else "")
+            result = {"tokens": toks, "done": done, "tps": 0.0, "err": False}
+            if parse_error:
+                result["parse_error"] = parse_error
+            info, _ = _done_info(done)
+            if info:
+                dms = info["decode_ms"]
+                result["tps"] = round(len(toks) / dms * 1000, 2) if dms else 0.0
+            result["err"] = bool(completion_error(result))
+            return result
+
+        out = {k: {"on": [], "ref": None} for k in ids}
+        for _ in range(reps):
+            for k, i in ids.items():
+                out[k]["on"].append(gen(i))
         for k, i in ids.items():
-            out[k]["on"].append(gen(i))
-    for k, i in ids.items():
-        out[k]["ref"] = gen(i, "spec=0 ")
-    p.stdin.write("QUIT\n")
-    p.stdin.flush()
-    try:
-        p.wait(timeout=120)
-    except subprocess.TimeoutExpired:
-        p.kill()
+            out[k]["ref"] = gen(i, "spec=0 ")
+        try:
+            p.stdin.write("QUIT\n")
+            p.stdin.flush()
+        except OSError:   # (it is gone: the answers say so)
+            pass
     return out
 
 
@@ -206,6 +211,8 @@ def main():
     ap.add_argument("--no-det", action="store_true", help="the normal (timing-driven) mode, no STRATA_DETERMINISTIC")
     ap.add_argument("--log-dir", default="/tmp")
     ap.add_argument("--out")
+    ap.add_argument("--silence", type=seconds_arg, default=DEFAULT_SECONDS,
+                    help="end an engine that prints no line for this many seconds (default %(default)g)")
     a = ap.parse_args()
     prompt_keys = [k for k in a.prompts.split(",") if k]
     if a.max_new <= 0:
@@ -252,7 +259,7 @@ def main():
     for name, extra in modes:
         log = str(Path(a.log_dir) / f"spec-exact-{name}.engine.log")
         res[name] = run_engine(a.exe or cfg["exe"], cfg["args"], cfg.get("cwd"), dict(base, **extra), ids, a.reps,
-                               a.max_new, log)
+                               a.max_new, log, a.silence)
     bad = 0
     comparisons = 0
     first_name = modes[0][0]

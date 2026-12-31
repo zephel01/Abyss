@@ -149,5 +149,9 @@ jobs:
         run: '! test -e build/_deps/strata_llamacpp-src'
       - name: Build
         run: cmake --build build -j"$(nproc)"
+      - name: Every CPU test is registered (raise the number with a new one)
+        run: |
+          n=$(ctest --test-dir build -N | sed -n 's/^Total Tests: *//p')
+          echo "$n tests"; test "$n" -ge 25
       - name: CPU tests
         run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E "^(expert_parity|pool_test)$"
