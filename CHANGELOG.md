@@ -9,6 +9,9 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+- **Qwen3.5-MoE models (Ornith-1.5, Qwen3.5 / 3.6, MiniCPM-o 5.5): greedy answers with drafts now equal the ones without** on NVIDIA. The verify window's dense GEMVs summed in another order than the token path (Ornith-1.5-35B-A3B Q4_K_M: 5 of 8
+  answers parted, MiniCPM-o 5.5 Q4_K_M: 4 of 8), and so did its attention in a window across a change of the chunk size. `STRATA_Q35_VERIFY_EXACT`, until now for the dense models only, covers them. The speed is unchanged (Ornith-1.5-35B-A3B Q4_K_M on an RTX 5090: 373 -> 376 tok/s).
+
 ## v1.3.328 - 2026-12-31
 
 **Qwen4-35B-A3B writes about 6% faster on an RTX 5090.**

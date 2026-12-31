@@ -228,7 +228,7 @@ struct VerifyBuf {
 };
 }  // namespace
 
-static bool q35_exact(const Glm5Geometry& g);   // (the dense qwen35 verify window: q35_mvn below)
+static bool q35_exact(const Glm5Geometry& g);   // (qwen35's verify window: q35_mvn below)
 
 bool Glm5Model::verify_ready() const {
     // every part of a split (the window runs part after part): the fast path, no draft block, prefetch or lookahead,
@@ -926,7 +926,7 @@ bool Glm5Model::verify_moe_router(int il, int tb, int T, cudaStream_t s, std::st
     // experts' launch back ~6 us a layer (RTX 5090)
     if (verify_sh_gate_early(g, Ly, nj == 1))
         j[nj++] = {Ly.sh_gate_w, nullptr, V->x + (size_t) tb * E, V->q35_shg + tb, nullptr, 1.0f, gf::kTypeF32, E, 1};
-    if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : gf::mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
+    if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j, nj, T, s) : g.q4x ? q4x_mvn(j, nj, T, s) : g.dsv4() ? ds_mvn(j, nj, T, s) : q35_mvn(j, nj, T, s))) { err = "deepseek4 verify: router / shared expert"; return false; }
     return true;
 }
 
@@ -1064,7 +1064,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             if (!gf::mv(&sd, 1, s)) { err = "verify: shared expert down"; return false; }
         }
     } else if (late && !headed) {
-        if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : gf::mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
+        if (!(g.arch == 0 || g.ink || g.ling || g.giga || g.ds32 ? glm_mvn(j + 1, 2, T, s) : g.q4x ? q4x_mvn(j + 1, 2, T, s) : g.dsv4() ? ds_mvn(j + 1, 2, T, s) : q35_mvn(j + 1, 2, T, s))) { err = "deepseek4 verify: shared expert"; return false; }
         gf::sh_swiglu(V->sh_g + (size_t) tb * FFs, V->sh_u + (size_t) tb * FFs, lim_s, T * FFs,
                       (uint8_t*) V->sh_hq + (size_t) tb * (FFs / 32) * kQ8, s);
     }
@@ -1094,7 +1094,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
     // 5-column MTP windows shared set 3 among columns 3-5 until 2026-10-31; a launch a column reads each in time)
     if (g.qwen35() && Ly.sh_gate_w != nullptr && !verify_sh_gate_early(g, Ly, verify_sh_late() && FFs > 0)) {   // the shared expert's gate logit a column (sigmoid below)
         gf::MvJob jg = {Ly.sh_gate_w, nullptr, V->x + (size_t) tb * E, V->q35_shg + tb, nullptr, 1.0f, gf::kTypeF32, E, 1};
-        if (!(g.ink ? glm_mvn(&jg, 1, T, s) : g.q4x ? q4x_mvn(&jg, 1, T, s) : gf::mvn(&jg, 1, T, s))) { err = "qwen35 verify: the shared expert's gate"; return false; }
+        if (!(g.ink ? glm_mvn(&jg, 1, T, s) : g.q4x ? q4x_mvn(&jg, 1, T, s) : q35_mvn(&jg, 1, T, s))) { err = "qwen35 verify: the shared expert's gate"; return false; }
     }
     // STRATA_DS4_WIN_COLS_CHECK=1: every 16th group of columns also through a launch a column, compared bit by bit
     static const bool cols_chk = getenv("STRATA_DS4_WIN_COLS_CHECK") != nullptr && std::atoi(getenv("STRATA_DS4_WIN_COLS_CHECK")) != 0;
@@ -2051,12 +2051,14 @@ bool Glm5Model::verify_part_q35(const std::vector<int32_t>& toks, int64_t p0, st
                 }
             }
             if (t_sel == 0) {
-            } else if (t_sel < T || q35_exact(g)) {
-                // the dense qwen35 (STRATA_Q35_VERIFY_EXACT): the token path's attention a column (attn_decode over the
+            } else if (t_sel < T || (q35_exact(g) && !q35::attn_window_exact(g.n_head, g.attn_head_kv, p0, T))) {
+                // qwen35 (STRATA_Q35_VERIFY_EXACT): the token path's attention a column (attn_decode over the
                 // column's own p + 1 keys, the window's rows already in the cache).  attn_window sums a row's keys in
                 // another order (Qwen3.8-27B's 6 heads a KV head: 128 keys a block in order, where the token's
                 // attn_part_kernel takes 256 a block over 4 warps), so a column's mixer parted from the token path's in
-                // its last bits now and then and greedy answers with drafts parted from the ones without
+                // its last bits now and then and greedy answers with drafts parted from the ones without.  Where both
+                // take the same chunks (attn_window_exact: 8 heads a KV head, as Ornith-1.5-35B's) the window's one
+                // launch gives the same bits and stays
                 // (a window across the dense window's end: its dense columns the same way)
                 for (int t = 0; t < t_sel; ++t)
                     q35::attn_decode(V->q35_q + (size_t) t * HD, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, (int) (p0 + t + 1),
@@ -4230,9 +4232,10 @@ bool Glm5Model::ds_mvn(const void* jobs, int n, int T, cudaStream_t s) {
     return exact ? glm_mvn(jobs, n, T, s) : gf::mvn((const gf::MvJob*) jobs, n, T, s);
 }
 
-// the dense qwen35's verify window (Qwen3.8-27B with its NextN drafter or the n-gram windows): gf::mvn's one launch a
+// qwen35's verify window (Qwen3.8-27B with its NextN drafter or the n-gram windows): gf::mvn's one launch a
 // type summed some columns in another order than the token path's mv() (UD-IQ2_XXS / UD-IQ3_XXS: greedy answers with
 // drafts parted from the ones without at token 100-160 of a 4K prompt), so glm_mvn gives each column mv()'s sums -
+// (the MoE ones since v1.3.329: Ornith-1.5-35B-A3B and MiniCPM-o 5.5 Q4_K_M parted at tokens 19-95 with copy drafts).
 // STRATA_Q35_VERIFY_EXACT=0: gf::mvn (default on CUDA; HIP 0, as Qwen3.8-Flash-Next's STRATA_Q4X_VERIFY_EXACT; STRATA_DETERMINISTIC sets 1)
 static bool q35_exact(const Glm5Geometry& g) {
     static const bool on = [] {
@@ -4243,7 +4246,7 @@ static bool q35_exact(const Glm5Geometry& g) {
         return v == nullptr || std::atoi(v) != 0;
 #endif
     }();
-    return on && g.qwen35() && g.n_expert == 0 && (!g.laguna || g.lag_dense()) && !g.q4x;   // (muse: as the dense qwen35)
+    return on && g.qwen35() && (!g.laguna || g.lag_dense()) && !g.q4x;   // (muse: as the dense qwen35)
 }
 
 bool Glm5Model::q35_mvn(const void* jobs, int n, int T, cudaStream_t s) {

@@ -169,6 +169,9 @@ void attn_prompt(const float* q, const uint16_t* kc, const uint16_t* vc, int n_h
                  int64_t p0, int T, float scale, float* out, cudaStream_t s, int kv = 0);
 /// The scratch (floats) attn_window needs for max_rows rows of n_head heads over a cache of max_ctx positions.
 size_t attn_window_floats(int n_head, int head_dim, int max_ctx, int max_rows);
+/// true: attn_window gives each of these rows attn_decode's bits (both split the keys into the same chunks); false for
+/// other groups of heads and for a window across a change of the chunk size.
+bool attn_window_exact(int n_head, int n_head_kv, int64_t p0, int T);
 /// attn_prompt for a verify window's few rows (row t at position p0 + t): the keys split into chunks of 128 positions,
 /// a block each per 4 rows and KV group, the partials into part, then merged - the same sums as attn_prompt up to
 /// their order.  head_dim 256.

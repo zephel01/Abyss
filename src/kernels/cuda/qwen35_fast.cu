@@ -3457,6 +3457,13 @@ size_t attn_window_floats(int n_head, int head_dim, int max_ctx, int max_rows) {
     const size_t chunks = std::max<size_t>(((size_t) max_ctx + kWinChunk - 1) / kWinChunk + 1, kMinChunks);
     return (size_t) max_rows * n_head * chunks * ((size_t) head_dim + 2);
 }
+bool attn_window_exact(int n_head, int n_head_kv, int64_t p0, int T) {
+    static const bool plain = [] { const char* v = getenv("STRATA_Q35_ATTN"); return v == nullptr || std::atoi(v) != 1; }() &&
+                              getenv("STRATA_Q35_ATTN_CHUNK") == nullptr && getenv("STRATA_Q35_ATTN_CHUNK_MIN") == nullptr;
+    const int G = n_head_kv > 0 ? n_head / n_head_kv : 0;
+    return plain && T > 0 && G > 0 && G * n_head_kv == n_head && G % 8 == 0 && G <= 64 &&
+           split_chunk(p0 + 1) == split_chunk(p0 + T);   // (attn_split takes both calls, with the same chunks)
+}
 void attn_window(const float* q, const uint16_t* kc, const uint16_t* vc, int n_head, int n_head_kv, int head_dim,
                  int64_t p0, int T, float scale, float* part, float* out, cudaStream_t s, int kv) {
     if (T <= 0) return;
