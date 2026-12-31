@@ -1474,6 +1474,13 @@ if(STRATA_BUILD_TESTS)
     target_link_libraries(dequant_bf16_test PRIVATE strata_kernels strata_artifact ${_strata_gpu_runtime_target})
   endif()
 
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(cpu_affinity_test tests/cpu_affinity_test.cpp)
+    target_include_directories(cpu_affinity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(cpu_affinity_test PRIVATE strata_kernels_cpu)
+    add_test(NAME cpu_affinity_test COMMAND cpu_affinity_test)
+  endif()
+
   if(STRATA_X86)   # (the VNNI kernel against itself: refuses a CPU without it, so not built where it never runs)
     add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
     target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)

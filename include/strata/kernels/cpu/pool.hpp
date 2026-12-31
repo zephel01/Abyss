@@ -29,6 +29,9 @@
 
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -81,9 +84,25 @@ std::vector<int> physical_cores(bool skip_first);
 /// - exactly 5/6 of L9's 44.14 on 6 - and at **26.9 GB/s inside the host loop**, where the unpinned spinning
 /// host is free to land on a worker's core or its SMT sibling.  That 1.35x is not the kernel.
 ///
-/// Returns the PREVIOUS affinity mask, or -1 if the platform refused; pass it to `restore_thread_affinity`.
+/// Pins the calling thread to `core` and returns a positive handle for the previous affinity, or -1
+/// if pinning failed. On Linux the return value is an opaque generation-stamped handle for the full
+/// CPU set, not a raw affinity mask; it is valid only on the same thread until restored. Nested pins
+/// must be restored in reverse (LIFO) order: restoring a non-top active handle returns false without
+/// changing affinity or invalidating any slot/handle. Duplicate, stale, invalid, and different-thread
+/// handles also fail, and slots are reused only after successful restore. Linux masks are
+/// bounded by `CPU_SETSIZE` (1024 on glibc), and handle generations use a 32-bit counter.
+/// Windows retains the previous processor mask; non-Linux POSIX keeps its legacy low-64 mask
+/// behavior and reports pin failure as -1. Allocation failure also reports -1.
 long long pin_current_thread(int core);
+/// Restores and reports success. The old void wrapper remains for existing callers.
+bool restore_thread_affinity_checked(long long previous);
 void restore_thread_affinity(long long previous);
+
+#if defined(__linux__)
+/// Pure conversion helpers used by the affinity tests without relying on the host's CPU numbering.
+std::vector<int> cpu_set_indices(const cpu_set_t& set);
+cpu_set_t cpu_set_from_indices(const std::vector<int>& cpus);
+#endif
 
 class ExpertPool {
 public:
