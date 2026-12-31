@@ -76,9 +76,9 @@ Bufs carve(Carve& c, size_t T, const Glm5Geometry& g, int top_k) {
     b.kraw = c.take<float>(T * dk::kIdxKey);
     b.iw = c.take<float>(T * dk::kIdxHeads);   // (glm-loop: 32 heads, the rest zeros)
     b.iq = c.take<float>(T * dk::kIdxHeads * dk::kIdxKey);
-    if (!g.ds32_wide) {
+    if (!g.ds32_wide && !g.ds32_share) {
         b.sel = c.take<int>(T * (size_t) std::max(top_k, 1));
-    } else {   // (the chosen positions stay for the layers after: ds32_psel_)
+    } else if (g.ds32_wide) {   // (the chosen positions stay for the layers after: ds32_psel_)
         b.qraw = c.take<float>(T * H * (size_t) (g.ling_qk_nope + g.ling_rope));
         b.qn = b.ctx;                  // (q's nope part, read by k_b's product alone, before the contexts)
         b.x16h = c.take<uint16_t>(T * H * gk::kLat);   // (a per-head product's FP16 input)
@@ -179,7 +179,7 @@ bool Glm5Model::ds32_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x1
     const int r_sel = dense ? tn : (int) std::clamp<int64_t>((int64_t) K - p0, 0, (int64_t) tn), n_sel = tn - r_sel;
     hgemm(Ly.rn_qa, QL, E, x16, E, B.qa, QL, tn);
     hgemm(Ly.lg_kva, gk::kRow, E, x16, E, B.kv, gk::kRow, tn);
-    if (wide) {   // (the chunk's chosen positions: row t0 + r of ds32_psel_)
+    if (wide || g.ds32_share) {   // (the chunk's chosen positions: row t0 + r of ds32_psel_)
         if (n_sel > 0 && !ds32_psel_rows(io.rows, err)) return false;
         B.sel = ds32_psel_ != nullptr ? ds32_psel_ + (size_t) (t0 + r_sel) * (size_t) K : nullptr;
         const int si = g.idx_source(il);
@@ -323,7 +323,7 @@ bool Glm5Model::ds32_psel_rows(int rows, std::string& err) {
             ok = cudaHostAlloc((void**) &ds32_psel_h_[(size_t) il], b, cudaHostAllocDefault) == cudaSuccess;
     if (!ok) {
         cudaGetLastError();
-        err = "glm-loop: the prompt's chosen positions (" + std::to_string(b >> 20) + " MB) did not allocate";
+        err = "deepseek32: the prompt's chosen positions (" + std::to_string(b >> 20) + " MB) did not allocate";
         return false;
     }
     ds32_psel_ = (int*) d;

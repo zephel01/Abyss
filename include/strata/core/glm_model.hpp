@@ -380,6 +380,9 @@ struct Glm5Geometry {
     // dense layers, then a sigmoid router with exp_probs_b, normalised, x w_scale, an ungated shared expert, no SwiGLU
     // limits.  The qwen35 fields: no delta-net layers, the KV rows the MLA cache rows (576 FP16, one KV head)
     bool ds32 = false;
+    // Xing4.1-Flash (IndexShare): layers without an indexer (indexer_full 0) attend the positions the last full layer
+    // chose, over their own cache rows.  Its NextN block has an indexer of its own.  (glm-loop: ds32_wide, the same rule)
+    bool ds32_share = false;
     float ds32_lat_eps = 1e-6f, ds32_idx_eps = 1e-6f;
     static bool from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, std::string& err);
     // ---- glm-loop (Z.ai GLM-5.4, GGUF arch glm-loop; llama.cpp PR #35707's src/models/glm-dsa.cpp): ds32 with
@@ -1388,9 +1391,10 @@ public:
     int64_t ds32_ring_rows_ = 0;
     float *ds32_keep_ = nullptr, *ds32_beta_ = nullptr;
     const float* ds32_gate_w_[2] = {nullptr, nullptr};
-    int* ds32_psel_ = nullptr;
+    int* ds32_psel_ = nullptr;          // (ds32_share too: a chunk's, or a verify window's columns')
     size_t ds32_psel_rows_ = 0;
     std::vector<int*> ds32_psel_h_;
+    int ds32_key_slots() const;         // (the layers whose indexer keys are kept in ds32_buf_: the full ones)
     bool ds32_psel_rows(int rows, std::string& err);
     int64_t ds32_bank(int il) const;    // (the ring's first row, counted in rows from the layer's kc)
     bool ds32_loop_gate(int ia, float* R, int ldr, const float* y, int rows, float* keep, int ldk, float* beta, int ldb,

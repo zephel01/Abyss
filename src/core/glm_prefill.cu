@@ -8859,8 +8859,8 @@ bool Glm5Model::prefill(const std::vector<int32_t>& tokens, std::string& err, in
             }
         }
         if (dt && !dt_fits(Trun, place)) dt = false;
-        // (GLM-5.4: the chunk's chosen positions, VRAM beside the borrowed rows; none left - the plain chunk)
-        if (dt && g_.ds32_wide && !ds32_psel_rows(Trun, err)) {
+        // (GLM-5.4, Xing4.1-Flash: the chunk's chosen positions, VRAM beside the borrowed rows; none left - the plain chunk)
+        if (dt && (g_.ds32_wide || g_.ds32_share) && !ds32_psel_rows(Trun, err)) {
             err.clear();
             dt = false;
         }

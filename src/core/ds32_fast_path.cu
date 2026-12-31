@@ -192,7 +192,7 @@ void Glm5Model::ds32_bind(int il, std::string& missing) {
     Ly.lg_kb = rows32("attn_k_b.weight", nope, (int64_t) lat * H);
     Ly.lg_vb = rows32("attn_v_b.weight", lat, (int64_t) vd * H);
     Ly.out = q("attn_output.weight", (int64_t) H * vd, E);
-    if (g.indexer_full[(size_t) il] == 0) return;   // (glm-loop: the layer attends an earlier one's choice)
+    if (g.indexer_full[(size_t) il] == 0) return;   // (the layer attends an earlier one's choice)
     Ly.gi_iqb = q("indexer.attn_q_b.weight", g.q_lora, (int64_t) g.idx_heads * g.idx_key);
     Ly.gi_ik = q("indexer.attn_k.weight", E, g.idx_key);
     Ly.gi_ikn = f32("indexer.k_norm.weight");
@@ -225,7 +225,7 @@ bool Glm5Model::ds32_alloc(std::string& err) {
     const int64_t ctx = std::max<int64_t>(max_ctx_, 1);
     const int64_t att = std::max<int64_t>(ctx, ds32_top_k_) + g.gl_win;   // (the most rows a token attends)
     const size_t sc = lk::mla_sc_floats(att, g.n_head), part = lk::mla_part_floats(att, g.n_head);
-    const int key_layers = ds32_ekeys_.empty() ? g.n_layers : 0;   // (elastic KV holds them)
+    const int key_layers = ds32_ekeys_.empty() ? ds32_key_slots() : 0;   // (elastic KV holds them)
     const Ds32Carve c = ds32_carve(g, ctx, ds32_top_k_, key_layers);
     void *b = nullptr, *d_sc = nullptr, *d_part = nullptr;
     const bool ok = cudaMalloc(&b, c.total * 4) == cudaSuccess && cudaMalloc(&d_sc, sc * 4) == cudaSuccess &&
@@ -373,14 +373,26 @@ bool Glm5Model::ds32_loop_gate(int ia, float* R, int ldr, const float* y, int ro
     return true;
 }
 
+int Glm5Model::ds32_key_slots() const {
+    if (!g_.ds32_share) return g_.n_layers;
+    int n = 0;
+    for (const int f : g_.indexer_full) n += f != 0;
+    return n;
+}
+
 uint16_t* Glm5Model::ds32_keys(int il) {
     if (!ds32_ekeys_.empty()) return ds32_ekeys_[(size_t) (il - l0_)];
-    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, g_.n_layers);
-    return (uint16_t*) (ds32_buf_ + c.keys + (size_t) (il - l0_) * c.key_layer);
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_key_slots());
+    size_t slot = (size_t) (il - l0_);
+    if (g_.ds32_share) {   // (keys on the full layers only; a shared layer's are not read)
+        slot = 0;
+        for (int i = l0_; i < g_.idx_source(il); ++i) slot += g_.indexer_full[(size_t) i] != 0;
+    }
+    return (uint16_t*) (ds32_buf_ + c.keys + slot * c.key_layer);
 }
 
 const double* Glm5Model::ds32_freq() {
-    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? g_.n_layers : 0);
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? ds32_key_slots() : 0);
     return (const double*) (ds32_buf_ + c.freq);
 }
 
@@ -388,7 +400,7 @@ const double* Glm5Model::ds32_freq() {
 Glm5Model::Ds32Scr Glm5Model::ds32_scr() const {
     Ds32Scr r;
     if (ds32_buf_ == nullptr) return r;
-    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? g_.n_layers : 0);
+    const Ds32Carve c = ds32_carve(g_, std::max<int64_t>(max_ctx_, 1), ds32_top_k_, ds32_ekeys_.empty() ? ds32_key_slots() : 0);
     r.score = ds32_buf_ + c.score;
     r.sel = (int*) (ds32_buf_ + c.sel);
     r.comp = (uint16_t*) (ds32_buf_ + c.comp);
@@ -407,11 +419,11 @@ bool Glm5Model::fast_ds32_mla(int il, int64_t p, std::string& err, int pass, con
     static const bool dense = getenv("STRATA_DS32_DENSE") != nullptr;
     if (ds32_buf_ == nullptr) { err = "deepseek32: the scratch is not allocated"; return false; }
     if (p >= std::max<int64_t>(max_ctx_, 1)) { err = "deepseek32: position " + std::to_string(p) + " is past the context"; return false; }
-    const Ds32Carve c = ds32_carve(g, std::max<int64_t>(max_ctx_, 1), K, ds32_ekeys_.empty() ? g.n_layers : 0);
+    const Ds32Carve c = ds32_carve(g, std::max<int64_t>(max_ctx_, 1), K, ds32_ekeys_.empty() ? ds32_key_slots() : 0);
     float* buf = ds32_buf_;
     ds32_dump_pos = p;
     const bool pick = !dense && p + 1 > (int64_t) K;   // (more positions than the indexer keeps)
-    const bool wide = g.ds32_wide, full = g.indexer_full[(size_t) il] != 0 && pass == 0;
+    const bool wide = g.ds32_wide, full = (layer != nullptr || g.indexer_full[(size_t) il] != 0) && pass == 0;   // (the NextN block: its own)
     const int src = g.idx_source(il);   // (whose choice this layer attends)
     int* sel = (int*) (buf + c.sel) + (wide ? (size_t) src * (size_t) K : 0);
     float* qa = buf + c.qa;

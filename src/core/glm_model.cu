@@ -2026,7 +2026,22 @@ bool Glm5Geometry::from_gguf_ds32(const strata::GgufFile& g, Glm5Geometry& out, 
               "count a multiple of 8, 64 indexer heads of 128";
         return false;
     }
+    // (Xing4.1-Preview: an indexer on every layer, no key; Xing4.1-Flash: one 1 / 0 a trunk layer)
     out.indexer_full.assign((size_t) out.n_layers, 1);
+    if (const auto* v = g.get(p + "attention.indexer.types"); v != nullptr) {
+        if (v->type != strata::MetaType::ARRAY || (int) v->items.size() < out.n_layers) {
+            err = "deepseek32: attention.indexer.types is not an array of one value a layer";
+            return false;
+        }
+        for (int i = 0; i < out.n_layers; ++i) {
+            out.indexer_full[(size_t) i] = v->items[(size_t) i].num() != 0 ? 1 : 0;
+            if (out.indexer_full[(size_t) i] == 0) out.ds32_share = true;
+        }
+        if (out.indexer_full[0] == 0) {
+            err = "deepseek32: attention.indexer.types: the first layer has no indexer";
+            return false;
+        }
+    }
     out.comp_ratio.assign((size_t) out.n_layers, 0);
     return true;
 }

@@ -2480,8 +2480,10 @@ bool Glm5Model::verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, s
     if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
     if (F->prof_on) F->mark("vx_start");
     const bool pick = !dense && p0 + T > (int64_t) K;   // (some column has more positions than the indexer keeps)
+    if (g.ds32_share && pick && !ds32_psel_rows(T, err)) return false;   // (a column's choice stays for the layers after)
     for (int il = l0_; il < l1_; ++il) {
         const auto& Ly = F->L[(size_t) il];
+        const bool full = g.indexer_full[(size_t) il] != 0;
         gf::rms_q8_rows(V->R, 2 * E, il == l0_ ? nullptr : V->ffn, E, Ly.attn_norm, g.norm_eps, E, V->x, E, V->xq, E / 32, T, s);
         uint16_t* keys = ds32_keys(il);
         float* ikraw = V->q35_v;
@@ -2490,18 +2492,18 @@ bool Glm5Model::verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, s
         j[1] = {Ly.lg_kva.q, V->xq, V->x, V->q35_k, nullptr, 1.0f, Ly.lg_kva.type, E, gk::kRow};
         j[2] = {Ly.gi_ik.q, V->xq, V->x, ikraw, nullptr, 1.0f, Ly.gi_ik.type, E, gk::kIdxKey};
         j[3] = {Ly.gi_iproj.q, V->xq, V->x, V->iw, nullptr, 1.0f, Ly.gi_iproj.type, E, IH};
-        if (!glm_mvn(j, pick ? 4 : 3, T, s)) { err = "xing4.1 verify: the MLA projections"; return false; }
+        if (!glm_mvn(j, !full ? 2 : pick ? 4 : 3, T, s)) { err = "xing4.1 verify: the MLA projections"; return false; }
         gf::rms_q8_rows(V->qr_raw, QL, nullptr, QL, Ly.rn_qan, g.ds32_lat_eps, QL, V->qr, QL, V->qr_q, QL / 32, T, s);
         gf::MvJob qb[2];
         qb[0] = {Ly.rn_qb.q, V->qr_q, V->qr, V->q35_qf, nullptr, 1.0f, Ly.rn_qb.type, QL, HQ};
         qb[1] = {Ly.gi_iqb.q, V->qr_q, V->qr, V->iq, nullptr, 1.0f, Ly.gi_iqb.type, QL, IH * gk::kIdxKey};
-        if (!glm_mvn(qb, pick ? 2 : 1, T, s)) { err = "xing4.1 verify: the MLA q_b"; return false; }
+        if (!glm_mvn(qb, pick && full ? 2 : 1, T, s)) { err = "xing4.1 verify: the MLA q_b"; return false; }
         float* lat = V->q35_o;   // (rows of kLat, and their unread q8_1: the attention's output takes the buffers after)
         gf::rms_q8_rows(V->q35_k, gk::kRow, nullptr, gk::kRow, Ly.lg_kvn, g.ds32_lat_eps, gk::kLat, lat, gk::kLat, V->q35_aoq,
                         gk::kLat / 32, T, s);
         gk::mla_prep_rows(V->q35_qf, HQ, H, lat, V->q35_k, freq, p0, T, Ly.kc + (size_t) p0 * gk::kRow, s);
-        dk::idx_keys_rows(ikraw, Ly.gi_ikn, Ly.gi_iknb, g.ds32_idx_eps, freq, p0, T, keys + (size_t) p0 * gk::kIdxKey, s);
-        if (pick) gk::idx_q_rope_rows(V->iq, IH, freq, p0, T, s);
+        if (full) dk::idx_keys_rows(ikraw, Ly.gi_ikn, Ly.gi_iknb, g.ds32_idx_eps, freq, p0, T, keys + (size_t) p0 * gk::kIdxKey, s);
+        if (pick && full) gk::idx_q_rope_rows(V->iq, IH, freq, p0, T, s);
         if (F->prof_on) F->mark("vx_mla_mv");
         for (int t = 0; t < T; ++t) {
             const int64_t n = p0 + t + 1;
@@ -2510,9 +2512,12 @@ bool Glm5Model::verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, s
             const uint16_t* cache = Ly.kc;
             int64_t rows = n;
             if (!dense && n > (int64_t) K) {
-                gk::idx_score(V->iq + (size_t) t * IH * gk::kIdxKey, V->iw + (size_t) t * IH, keys, n, 1.0f, S.score, s);
-                gk::idx_topk(S.score, n, K, S.sel, s);
-                gk::gather_rows(Ly.kc, S.sel, K, S.comp, s);
+                int* sel = g.ds32_share ? ds32_psel_ + (size_t) t * (size_t) K : S.sel;
+                if (full) {
+                    gk::idx_score(V->iq + (size_t) t * IH * gk::kIdxKey, V->iw + (size_t) t * IH, keys, n, 1.0f, S.score, s);
+                    gk::idx_topk(S.score, n, K, sel, s);
+                }
+                gk::gather_rows(Ly.kc, sel, K, S.comp, s);
                 cache = S.comp;
                 rows = K;
             }
