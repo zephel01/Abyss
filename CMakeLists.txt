@@ -75,6 +75,17 @@ endif()
 if(STRATA_ENABLE_CUDA AND STRATA_ENABLE_HIP)
   message(FATAL_ERROR "STRATA_ENABLE_CUDA and STRATA_ENABLE_HIP are separate backends; enable only one")
 endif()
+# An oracle suite that was asked for but cannot be built is an error, not a test run without it.
+if(STRATA_ORACLE_SOURCE_DIR OR STRATA_ORACLE_BUILD_DIR)
+  if(NOT STRATA_ENABLE_CUDA OR NOT STRATA_ORACLE_SOURCE_DIR OR NOT STRATA_ORACLE_BUILD_DIR)
+    message(FATAL_ERROR "The llama.cpp oracle tests need STRATA_ENABLE_CUDA=ON, STRATA_ORACLE_SOURCE_DIR (the pinned "
+      "llama.cpp source) and STRATA_ORACLE_BUILD_DIR (its shared build); clear both paths to build without them")
+  elseif(NOT IS_DIRECTORY "${STRATA_ORACLE_SOURCE_DIR}/ggml/include" OR NOT IS_DIRECTORY "${STRATA_ORACLE_BUILD_DIR}")
+    message(FATAL_ERROR "STRATA_ORACLE_SOURCE_DIR has no ggml/include, or STRATA_ORACLE_BUILD_DIR does not exist")
+  elseif(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/native_mmvq_parity.cpp")
+    message(FATAL_ERROR "The llama.cpp oracle tests need bench/micro, which this copy of the source does not have")
+  endif()
+endif()
 if(STRATA_ENABLE_HIP)
   include(cmake/hip_backend.cmake)
 endif()
@@ -220,7 +231,7 @@ target_link_libraries(strata-plan PRIVATE strata_plan)
 # ---- strata_core (GPU runtime) ---------------------------------------------
 # Only built when a GPU backend is on, so the Phase 1 targets keep working without a toolkit.
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
-  add_library(strata_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/core/graph.cpp src/core/weights.cpp
+  add_library(strata_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/core/expert_source_plan.cpp src/core/graph.cpp src/core/weights.cpp
                                src/core/layout.cpp)
   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   # The selected runtime is PUBLIC because graph.cpp is a HOST translation unit that calls cudaGraphLaunch and
@@ -550,11 +561,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_custom_command(TARGET strata POST_BUILD
                      COMMAND ${CMAKE_COMMAND} -DENGINE=$<TARGET_FILE:strata> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine_alias.cmake
                      VERBATIM)
-  # abyss-vision: Abyss's own image encoders for Ling-3.x's (ling3vl) and Inkling 2's (inkling2v) mmproj -
-  # strata-vision's protocol, cuBLAS, no llama.cpp (src/vision/abyss_vision.cu; the server prepares the pictures)
-  # (CUDA only for now: on AMD the pictures are refused)
-  if(STRATA_ENABLE_CUDA)
-    add_executable(abyss_vision src/vision/abyss_vision.cu)
+  # abyss-vision: Abyss's own image encoders for Ling-3.x's (ling3vl), Qwen4's (qwen3vl_merger), Inkling 2's
+  # (inkling2v) and DeepSeek V4.1's (deepseek41v, native Maya port) mmproj - strata-vision's protocol, cuBLAS/hipBLAS,
+  # no llama.cpp (src/vision/abyss_vision.cu; the server prepares the pictures).  Built for HIP as well as CUDA.
+  if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+    add_executable(abyss_vision src/vision/abyss_vision.cu src/vision/dsv41_vision.cu)
     target_include_directories(abyss_vision PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(abyss_vision PRIVATE strata_artifact ${_strata_gpu_runtime_target} ${_strata_gpu_blas_target})
     set_target_properties(abyss_vision PROPERTIES OUTPUT_NAME abyss-vision)
@@ -810,9 +821,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(glm_cpu_bench src/core/glm_cpu_bench.cpp)
     target_link_libraries(glm_cpu_bench PRIVATE strata_kernels_cpu)
   endif()
-  # the unified-memory pool/RAM-tier sizing policy (host only)
-  add_executable(glm_memory_test tests/glm_memory_test.cpp)
-  add_test(NAME glm_memory_test COMMAND glm_memory_test)
   add_executable(glm_pack_test src/core/glm_pack_test.cpp)
   target_include_directories(glm_pack_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(glm_pack_test PRIVATE ${_strata_gpu_glm_libs} ${_strata_gpu_runtime_target})
@@ -961,18 +969,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME native_mmvq_multi COMMAND native_mmvq_multi --selftest)
   endif()
 
-  # Plan v0.3 P0.1: working-set lock of a host region (CPU only).
-  add_executable(platform_memory_test src/platform/memory_test.cpp)
-  target_link_libraries(platform_memory_test PRIVATE strata_core ${_strata_gpu_runtime_target})
-  add_test(NAME platform_memory_test COMMAND platform_memory_test)
-  # (exit 77, SKIPPED: the locked-memory limit, ulimit -l, is below the test's 256 MiB - a container's default 8 MiB)
-  set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)
-
-  # Plan v0.3 P2: the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.
-  add_executable(ple_reader_test src/ngram/ple_reader_test.cpp)
-  target_include_directories(ple_reader_test PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(ple_reader_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
 
   # The GPU test runs ON THE TARGET PC. `--selftest` allocates
   # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
@@ -1474,15 +1470,62 @@ if(STRATA_BUILD_TESTS)
     target_link_libraries(dequant_bf16_test PRIVATE strata_kernels strata_artifact ${_strata_gpu_runtime_target})
   endif()
 
+  # Host-only policy checks: no CUDA/HIP headers, device queries or allocations.
+  add_executable(glm_memory_test tests/glm_memory_test.cpp)
+  add_test(NAME glm_memory_test COMMAND glm_memory_test)
+  set_tests_properties(glm_memory_test PROPERTIES ENVIRONMENT "STRATA_GLM_UMA_OTHERS_GB=16")
+
+  # CPU-only cgroup/cache-complement policy seams; no CUDA runtime or device queries.
+  add_executable(expert_source_plan_test tests/core/expert_source_plan_test.cpp src/core/expert_source_plan.cpp)
+  target_include_directories(expert_source_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME expert_source_plan_test COMMAND expert_source_plan_test)
+
+  # Working-set lock of a host region; the test skips only when RLIMIT_MEMLOCK is below 256 MiB.
+  add_executable(platform_memory_test src/platform/memory_test.cpp src/platform/memory.cpp)
+  target_include_directories(platform_memory_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(platform_memory_test PRIVATE Threads::Threads)
+  if(WIN32)
+    target_link_libraries(platform_memory_test PRIVATE advapi32 psapi)
+  endif()
+  add_test(NAME platform_memory_test COMMAND platform_memory_test)
+  set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)
+
+  # The n-gram table read straight from the SSD: CPU and a temporary synthetic file only.
+  # direct_file.cpp's POSIX path uses O_DIRECT, which macOS does not provide; guard like direct_file_async_test.
+  if(NOT APPLE)
+    add_executable(ple_reader_test src/ngram/ple_reader_test.cpp src/ngram/ple_reader.cpp src/kernels/ngram.cpp src/platform/direct_file.cpp)
+    target_include_directories(ple_reader_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(ple_reader_test PRIVATE Threads::Threads strata_warnings)
+    add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
+    set_tests_properties(ple_reader_selftest PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+  # Host numeric comparison boundary checks (empty, unequal, NaN/infinity, zero-only output).
+  add_executable(numeric_compare_test tests/numeric_compare_test.cpp)
+  target_include_directories(numeric_compare_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME numeric_compare_test COMMAND numeric_compare_test)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(cpu_affinity_test tests/cpu_affinity_test.cpp)
+    target_include_directories(cpu_affinity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(cpu_affinity_test PRIVATE strata_kernels_cpu)
+    add_test(NAME cpu_affinity_test COMMAND cpu_affinity_test)
+  endif()
+
   if(STRATA_X86)   # (the VNNI kernel against itself: refuses a CPU without it, so not built where it never runs)
     add_executable(expert_multi_test src/kernels/cpu/expert_multi_test.cpp)
     target_link_libraries(expert_multi_test PRIVATE strata_kernels_cpu)
     add_test(NAME expert_multi_test COMMAND expert_multi_test)
     set_tests_properties(expert_multi_test PROPERTIES SKIP_RETURN_CODE 77)
+
+    # Deterministic pack-free VNNI parity and pool job-accounting checks (no model or pack required).
+    add_executable(expert_synthetic_test src/kernels/cpu/expert_synthetic_test.cpp)
+    target_link_libraries(expert_synthetic_test PRIVATE strata_kernels_cpu)
+    add_test(NAME expert_synthetic_test COMMAND expert_synthetic_test)
+    set_tests_properties(expert_synthetic_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   endif()
 
   # own_dot_test: the own GGUF arithmetic (qtypes.cpp, own_dot*.cpp) against ggml's, bit for bit (STRATA_GGML=ON;
-  # without ggml: the AVX2 build against the portable one).  --bench: one-row timings, own vs ggml-cpu
+  # without ggml: independent known answers plus the AVX2 build against the portable one).
+  # --bench: one-row timings, own vs ggml-cpu
   add_executable(own_dot_test src/kernels/cpu/own_dot_test.cpp)
   target_link_libraries(own_dot_test PRIVATE strata_kernels_cpu)
   add_test(NAME own_dot_test COMMAND own_dot_test)
@@ -1496,14 +1539,17 @@ if(STRATA_BUILD_TESTS)
   # missing file would otherwise be reported as a pass by a test that skipped everything.
   add_test(NAME expert_parity COMMAND expert_parity --selftest
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(expert_parity PROPERTIES SKIP_RETURN_CODE 77)
 
   add_executable(pool_test src/kernels/cpu/pool_test.cpp)
   target_link_libraries(pool_test PRIVATE strata_kernels_cpu)
   add_test(NAME pool_test COMMAND pool_test --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(pool_test PROPERTIES SKIP_RETURN_CODE 77)
   # issue #29: tiny batches with sleeping workers, as on a big-VRAM card; a hang fails it
   add_executable(pool_stress src/kernels/cpu/pool_stress.cpp)
   target_link_libraries(pool_stress PRIVATE strata_kernels_cpu)
   add_test(NAME pool_stress COMMAND pool_stress 20)
+  set_tests_properties(pool_stress PROPERTIES SKIP_RETURN_CODE 77)
   # the EXL3 CPU lane's tiers on random experts: a band's compute speed, and an expert's time on T threads from DRAM
   # in the engine's jobs (what the start-up timing compares with a copy over PCIe) - a benchmark, not a test
   add_executable(exl3_cpu_bench src/kernels/cpu/exl3_cpu_bench.cpp)

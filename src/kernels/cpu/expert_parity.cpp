@@ -17,6 +17,7 @@
 // finite, non-zero scales, and the blob at a DIFFERENT layer must be different data - which is what a wrong
 // stride would break.
 #include "strata/kernels/cpu/expert.hpp"
+#include "strata/arch.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -94,6 +95,16 @@ int main(int argc, char** argv) {
 
     int bad = 0;
 
+    // On x86 the pack is a required input: a missing pack fails even if ISA support is absent.
+    // On non-x86 the x86 kernel tests are not applicable; they skip without requiring a pack.
+#if STRATA_X86
+    if (std::FILE* f = std::fopen(path, "rb")) std::fclose(f);
+    else {
+        std::fprintf(stderr, "cannot read expert %lld (layer %lld) from %s\n", expert, layer, path);
+        return 2;
+    }
+#endif
+
     // ---- the CPU must be able to run the kernel, and the report must say WHICH feature is missing
     const cpu::CpuFeatures feat = cpu::cpu_features();
     std::printf("  %-44s %s\n", "AVX512 F/BW/VL/VNNI/VBMI",
@@ -102,7 +113,7 @@ int main(int argc, char** argv) {
         std::printf("      the VNNI path cannot run here; only the scalar oracle can be exercised.\n");
         std::printf("      P2.S3's kernel check is SKIPPED, not passed.\n");
         std::printf("\nexpert_parity: 0 failures, 1 SKIPPED\n");
-        return 0;
+        return 77;
     }
 
     // ---- a real blob out of the pack: layer stride is 512 experts

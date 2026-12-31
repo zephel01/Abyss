@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 import strata_tokenizer as ST  # noqa: E402
+from engine_watchdog import DEFAULT_SECONDS, Watchdog, seconds_arg  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 
 PROMPTS = [
@@ -119,51 +120,55 @@ def compare_completions(candidate, reference):
     return first_diff(candidate["tokens"], reference["tokens"]), None
 
 
-def engine_run(exe, args, cwd, env, prompts_ids, max_new, label, ref=False):
+def engine_run(exe, args, cwd, env, prompts_ids, max_new, label, ref=False, silence=DEFAULT_SECONDS):
     p = subprocess.Popen([exe, "--serve", *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=open(f"/tmp/mtpcheck-{label}.engine.log", "w"), text=True, bufsize=1)
-    for line in p.stdout:
-        if line.startswith("READY"):
-            break
-    else:
-        raise SystemExit(f"{label}: the engine ended before READY (see /tmp/mtpcheck-{label}.engine.log)")
-    def gen(ids, keys=""):
-        t0 = time.time()
-        p.stdin.write(f"GEN {max_new} temperature=0 {keys}{','.join(map(str, ids))}\n")
-        p.stdin.flush()
-        toks, done, parse_error = [], "", None
-        for line in p.stdout:
-            fields = line.split()
-            if fields and fields[0] == "T":
-                if len(fields) != 2:
-                    parse_error = "malformed T line"
-                    continue
-                if not fields[1].isascii() or not fields[1].isdigit():
-                    parse_error = "malformed T token id"
-                    continue
-                toks.append(int(fields[1]))
-            elif fields and (fields[0].startswith("DONE") or fields[0].startswith("ERR")):
-                done = line.strip()
+    with Watchdog(p, silence) as w:
+        for line in w.lines():
+            if line.startswith("READY"):
                 break
         else:
-            parse_error = "EOF before DONE/ERR"
-        result = {"tokens": toks, "done": done, "secs": round(time.time() - t0, 2)}
-        if parse_error:
-            result["parse_error"] = parse_error
-        return result
+            raise SystemExit(f"{label}: the engine ended before READY (see /tmp/mtpcheck-{label}.engine.log)")
+        def gen(ids, keys=""):
+            t0 = time.time()
+            w.feed()
+            try:
+                p.stdin.write(f"GEN {max_new} temperature=0 {keys}{','.join(map(str, ids))}\n")
+                p.stdin.flush()
+            except OSError:   # (the engine is gone: no lines follow, the answer is marked)
+                pass
+            toks, done, parse_error = [], "", None
+            for line in w.lines():
+                fields = line.split()
+                if fields and fields[0] == "T":
+                    if len(fields) != 2:
+                        parse_error = "malformed T line"
+                        continue
+                    if not fields[1].isascii() or not fields[1].isdigit():
+                        parse_error = "malformed T token id"
+                        continue
+                    toks.append(int(fields[1]))
+                elif fields and (fields[0].startswith("DONE") or fields[0].startswith("ERR")):
+                    done = line.strip()
+                    break
+            else:
+                parse_error = "EOF before DONE/ERR" + (f": no line for {silence:g} s, ended" if w.expired else "")
+            result = {"tokens": toks, "done": done, "secs": round(time.time() - t0, 2)}
+            if parse_error:
+                result["parse_error"] = parse_error
+            return result
 
-    outs = []
-    for ids in prompts_ids:
-        o = gen(ids)
-        if ref:   # the same engine token by token (GEN spec=0): the reference these tokens must equal
-            o["ref"] = gen(ids, "spec=0 ")
-        outs.append(o)
-    p.stdin.write("QUIT\n")
-    p.stdin.flush()
-    try:
-        p.wait(timeout=120)
-    except subprocess.TimeoutExpired:
-        p.kill()
+        outs = []
+        for ids in prompts_ids:
+            o = gen(ids)
+            if ref:   # the same engine token by token (GEN spec=0): the reference these tokens must equal
+                o["ref"] = gen(ids, "spec=0 ")
+            outs.append(o)
+        try:
+            p.stdin.write("QUIT\n")
+            p.stdin.flush()
+        except OSError:   # (it is gone: the answers say so)
+            pass
     return outs
 
 
@@ -174,6 +179,8 @@ def main():
     ap.add_argument("--max-new", type=int, default=400)
     ap.add_argument("--prompts")
     ap.add_argument("--out")
+    ap.add_argument("--silence", type=seconds_arg, default=DEFAULT_SECONDS,
+                    help="end an engine that prints no line for this many seconds (default %(default)g)")
     ap.add_argument("--only", choices=["on", "off", "none"])
     ap.add_argument("--variant", action="append", default=[],
                     help="name:KEY=V,KEY=V - another drafter-on run with these env changes, compared with off")
@@ -230,7 +237,8 @@ def main():
     for label, env in runs:
         if a.only and label in ("on", "off") and a.only != label:
             continue
-        res[label] = engine_run(exe, cfg["args"], cfg.get("cwd"), env, ids, a.max_new, label, ref=a.self)
+        res[label] = engine_run(exe, cfg["args"], cfg.get("cwd"), env, ids, a.max_new, label, ref=a.self,
+                                silence=a.silence)
     bad = 0
     comparisons = 0
 

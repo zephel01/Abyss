@@ -66,6 +66,13 @@ const uint8_t* cache_complement_blob_or_fallback(
     size_t index, const std::vector<uint64_t>& offsets, const uint8_t* complement_host,
     const uint8_t* mapped_fallback);
 
+/// Collect distinct mapped offsets for a layer's routed experts; skips invalid ids, duplicates and
+/// complement-resident blobs. Returns the number of offsets queued.
+int64_t collect_prefetch_offsets(
+    int64_t layer, int64_t n_expert, uint64_t blob_bytes, uint64_t layer_offset, uint64_t mapped_bytes,
+    const int32_t* ids, int64_t k, int64_t epoch, std::vector<int64_t>& stamp,
+    bool complement_ready, const std::vector<uint64_t>& complement_offsets, std::vector<uint64_t>& offsets);
+
 }  // namespace detail
 
 

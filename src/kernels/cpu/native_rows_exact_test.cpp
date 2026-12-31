@@ -25,6 +25,8 @@ namespace cpu = strata::kernels::cpu;
 using RowsFn = void (*)(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int);
 
 int failures = 0;
+int native_cases = 0;
+int split_cases = 0;
 
 std::vector<uint8_t> rand_rows(int type, int n, int rows, std::mt19937& rng) {
     const ggml_type t = (ggml_type) type;
@@ -114,6 +116,7 @@ void check_kernel(const char* name, RowsFn fn, void (*set_q5k)(bool) noexcept, i
     std::printf("  %-7s %-8s %5d results, %d differ from ggml-cpu's dot\n", name, ggml_type_name((ggml_type) type), total,
                 bad);
     if (bad != 0) ++failures;
+    ++native_cases;
     if (type == GGML_TYPE_Q5_K || type == GGML_TYPE_IQ1_S) set_q5k(true);
 }
 
@@ -121,6 +124,7 @@ void check_kernel(const char* name, RowsFn fn, void (*set_q5k)(bool) noexcept, i
 void check_split(int type, std::mt19937& rng) {
     cpu::NativeFmt f;
     std::string err;
+    ++split_cases;
     if (!cpu::native_fmt(type, type, 4096, 2048, f, err)) {
         std::printf("  split %s: %s\n", ggml_type_name((ggml_type) type), err.c_str());
         ++failures;
@@ -179,6 +183,11 @@ int main() {
         std::printf("native_rows_exact_test: %d FAILED\n", failures);
         return 1;
     }
-    std::printf("native_rows_exact_test: all identical\n");
+    if (native_cases == 0) {
+        std::printf("native_rows_exact_test: 0 native kernels (ISA unavailable), %d portable split cases; portable split identical\n",
+                    split_cases);
+        return 0;
+    }
+    std::printf("native_rows_exact_test: %d native kernels, %d portable split cases, all identical\n", native_cases, split_cases);
     return 0;
 }

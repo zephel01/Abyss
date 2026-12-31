@@ -3,12 +3,14 @@
 //   * every type's row dequantizer (qtypes.cpp) on random blocks, and the Q8_0 reference quantizer;
 //   * the CPU experts' activation quantizers (Q8_0, Q8_1, Q8_K) and dot products (own_dot.cpp: the portable and the
 //     AVX2 build) for every expert type, on random rows and several lengths (odd block counts too).
-// Without ggml in the build (STRATA_GGML=OFF) it checks the AVX2 build against the portable one only.
+// Without ggml in the build (STRATA_GGML=OFF) it still runs the independent known-answer vectors below,
+// then checks the AVX2 build against the portable one.
 //   own_dot_test [--bench]   --bench: one-row dot timings (L2-resident rows), own vs ggml-cpu, per type
 #include "strata/kernels/cpu/own_dot.hpp"
 #include "strata/qtypes.hpp"
 #include "ggml_cpu_oracle.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -70,11 +72,318 @@ constexpr bool kOracleExact = false;   // elsewhere ggml-cpu uses its own SIMD o
 #endif
 
 int fails = 0;
+int known_checks = 0;
+int negative_controls = 0;
 void check(bool ok, const std::string& what) {
     if (!ok) {
         ++fails;
         std::printf("FAIL %s\n", what.c_str());
     }
+}
+void known_check(bool ok, const std::string& what) {
+    ++known_checks;
+    check(ok, "known-answer " + what);
+}
+void negative_check(bool ok, const std::string& what) {
+    ++negative_controls;
+    check(ok, "negative-control " + what);
+}
+
+uint32_t float_bits(float f) {
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+float float_from_bits(uint32_t b) {
+    float f;
+    std::memcpy(&f, &b, 4);
+    return f;
+}
+void put16h(uint8_t* p, uint16_t h) { std::memcpy(p, &h, 2); }
+
+// Serialize only the independently specified scale and integer codes of an expected Q8_0 block.
+std::vector<uint8_t> q8_expected(uint16_t d, const std::vector<int>& q) {
+    std::vector<uint8_t> b(34, 0);
+    put16h(b.data(), d);
+    for (size_t i = 0; i < q.size() && i < 32; ++i) b[i + 2] = (uint8_t) (int8_t) q[i];
+    return b;
+}
+
+void known_dequant(int type, const std::vector<uint8_t>& in, const std::vector<uint32_t>& expected_bits,
+                   const std::string& name, bool g) {
+    const qt::Traits* tr = qt::traits(type);
+    known_check(tr != nullptr && tr->to_float != nullptr, name + " dequantizer present");
+    if (tr == nullptr || tr->to_float == nullptr) return;
+    std::vector<float> got(expected_bits.size()), want(expected_bits.size()), gg(expected_bits.size());
+    for (size_t i = 0; i < expected_bits.size(); ++i) want[i] = float_from_bits(expected_bits[i]);
+    tr->to_float(in.data(), got.data(), (int64_t) got.size());
+    known_check(std::memcmp(got.data(), want.data(), got.size() * 4) == 0, name + " values");
+    if (g) {
+        const bool have = kc::ggml_base_to_float(type, in.data(), gg.data(), (int64_t) gg.size());
+        known_check(have && std::memcmp(gg.data(), want.data(), gg.size() * 4) == 0, name + " pinned ggml");
+    }
+}
+
+void known_dot(int type, int n, const std::vector<uint8_t>& w, const std::vector<uint8_t>& a, float want,
+               const std::string& name, bool g) {
+    const uint32_t wb = float_bits(want);
+    const float portable = kc::own_dot(type, n, w.data(), a.data());
+    const float fast = kc::own_dot_fast(type, n, w.data(), a.data());
+    known_check(float_bits(portable) == wb, name + " portable");
+    known_check(float_bits(fast) == wb, name + " fast");
+    if (g) {
+        const float gg = kc::ggml_cpu_dot(type, n, w.data(), a.data());
+        known_check(float_bits(gg) == wb, name + " pinned ggml");
+    }
+}
+
+// These are deliberately small, hand-derived vectors, not another random comparison between two Strata paths.
+// They run with or without ggml; the pinned library is an additional oracle when it is configured.
+void run_known_answers(bool g) {
+    struct F32ToF16 { uint32_t f; uint16_t h; };
+    const F32ToF16 f32_cases[] = {
+        {0x00000000u, 0x0000}, {0x80000000u, 0x8000},             // signed zeros
+        {0x3F800000u, 0x3C00}, {0xBF800000u, 0xBC00},             // one and minus one
+        {0x33800000u, 0x0001},                                     // smallest half subnormal
+        {0x33000000u, 0x0000}, {0x33000001u, 0x0001},             // subnormal tie and next float
+        {0xB3000000u, 0x8000}, {0xB3000001u, 0x8001},
+        {0x3F801000u, 0x3C00}, {0x3F801001u, 0x3C01},             // normal tie, then above it
+        {0x3F803000u, 0x3C02}, {0xBF801000u, 0xBC00},             // odd/even and negative ties
+        {0x477FE000u, 0x7BFF}, {0x477FEFFEu, 0x7BFF},             // maximum finite and below overflow
+        {0x477FF000u, 0x7C00}, {0x7F800000u, 0x7C00}, {0xFF800000u, 0xFC00},
+        {0x7FC00001u, 0x7E00}, {0xFFC00001u, 0xFE00}              // quiet NaNs keep their sign
+    };
+    for (const auto& c : f32_cases) {
+        const float f = float_from_bits(c.f);
+        known_check(qt::fp32_to_fp16(f) == c.h, "fp32_to_fp16 bits " + std::to_string(c.f));
+        if (g) known_check(kc::ggml_base_fp32_to_fp16(f) == c.h, "fp32_to_fp16 pinned ggml " + std::to_string(c.f));
+    }
+
+    struct F16ToF32 { uint16_t h; uint32_t f; };
+    const F16ToF32 f16_cases[] = {
+        {0x0000, 0x00000000u}, {0x8000, 0x80000000u}, {0x0001, 0x33800000u}, {0x0002, 0x34000000u},
+        {0x03FF, 0x387FC000u}, {0x0400, 0x38800000u}, {0x3C00, 0x3F800000u}, {0xBC00, 0xBF800000u},
+        {0x7BFF, 0x477FE000u}, {0x7C00, 0x7F800000u}, {0x7E00, 0x7FC00000u}, {0xFE00, 0xFFC00000u}
+    };
+    for (const auto& c : f16_cases) {
+        known_check(float_bits(qt::fp16_to_fp32(c.h)) == c.f, "fp16_to_fp32 bits " + std::to_string(c.h));
+        if (g) {
+            float gg = 0.f;
+            const bool have = kc::ggml_base_to_float(qt::F16, &c.h, &gg, 1);
+            known_check(have && float_bits(gg) == c.f, "fp16_to_fp32 pinned ggml " + std::to_string(c.h));
+        }
+    }
+
+    struct Geometry { int type; const char* name; int64_t block; size_t size; };
+    const Geometry geometry[] = {
+        {qt::F32, "f32", 1, 4}, {qt::F16, "f16", 1, 2}, {qt::BF16, "bf16", 1, 2},
+        {qt::Q4_0, "q4_0", 32, 18}, {qt::Q4_1, "q4_1", 32, 20},
+        {qt::Q8_0, "q8_0", 32, 34}, {qt::Q8_1, "q8_1", 32, 36},
+        {qt::Q1_0, "q1_0", 128, 18}, {qt::Q2_0, "q2_0", 64, 18},
+        {qt::PTQ1_0, "ptq1_0", 128, 28}
+    };
+    for (const auto& c : geometry) {
+        const std::string name = "geometry " + std::string(c.name);
+        known_check(qt::blck_size(c.type) == c.block, name + " block size");
+        known_check(qt::type_size(c.type) == c.size, name + " bytes");
+        known_check(std::string(qt::type_name(c.type)) == c.name, name + " name");
+        known_check(qt::row_size(c.type, c.block * 3) == c.size * 3, name + " three-block row");
+        if (g && c.type != qt::PTQ1_0) {
+            int64_t b = 0;
+            size_t sz = 0;
+            const char* nm = nullptr;
+            const bool have = kc::ggml_base_type_info(c.type, &b, &sz, &nm);
+            known_check(have && b == c.block && sz == c.size && nm != nullptr && std::string(nm) == c.name,
+                        name + " pinned ggml");
+        }
+    }
+    // Three blocks are supported ragged rows; a partial block is rejected by the chunk quantizer.
+    known_check(qt::row_size(qt::Q8_0, 96) == 102, "Q8_0 ragged supported row");
+    known_check(qt::row_size(qt::Q2_0, 192) == 54, "Q2_0 ragged supported row");
+    float ragged[31] = {};
+    uint8_t ragged_out[34] = {};
+    known_check(qt::quantize_chunk(qt::Q8_0, ragged, ragged_out, 0, 1, 31) == 0,
+                "Q8_0 partial block rejected");
+
+    // max=127 makes the scale exactly one.  The reference rounds ties away from zero; the activation path uses RNE.
+    std::vector<float> x(32, 0.f);
+    x[0] = 127.f; x[1] = -127.f; x[2] = 1.5f; x[3] = -1.5f; x[4] = 2.5f;
+    x[5] = -2.5f; x[6] = 0.5f; x[7] = -0.5f; x[8] = 3.5f; x[9] = -3.5f;
+    std::vector<int> ref_q(32, 0), own_q(32, 0);
+    ref_q[0] = own_q[0] = 127; ref_q[1] = own_q[1] = -127;
+    ref_q[2] = own_q[2] = 2; ref_q[3] = own_q[3] = -2;
+    ref_q[4] = 3; ref_q[5] = -3; own_q[4] = 2; own_q[5] = -2;
+    ref_q[6] = 1; ref_q[7] = -1; own_q[6] = own_q[7] = 0;
+    ref_q[8] = own_q[8] = 4; ref_q[9] = own_q[9] = -4;
+    std::vector<uint8_t> ref(34), own(34), gg(34);
+    const qt::Traits* q8_traits = qt::traits(qt::Q8_0);
+    known_check(q8_traits != nullptr && q8_traits->from_float_ref != nullptr, "Q8_0 reference quantizer present");
+    if (q8_traits == nullptr || q8_traits->from_float_ref == nullptr) return;
+    q8_traits->from_float_ref(x.data(), ref.data(), 32);
+    known_check(kc::own_quant_act(qt::Q8_0, x.data(), own.data(), 32), "Q8_0 activation quantizer present");
+    known_check(ref == q8_expected(0x3C00, ref_q), "Q8_0 reference ties away from zero");
+    known_check(own == q8_expected(0x3C00, own_q), "Q8_0 activation ties to even");
+    if (g) {
+        known_check(kc::ggml_base_q8_0_ref(x.data(), gg.data(), 32) && gg == ref, "Q8_0 reference pinned ggml ties");
+        known_check(kc::ggml_cpu_quant(qt::Q8_0, x.data(), gg.data(), 32) && gg == own,
+                    "Q8_0 activation pinned ggml ties");
+    }
+
+    // A block whose largest magnitude is negative exercises signed codes and the same
+    // away-from-zero/RNE tie rules without any positive maximum.
+    std::fill(x.begin(), x.end(), 0.f);
+    x[0] = -127.f; x[1] = -63.5f; x[2] = -2.5f; x[3] = -0.5f; x[4] = -1.5f;
+    std::vector<int> neg_ref(32, 0), neg_own(32, 0);
+    neg_ref[0] = neg_own[0] = -127;
+    neg_ref[1] = neg_own[1] = -64;
+    neg_ref[2] = -3; neg_own[2] = -2;
+    neg_ref[3] = -1; neg_own[3] = 0;
+    neg_ref[4] = neg_own[4] = -2;
+    std::fill(ref.begin(), ref.end(), 0);
+    std::fill(own.begin(), own.end(), 0);
+    q8_traits->from_float_ref(x.data(), ref.data(), 32);
+    kc::own_quant_act(qt::Q8_0, x.data(), own.data(), 32);
+    known_check(ref == q8_expected(0x3C00, neg_ref), "Q8_0 negative-max reference ties away from zero");
+    known_check(own == q8_expected(0x3C00, neg_own), "Q8_0 negative-max activation ties to even");
+    if (g) {
+        known_check(kc::ggml_base_q8_0_ref(x.data(), gg.data(), 32) &&
+                    gg == q8_expected(0x3C00, neg_ref), "Q8_0 negative-max reference pinned ggml");
+        known_check(kc::ggml_cpu_quant(qt::Q8_0, x.data(), gg.data(), 32) &&
+                    gg == q8_expected(0x3C00, neg_own), "Q8_0 negative-max activation pinned ggml");
+    }
+
+    std::fill(x.begin(), x.end(), 0.f);
+    x[1] = -0.f;
+    std::fill(ref.begin(), ref.end(), 0);
+    std::fill(own.begin(), own.end(), 0);
+    q8_traits->from_float_ref(x.data(), ref.data(), 32);
+    kc::own_quant_act(qt::Q8_0, x.data(), own.data(), 32);
+    const std::vector<uint8_t> zero_q8(34, 0);
+    known_check(ref == zero_q8, "Q8_0 reference all-zero block");
+    known_check(own == zero_q8, "Q8_0 activation all-zero block");
+
+    // The smallest half-subnormal input scale underflows to zero; the largest finite input scale rounds to 0x6008.
+    const float maxima[] = {float_from_bits(0x33800000u), float_from_bits(0x477FE000u)};
+    const uint16_t extreme_scales[] = {0x0000, 0x6008};
+    for (int k = 0; k < 2; ++k) {
+        std::fill(x.begin(), x.end(), 0.f);
+        x[0] = maxima[k]; x[1] = -maxima[k]; x[2] = maxima[k] * 0.5f; x[3] = -maxima[k] * 0.5f;
+        std::fill(ref.begin(), ref.end(), 0);
+        std::fill(own.begin(), own.end(), 0);
+        q8_traits->from_float_ref(x.data(), ref.data(), 32);
+        kc::own_quant_act(qt::Q8_0, x.data(), own.data(), 32);
+        std::vector<int> eq(32, 0);
+        eq[0] = 127; eq[1] = -127; eq[2] = 64; eq[3] = -64;
+        const std::vector<uint8_t> expected = q8_expected(extreme_scales[k], eq);
+        known_check(ref == expected, "Q8_0 reference extreme scale " + std::to_string(k));
+        known_check(own == expected, "Q8_0 activation extreme scale " + std::to_string(k));
+        if (g) {
+            known_check(kc::ggml_base_q8_0_ref(x.data(), gg.data(), 32) && gg == expected,
+                        "Q8_0 reference pinned ggml extreme " + std::to_string(k));
+            known_check(kc::ggml_cpu_quant(qt::Q8_0, x.data(), gg.data(), 32) && gg == expected,
+                        "Q8_0 activation pinned ggml extreme " + std::to_string(k));
+        }
+    }
+
+    // Q8_0 dequantization: one ordinary block, one minimum-subnormal-scale block, and one negative-zero-scale block.
+    std::vector<uint8_t> q8(3 * 34, 0);
+    put16h(q8.data(), 0x3C00);
+    q8[2] = 1; q8[3] = (uint8_t) (int8_t) -2; q8[4] = 127; q8[5] = (uint8_t) (int8_t) -128;
+    put16h(q8.data() + 34, 0x0001);
+    q8[36] = 1; q8[37] = 2; q8[38] = (uint8_t) (int8_t) -1;
+    put16h(q8.data() + 68, 0x8000);
+    q8[70] = 1; q8[71] = (uint8_t) (int8_t) -1;
+    std::vector<uint32_t> q8_bits(96, 0);
+    q8_bits[0] = 0x3F800000u; q8_bits[1] = 0xC0000000u; q8_bits[2] = 0x42FE0000u; q8_bits[3] = 0xC3000000u;
+    q8_bits[32] = 0x33800000u; q8_bits[33] = 0x34000000u; q8_bits[34] = 0xB3800000u;
+    for (int i = 64; i < 96; ++i) q8_bits[(size_t) i] = 0x80000000u;
+    q8_bits[65] = 0x00000000u;  // -1 times -0 is +0; zero codes times -0 remain -0.
+    known_dequant(qt::Q8_0, q8, q8_bits, "Q8_0 three-block dequant", g);
+
+    // Q2_0 codes are two-bit values biased by -1.  Three blocks exercise odd row geometry and scale extremes.
+    std::vector<uint8_t> q2(3 * 18, 0);
+    put16h(q2.data(), 0x3C00);
+    std::fill(q2.begin() + 2, q2.begin() + 18, 0xE4);  // -1, 0, 1, 2 repeated
+    put16h(q2.data() + 18, 0x0001);
+    std::fill(q2.begin() + 20, q2.begin() + 36, 0x55);  // code 1 = zero
+    q2[20] = 0xFF;                                      // four code-3 values = 2
+    put16h(q2.data() + 36, 0x7BFF);
+    std::fill(q2.begin() + 38, q2.begin() + 54, 0x55);
+    q2[38] = 0xAA;                                      // four code-2 values = 1
+    std::vector<uint32_t> q2_bits(192, 0);
+    for (int i = 0; i < 64; ++i) {
+        if ((i & 3) == 0) q2_bits[(size_t) i] = 0xBF800000u;
+        else if ((i & 3) == 2) q2_bits[(size_t) i] = 0x3F800000u;
+        else if ((i & 3) == 3) q2_bits[(size_t) i] = 0x40000000u;
+    }
+    for (int i = 64; i < 68; ++i) q2_bits[(size_t) i] = 0x34000000u;
+    for (int i = 128; i < 132; ++i) q2_bits[(size_t) i] = 0x477FE000u;
+    known_dequant(qt::Q2_0, q2, q2_bits, "Q2_0 three-block dequant", g);
+
+    // Q4_0 stores the first sixteen low nibbles and the second sixteen high nibbles, both biased by -8.
+    std::vector<uint8_t> q4(18, 0);
+    put16h(q4.data(), 0x3C00);
+    std::fill(q4.begin() + 2, q4.end(), 0x88);
+    q4[2] = 0x21; q4[3] = 0xF0;
+    std::vector<uint32_t> q4_bits(32, 0);
+    q4_bits[0] = 0xC0E00000u; q4_bits[16] = 0xC0C00000u;
+    q4_bits[1] = 0xC1000000u; q4_bits[17] = 0x40E00000u;
+    known_dequant(qt::Q4_0, q4, q4_bits, "Q4_0 nibble dequant", g);
+
+    // Q8_0 dot over three blocks: lane sums are 2, -10, 12, and -6, hence the horizontal sum is -2.
+    std::vector<uint8_t> w8(3 * 34, 0), a8(3 * 34, 0);
+    const auto code8 = [](std::vector<uint8_t>& b, int block, int pos, int value) {
+        b[(size_t) block * 34 + 2 + (size_t) pos] = (uint8_t) (int8_t) value;
+    };
+    put16h(w8.data(), 0x3C00); put16h(a8.data(), 0x3C00);
+    code8(w8, 0, 0, 2); code8(a8, 0, 0, 3); code8(w8, 0, 1, -1); code8(a8, 0, 1, 4);
+    code8(w8, 0, 4, 5); code8(a8, 0, 4, -2);
+    put16h(w8.data() + 34, 0x3800); put16h(a8.data() + 34, 0x4000);  // scales 1/2 and 2
+    code8(w8, 1, 8, 3); code8(a8, 1, 8, 4); code8(w8, 1, 31, -2); code8(a8, 1, 31, 3);
+    put16h(w8.data() + 68, 0x0000); put16h(a8.data() + 68, 0x3C00);
+    code8(w8, 2, 0, 127); code8(a8, 2, 0, 127);                       // zero scale must erase this product
+    known_dot(qt::Q8_0, 96, w8, a8, -2.f, "Q8_0 three-block dot", g);
+    std::vector<uint8_t> bad8 = w8;
+    put16h(bad8.data() + 34, 0x3C00);                                // wrong scale: 1/2 -> 1, answer -2 -> 4
+    const float bad8_dot = kc::own_dot(qt::Q8_0, 96, bad8.data(), a8.data());
+    const float bad8_fast = kc::own_dot_fast(qt::Q8_0, 96, bad8.data(), a8.data());
+    negative_check(float_bits(bad8_dot) == float_bits(4.f) && float_bits(bad8_dot) != float_bits(-2.f) &&
+                   float_bits(bad8_fast) == float_bits(4.f) && float_bits(bad8_fast) != float_bits(-2.f),
+                   "wrong Q8_0 scale changes portable and fast known answer");
+
+    // Q2_0 dot over three 64-value blocks (six activation blocks): 72 + 0 + 64 = 136.
+    std::vector<uint8_t> w2(3 * 18, 0), a2(6 * 34, 0);
+    put16h(w2.data(), 0x3C00); std::fill(w2.begin() + 2, w2.begin() + 18, 0xE4);
+    put16h(w2.data() + 18, 0x0000); std::fill(w2.begin() + 20, w2.begin() + 36, 0x00);
+    put16h(w2.data() + 36, 0x3800); std::fill(w2.begin() + 38, w2.begin() + 54, 0xFF);
+    const auto act2 = [&a2](int block, uint16_t scale, int q) {
+        put16h(a2.data() + (size_t) block * 34, scale);
+        std::fill(a2.begin() + (size_t) block * 34 + 2, a2.begin() + (size_t) (block + 1) * 34,
+                  (uint8_t) (int8_t) q);
+    };
+    act2(0, 0x3800, 1); act2(1, 0x4000, 2); act2(2, 0x3C00, 127);
+    act2(3, 0x3C00, 127); act2(4, 0x3C00, 1); act2(5, 0x3C00, 1);
+    known_dot(qt::Q2_0, 192, w2, a2, 136.f, "Q2_0 three-block dot", g);
+    std::vector<uint8_t> bad2 = w2;
+    put16h(bad2.data() + 36, 0x3C00);                                // wrong scale: 1/2 -> 1, answer 136 -> 200
+    const float bad2_dot = kc::own_dot(qt::Q2_0, 192, bad2.data(), a2.data());
+    const float bad2_fast = kc::own_dot_fast(qt::Q2_0, 192, bad2.data(), a2.data());
+    negative_check(float_bits(bad2_dot) == float_bits(200.f) && float_bits(bad2_dot) != float_bits(136.f) &&
+                   float_bits(bad2_fast) == float_bits(200.f) && float_bits(bad2_fast) != float_bits(136.f),
+                   "wrong Q2_0 scale changes portable and fast known answer");
+
+    // Q4_0 dot uses the same hand-packed nibbles as the dequant vector: -46 in lane 0 and -32 in lane 4.
+    std::vector<uint8_t> a4(34, 0);
+    put16h(a4.data(), 0x3C00);
+    a4[2] = 2; a4[2 + 16] = 3; a4[2 + 1] = 4; a4[2 + 17] = (uint8_t) (int8_t) -2;
+    known_dot(qt::Q4_0, 32, q4, a4, -78.f, "Q4_0 known dot", g);
+    std::vector<uint8_t> bad4 = q4;
+    put16h(bad4.data(), 0x4000);                                     // wrong scale: 1 -> 2, answer -78 -> -156
+    const float bad4_dot = kc::own_dot(qt::Q4_0, 32, bad4.data(), a4.data());
+    const float bad4_fast = kc::own_dot_fast(qt::Q4_0, 32, bad4.data(), a4.data());
+    negative_check(float_bits(bad4_dot) == float_bits(-156.f) && float_bits(bad4_dot) != float_bits(-78.f) &&
+                   float_bits(bad4_fast) == float_bits(-156.f) && float_bits(bad4_fast) != float_bits(-78.f),
+                   "wrong Q4_0 scale changes portable and fast known answer");
 }
 
 const int kTypes[] = {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 29, 39, 40, 41, 42};
@@ -83,8 +392,9 @@ const int kTypes[] = {2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21,
 int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     const bool g = kc::ggml_cpu_have();
-    std::printf("own_dot_test: oracle %s\n", !g ? "none (AVX2 build vs portable build only)"
+    std::printf("own_dot_test: oracle %s\n", !g ? "none (known answers + AVX2 build vs portable build)"
                                              : kOracleExact ? "ggml (bit for bit)" : "ggml (values, summation-order bound)");
+    if (!bench) run_known_answers(g);
     if (g && !bench) {
         // fp16, both ways, every pattern
         uint64_t bad = 0;
@@ -230,6 +540,7 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    std::printf("own_dot_test: %d dot cases, %d failures\n", checked, fails);
+    std::printf("own_dot_test: %d known-answer checks, %d negative controls, %d dot cases, %d failures\n",
+                known_checks, negative_controls, checked, fails);
     return fails == 0 ? 0 : 1;
 }

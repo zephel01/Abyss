@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -95,19 +96,63 @@ std::vector<int> physical_cores(bool skip_first) {
 
 namespace {
 
-void pin_this_thread(int core) {
-    if (core < 0) return;
+bool pin_this_thread(int core) {
+    if (core < 0) return false;
 #if defined(_WIN32)
-    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << (core & 63));
+    return SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << (core & 63)) != 0;
 #else
+    if (core >= CPU_SETSIZE) return false;
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(core, &set);
-    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+    return pthread_setaffinity_np(pthread_self(), sizeof set, &set) == 0;
 #endif
 }
 
 }  // namespace
+
+#if defined(__linux__)
+std::vector<int> cpu_set_indices(const cpu_set_t& set) {
+    std::vector<int> cpus;
+    for (int i = 0; i < CPU_SETSIZE; ++i)
+        if (CPU_ISSET(i, &set)) cpus.push_back(i);
+    return cpus;
+}
+
+cpu_set_t cpu_set_from_indices(const std::vector<int>& cpus) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int cpu : cpus) {
+        if (cpu >= 0 && cpu < CPU_SETSIZE) CPU_SET(cpu, &set);
+    }
+    return set;
+}
+
+namespace {
+struct SavedAffinitySlot {
+    cpu_set_t affinity;
+    uint32_t generation = 0;
+    bool in_use = false;
+};
+thread_local std::vector<SavedAffinitySlot> saved_affinity_slots;
+thread_local std::vector<size_t> active_affinity_slots;
+// Process-wide generations prevent identical slot numbers on different threads
+// from making a foreign handle valid.
+std::atomic<uint32_t> affinity_generation{0};
+
+uint32_t next_affinity_generation() {
+    uint32_t current = affinity_generation.load(std::memory_order_relaxed);
+    for (;;) {
+        uint32_t next = current + 1;
+        if (next == 0) next = 1;
+        if (affinity_generation.compare_exchange_weak(current, next,
+                                                       std::memory_order_relaxed,
+                                                       std::memory_order_relaxed))
+            return next;
+    }
+}
+}
+#endif
 
 long long pin_current_thread(int core) {
     if (core < 0) return -1;
@@ -117,28 +162,81 @@ long long pin_current_thread(int core) {
     const DWORD_PTR prev = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << (core & 63));
     return prev == 0 ? -1 : (long long) prev;
 #else
+#if defined(__linux__)
+    cpu_set_t prev;
+    CPU_ZERO(&prev);
+    if (pthread_getaffinity_np(pthread_self(), sizeof prev, &prev) != 0) return -1;
+    size_t slot = 0;
+    while (slot < saved_affinity_slots.size() && saved_affinity_slots[slot].in_use) ++slot;
+    try {
+        if (slot == saved_affinity_slots.size()) {
+            // One vector holds all per-slot state, so capacity growth cannot leave
+            // parallel arrays with mismatched sizes (strong exception guarantee).
+            saved_affinity_slots.emplace_back();
+        }
+        // Publish the stack entry before changing affinity so allocation failure
+        // cannot strand a successful pin without its restore handle.
+        active_affinity_slots.push_back(slot);
+    } catch (const std::bad_alloc&) {
+        return -1;
+    }
+    if (!pin_this_thread(core)) {
+        active_affinity_slots.pop_back();
+        return -1;
+    }
+    const uint32_t generation = next_affinity_generation();
+    saved_affinity_slots[slot].affinity = prev;
+    saved_affinity_slots[slot].generation = generation;
+    saved_affinity_slots[slot].in_use = true;
+    return ((long long) (slot + 1) << 32) | (long long) generation;
+#else
+    // Existing non-Linux POSIX behavior; not part of the Linux affinity fix.
     cpu_set_t prev;
     CPU_ZERO(&prev);
     if (pthread_getaffinity_np(pthread_self(), sizeof prev, &prev) != 0) return -1;
     unsigned long mask = 0;
     for (int i = 0; i < CPU_SETSIZE && i < 64; ++i)
         if (CPU_ISSET(i, &prev)) mask |= 1ul << i;
-    pin_this_thread(core);
+    if (!pin_this_thread(core)) return -1;
     return (long long) mask;
+#endif
 #endif
 }
 
-void restore_thread_affinity(long long previous) {
-    if (previous <= 0) return;
+bool restore_thread_affinity_checked(long long previous) {
+    if (previous <= 0) return false;
 #if defined(_WIN32)
-    SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) previous);
+    return SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) previous) != 0;
+#else
+#if defined(__linux__)
+    const size_t slot = (size_t) ((unsigned long long) previous >> 32) - 1;
+    const uint32_t generation = (uint32_t) ((unsigned long long) previous & 0xffffffffu);
+    if (slot >= saved_affinity_slots.size() || !saved_affinity_slots[slot].in_use
+            || saved_affinity_slots[slot].generation != generation)
+        return false;
+    // Nested Linux pins are LIFO. Reject an older active handle before the OS
+    // call so a failed out-of-order restore changes neither affinity nor slots.
+    if (active_affinity_slots.empty() || active_affinity_slots.back() != slot) return false;
+    const cpu_set_t set = saved_affinity_slots[slot].affinity;
+    if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) != 0) {
+        std::fprintf(stderr, "restore_thread_affinity: failed to restore affinity\n");
+        return false;   // keep the slot and stack entry for a retry
+    }
+    active_affinity_slots.pop_back();
+    saved_affinity_slots[slot] = SavedAffinitySlot{};
+    return true;
 #else
     cpu_set_t set;
     CPU_ZERO(&set);
     for (int i = 0; i < 64; ++i)
         if ((previous >> i) & 1) CPU_SET(i, &set);
-    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+    return pthread_setaffinity_np(pthread_self(), sizeof set, &set) == 0;
 #endif
+#endif
+}
+
+void restore_thread_affinity(long long previous) {
+    (void) restore_thread_affinity_checked(previous);
 }
 
 namespace {

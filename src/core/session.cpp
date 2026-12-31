@@ -486,9 +486,17 @@ void session_graphs_free(SessionGraphs& gr) {
     gr.captured = false;
 }
 
+SessionLoopScratch::~SessionLoopScratch() {
+    free();
+}
+
 bool SessionLoopScratch::init(size_t parts_bytes_in, std::string& err) {
     if (y_miss != nullptr || probe != nullptr) {
         err = "SessionLoopScratch::init: already initialised";
+        return false;
+    }
+    if (affinity.pending()) {
+        err = "SessionLoopScratch::init: an affinity restore is still pending";
         return false;
     }
     parts_bytes = parts_bytes_in;
@@ -509,22 +517,20 @@ bool SessionLoopScratch::init(size_t parts_bytes_in, std::string& err) {
     // core or its SMT sibling.  The symptom is not an error: it is a CPU path at 26.9 GB/s where the same pool
     // runs at 36.32.  It was being done and undone on EVERY token, which is a syscall pair on the critical path
     // for a property that wants to hold for the whole session.
+    // Pinning is best-effort: allocation/event failures above are fatal, but a
+    // pin failure leaves affinity non-pending and initialization still succeeds.
     const std::vector<int> cores = strata::kernels::cpu::physical_cores(false);
     if (!cores.empty()) {
-        pinned_core = strata::kernels::cpu::pin_current_thread(cores[0]);
-        pinned = true;
+        (void) affinity.set_from_pin(strata::kernels::cpu::pin_current_thread(cores[0]));
     }
     return true;
 }
 
 void SessionLoopScratch::free() {
     // Restores the caller's affinity on every path, including teardown: a library that silently leaves its
-    // caller's thread nailed to one core is worse than one that never pinned at all.
-    if (pinned) {
-        strata::kernels::cpu::restore_thread_affinity(pinned_core);
-        pinned = false;
-        pinned_core = -1;
-    }
+    // caller's thread nailed to one core is worse than one that never pinned at all. A failed restore keeps
+    // the handle and pending state intact so the caller can retry free() before destruction.
+    if (affinity.pending()) (void) affinity.restore_with(strata::kernels::cpu::restore_thread_affinity_checked);
     if (probe != nullptr) { cudaEventDestroy(probe); probe = nullptr; }
     if (y_miss != nullptr) { cudaFreeHost(y_miss); y_miss = nullptr; }
     parts_bytes = 0;

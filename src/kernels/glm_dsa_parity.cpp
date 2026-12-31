@@ -10,6 +10,7 @@
 //   5. WRONG ATTENTION SCALE.  1/sqrt(kv_lora) instead of 1/sqrt(qk_nope) - the two are both "head
 //      dims" of this layer and only one is the ggml kq_scale.
 #include "strata/kernels/glm_dsa.hpp"
+#include "strata/core/numeric_compare.hpp"
 
 #include <cuda_runtime.h>
 
@@ -194,17 +195,17 @@ void ref_attention(const Fixture& f, const std::vector<int>& cells, std::vector<
         }
 }
 
-double max_abs(const std::vector<float>& a, const std::vector<float>& b) {
-    double m = 0.0;
-    for (size_t i = 0; i < a.size() && i < b.size(); ++i) m = std::max(m, (double) std::fabs(a[i] - b[i]));
-    return m;
-}
-
 void require(bool ok, const std::string& what) {
     if (!ok) {
         std::fprintf(stderr, "glm_dsa_parity: %s\n", what.c_str());
         std::exit(1);
     }
+}
+
+double max_abs(const std::vector<float>& a, const std::vector<float>& b) {
+    auto c = strata::core::numeric_compare::max_abs_checked(a, b);
+    require(c.ok, "max_abs: " + c.error);
+    return c.max_abs;
 }
 
 struct Arena {

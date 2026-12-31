@@ -62,7 +62,8 @@ jobs:
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: CPU tests
-        # (expert_parity / pool_test / pool_stress check the x86 kernels: on ARM they report SKIPPED and pass)
+        # (expert_parity / pool_test / pool_stress check the x86 kernels: on ARM they return CTest skip 77;
+        # native_rows_exact_test reports native counts and portable split cases separately)
         run: ctest --test-dir build --output-on-failure -j"$(nproc)"
 
   cuda-build:

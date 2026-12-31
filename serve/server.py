@@ -799,6 +799,7 @@ class StrataEngine:
             return
         if self.max_context <= 0:
             clear_run_marker(self.run_marker)
+            self._reap_child(self.proc)
             raise RuntimeError("the engine exited before it was ready" + (f" (see {log})" if log else ""))
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
@@ -914,11 +915,25 @@ class StrataEngine:
         self._routes_closed = False
         threading.Thread(target=run, daemon=True).start()
 
+    @staticmethod
+    def _reap_child(proc, timeout=5):
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        except OSError:
+            pass
+
     def _pump(self, proc, lines):
         for line in proc.stdout:
             lines.put(line)
+        self._reap_child(proc)
         if self.proc is proc:
-            self.ended = True                           # its output closed: it is gone, even before the OS says so
+            self.ended = True                           # its output closed and the child has been reaped
         lines.put(None)
 
     def death_note(self) -> str:
@@ -1442,6 +1457,10 @@ class StrataEngine:
         except Exception:
             print(f"[abyss] the engine did not end within {wait:.0f} s: stopped", flush=True)
             self.proc.kill()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                print("[abyss] the engine is still running after a forced stop", flush=True)
 
 
 class Vision:
@@ -1456,19 +1475,25 @@ class Vision:
     resident), for a second or two of start-up per request with new pictures."""
 
     def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True):
+        # "prep": "ling3vl" (abyss-vision, Ling-3.x): the picture goes to the encoder resized here (prepare);
+        # "inkling2v" (abyss-vision, Inkling 2 Mini): as it is, scaled down only past the cap (prepare_inkling);
+        # "dsv41" (abyss-vision, DeepSeek-V4.1 native tower): EXIF + white alpha + gray 127 pad, DS4's plan (prepare_dsv41)
+        self.prep = cfg.get("prep")
+        self.lazy = bool(cfg.get("lazy"))   # start on the first new picture; stop after the request's pictures
+        default_cap = 1024 if self.prep == "dsv41" else 4096
+        self.cap = int(cfg.get("max_tokens") or default_cap)
+        if self.prep == "dsv41":
+            self.cap = min(self.cap, 1024)   # DeepSeek V4.1's max_image_tokens
         args = [cfg["exe"], "--mmproj", cfg["mmproj"], "--model", cfg["model"]]
         if cfg.get("gpu"):
             args.append("--gpu")
         if cfg.get("threads"):
             args += ["--threads", str(cfg["threads"])]
-        if cfg.get("max_tokens"):
-            args += ["--max-tokens", str(cfg["max_tokens"])]
+        if cfg.get("max_tokens") or self.prep == "dsv41":
+            args += ["--max-tokens", str(self.cap)]
         if cfg.get("no_flash_attn"):   # GLM-5.3's encoder on a GPU: full-precision attention (cosine 0.9997 vs 0.999)
             args.append("--no-flash-attn")
         self.args, self.log, self.env = args, log, env
-        # "prep": "ling3vl" (abyss-vision, Ling-3.x): the picture goes to the encoder resized here (prepare);
-        # "inkling2v" (abyss-vision, Inkling 2 Mini): as it is, scaled down only past the cap (prepare_inkling)
-        self.prep, self.cap = cfg.get("prep"), int(cfg.get("max_tokens") or 4096)
         self.dir = Path(tempfile.mkdtemp(prefix="strata-vision-"))
         self.proc = None
         self.lend = self.reclaim = None   # on demand: callables (the engine's VLEND / VRECLAIM), wired by main()
@@ -1480,10 +1505,11 @@ class Vision:
 
     def _start(self):
         if self.lend is not None:
-            self.settle()
+            if not self.settle():
+                raise RuntimeError("the vision encoder's GPU memory is not back yet")
             self.lend()
         try:
-            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None else []),
+            self.proc = subprocess.Popen(self.args + (["--no-warmup"] if self.lend is not None or self.lazy else []),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=self.log or subprocess.DEVNULL, text=True, encoding="utf-8",
                                          bufsize=1, env=self.env)
@@ -1494,15 +1520,31 @@ class Vision:
             self._stop()
             raise
 
+    @staticmethod
+    def _wait_after_kill(proc, timeout=10):
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            print("[abyss] the vision encoder is still running after a forced stop", flush=True)
+        except OSError:
+            pass
+
     def _stop(self):
         if self.proc is not None:
+            p = self.proc
             try:
-                self.proc.stdin.write("QUIT\n")
-                self.proc.stdin.flush()
-                self.proc.wait(timeout=10)
+                p.stdin.write("QUIT\n")
+                p.stdin.flush()
+                p.wait(timeout=10)
             except Exception:
-                self.proc.kill()
-                self.proc.wait()
+                p.kill()
+                self._wait_after_kill(p)
+            for stream in (p.stdin, getattr(p, "stdout", None)):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
             self.proc = None
         if self.reclaim is not None:
             self.owed = True
@@ -1532,7 +1574,7 @@ class Vision:
             try:
                 yield self
             finally:
-                if self.lend is not None and self.proc is not None:
+                if (self.lend is not None or self.lazy) and self.proc is not None:
                     self._stop()
 
     @staticmethod
@@ -1659,10 +1701,64 @@ class Vision:
             rgb = np.asarray(Image.fromarray(rgb).resize((nw, nh), Image.BICUBIC), dtype=np.uint8)
         return struct.pack("<3i", 0x3149564C, rgb.shape[1], rgb.shape[0]) + rgb.tobytes()
 
+    @staticmethod
+    def prepare_dsv41(data: bytes, cap: int) -> bytes:
+        """abyss-vision's input for DeepSeek-V4.1 (projector deepseek41v): int32 {'LVI1', width, height} + RGB bytes,
+        prepared as DeepSeek's inference/image_processor.py (ported from Project Maya serve/ds4_vision.py): EXIF
+        orientation applied, transparency flattened onto white, at least 544 x 544 pixels, padded to whole 14-pixel
+        patches with gray 127, and the aspect-preserving grid capped at `cap` span tokens (n_h * (n_w + 1) + 2).
+        The encoder runs the tower on these already prepared pixels."""
+        try:
+            import io
+            import numpy as np
+            from PIL import Image, ImageOps
+        except ImportError:
+            raise ValueError("DeepSeek's images need Pillow and numpy (python -m pip install pillow numpy)") from None
+        try:
+            with Image.open(io.BytesIO(data)) as src:
+                src.load()
+                im = ImageOps.exif_transpose(src)
+                if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                    im = im.convert("RGBA")
+                    bg = Image.new("RGB", im.size, (255, 255, 255))   # transparent areas become white, not black
+                    bg.paste(im, mask=im.split()[-1])
+                    im = bg
+                else:
+                    im = im.convert("RGB")
+        except Exception as e:  # noqa: BLE001 - whatever Pillow raises for a file it cannot read
+            raise ValueError(f"the image could not be read ({e})") from None
+        patch, merge, min_pixels = 14, 3, 544 * 544
+        max_tokens = max(5, int(cap))
+        width, height = im.width, im.height
+        if 0 < width * height < min_pixels:
+            ratio = (min_pixels / (width * height)) ** 0.5
+            width, height = int(width * ratio), int(height * ratio)
+        best_w, best_h = math.ceil(width / patch) * patch, math.ceil(height / patch) * patch
+        n_h, n_w = math.ceil((best_h // patch) / merge), math.ceil((best_w // patch) / merge)
+        if n_h * (n_w + 1) + 2 > max_tokens:
+            r = height / width
+            max_w = math.sqrt((max_tokens - 2) / r + 0.25) - 0.5
+            max_h = max_w * r
+            cell = patch * merge
+            if max_w < 1.0:
+                best_h, best_w = (max_tokens - 2) // 2 * cell, cell
+            elif max_h < 1.0:
+                best_h, best_w = cell, (max_tokens - 3) * cell
+            else:
+                beta = min(math.floor(max_w) * cell / width, math.floor(max_h) * cell / height)
+                best_h = math.floor(height * beta / patch) * patch
+                best_w = math.floor(width * beta / patch) * patch
+        im = ImageOps.pad(im, (best_w, best_h), color=(127, 127, 127))
+        a = np.ascontiguousarray(np.asarray(im, dtype=np.uint8))
+        if a.shape != (best_h, best_w, 3):
+            raise ValueError(f"the prepared image has shape {a.shape}, expected {(best_h, best_w, 3)}")
+        return struct.pack("<3i", 0x3149564C, best_w, best_h) + a.tobytes()
+
     def encode(self, source: str) -> tuple[Path, int]:
         """-> (embeddings file, number of image tokens)."""
         data = self.load(source)
-        if self.prep != "inkling2v":   # (Inkling: the alpha is the processor's, prepare_inkling's - not flattened here)
+        if self.prep not in ("inkling2v", "dsv41"):
+            # (Inkling/DeepSeek: their prepare handles alpha and formats directly, as their reference does)
             data = self.normalize(data)
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
@@ -1673,18 +1769,25 @@ class Vision:
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
             img.write_bytes(self.prepare(data, self.cap) if self.prep == "ling3vl" else
                             self.prepare(data, self.cap, 65536) if self.prep == "qwen3vl_merger" else
-                            self.prepare_inkling(data, self.cap) if self.prep == "inkling2v" else data)
-            self.proc.stdin.write(f"ENC {img} {out}\n")
-            self.proc.stdin.flush()
-            try:   # (an encoder that never answers - a GPU hang - is ended and started again by the next picture)
+                            self.prepare_inkling(data, self.cap) if self.prep == "inkling2v" else
+                            self.prepare_dsv41(data, self.cap) if self.prep == "dsv41" else data)
+            try:   # (an encoder that never answers or stops is ended and started again by the next picture)
+                self.proc.stdin.write(f"ENC {img} {out}\n")
+                self.proc.stdin.flush()
                 line = readline_within(self.proc, env_seconds("STRATA_VISION_ENCODE_S", 120),
                                        "the vision encoder did not answer").strip()
             except TimeoutError as e:
                 img.unlink(missing_ok=True)
                 self._stop()
                 raise ValueError(f"the image could not be read: {e} (STRATA_VISION_ENCODE_S raises it)") from None
+            except OSError:
+                img.unlink(missing_ok=True)
+                self._stop()
+                raise ValueError("the image could not be read: the vision encoder stopped") from None
             img.unlink(missing_ok=True)
             if not line.startswith("OK"):
+                if not line or self.proc.poll() is not None:
+                    self._stop()
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))
             self.cache[key] = (out, int(line.split()[1]))
@@ -1702,6 +1805,7 @@ class Vision:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+            self._wait_after_kill(self.proc)
 
 
 def vision_off(vcfg: dict) -> str | None:
@@ -1711,6 +1815,17 @@ def vision_off(vcfg: dict) -> str | None:
         return ("images are off on this server: abyss-vision runs on the GPU only, and the model has no GPU memory to "
                 "lend it here (\"resident\": true in the vision config keeps it on the GPU beside the model)")
     return None
+
+
+def vision_lazy(cfg: dict, vcfg: dict | None) -> bool:
+    """Whether the encoder starts per request and stops after it: explicit `lazy` wins; the native dsv41 encoder
+    defaults to lazy on AMD/HIP cards unless the config explicitly asks for a resident encoder.  Other encoders
+    stay on the on-demand path (the engine lends them memory) unless they opt in with `lazy: true`."""
+    if not vcfg:
+        return False
+    if "lazy" in vcfg:
+        return bool(vcfg.get("lazy"))
+    return cfg.get("backend") == "hip" and vcfg.get("prep") == "dsv41" and not vcfg.get("resident")
 
 
 def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple[int, int] | None:
@@ -1726,7 +1841,10 @@ def vision_footprint(vcfg: dict, env: dict, cache_file: Path, gpu: int) -> tuple
     if not isinstance(cache, dict):                     # a hand-edited or damaged file: measured again
         cache = {}
     st = Path(vcfg["mmproj"]).stat()
-    caps = [int(vcfg["max_tokens"])] if vcfg.get("max_tokens") else [4096, 2048, 1024]
+    if vcfg.get("prep") == "dsv41":
+        caps = [min(int(vcfg.get("max_tokens") or 1024), 1024)]
+    else:
+        caps = [int(vcfg["max_tokens"])] if vcfg.get("max_tokens") else [4096, 2048, 1024]
     for i, cap in enumerate(caps):
         key = f"{Path(vcfg['mmproj']).resolve()}|{st.st_size}|{int(st.st_mtime)}|gpu{gpu}|cap{cap}|" \
               f"fa{0 if vcfg.get('no_flash_attn') else 1}"
@@ -5600,7 +5718,12 @@ def main() -> int:
             venv["CUDA_VISIBLE_DEVICES"] = str(gpu_list(cfg)[0])   # the encoder on the first GPU only
         # the GLM engine lends the encoder the tail of its expert cache while it encodes, sized by what the encoder
         # measured on this GPU ("resident": true keeps the encoder running beside the model, holding its VRAM)
-        on_demand = bool(vcfg) and vcfg.get("gpu") and not vcfg.get("resident")
+        # "lazy": true starts the encoder with the first new picture of a request and stops it after the request's
+        # pictures, without VLEND lending (the native encoder allocates its own room from the reserve).
+        lazy_vision = vision_lazy(cfg, vcfg)
+        if lazy_vision and vcfg is not None and not vcfg.get("lazy"):
+            vcfg = dict(vcfg, lazy=True)
+        on_demand = bool(vcfg) and vcfg.get("gpu") and not vcfg.get("resident") and not lazy_vision
         engine_env = env
         if on_demand:
             fp = vision_footprint(vcfg, venv, Path(a.config).resolve().with_name("vision-memory.json"),
@@ -5616,7 +5739,7 @@ def main() -> int:
                       "image tokens", flush=True)
         if vcfg and not on_demand and (off := vision_off(vcfg)) is not None:
             print(f"[abyss] {off}", flush=True)
-        elif vcfg and not on_demand:
+        elif vcfg and not on_demand and not lazy_vision:
             print("loading the vision encoder ...", flush=True)
             vision = Vision(vcfg, log=vlog, env=venv)
         print("loading the model (the first start takes a minute or two) ...", flush=True)
@@ -5640,6 +5763,10 @@ def main() -> int:
                 else:
                     print("[abyss] images: the encoder runs on the CPU", flush=True)
                     vision = Vision(vcfg, log=vlog, env=venv)
+        elif lazy_vision and vision_off(vcfg) is None:
+            vision = Vision(vcfg, log=vlog, env=venv, start=False)
+            print("[abyss] images: the vision encoder is lazy (starts with the first new picture, stops after the "
+                  "request)", flush=True)
     else:
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."]), None, {}
