@@ -3360,25 +3360,37 @@ void attn_prompt(const float* q, const uint16_t* kc, const uint16_t* vc, int n_h
                      n_head, n_head_kv);
         return;
     }
-    static const int pmode = [] { const char* v = getenv("STRATA_Q35_PATTN"); return v ? std::atoi(v) : 0; }();
-    // a group under 16 where the engine asked for it (attn_prompt_groups_tc: the dense qwen35, Qwen3.8-27B's 6 - the
-    // MoE models keep their kernels, STRATA_Q35_PATTN=2 gives them this one): attn_prompt_tcg_kernel (STRATA_Q35_PATTN=1:
-    // the F32 kernel below)
+#if defined(STRATA_USE_HIP)
+    constexpr int kPmode = 2;   // (no prompt_flash_attn here: the MoE models' groups of 8 / 12 come this way for every prompt)
+#else
+    constexpr int kPmode = 0;
+#endif
+    static const int pmode = [] { const char* v = getenv("STRATA_Q35_PATTN"); return v ? std::atoi(v) : kPmode; }();
+    // a group under 16 where the engine asked for it (attn_prompt_groups_tc: the dense qwen35, Qwen3.8-27B's 6), and
+    // the MoE models' with STRATA_Q35_PATTN=2 (HIP's default; 0: they keep the F32 kernel): attn_prompt_tcg_kernel
+    // (STRATA_Q35_PATTN=1: the F32 kernel below for all)
     if (pmode != 1 && (g_groups_tc || pmode == 2) && G < 16 && G >= 2) {
-        static wh16* q16g = nullptr;
-        static size_t capg = 0;
+        // (the scratch and its size a device: a layer split calls this on each of its GPUs)
+        static constexpr int kScrDevs = 16;
+        static wh16* q16s[kScrDevs] = {};
+        static size_t caps[kScrDevs] = {};
         static bool okg[4] = {false, false, false, false};
+        int dev = 0;
+        const bool dev_ok = cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < kScrDevs;
+        wh16* q16g = dev_ok ? q16s[dev] : nullptr;
         const size_t n = (size_t) T * n_head * kD, need = n + (size_t) 16 * kD;   // (+ a warp's rows past the end)
-        if (need > capg) {
+        if (dev_ok && need > caps[dev]) {
             if (q16g != nullptr) cudaFree(q16g);
             q16g = nullptr;
-            capg = 0;
+            caps[dev] = 0;
             if (cudaMalloc(&q16g, need * sizeof(wh16)) == cudaSuccess) {
-                capg = need;
+                caps[dev] = need;
                 cudaMemset(q16g, 0, need * sizeof(wh16));
             } else {
+                q16g = nullptr;
                 cudaGetLastError();
             }
+            q16s[dev] = q16g;
         }
         if (!okg[kv & 3]) {
             if (kv != 0)

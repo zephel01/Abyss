@@ -13,6 +13,8 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
   once in each of its 128 threads (11.7 -> 6.1 us a launch, the same bits).
 - **Qwen3.5-MoE models (Ornith-1.5, Qwen3.5 / 3.6, MiniCPM-o 5.5): greedy answers with drafts now equal the ones without** on NVIDIA. The verify window's dense GEMVs summed in another order than the token path (Ornith-1.5-35B-A3B Q4_K_M: 5 of 8
   answers parted, MiniCPM-o 5.5 Q4_K_M: 4 of 8), and so did its attention in a window across a change of the chunk size. `STRATA_Q35_VERIFY_EXACT`, until now for the dense models only, covers them. The speed is unchanged (Ornith-1.5-35B-A3B Q4_K_M on an RTX 5090: 373 -> 376 tok/s).
+- **AMD: long prompts of MiniCPM-o 5.5 are read up to 2.7 times faster** (Radeon AI PRO R9700, Q4_K_M: 31K tokens 21.4 -> 7.8 s, 5K 1.3 -> 0.9 s). The prompt's attention for models with fewer than 16
+  query heads a KV head now runs on the GPU's matrix instructions by default; `STRATA_Q35_PATTN=1` brings back the FP32 kernel. NVIDIA is unchanged.
 
 ## v1.3.328 - 2026-12-31
 
