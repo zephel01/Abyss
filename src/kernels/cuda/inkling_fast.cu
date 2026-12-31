@@ -1,5 +1,6 @@
 // src/kernels/cuda/inkling_fast.cu - see include/strata/kernels/inkling_fast.hpp.
 #include "strata/kernels/inkling_fast.hpp"
+#include "strata/kernels/prompt_flash_attn.hpp"
 #include "strata/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
@@ -2910,23 +2911,16 @@ static bool tc_env() {
     return v;
 }
 
-bool attn_prompt_on() {
-#if STRATA_INK_TC == 0
-    return false;
-#else
-    return tc_env();
-#endif
-}
+bool attn_prompt_on() { return tc_env(); }
 
 bool attn_prompt(const float* q, int64_t qs, const float* r, int64_t rs, const float* sink, int64_t ss,
                  const float* rel_bias, int extent, const uint16_t* kc, const uint16_t* vc, int ring, int n_head,
                  int n_head_kv, int64_t p0, int T, int window, float scale, float* part, int max_splits, float* out,
                  int64_t os, cudaStream_t s, int kv) {
-#if STRATA_INK_TC == 0
-    (void) q, (void) qs, (void) r, (void) rs, (void) sink, (void) ss, (void) rel_bias, (void) extent, (void) kc;
-    (void) vc, (void) ring, (void) n_head, (void) n_head_kv, (void) p0, (void) T, (void) window, (void) scale;
-    (void) part, (void) max_splits, (void) out, (void) os, (void) s, (void) kv;
-    return false;
+#if STRATA_INK_TC == 0   // (AMD: prompt_flash_attn.cu's kernel, the rows packed)
+    (void) part, (void) max_splits;
+    if (!tc_env() || qs != (int64_t) n_head * kD || os != qs || rs != (int64_t) n_head * kRel || ss != n_head) return false;
+    return fpa::attn_amd_rel(q, r, sink, rel_bias, extent, kc, vc, ring, n_head, n_head_kv, p0, T, window, scale, out, s, kv);
 #else
     if (T <= 0) return true;
     if (!tc_env() || n_head_kv <= 0 || n_head % n_head_kv != 0) return false;

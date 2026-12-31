@@ -196,8 +196,9 @@ bool Glm5Model::gem4_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x1
     mark("gem4_prep");
     if (!skip_output) {
         const int win = swa ? g.n_swa : 0;
-        if (!strata::kernels::fpa::attn(B.qr, kb, vb, 0, H, KV, D, p0 - a, tn, win, 1.0f, B.ao, s, 0))
-            // (AMD, a device under sm_80: the token path's kernels a row at a time)
+        if (!strata::kernels::fpa::attn(B.qr, kb, vb, 0, H, KV, D, p0 - a, tn, win, 1.0f, B.ao, s, 0) &&
+            !strata::kernels::fpa::attn_amd(B.qr, kb, vb, 0, H, KV, D, p0 - a, tn, win, 1.0f, B.ao, s, 0))
+            // (a device under sm_80, STRATA_AMD_PATTN=0: the token path's kernels a row at a time)
             for (int t = 0; t < tn; ++t) {
                 const int64_t p = p0 - a + t, lo = swa ? std::max<int64_t>(0, p - win + 1) : 0;
                 gk::attend(B.qr + (size_t) t * HD, kb + (size_t) lo * KD, vb + (size_t) lo * KD, p - lo + 1, H, KV, D, 1.0f,

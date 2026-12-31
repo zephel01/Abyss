@@ -1,12 +1,29 @@
 // src/kernels/cuda/prompt_flash_attn.cu - see include/strata/kernels/prompt_flash_attn.hpp.
+#if defined(STRATA_USE_HIP)   // (rocWMMA's headers declare HIP's own shuffles: hip_compat's macros aside)
+#pragma push_macro("__shfl_xor_sync")
+#undef __shfl_xor_sync
+#pragma push_macro("__shfl_down_sync")
+#undef __shfl_down_sync
+#pragma push_macro("__shfl_up_sync")
+#undef __shfl_up_sync
+#pragma push_macro("__shfl_sync")
+#undef __shfl_sync
+#include <rocwmma/rocwmma.hpp>
+#pragma pop_macro("__shfl_xor_sync")
+#pragma pop_macro("__shfl_down_sync")
+#pragma pop_macro("__shfl_up_sync")
+#pragma pop_macro("__shfl_sync")
+#endif
 #include "strata/kernels/prompt_flash_attn.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
 
 namespace strata::kernels::fpa {
 namespace {
@@ -405,7 +422,338 @@ bool launch(int dev, const float* q, const uint16_t* kc, const uint16_t* vc, int
 }
 #endif  // STRATA_FPA_ON
 
+#if defined(STRATA_USE_HIP)
+// attn_amd: the same attention on AMD's matrix instructions (rocWMMA 16 x 16 x 16, FP16 operands, F32 sums), any heads a
+// KV head, head_dim 128 / 256 / 512, a ring or not, a window or not.  A KV head's queries lie packed ([g][t * G + h]),
+// 16 a group.  A block takes one KV head and 8 warps: a group a warp, or two warps a group at head_dim 512 (each half of
+// the dims: the two half scores add up, each sums its half of V).  One pass over the keys, a tile at a time in shared memory.
+constexpr int kAW = 8;   // warps a block
+constexpr int kRel = 16, kRelPad = 64;   // Inkling's relative bias: its vectors' dims, the zero rows on either side of the table
+
+// attn_amd_rel's extra inputs: the queries' r vectors packed as q16, the table [kRelPad + extent + kRelPad][kRel] - each an
+// FP16 value and what it left out (about F32 together) - and the sinks [T][n_head]
+struct ARel {
+    const _Float16 *r, *rl, *b, *bl;
+    const float* sink;
+    int extent;
+};
+template <int D>
+struct ACfg {
+    static constexpr int DW = D > 256 ? 256 : D, NW = D / DW;   // dims a warp, warps a group
+    static constexpr int PB = D > 256 ? 16 : 32;                // keys a tile
+    static constexpr int KP = D + 16;                           // sK's row pitch in halves (spreads the banks)
+    static constexpr int QB = kAW / NW * 16;                    // queries a block
+    static constexpr size_t smem = (size_t) PB * KP * 2 + (size_t) PB * D * 2 + (size_t) kAW * 16 * PB * 4;   // (+ a warp's scratch)
+};
+
+__global__ void amd_q16_kernel(const float* __restrict__ q, int T, int n_kv, int G, int D, int qr, float scale,
+                               _Float16* __restrict__ q16) {   // [T][n_kv][G][D] F32 -> [n_kv][qr][D] FP16, 0 past T * G
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= (size_t) n_kv * qr * D) return;
+    const int d = (int) (i % D), r = (int) (i / D % qr), g = (int) (i / D / qr);
+    q16[i] = r < T * G ? (_Float16) (q[(((size_t) (r / G) * n_kv + g) * G + r % G) * D + d] * scale) : (_Float16) 0.0f;
+}
+
+// 8 dims (col * 8 ..) of KV head g's cache row as FP16 (F 2: --kv int8's D / 32 scales, then D codes)
+template <int F, int D>
+__device__ __forceinline__ uint4 amd_kv8(const uint16_t* c, size_t head_row, int col) {
+    if constexpr (F == 2) {
+        const uint8_t* r = reinterpret_cast<const uint8_t*>(c) + head_row * (D / 16 + D);
+        const float d = __half2float(reinterpret_cast<const __half*>(r)[col >> 2]);
+        const uint2 w = *reinterpret_cast<const uint2*>(r + D / 16 + col * 8);
+        const int8_t* q8 = reinterpret_cast<const int8_t*>(&w);
+        uint4 u;
+        _Float16* p = reinterpret_cast<_Float16*>(&u);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) p[i] = (_Float16) ((float) q8[i] * d);
+        return u;
+    } else {
+        return reinterpret_cast<const uint4*>(c + head_row * D)[col];
+    }
+}
+
+__global__ void amd_rel_kernel(const float* __restrict__ r, int T, int n_kv, int G, int qr, const float* __restrict__ relb,
+                               int extent, _Float16* __restrict__ r16, _Float16* __restrict__ rl, _Float16* __restrict__ b16,
+                               _Float16* __restrict__ bl) {
+    const size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const auto put = [&](_Float16* hi, _Float16* lo, size_t j, float v) {
+        const _Float16 h = (_Float16) v;
+        hi[j] = h;
+        lo[j] = (_Float16) (v - (float) h);
+    };
+    if (i < (size_t) n_kv * qr * kRel) {
+        const int d = (int) (i % kRel), q = (int) (i / kRel % qr), g = (int) (i / kRel / qr);
+        put(r16, rl, i, q < T * G ? r[(((size_t) (q / G) * n_kv + g) * G + q % G) * kRel + d] : 0.0f);
+    }
+    if (i < (size_t) (extent + 2 * kRelPad) * kRel) {
+        const int64_t j = (int64_t) i - kRelPad * kRel;
+        put(b16, bl, i, j >= 0 && j < (int64_t) extent * kRel ? relb[j] : 0.0f);
+    }
+}
+
+template <int D, int F, bool REL>
+__global__ void __launch_bounds__(kAW * 32) amd_kernel(const _Float16* __restrict__ q16, int qr, const uint16_t* __restrict__ kc,
+                                                      const uint16_t* __restrict__ vc, int64_t ring, int n_kv, int G,
+                                                      int64_t p0, int T, int window, float* __restrict__ out, ARel rel) {
+    namespace wm = rocwmma;
+    using h16 = _Float16;
+    using C = ACfg<D>;
+    constexpr int PB = C::PB, KP = C::KP, SC = REL ? 1536 : 512, DW = C::DW, NW = C::NW, NF = DW / 16, LK = PB / 2;   // (LK: keys a lane)
+    extern __shared__ __align__(128) unsigned char amd_sm[];
+    h16* sK = (h16*) amd_sm;                 // [PB][KP]
+    h16* sV = sK + PB * KP;                  // [PB][D]
+    float* sS = (float*) (sV + PB * D);      // [warp][16][PB]
+    h16* sP = (h16*) (sS + kAW * 16 * PB);   // [warp][SC]: P [16][PB], or the sums while they are scaled, or the biases
+    const int g = blockIdx.y, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int b0 = blockIdx.x * C::QB, q0 = b0 + warp / NW * 16, half = warp % NW;   // the block's, the group's first query
+    const int nq = T * G;
+    const bool active = q0 < nq;
+    // the keys: the block's [kbeg (a tile's start), kend), the group's [glo, glim], this lane's query's [lo, lim]
+    const auto low = [&](int t) { return window > 0 ? max((int64_t) 0, p0 + t - window + 1) : (int64_t) 0; };
+    const int64_t kend = p0 + min(T - 1, (b0 + C::QB - 1) / G) + 1, kbeg = low(b0 / G) / PB * PB;
+    const int64_t glo = low(q0 / G), glim = p0 + min(T - 1, (q0 + 15) / G);
+    const int r = lane >> 1, hf = lane & 1, qi = q0 + r;   // the softmax: a query a lane pair, LK keys a lane
+    const int64_t lo = low(qi / G), lim = qi < nq ? p0 + qi / G : -1;
+    float* wS = sS + warp * 16 * PB;
+    const float* oS = sS + (warp ^ (NW - 1)) * 16 * PB;   // (the group's other half)
+    h16* wP = sP + warp * SC;
+    wm::fragment<wm::matrix_a, 16, 16, 16, h16, wm::row_major> qf[NF];
+    if (active) {
+        const h16* qa = q16 + ((size_t) g * qr + q0) * D + half * DW;
+#pragma unroll
+        for (int k = 0; k < NF; ++k) wm::load_matrix_sync(qf[k], qa + k * 16, D);
+    }
+    wm::fragment<wm::matrix_a, 16, 16, 16, h16, wm::row_major> rf, rlf;
+    if constexpr (REL)
+        if (active) {
+            wm::load_matrix_sync(rf, rel.r + ((size_t) g * qr + q0) * kRel, kRel);
+            wm::load_matrix_sync(rlf, rel.rl + ((size_t) g * qr + q0) * kRel, kRel);
+        }
+    const auto load_tile = [&](int64_t kt) {
+        const int64_t rb = ring > 0 ? kt % ring : kt;
+#pragma unroll
+        for (int it = 0; it < PB * (D / 8) / (kAW * 32); ++it) {
+            const int idx = it * kAW * 32 + tid, row = idx / (D / 8), col = idx % (D / 8);
+            const bool in = kt + row < kend;
+            int64_t rr = rb + row;
+            if (ring > 0 && rr >= ring) rr -= ring;
+            const size_t hr = (size_t) rr * n_kv + g;
+            const uint4 z = make_uint4(0, 0, 0, 0);
+            *reinterpret_cast<uint4*>(sK + row * KP + col * 8) = in ? amd_kv8<F, D>(kc, hr, col) : z;
+            *reinterpret_cast<uint4*>(sV + row * D + col * 8) = in ? amd_kv8<F, D>(vc, hr, col) : z;
+        }
+    };
+    const auto scores = [&] {   // the warp's dims of Q K^T over the tile into wS
+#pragma unroll
+        for (int n = 0; n < PB / 16; ++n) {
+            wm::fragment<wm::accumulator, 16, 16, 16, float> acc;
+            wm::fill_fragment(acc, 0.0f);
+#pragma unroll
+            for (int k = 0; k < NF; ++k) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, h16, wm::col_major> b;
+                wm::load_matrix_sync(b, sK + n * 16 * KP + half * DW + k * 16, KP);
+                wm::mma_sync(acc, qf[k], b, acc);
+            }
+            wm::store_matrix_sync(wS + n * 16, acc, PB, wm::mem_row_major);
+        }
+    };
+    const auto score = [&](int j) {
+        const int i = r * PB + hf * LK + j;
+        return NW == 1 ? wS[i] : wS[i] + oS[i];
+    };
+    // One pass: P = exp(score - ref) with ref a score the query has met; a key more than kGrow above it moves ref, and the
+    // sums so far are scaled down (through shared memory: a fragment's element order is not specified).  P <= e^kGrow
+    // fits FP16
+    constexpr float kGrow = 8.0f;
+    float ref = -INFINITY, l = 0.0f;
+    wm::fragment<wm::accumulator, 16, 16, 16, float> of[NF];
+#pragma unroll
+    for (int n = 0; n < NF; ++n) wm::fill_fragment(of[n], 0.0f);
+    for (int64_t kt = kbeg; kt < kend; kt += PB) {
+        __syncthreads();
+        load_tile(kt);
+        __syncthreads();
+        const bool on = active && kt <= glim && kt + PB > glo;
+        if (on) scores();
+        __syncthreads();
+        if (!on) continue;
+        float sv[LK], mx = -INFINITY;
+#pragma unroll
+        for (int j = 0; j < LK; ++j) {
+            const int64_t kp = kt + hf * LK + j;
+            sv[j] = kp <= lim && kp >= lo ? score(j) : -INFINITY;
+        }
+        if constexpr (REL) {   // + r . table[distance]: the group's and the tile's 47 distances from d0 on
+            const int64_t d0 = p0 + q0 / G - (kt + PB - 1);
+            if (d0 < rel.extent) {   // (past the table all zeros; a masked key's distance may be under 0: the padding)
+                float* wT = reinterpret_cast<float*>(wP);
+#pragma unroll
+                for (int n = 0; n < 3; ++n) {
+                    wm::fragment<wm::accumulator, 16, 16, 16, float> acc;
+                    wm::fragment<wm::matrix_b, 16, 16, 16, h16, wm::col_major> b, bl;
+                    const size_t at = (size_t) (d0 + kRelPad + n * 16) * kRel;
+                    wm::fill_fragment(acc, 0.0f);
+                    wm::load_matrix_sync(b, rel.b + at, kRel);
+                    wm::load_matrix_sync(bl, rel.bl + at, kRel);
+                    wm::mma_sync(acc, rf, b, acc);
+                    wm::mma_sync(acc, rlf, b, acc);
+                    wm::mma_sync(acc, rf, bl, acc);
+                    wm::store_matrix_sync(wT + n * 16, acc, 48, wm::mem_row_major);
+                }
+                const int u0 = (int) (p0 + qi / G - (kt + hf * LK) - d0);
+#pragma unroll
+                for (int j = 0; j < LK; ++j) sv[j] += wT[r * 48 + u0 - j];
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < LK; ++j) mx = fmaxf(mx, sv[j]);
+        mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 1));
+        const bool grow = mx > ref + kGrow;   // (ref -inf: the query's first keys)
+        const bool scale_sums = grow && ref != -INFINITY;
+        if (__ballot_sync(0xffffffffu, scale_sums) != 0) {
+            const float f = scale_sums ? expf(ref - mx) : 1.0f;
+            float* wT = reinterpret_cast<float*>(wP);
+            l *= f;
+#pragma unroll
+            for (int n = 0; n < NF; ++n) {
+                wm::store_matrix_sync(wT, of[n], 16, wm::mem_row_major);
+#pragma unroll
+                for (int j = 0; j < 8; ++j) wT[r * 16 + hf * 8 + j] *= f;
+                wm::load_matrix_sync(of[n], wT, 16, wm::mem_row_major);
+            }
+        }
+        if (grow) ref = mx;
+        float sum = 0.0f;
+        const float rf = ref == -INFINITY ? 0.0f : ref;   // (none of the query's keys so far)
+#pragma unroll
+        for (int j = 0; j < LK; ++j) {
+            const float p = expf(sv[j] - rf);
+            sum += p;
+            wP[r * PB + hf * LK + j] = (h16) p;
+        }
+        l += sum + __shfl_xor_sync(0xffffffffu, sum, 1);
+        wm::fragment<wm::matrix_a, 16, 16, 16, h16, wm::row_major> pa[PB / 16];
+#pragma unroll
+        for (int kk = 0; kk < PB / 16; ++kk) wm::load_matrix_sync(pa[kk], wP + kk * 16, PB);
+#pragma unroll
+        for (int n = 0; n < NF; ++n)
+#pragma unroll
+            for (int kk = 0; kk < PB / 16; ++kk) {
+                wm::fragment<wm::matrix_b, 16, 16, 16, h16, wm::row_major> vb;
+                wm::load_matrix_sync(vb, sV + kk * 16 * D + half * DW + n * 16, D);
+                wm::mma_sync(of[n], pa[kk], vb, of[n]);
+            }
+    }
+    if constexpr (REL)
+        if (qi < nq) l += expf(rel.sink[((size_t) (qi / G) * n_kv + g) * G + qi % G] - ref);   // (the sink: no value)
+    const float inv = l > 0.0f ? 1.0f / l : 0.0f;
+    // the sums through shared memory (a group's queries are no even stride apart in out)
+    float* op = qi < nq ? out + (((size_t) (qi / G) * n_kv + g) * G + qi % G) * D + half * DW : nullptr;
+#pragma unroll
+    for (int n = 0; n < NF; ++n) {
+        __syncthreads();
+        if (active) wm::store_matrix_sync(wS, of[n], 16, wm::mem_row_major);
+        __syncthreads();
+        if (op != nullptr)
+#pragma unroll
+            for (int j = 0; j < 8; j += 4) {
+                const float4 v = *reinterpret_cast<const float4*>(wS + r * 16 + hf * 8 + j);
+                *reinterpret_cast<float4*>(op + n * 16 + hf * 8 + j) = make_float4(v.x * inv, v.y * inv, v.z * inv, v.w * inv);
+            }
+    }
+}
+
+template <int D, int F, bool REL>
+bool amd_launch(const _Float16* q16, int qr, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_kv, int G,
+                int64_t p0, int T, int window, float* out, const ARel& rel, cudaStream_t s) {
+    constexpr size_t smem = ACfg<D>::smem + (size_t) kAW * (REL ? 3072 : 1024);
+    static_assert(smem <= 65536, "past a workgroup's shared memory");
+    static const bool ok = cudaFuncSetAttribute(amd_kernel<D, F, REL>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                (int) smem) == cudaSuccess;
+    if (!ok) return false;
+    const dim3 grid((unsigned) ((T * G + ACfg<D>::QB - 1) / ACfg<D>::QB), (unsigned) n_kv);
+    amd_kernel<D, F, REL><<<grid, kAW * 32, smem, s>>>(q16, qr, kc, vc, ring, n_kv, G, p0, T, window, out, rel);
+    return true;
+}
+
+// a scratch kept between calls, a device its own (slot 0: the queries, 1: the bias's)
+_Float16* amd_scratch(int slot, size_t n) {
+    static constexpr int kDevs = 16;
+    static _Float16* bufs[2][kDevs] = {};
+    static size_t caps[2][kDevs] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kDevs) return nullptr;
+    _Float16*& b = bufs[slot][dev];
+    if (n > caps[slot][dev]) {
+        if (b != nullptr) (void) cudaFree(b);
+        b = nullptr;
+        caps[slot][dev] = 0;
+        if (cudaMalloc(&b, n * sizeof(_Float16)) != cudaSuccess) {
+            b = nullptr;
+            (void) cudaGetLastError();
+            return nullptr;
+        }
+        caps[slot][dev] = n;
+    }
+    return b;
+}
+bool amd_on() {
+    static const bool on = [] { const char* v = getenv("STRATA_AMD_PATTN"); return v == nullptr || std::atoi(v) != 0; }();
+    return on;
+}
+#endif  // STRATA_USE_HIP
+
 }  // namespace
+
+bool attn_amd(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_head, int n_head_kv,
+              int head_dim, int64_t p0, int T, int window, float scale, float* out, cudaStream_t s, int kv) {
+#if defined(STRATA_USE_HIP)
+    if (!amd_on() || T <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0 || (kv != 0 && kv != 2) || (ring > 0 && ring < 64) ||
+        (head_dim != 128 && head_dim != 256 && head_dim != 512))
+        return false;
+    const int G = n_head / n_head_kv, qr = (T * G + 15) / 16 * 16;
+    const size_t n = (size_t) n_head_kv * qr * head_dim;
+    _Float16* b = amd_scratch(0, n);
+    if (b == nullptr) return false;
+    amd_q16_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>(q, T, n_head_kv, G, head_dim, qr, scale, b);
+    const ARel no{};
+    const auto go = [&](auto F) {
+        constexpr int f = decltype(F)::value;
+        return head_dim == 128   ? amd_launch<128, f, false>(b, qr, kc, vc, ring, n_head_kv, G, p0, T, window, out, no, s)
+               : head_dim == 256 ? amd_launch<256, f, false>(b, qr, kc, vc, ring, n_head_kv, G, p0, T, window, out, no, s)
+                                 : amd_launch<512, f, false>(b, qr, kc, vc, ring, n_head_kv, G, p0, T, window, out, no, s);
+    };
+    return kv == 2 ? go(std::integral_constant<int, 2>{}) : go(std::integral_constant<int, 0>{});
+#else
+    (void) q, (void) kc, (void) vc, (void) ring, (void) n_head, (void) n_head_kv, (void) head_dim, (void) p0, (void) T;
+    (void) window, (void) scale, (void) out, (void) s, (void) kv;
+    return false;
+#endif
+}
+
+bool attn_amd_rel(const float* q, const float* r, const float* sink, const float* rel_bias, int extent, const uint16_t* kc,
+                  const uint16_t* vc, int64_t ring, int n_head, int n_head_kv, int64_t p0, int T, int window, float scale,
+                  float* out, cudaStream_t s, int kv) {
+#if defined(STRATA_USE_HIP)
+    if (!amd_on() || T <= 0 || n_head_kv <= 0 || n_head % n_head_kv != 0 || (kv != 0 && kv != 2) || (ring > 0 && ring < 64))
+        return false;
+    const int G = n_head / n_head_kv, qr = (T * G + 15) / 16 * 16;
+    const size_t n = (size_t) n_head_kv * qr * 128, nr = (size_t) n_head_kv * qr * kRel;
+    const size_t nb = (size_t) (extent + 2 * kRelPad) * kRel;
+    _Float16 *b = amd_scratch(0, n), *x = amd_scratch(1, 2 * (nr + nb));
+    if (b == nullptr || x == nullptr) return false;
+    amd_q16_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>(q, T, n_head_kv, G, 128, qr, scale, b);
+    amd_rel_kernel<<<(unsigned) ((std::max(nr, nb) + 255) / 256), 256, 0, s>>>(r, T, n_head_kv, G, qr, rel_bias, extent, x,
+                                                                              x + nr, x + 2 * nr, x + 2 * nr + nb);
+    const ARel rel{x, x + nr, x + 2 * nr, x + 2 * nr + nb, sink, extent};
+    return kv == 2 ? amd_launch<128, 2, true>(b, qr, kc, vc, ring, n_head_kv, G, p0, T, window, out, rel, s)
+                   : amd_launch<128, 0, true>(b, qr, kc, vc, ring, n_head_kv, G, p0, T, window, out, rel, s);
+#else
+    (void) q, (void) r, (void) sink, (void) rel_bias, (void) extent, (void) kc, (void) vc, (void) ring, (void) n_head;
+    (void) n_head_kv, (void) p0, (void) T, (void) window, (void) scale, (void) out, (void) s, (void) kv;
+    return false;
+#endif
+}
 
 bool attn(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_head, int n_head_kv,
           int head_dim, int64_t p0, int T, int window, float scale, float* out, cudaStream_t s, int kv) {

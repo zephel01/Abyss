@@ -9,8 +9,15 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
-- **AMD: Qwen3.5-MoE models (MiniCPM-o 5.5, Ornith-1.5, Qwen3.5 / 3.6) now give the same greedy answers with and without drafts**: `STRATA_Q35_VERIFY_EXACT` is on by default for them on HIP too (MiniCPM-o 5.5 Q4_K_M on a Radeon AI PRO R9700:
-  2 of 8 answers had parted, now none; 150.4 -> 150.3 tok/s). The dense models (Qwen3.8-27B) keep `0` there.
+**AMD: long prompts of six more model families are read 1.2 to 16 times faster, and NemoChonk-Nano runs.**
+
+- **AMD: a prompt's attention runs on the GPU's matrix instructions** for Gemma 4, Inkling 2 Mini, Muse-Glimmer, Cascade 3, NemoChonk and the dense qwen35 models. Radeon AI PRO R9700: Gemma 4 26B-A4B 30K tokens 103.5 -> 6.4 s,
+  Inkling 2 Mini 37K 43.9 -> 17.2 s, Cascade 3 39K 21.5 -> 7.7 s, Muse-Glimmer 32K 53.5 -> 26.4 s, SenseNova-Loop-9B 31K 18.5 -> 15.9 s, Qwen3.8-27B 31K 33.2 -> 28.0 s. `STRATA_AMD_PATTN=0`: the kernels before. NVIDIA is unchanged.
+- **AMD: NemoChonk-Nano no longer crashes at its first longer prompt** (the expert kernels' start-up check read past an expert's weights). R9700, Q6_K-MXFP4: 43 tok/s, 31K tokens read in 11 s.
+- **AMD: greedy answers of the qwen35 and Muse-Glimmer models no longer change with drafts**: `STRATA_Q35_VERIFY_EXACT` is now on there too
+  (MiniCPM-o 5.5 Q4_K_M on an R9700: 2 of 8 answers had parted, now none; 150.4 -> 150.3 tok/s).
+- **AMD: the dense FFN's prompt products use FP16 where that is no slower than the 8-bit ones** (Muse-Glimmer Q4_K_XL against llama.cpp: KL 0.0029 -> 0.0003).
+- **AMD: Gemma 4 26B-A4B writes about 4% faster** (R9700: 91 -> 95 tok/s, the same answers).
 
 ## v1.3.329 - 2026-12-31
 

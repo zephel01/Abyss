@@ -231,7 +231,9 @@ bool Glm5Model::nh_prompt_mixer(int il, int64_t p0, int tn, const uint16_t* x16,
             for (int a = 0; a < tn; a += Glm5Geometry::kLagSlice) {
                 const int an = std::min(Glm5Geometry::kLagSlice, tn - a);
                 if (!strata::kernels::fpa::attn(B.q + (size_t) a * HD, Ly.kc, Ly.vc, max_ctx_, NH, g.attn_head_kv, D,
-                                                p0 + a, an, 0, scale, B.ao + (size_t) a * HD, s, 0))
+                                                p0 + a, an, 0, scale, B.ao + (size_t) a * HD, s, 0) &&
+                    !strata::kernels::fpa::attn_amd(B.q + (size_t) a * HD, Ly.kc, Ly.vc, max_ctx_, NH, g.attn_head_kv, D,
+                                                    p0 + a, an, 0, scale, B.ao + (size_t) a * HD, s, 0))
                     lk::attn(B.q + (size_t) a * HD, Ly.kc, Ly.vc, (int) max_ctx_, NH, g.attn_head_kv, p0 + a, an, 0,
                              scale, nullptr, 1, B.ao + (size_t) a * HD, s, 0);
             }

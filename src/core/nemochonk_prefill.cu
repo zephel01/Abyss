@@ -375,7 +375,8 @@ bool Glm5Model::nc_prompt_mixer(int il, int64_t p0, int tn, const float* xs, con
         nk::idx_key_rows(B.kraw, Ly.nc_ikn_w, Ly.nc_ikn_b, g.nc_ln_eps, IK, tn, Ly.nc_keys + (size_t) p0 * IK, s);
         mark("nc_mqa_proj");
         if (r_sel > 0 &&
-            !strata::kernels::fpa::attn(B.q, Ly.kc, Ly.vc, 0, NH, g.attn_head_kv, HDm, p0, r_sel, 0, scale, B.ao, s)) {
+            !strata::kernels::fpa::attn(B.q, Ly.kc, Ly.vc, 0, NH, g.attn_head_kv, HDm, p0, r_sel, 0, scale, B.ao, s) &&
+            !strata::kernels::fpa::attn_amd(B.q, Ly.kc, Ly.vc, 0, NH, g.attn_head_kv, HDm, p0, r_sel, 0, scale, B.ao, s)) {
             // (no tensor-core kernel here: the token path's attention a row at a time)
             for (int t = 0; t < r_sel; ++t)
                 q35::attn_decode(B.q + (size_t) t * HD, Ly.kc, Ly.vc, NH, g.attn_head_kv, HDm, (int) (p0 + t) + 1, scale,

@@ -23,4 +23,14 @@ namespace strata::kernels::fpa {
 bool attn(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_head, int n_head_kv,
           int head_dim, int64_t p0, int T, int window, float scale, float* out, cudaStream_t s, int kv = 0);
 
+/// attn's work on AMD's matrix instructions (FP16 operands, F32 sums), the same arguments: head_dim 128, 256 or 512, any
+/// heads a KV head, kv 0 or 2 at each.  False, nothing launched: a CUDA build, another shape or STRATA_AMD_PATTN=0.
+bool attn_amd(const float* q, const uint16_t* kc, const uint16_t* vc, int64_t ring, int n_head, int n_head_kv,
+              int head_dim, int64_t p0, int T, int window, float scale, float* out, cudaStream_t s, int kv = 0);
+/// attn_amd with Inkling's relative bias and sink (inkling_fast.hpp's attn): head_dim 128, r [T][n_head][16], sink
+/// [T][n_head], rel_bias [extent][16], every row packed.
+bool attn_amd_rel(const float* q, const float* r, const float* sink, const float* rel_bias, int extent, const uint16_t* kc,
+                  const uint16_t* vc, int64_t ring, int n_head, int n_head_kv, int64_t p0, int T, int window, float scale,
+                  float* out, cudaStream_t s, int kv = 0);
+
 }  // namespace strata::kernels::fpa
