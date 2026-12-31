@@ -5033,7 +5033,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // slower than an 8060S does (3 tok/s prompts where decode was fine), while a Radeon 8060S reads prompts 4x faster
     // on it than on the FP16 path (575 vs 141 tok/s).  So no fixed default: one layer's gate product (up to 1024
     // tokens, its real type) on each path, each warmed once, and MMQ is dropped when it takes more than 1.5x the FP16
-    // path's time.  STRATA_Q35D_MMQ=1 keeps MMQ without the check, =0 never sets it up; STRATA_Q35D_MMQ_CHECK_SCALE
+    // path's time - or, the FP16 products being the closer ones (Muse-Glimmer UD-Q4_K_XL on an R9700, KL against
+    // llama.cpp: 0.0003, MMQ 0.0029), when it is no faster.  STRATA_Q35D_MMQ=1 keeps MMQ without the check, =0 never sets it up; STRATA_Q35D_MMQ_CHECK_SCALE
     // (a test hook) multiplies the MMQ time.  Reads x as it is and writes only scratch the layers write again.
     if (!S->dq_checked && S->dq != nullptr && S->dq_gu != nullptr) {
         S->dq_checked = true;
@@ -5091,7 +5092,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (!ok) cudaGetLastError();
             static const double scale = [] { const char* v = getenv("STRATA_Q35D_MMQ_CHECK_SCALE"); return v != nullptr ? std::max(0.0, std::atof(v)) : 1.0; }();
             const double tm = (double) t_mmq * scale;
-            if (ok && t_f16 > 0 && tm > 1.5 * (double) t_f16) {
+            if (ok && t_f16 > 0 && tm >= (double) t_f16 && tm <= 1.5 * (double) t_f16) {
+                S->dq_off = true;
+                std::fprintf(stderr, "glm prefill: HIP%d the dense FFN's MMQ is no faster than FP16 here (layer %d gate, "
+                                     "%d tokens: MMQ %.2f ms, FP16 %.2f ms) - prompts use the FP16 products, the closer "
+                                     "ones (STRATA_Q35D_MMQ=1 keeps MMQ)\n", dev_, il_c, tn, tm, (double) t_f16);
+            } else if (ok && t_f16 > 0 && tm > 1.5 * (double) t_f16) {
                 S->dq_off = true;
                 std::fprintf(stderr, "glm prefill: HIP%d the dense FFN's MMQ is slow on this GPU / driver (layer %d gate, "
                                      "%d tokens: MMQ %.2f ms, FP16 %.2f ms) - prompts use the FP16 products "
@@ -5121,7 +5127,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         const auto& Ly = F->L[(size_t) il];
         const auto& P = F->lp[(size_t) il];
         const int nff = g.n_ff_exp;
-        if (Ly.exl3 || Ly.mixed() || Ly.nv_scale != nullptr || g.ink || !mmq_layer(Ly.gu_type, Ly.d_type) ||
+        // (NemoChonk, Cascade 3, ERNIE: the experts at the latent's width, no gate half or ReLU^2 - not the SwiGLU of n_embd
+        // rows timed here, whose reference read past the blob: a crash at the first batched prompt)
+        if (Ly.exl3 || Ly.mixed() || Ly.nv_scale != nullptr || g.ink || g.nc || g.exp_dim() != E || !mmq_layer(Ly.gu_type, Ly.d_type) ||
             (M.GUX == nullptr && 2 * nff > E))
             return false;
         const auto keep_mmq = [&](const char* why) {
@@ -5663,11 +5671,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                        swa ? F->lag_freq_swa : F->lag_freq, swa ? F->lag_mscale_swa : F->lag_mscale,
                                        pt0 + a, an, Ly.lag_ring, Ly.kc, Ly.vc, B.q + (size_t) a * HDq, s, cs,
                                        q35_kv_, g.lag_dense());
-                    // the tensor-core kernel (prompt_flash_attn), else (HIP, under sm_80, STRATA_PROMPT_FA_OLD=1)
-                    // the CUDA-core one
+                    // the tensor-core kernel (prompt_flash_attn), on HIP attn_amd, else (under sm_80,
+                    // STRATA_PROMPT_FA_OLD=1, STRATA_AMD_PATTN=0) the CUDA-core one
                     if (!strata::kernels::fpa::attn(B.q + (size_t) a * HDq, Ly.kc, Ly.vc, Ly.lag_ring, H,
                                                     g.attn_head_kv, D, pt0 + a, an, swa ? g.n_swa : 0,
-                                                    1.0f / std::sqrt((float) D), B.ao + (size_t) a * HDq, s, q35_kv_))
+                                                    1.0f / std::sqrt((float) D), B.ao + (size_t) a * HDq, s, q35_kv_) &&
+                        !strata::kernels::fpa::attn_amd(B.q + (size_t) a * HDq, Ly.kc, Ly.vc, Ly.lag_ring, H,
+                                                        g.attn_head_kv, D, pt0 + a, an, swa ? g.n_swa : 0,
+                                                        1.0f / std::sqrt((float) D), B.ao + (size_t) a * HDq, s, q35_kv_))
                         lk::attn(B.q + (size_t) a * HDq, Ly.kc, Ly.vc, Ly.lag_ring, H, g.attn_head_kv, pt0 + a, an,
                                  swa ? g.n_swa : 0, 1.0f / std::sqrt((float) D), nullptr, 1, B.ao + (size_t) a * HDq, s,
                                  q35_kv_);
@@ -5948,7 +5959,9 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         if (nd > 0 &&
                             ((q35_kv_ != 0 && q35_kv_ != 2) || q35_pattn ||
                              !strata::kernels::fpa::attn(B.q, Ly.kc, Ly.vc, 0, g.n_head, g.attn_head_kv, D, pt0, nd, 0,
-                                                         1.0f / std::sqrt((float) D), B.ao, s, q35_kv_)))
+                                                         1.0f / std::sqrt((float) D), B.ao, s, q35_kv_) &&
+                              !(g.q35_dense() && strata::kernels::fpa::attn_amd(B.q, Ly.kc, Ly.vc, 0, g.n_head, g.attn_head_kv,
+                                                         D, pt0, nd, 0, 1.0f / std::sqrt((float) D), B.ao, s, q35_kv_))))
                             q35::attn_prompt(B.q, Ly.kc, Ly.vc, g.n_head, g.attn_head_kv, D, pt0, nd,
                                              1.0f / std::sqrt((float) D), B.ao, s, q35_kv_);
                         if (q27 && nd < tn) {

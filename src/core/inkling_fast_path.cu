@@ -1936,7 +1936,8 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
 namespace {
 
 // the attention's sub-batch (STRATA_INK_PREFILL_SUB, 64 .. 2048: a window ring's rows stay unread); 2048 with the
-// tensor-core attention (its blocks fill the GPU from 2048 rows: 8K prompt +8%, 32K +11% against 512), else 512
+// tensor-core attention (its blocks fill the GPU from 2048 rows: 8K prompt +8%, 32K +11% against 512; the R9700 37K +15%),
+// else 512
 int ink_sub() {
     static const int v = [] {
         const char* e = getenv("STRATA_INK_PREFILL_SUB");

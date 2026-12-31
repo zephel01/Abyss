@@ -174,12 +174,30 @@ __global__ void __launch_bounds__(HD) pv_kernel(const float* __restrict__ p, con
             ps[gi][t] = t < nt ? p[(size_t) (g * G + gi) * n + t0 + t] : 0.0f;
         }
         __syncthreads();
+#if defined(STRATA_USE_HIP)
+        // (kPvLoads keys' values read before the first is used: RDNA waited out each load, 31 us a layer for 90 keys on
+        // an R9700; the same sums in the same order)
+        constexpr int kPvLoads = kPvTile;
+        for (int t1 = 0; t1 < nt; t1 += kPvLoads) {
+            uint16_t vh[kPvLoads];
+#pragma unroll
+            for (int t = 0; t < kPvLoads; ++t) vh[t] = vc[((size_t) (t0 + min(t1 + t, nt - 1)) * n_kv + g) * HD + d];
+#pragma unroll
+            for (int t = 0; t < kPvLoads; ++t) {
+                const float vv = __half2float(__ushort_as_half(vh[t]));   // (past the last key: ps is 0)
+#pragma unroll
+                for (int gi = 0; gi < kMaxGroup; ++gi)
+                    if (gi < G) acc[gi] += ps[gi][t1 + t] * vv;
+            }
+        }
+#else
         for (int t = 0; t < nt; ++t) {
             const float vv = __half2float(__ushort_as_half(vc[((size_t) (t0 + t) * n_kv + g) * HD + d]));
 #pragma unroll
             for (int gi = 0; gi < kMaxGroup; ++gi)
                 if (gi < G) acc[gi] += ps[gi][t] * vv;
         }
+#endif
     }
 #pragma unroll
     for (int gi = 0; gi < kMaxGroup; ++gi)
