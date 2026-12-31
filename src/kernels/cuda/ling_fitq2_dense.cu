@@ -660,6 +660,175 @@ fitq_moe_combine_kernel(const float* __restrict__ part_dn, const unsigned long l
     out[col] = rbf(v);
 }
 
+// ---- FITQ 2.0 prompt (prefill) kernels: one expert's rows, a port of TensorFold's ling_fitq2_mma.cuh ----
+
+__global__ void __launch_bounds__(128)
+fitq_prompt_rot_gather_kernel(const float* __restrict__ x, int x_stride, const int* __restrict__ row_tok,
+                              const uint32_t* __restrict__ sign_in, float* __restrict__ y, int rows, int K) {
+    using namespace ::ling_fitq2;
+    const uint32_t r = blockIdx.y, tid = threadIdx.x;
+    if ((int) r >= rows) return;
+    const uint32_t col = blockIdx.x * 128u;
+    if ((int) col >= K) return;
+    const int tok = row_tok[r];
+    __shared__ float sm[128];
+    const float v = apply_sign(__bfloat162float(__float2bfloat16_rn(x[(size_t) tok * x_stride + col + tid])),
+                               sign_bit(sign_in, col + tid));
+    y[(size_t) r * K + col + tid] = fwht128(v, sm, tid) * inv_sqrt_pow2(128u);
+}
+
+// Code-7 BF16 MMA for one expert's rows: grid (n_dim/64, 1, grid_z), block 128.  out_mul 2: gate/up part layout
+// [row][which][n_dim]; out_mul 1: down layout [row][n_dim].
+__global__ void __launch_bounds__(128)
+fitq_prompt_mma_kernel(const float* __restrict__ xrot, const uint8_t* __restrict__ w0, const uint8_t* __restrict__ w1,
+                       float* __restrict__ part, int rows, int k_dim, int n_dim, int out_mul) {
+    using namespace ::ling_fitq2;
+    const uint32_t blk_n = blockIdx.x, which = blockIdx.z;
+    if ((n_dim & 63) != 0 || (k_dim & 31) != 0 || (int) (blk_n * 64u) >= n_dim) return;
+    const uint8_t* wb = (out_mul == 2 && which == 1u) ? w1 : w0;
+
+    __shared__ __align__(16) __nv_bfloat16 s_a[32][40];
+    __shared__ __align__(16) __nv_bfloat16 s_b[4][2][16][24];
+
+    const uint32_t tid = threadIdx.x;
+    const uint32_t warp = tid >> 5;
+    const uint32_t lane = tid & 31u;
+    const uint32_t g = lane >> 2;
+    const uint32_t t = lane & 3u;
+    const uint32_t half = lane >> 4;
+    const uint32_t rn = lane & 15u;
+    const uint32_t tile_n = blk_n * 4u + warp;
+    const uint32_t k_tiles = (uint32_t) k_dim >> 4;
+    const uint32_t a_row = tid >> 2;
+    const uint32_t a_col = (tid & 3u) << 3;
+
+    for (uint32_t m0 = 0u; m0 < (uint32_t) rows; m0 += 32u) {
+        const uint32_t nm = (rows - (int) m0 < 32) ? (uint32_t) (rows - (int) m0) : 32u;
+        const uint32_t r_in = m0 + (a_row < nm ? a_row : 0u);
+        const float* xp_a = xrot + (size_t) r_in * k_dim;
+        float acc[2][2][4];
+#pragma unroll
+        for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+            for (int ni = 0; ni < 2; ++ni)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) acc[mi][ni][e] = 0.0f;
+
+        for (uint32_t tk = 0u; tk < k_tiles; tk += 2u) {
+            const float4 v0 = *reinterpret_cast<const float4*>(xp_a + (size_t) tk * 16u + a_col);
+            const float4 v1 = *reinterpret_cast<const float4*>(xp_a + (size_t) tk * 16u + a_col + 4u);
+            const __nv_bfloat162 h0 = __floats2bfloat162_rn(v0.x, v0.y);
+            const __nv_bfloat162 h1 = __floats2bfloat162_rn(v0.z, v0.w);
+            const __nv_bfloat162 h2 = __floats2bfloat162_rn(v1.x, v1.y);
+            const __nv_bfloat162 h3 = __floats2bfloat162_rn(v1.z, v1.w);
+            uint4 pack_a;
+            pack_a.x = *reinterpret_cast<const uint32_t*>(&h0);
+            pack_a.y = *reinterpret_cast<const uint32_t*>(&h1);
+            pack_a.z = *reinterpret_cast<const uint32_t*>(&h2);
+            pack_a.w = *reinterpret_cast<const uint32_t*>(&h3);
+            *reinterpret_cast<uint4*>(&s_a[a_row][a_col]) = pack_a;
+
+            const uint4 q = load_row16_any(wb, 7u, (uint32_t) n_dim, (uint32_t) k_dim, tk + half, tile_n, lane);
+            fitq_mma_pack::store_centered_bf16(q, 22.5f, &s_b[warp][half][rn][0]);
+            __syncthreads();
+
+#pragma unroll
+            for (uint32_t ks = 0u; ks < 2u; ++ks) {
+                const uint32_t k_off = ks * 16u;
+                const uint32_t* sb0 = reinterpret_cast<const uint32_t*>(&s_b[warp][ks][g][0]);
+                const uint32_t* sb1 = reinterpret_cast<const uint32_t*>(&s_b[warp][ks][g + 8u][0]);
+                const uint32_t b0_0 = sb0[t], b0_1 = sb0[t + 4u];
+                const uint32_t b1_0 = sb1[t], b1_1 = sb1[t + 4u];
+#pragma unroll
+                for (uint32_t mi = 0u; mi < 2u; ++mi) {
+                    const uint32_t r_a0 = mi * 16u + g;
+                    const uint32_t* sa0 = reinterpret_cast<const uint32_t*>(&s_a[r_a0][k_off]);
+                    const uint32_t* sa1 = reinterpret_cast<const uint32_t*>(&s_a[r_a0 + 8u][k_off]);
+                    const uint32_t a[4] = {sa0[t], sa1[t], sa0[t + 4u], sa1[t + 4u]};
+                    qmm_frag::mma(acc[mi][0], a, b0_0, b0_1);
+                    qmm_frag::mma(acc[mi][1], a, b1_0, b1_1);
+                }
+            }
+            __syncthreads();
+        }
+
+#pragma unroll
+        for (uint32_t mi = 0u; mi < 2u; ++mi) {
+            const uint32_t mr0 = mi * 16u + g;
+            const uint32_t mr1 = mr0 + 8u;
+#pragma unroll
+            for (uint32_t ni = 0u; ni < 2u; ++ni) {
+                const uint32_t col0 = tile_n * 16u + ni * 8u + 2u * t;
+                if (mr0 < nm) {
+                    const size_t base0 = ((size_t) (m0 + mr0) * out_mul + which) * n_dim + col0;
+                    part[base0] = acc[mi][ni][0];
+                    part[base0 + 1u] = acc[mi][ni][1];
+                }
+                if (mr1 < nm) {
+                    const size_t base1 = ((size_t) (m0 + mr1) * out_mul + which) * n_dim + col0;
+                    part[base1] = acc[mi][ni][2];
+                    part[base1 + 1u] = acc[mi][ni][3];
+                }
+            }
+        }
+    }
+}
+
+__global__ void __launch_bounds__(128)
+fitq_prompt_gu_epi_kernel(const float* __restrict__ part, float* __restrict__ act, const float* __restrict__ gate_s,
+                          const float* __restrict__ up_s, const uint32_t* __restrict__ gate_os,
+                          const uint32_t* __restrict__ up_os, const uint32_t* __restrict__ dn_sign, int rows, int inter,
+                          float unit, float limit) {
+    using namespace ::ling_fitq2;
+    const uint32_t r = blockIdx.y, first = blockIdx.x * 128u, tid = threadIdx.x;
+    if ((int) r >= rows || (int) first >= inter) return;
+    const uint32_t row = first + tid;
+    const float* pg = part + ((size_t) r * 2u) * inter;
+    const float* pu = pg + inter;
+    const float sg = gate_s[row], su = up_s[row];
+    const uint32_t sgn_g = sign_bit(gate_os, row), sgn_u = sign_bit(up_os, row), sgn_d = sign_bit(dn_sign, row);
+    const float inv128 = inv_sqrt_pow2(128u);
+    __shared__ float sm[128];
+    float vg = scale_row(pg[row], 7u, unit, sg);
+    float vu = scale_row(pu[row], 7u, unit, su);
+    vg = apply_sign(fwht128(vg, sm, tid) * inv128, sgn_g);
+    __syncthreads();
+    vu = apply_sign(fwht128(vu, sm, tid) * inv128, sgn_u);
+    __syncthreads();
+    const float gv = rbf(vg);
+    float uv = rbf(vu);
+    const float ex = expf(-fabsf(gv));
+    float silu = rbf((gv < 0.0f ? gv * ex : gv) / (1.0f + ex));
+    if (limit > 0.0f) {
+        if (silu > limit) silu = limit;
+        if (uv > limit) uv = limit;
+        else if (uv < -limit) uv = -limit;
+    }
+    const float act_bf = rbf(__fmul_rn(silu, uv));
+    act[(size_t) r * inter + row] = fwht128(apply_sign(act_bf, sgn_d), sm, tid) * inv128;
+}
+
+__global__ void __launch_bounds__(128)
+fitq_prompt_dn_epi_kernel(const float* __restrict__ part, const float* __restrict__ down_s,
+                          const uint32_t* __restrict__ down_os, float* __restrict__ out, int rows, int n_embd,
+                          int out_ld, float unit) {
+    using namespace ::ling_fitq2;
+    const uint32_t r = blockIdx.y, first = blockIdx.x * 128u, tid = threadIdx.x;
+    if ((int) r >= rows || (int) first >= n_embd) return;
+    const uint32_t col = first + tid;
+    const float inv128 = inv_sqrt_pow2(128u);
+    __shared__ float sm[128];
+    float v = scale_row(part[(size_t) r * n_embd + col], 7u, unit, down_s[col]);
+    v = apply_sign(fwht128(v, sm, tid) * inv128, sign_bit(down_os, col));
+    out[(size_t) r * out_ld + col] = __bfloat162float(__float2bfloat16_rn(v));
+}
+
+struct PromptScratch {
+    int max_rows = 0, k = 0, nff = 0;
+    float *xrot = nullptr, *pg = nullptr, *act = nullptr, *pd = nullptr;
+};
+std::map<int, PromptScratch> g_prompt_scratch;
+
 struct MoeScratch {
     int max_k = 0, max_embd = 0, max_ff = 0;
     float* xrot = nullptr;
@@ -919,6 +1088,70 @@ bool moe_down(const MoeArgs& a, const float* sh_out, float* out, cudaStream_t s)
     return true;
 }
 
+bool prompt_expert(const float* x_tokens, int x_stride, const int* row_tok, int rows, const PromptExpert& e, float* out,
+                   int out_ld, cudaStream_t s) {
+    if (x_tokens == nullptr || row_tok == nullptr || out == nullptr || rows <= 0 || e.n_embd <= 0 || e.n_ff <= 0)
+        return false;
+    if (e.n_embd % 128 != 0 || e.n_ff % 128 != 0 || x_stride < e.n_embd || out_ld < e.n_embd) return false;
+    if (e.w[0] == nullptr || e.w[1] == nullptr || e.w[2] == nullptr || e.s[0] == nullptr || e.s[1] == nullptr ||
+        e.s[2] == nullptr || e.os[0] == nullptr || e.os[1] == nullptr || e.os[2] == nullptr ||
+        e.gu_sign_in == nullptr || e.dn_sign_in == nullptr)
+        return false;
+    constexpr int kPromptRows = 512;
+    const int dev = cur_device();
+    PromptScratch* sc = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        PromptScratch& p = g_prompt_scratch[dev];
+        if (p.max_rows < kPromptRows || p.k < e.n_embd || p.nff < e.n_ff) {
+            float *xr = nullptr, *pg = nullptr, *ac = nullptr, *pd = nullptr;
+            if (cudaMalloc((void**) &xr, (size_t) kPromptRows * (size_t) e.n_embd * sizeof(float)) != cudaSuccess ||
+                cudaMalloc((void**) &pg, (size_t) kPromptRows * 2u * (size_t) e.n_ff * sizeof(float)) != cudaSuccess ||
+                cudaMalloc((void**) &ac, (size_t) kPromptRows * (size_t) e.n_ff * sizeof(float)) != cudaSuccess ||
+                cudaMalloc((void**) &pd, (size_t) kPromptRows * (size_t) e.n_embd * sizeof(float)) != cudaSuccess) {
+                cudaGetLastError();
+                if (xr) cudaFree(xr);
+                if (pg) cudaFree(pg);
+                if (ac) cudaFree(ac);
+                if (pd) cudaFree(pd);
+                return false;
+            }
+            if (p.xrot) cudaFree(p.xrot);
+            if (p.pg) cudaFree(p.pg);
+            if (p.act) cudaFree(p.act);
+            if (p.pd) cudaFree(p.pd);
+            p.xrot = xr;
+            p.pg = pg;
+            p.act = ac;
+            p.pd = pd;
+            p.max_rows = kPromptRows;
+            p.k = e.n_embd;
+            p.nff = e.n_ff;
+        }
+        sc = &p;
+    }
+    const int E = e.n_embd, I = e.n_ff;
+    for (int r0 = 0; r0 < rows; r0 += kPromptRows) {
+        const int slice = std::min(kPromptRows, rows - r0);
+        fitq_prompt_rot_gather_kernel<<<dim3((unsigned) (E / 128), (unsigned) slice), 128, 0, s>>>(
+            x_tokens, x_stride, row_tok + r0, e.gu_sign_in, sc->xrot, slice, E);
+        if (cudaGetLastError() != cudaSuccess) return false;
+        fitq_prompt_mma_kernel<<<dim3((unsigned) (I / 64), 1u, 2u), 128, 0, s>>>(
+            sc->xrot, e.w[0], e.w[1], sc->pg, slice, E, I, 2);
+        if (cudaGetLastError() != cudaSuccess) return false;
+        fitq_prompt_gu_epi_kernel<<<dim3((unsigned) (I / 128), (unsigned) slice), 128, 0, s>>>(
+            sc->pg, sc->act, e.s[0], e.s[1], e.os[0], e.os[1], e.dn_sign_in, slice, I, e.unit[0], e.limit);
+        if (cudaGetLastError() != cudaSuccess) return false;
+        fitq_prompt_mma_kernel<<<dim3((unsigned) (E / 64), 1u, 1u), 128, 0, s>>>(
+            sc->act, e.w[2], e.w[2], sc->pd, slice, I, E, 1);
+        if (cudaGetLastError() != cudaSuccess) return false;
+        fitq_prompt_dn_epi_kernel<<<dim3((unsigned) (E / 128), (unsigned) slice), 128, 0, s>>>(
+            sc->pd, e.s[2], e.os[2], out + (size_t) r0 * (size_t) out_ld, slice, E, out_ld, e.unit[2]);
+        if (cudaGetLastError() != cudaSuccess) return false;
+    }
+    return true;
+}
+
 }  // namespace strata::kernels::fitq
 
 #else  // STRATA_USE_HIP (no FITQ dense kernels in the AMD build yet)
@@ -931,6 +1164,7 @@ bool dense_run(const DenseWeight&, const void*, int, int, float*, int, float, co
 bool prepare_moe(int, int, int) { return false; }
 bool moe_gate_up(const MoeArgs&, const float*, cudaStream_t) { return false; }
 bool moe_down(const MoeArgs&, const float*, float*, cudaStream_t) { return false; }
+bool prompt_expert(const float*, int, const int*, int, const PromptExpert&, float*, int, cudaStream_t) { return false; }
 }  // namespace strata::kernels::fitq
 
 #endif  // STRATA_USE_HIP

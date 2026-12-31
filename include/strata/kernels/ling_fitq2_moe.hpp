@@ -108,4 +108,20 @@ bool moe_gate_up(const MoeArgs& a, const float* x, cudaStream_t s);
 /// Down over the planned experts, weighted sum over the route plan + shared expert (when sh_out != nullptr) -> out.
 bool moe_down(const MoeArgs& a, const float* sh_out, float* out, cudaStream_t s);
 
+/// One expert's prefill rows (code 7, rot_in = rot_out = 128): gate/up MMA -> epilogue -> down MMA -> epilogue ->
+/// BF16-rounded float rows at out + r * out_ld (r = 0..rows-1, row ids from row_tok[r]).
+struct PromptExpert {
+    const uint8_t* w[3] = {nullptr, nullptr, nullptr};
+    const float* s[3] = {nullptr, nullptr, nullptr};
+    const uint32_t* os[3] = {nullptr, nullptr, nullptr};
+    const uint32_t* gu_sign_in = nullptr;
+    const uint32_t* dn_sign_in = nullptr;
+    float unit[3] = {0.0f, 0.0f, 0.0f};
+    float limit = 0.0f;
+    int n_embd = 0;
+    int n_ff = 0;
+};
+bool prompt_expert(const float* x_tokens, int x_stride, const int* row_tok, int rows, const PromptExpert& e, float* out,
+                   int out_ld, cudaStream_t s);
+
 }  // namespace strata::kernels::fitq
