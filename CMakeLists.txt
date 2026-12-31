@@ -220,7 +220,7 @@ target_link_libraries(strata-plan PRIVATE strata_plan)
 # ---- strata_core (GPU runtime) ---------------------------------------------
 # Only built when a GPU backend is on, so the Phase 1 targets keep working without a toolkit.
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
-  add_library(strata_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/core/graph.cpp src/core/weights.cpp
+  add_library(strata_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/core/expert_source_plan.cpp src/core/graph.cpp src/core/weights.cpp
                                src/core/layout.cpp)
   target_include_directories(strata_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   # The selected runtime is PUBLIC because graph.cpp is a HOST translation unit that calls cudaGraphLaunch and
@@ -810,9 +810,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_executable(glm_cpu_bench src/core/glm_cpu_bench.cpp)
     target_link_libraries(glm_cpu_bench PRIVATE strata_kernels_cpu)
   endif()
-  # the unified-memory pool/RAM-tier sizing policy (host only)
-  add_executable(glm_memory_test tests/glm_memory_test.cpp)
-  add_test(NAME glm_memory_test COMMAND glm_memory_test)
   add_executable(glm_pack_test src/core/glm_pack_test.cpp)
   target_include_directories(glm_pack_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(glm_pack_test PRIVATE ${_strata_gpu_glm_libs} ${_strata_gpu_runtime_target})
@@ -961,18 +958,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME native_mmvq_multi COMMAND native_mmvq_multi --selftest)
   endif()
 
-  # Plan v0.3 P0.1: working-set lock of a host region (CPU only).
-  add_executable(platform_memory_test src/platform/memory_test.cpp)
-  target_link_libraries(platform_memory_test PRIVATE strata_core ${_strata_gpu_runtime_target})
-  add_test(NAME platform_memory_test COMMAND platform_memory_test)
-  # (exit 77, SKIPPED: the locked-memory limit, ulimit -l, is below the test's 256 MiB - a container's default 8 MiB)
-  set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)
-
-  # Plan v0.3 P2: the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.
-  add_executable(ple_reader_test src/ngram/ple_reader_test.cpp)
-  target_include_directories(ple_reader_test PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(ple_reader_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
-  add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
 
   # The GPU test runs ON THE TARGET PC. `--selftest` allocates
   # and writes real VRAM, so a machine without a device fails this test rather than skipping it silently -
@@ -1472,6 +1457,36 @@ if(STRATA_BUILD_TESTS)
   if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)   # #93: it needs the device dequantizers and a GPU runtime
     add_executable(dequant_bf16_test src/kernels/dequant_bf16_test.cpp)
     target_link_libraries(dequant_bf16_test PRIVATE strata_kernels strata_artifact ${_strata_gpu_runtime_target})
+  endif()
+
+  # Host-only policy checks: no CUDA/HIP headers, device queries or allocations.
+  add_executable(glm_memory_test tests/glm_memory_test.cpp)
+  add_test(NAME glm_memory_test COMMAND glm_memory_test)
+  set_tests_properties(glm_memory_test PROPERTIES ENVIRONMENT "STRATA_GLM_UMA_OTHERS_GB=16")
+
+  # CPU-only cgroup/cache-complement policy seams; no CUDA runtime or device queries.
+  add_executable(expert_source_plan_test tests/core/expert_source_plan_test.cpp src/core/expert_source_plan.cpp)
+  target_include_directories(expert_source_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME expert_source_plan_test COMMAND expert_source_plan_test)
+
+  # Working-set lock of a host region; the test skips only when RLIMIT_MEMLOCK is below 256 MiB.
+  add_executable(platform_memory_test src/platform/memory_test.cpp src/platform/memory.cpp)
+  target_include_directories(platform_memory_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(platform_memory_test PRIVATE Threads::Threads)
+  if(WIN32)
+    target_link_libraries(platform_memory_test PRIVATE advapi32 psapi)
+  endif()
+  add_test(NAME platform_memory_test COMMAND platform_memory_test)
+  set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)
+
+  # The n-gram table read straight from the SSD: CPU and a temporary synthetic file only.
+  # direct_file.cpp's POSIX path uses O_DIRECT, which macOS does not provide; guard like direct_file_async_test.
+  if(NOT APPLE)
+    add_executable(ple_reader_test src/ngram/ple_reader_test.cpp src/ngram/ple_reader.cpp src/kernels/ngram.cpp src/platform/direct_file.cpp)
+    target_include_directories(ple_reader_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(ple_reader_test PRIVATE Threads::Threads strata_warnings)
+    add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
+    set_tests_properties(ple_reader_selftest PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 
   if(STRATA_X86)   # (the VNNI kernel against itself: refuses a CPU without it, so not built where it never runs)
