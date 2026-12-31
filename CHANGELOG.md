@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.332 - 2027-01-01
+
+**Xing4.1-Flash runs, with our own GGUFs in two sizes.**
+
+- **Xing4.1-Flash (XingChen-AGI, 285B with 17B active, Apache-2.0; beta, NVIDIA, one GPU, text only)**: `./setup-deepseek.sh --model xing41-flash`. 12 of its 45 layers choose which positions to attend and the other 33 reuse that choice (IndexShare);
+  the engine now does this on all of its paths. Checked on the full model against an independent implementation: 200 tokens, loss 4.0923 against 4.0921.
+- **Two GGUFs of our own** ([zephel01/Xing4.1-Flash-GGUF](https://huggingface.co/zephel01/Xing4.1-Flash-GGUF)); setup picks one by the PC's RAM. RTX 5090 + 192 GB RAM:
+  `32G96G` (91.4 GB, speed) writes 34-41 tok/s, `32G128G` (116.8 GB, quality) 23-28 tok/s and stays closer to the Q8_0 (KL 0.255 against 0.695). PCs with exactly 96 or 128 GB of RAM were not measured.
+- Not yet: tool calls, pictures, AMD. The MTP layer's drafts work (`STRATA_DS32_MTP=1`) but did not make it faster here (34-39 tok/s), so they stay off.
+- **Qwen4-type GGUFs whose tensors are all written with 4 dimensions load** (kataguru's Agnes 3.1 Flash QuantWise, for one): the pack tool and the n-gram table's check refused them.
+
 ## v1.3.331 - 2027-01-01
 
 **DeepSeek V4.1 pictures in Abyss's own encoder, and wider tests. Thanks to nickles-lee for PRs #91 and #98 to #107.**

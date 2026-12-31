@@ -342,7 +342,10 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         return false;
     }
     // [160, 320001536]: ne0 = 160 is the FAST axis, so the ROW index is shape[1] and a row is contiguous.
-    if (t->shape.size() != 2 || t->shape[0] != (uint64_t) io.head_dim || io.head_dim % 32 != 0 ||
+    // (some converters write every tensor with 4 dimensions, [160, n, 1, 1]: the trailing 1s add no bytes)
+    size_t dims = t->shape.size();
+    while (dims > 2 && t->shape[dims - 1] == 1) --dims;
+    if (dims != 2 || t->shape[0] != (uint64_t) io.head_dim || io.head_dim % 32 != 0 ||
         io.head_dim > PLE_HEAD_DIM) {
         err = "per_layer_token_embd.weight has an unexpected shape (ne0 " + std::to_string(t->shape[0]) +
               ", the model's per-layer input width " + std::to_string(io.head_dim) + ")";
