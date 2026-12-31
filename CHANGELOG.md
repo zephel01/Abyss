@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+**DeepSeek V4.1 pictures in Abyss's own encoder, and wider tests. Thanks to nickles-lee for PRs #91 and #98 to #107.**
+
+- **DeepSeek V4.1: a native image encoder** in `abyss-vision` (`"prep": "dsv41"`, CUDA and HIP; #91). Its weights stay in RAM and a picture borrows about 476 MiB of GPU memory.
+  It is set up by hand (docs/SETTINGS.md). On AMD it starts with a request's first new picture and stops after its pictures; `"lazy": true` does the same for any encoder.
+- **An image encoder that breaks off or never answers is ended and reaped**, and the next picture starts it again (#101, #103).
+- **CPU affinity: every allowed CPU is kept on Linux machines with more than 1024 CPUs**, and a failed restore is tried again (#105).
+- **Tests that need no GPU** for the memory, storage and expert-source rules, the CPU quantization kernels, the screens and the web page now run in the CI (#98, #99, #100, #102, #104).
+- **The check tools end a silent engine** (`--silence`, `--timeout`), `bench_ref.py` refuses a failed run or a dump with NaN, and one llama.cpp commit in every place is checked (from the ideas in #106 and #107).
+
 ## v1.3.330 - 2026-12-31
 
 **AMD: long prompts of six more model families are read 1.2 to 16 times faster, and NemoChonk-Nano runs.**
