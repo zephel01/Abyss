@@ -7,7 +7,7 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.331 - 2027-01-01
 
 **DeepSeek V4.1 pictures in Abyss's own encoder, and wider tests. Thanks to nickles-lee for PRs #91 and #98 to #107.**
 
@@ -17,6 +17,7 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 - **Linux: a thread gets all of its allowed CPUs back after pinning, also on machines with more than 64** (only the first 64 were kept), and a failed restore can be tried again (#105).
 - **Tests that need no GPU** for the memory, storage and expert-source rules, the CPU quantization kernels, the screens and the web page now run in the CI (#98, #99, #100, #102, #104).
 - **The check tools end a silent engine** (`--silence`, `--timeout`); `bench_ref.py` refuses a failed run or a dump with NaN and never leaves half a reference; one llama.cpp commit in every place is checked, and an oracle test build that cannot be made is an error (from the ideas in #106 and #107).
+- Checked on a Radeon AI PRO R9700 and an RTX 5090. Known, not new: on the R9700, Qwen4-35B-A3B UD-Q4_K_XL can answer differently from one start to the next at temperature 0, even with `STRATA_DETERMINISTIC=1` (v1.3.330 does it too; cause not found yet).
 
 ## v1.3.330 - 2026-12-31
 
