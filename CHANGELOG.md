@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.334 - 2027-01-01
+
+**Agnes-3.1-Flash: `--model agnes31-flash`.**
+
+- **Agnes-3.1-Flash (Agnes-AI, Apache-2.0; text, images, tools)** has Qwen4-35B-A3B's architecture with 48 layers. Setup takes [Numaro's GGUFs](https://huggingface.co/Numaro/Agnes-3.1-Flash-NumaroQ-GGUF): Q4_K_M (default, a 32 GB GPU), IQ3_S (24 GB) or IQ2_XXS (16 GB), with the
+  file's own MTP block as the drafter and its own image encoder. RTX 5090: Q4_K_M writes 250-278 tok/s in Japanese and 450 in code and reads 14,458-15,112 tok/s; IQ3_S held to 24 GB 246-488, IQ2_XXS held to 16 GB 280-523.
+- [Our own Q4_K_M](https://huggingface.co/zephel01/Agnes-3.1-Flash-GGUF) (`--quant Q4_K_M-zephel01`, 38.9 GB with the table, a mostly Japanese imatrix) is about equal to Numaro's: KL 0.029, 266-625 tok/s.
+- KL to the Q8_0: 0.031 / 0.071 / 0.335. IQ2_XXS is clearly weaker, Japanese most. Not run on an AMD GPU.
+
 ## v1.3.333 - 2027-01-01
 
 **Tool calls for Xing4.1-Flash and Xing4.1-Preview.**

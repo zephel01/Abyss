@@ -1333,6 +1333,17 @@ v1.3.260 から画像も読めます（下記）。unsloth のファイルに入
   - 32K、greedy 512 トークン、2 回の平均、n-gram / MTP（tok/s）：AD-IQ4_XS（Repair 込み）コード 262.9 / 300.0、日本語 260.1 / 267.2、
     VRAM 約 26 GB。AD-IQ3_S 268.2 / 295.6、262.4 / 265.0、約 23 GB。AD-IQ2_XXS 291.4 / 335.6、283.4 / 277.8、約 16 GB。
     AD-Q4_K_M 273.3 / 308.8、258.4 / 271.1、約 28 GB。MTP のあり・なしで同じトークンでした（md5）。setup は MTP を書きます。
+- **Agnes-AI の Agnes-3.1-Flash**（[Numaro/Agnes-3.1-Flash-NumaroQ-GGUF](https://huggingface.co/Numaro/Agnes-3.1-Flash-NumaroQ-GGUF)、Apache-2.0。
+  `--model agnes31-flash`、v1.3.334）：同じ構造で 48 層のモデルです。画像エンコーダーは専用のもの（リポジトリの BF16 の mmproj）を使います。
+  既定は Q4_K_M（26.0 GB、32 GB の GPU 向け）です。24 GB の GPU には `--quant IQ3_S`（18.8 GB）、16 GB には `IQ2_XXS`（11.9 GB）が
+  あります。どれも同じ 11.5 GB の n-gram テーブルを使います。RTX 5090、32K、greedy 最大 512 トークン、MTP の下書きで（tok/s、
+  日本語 / チャット / コード / JSON / ファイルの書き換え）：Q4_K_M 250〜278 / 365 / 450 / 506 / 661。24 GB に制限した IQ3_S
+  246〜257 / 298 / 374 / 413 / 488。16 GB に制限した IQ2_XXS 280〜283 / 334 / 450 / 476 / 523。Q4_K_M では MTP のあり・なしで
+  同じ答えでした。Q8_0 との KL（1,199 トークン × 3）は 0.031 / 0.071 / 0.335 です。IQ2_XXS は、日本語で最初の候補が 38% の位置で
+  Q8_0 と変わるので、入るなら IQ3_S を選んでください。画像、ツール呼び出し、日本語は 3 種類とも確認しました。
+  `--quant Q4_K_M-zephel01` は[私たちの Q4_K_M](https://huggingface.co/zephel01/Agnes-3.1-Flash-GGUF)（テーブル込みで 38.9 GB、32 GB の GPU 向け）です。日本語中心の imatrix で
+  作りました。KL 0.029、266〜292 / 349 / 469 / 494 / 625 tok/s で、Numaro の版とほぼ同じです。Qwen4 の DFlash 2
+  ドラフターでは速くならなかったので、設定しません。AMD の GPU では動かしていません。
 - サンプリングはモデルカードどおり（temperature 1.0、top_p 0.95、top_k 20）です。チャットテンプレートの
   reasoning effort（`xhigh` / `high` / `low` / `off`）はそのまま渡します。
 
@@ -1490,6 +1501,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS（15.5 GB）+ Q8_0 のテーブル（21.8 GB）。--quant IQ2_S / IQ3_S
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL（unsloth のファイル + ja-clean の 13.0 GB を上書き）。--quant UD-IQ2_XXS
 ./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS（22.6 GB）+ テーブル（12.8 GB）、Repair LoRA を足し込む。--quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M、--no-repair
+./setup-deepseek.sh --model agnes31-flash --download-model                   # Agnes-3.1-Flash、Numaro の Q4_K_M（26.0 GB）+ テーブル（11.5 GB）。--quant IQ3_S / IQ2_XXS
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

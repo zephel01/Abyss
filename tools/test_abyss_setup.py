@@ -504,6 +504,43 @@ class InkDSparkStep(unittest.TestCase):
         self.assertIn("qwen4-35b-gsq", A.QWEN4_KEYS)
         self.assertIn("qwen4-35b-gsq", A.QWEN4_MTP_IN_FILE)
 
+    def test_agnes31_flash_pins_numaros_files_and_its_own_encoder(self):
+        # (Numaro's Agnes-3.1-Flash GGUFs: a folder a quant of two shards, shard 2 the same n-gram table in each)
+        m = A.MODELS["agnes31-flash"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        self.assertEqual((m["quant"], m["pack_args"]), ("Q4_K_M", ["--fast"]))
+        own = m["quant_repo"]["Q4_K_M-zephel01"]   # (our own file, the table inside)
+        self.assertEqual(A.REVISIONS[own["repo"]], own["revision"])
+        self.assertEqual(len(own["revision"]), 40)
+        self.assertEqual(m["gb_by_quant"]["Q4_K_M-zephel01"], -(-own["files"][0][1] // 10 ** 9))
+        self.assertEqual(sorted(m["quants"]), sorted([*m["files_by_quant"], *m["quant_repo"]]))
+        tables = set()
+        for q in m["files_by_quant"]:
+            (p1, s1, h1), (p2, s2, h2) = m["files_by_quant"][q]
+            self.assertEqual(p1, f"{q}/Agnes-3.1-Flash-NumaroQ-{q}-00001-of-00002.gguf")
+            self.assertEqual(p2, f"{q}/Agnes-3.1-Flash-NumaroQ-{q}-00002-of-00002.gguf")
+            self.assertEqual(m["gb_by_quant"].get(q, m["gb"]), -(-(s1 + s2) // 10 ** 9))
+            self.assertTrue(len(h1) == len(h2) == 64)
+            tables.add((s2, h2))
+        self.assertEqual(len(tables), 1)
+        self.assertIn("agnes31-flash", A.QWEN4_KEYS)
+        self.assertIn("agnes31-flash", A.QWEN4_MTP_IN_FILE)
+        self.assertEqual((A.AGNES31_MMPROJ["repo"], A.AGNES31_MMPROJ["revision"]), (m["repo"], m["revision"]))
+        self.assertNotEqual(A.AGNES31_MMPROJ["file"][2], A.QWEN4_MMPROJ["file"][2])
+
+    def test_agnes31_flash_drafts_with_its_own_mtp_block(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
+            cfg = Path(d) / "c.json"
+            gpus = [{"vram_gb": 32.0}]
+            a = Namespace(model="agnes31-flash", mtp=False, no_mtp=False, dflash=False, no_dflash=False, yes=True)
+            cfg.write_text("{}", encoding="utf-8")
+            self.assertTrue(A.mtp_q4_step(a, cfg, a.model, "Q4_K_M", "cuda", gpus))
+            self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {"STRATA_Q4X_MTP": "1"})
+            a.no_mtp = True   # (n-gram drafts then: Qwen4's DFlash 2 drafter is not fetched for it)
+            self.assertFalse(A.mtp_q4_step(a, cfg, a.model, "Q4_K_M", "cuda", gpus))
+            A.dflash_q4_step(a, Path(d), cfg, gpus, "cuda", "Q4_K_M")
+            self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {})
+
     def test_atomicchat_uncensored_pins_both_shards_and_merges_the_repair_lora(self):
         # (AtomicChat's Qwen4-35B-A3B-Uncensored: shard 1 + shard 2 (the n-gram table alone) at the repo's top level, a
         # pinned commit; the Repair LoRA merged into <quant>-repair/ unless --no-repair, which names the config apart)

@@ -1423,6 +1423,15 @@ n-grams.
     260.1 / 267.2, ~26 GB of VRAM; AD-IQ3_S 268.2 / 295.6, 262.4 / 265.0, ~23 GB; AD-IQ2_XXS 291.4 / 335.6,
     283.4 / 277.8, ~16 GB; AD-Q4_K_M 273.3 / 308.8, 258.4 / 271.1, ~28 GB. The same tokens with and without MTP (md5).
     Setup writes MTP.
+- **Agnes-AI's Agnes-3.1-Flash** ([Numaro/Agnes-3.1-Flash-NumaroQ-GGUF](https://huggingface.co/Numaro/Agnes-3.1-Flash-NumaroQ-GGUF), Apache-2.0;
+  `--model agnes31-flash`, v1.3.334): the same architecture with 48 layers, and its own image encoder (the repo's BF16 mmproj).
+  The default is Q4_K_M (26.0 GB, a 32 GB GPU); `--quant IQ3_S` (18.8 GB) for a 24 GB GPU, `IQ2_XXS` (11.9 GB) for 16 GB, each
+  with the same 11.5 GB n-gram table. RTX 5090, 32K, up to 512 greedy tokens, MTP drafts (tok/s, Japanese / chat / code / JSON /
+  rewriting a file): Q4_K_M 250-278 / 365 / 450 / 506 / 661; IQ3_S held to 24 GB 246-257 / 298 / 374 / 413 / 488; IQ2_XXS held to
+  16 GB 280-283 / 334 / 450 / 476 / 523. The same answers with and without MTP at Q4_K_M. KL to the Q8_0 (3 x 1,199 tokens): 0.031 /
+  0.071 / 0.335; IQ2_XXS picks another first token than the Q8_0 38% of the time in Japanese, so take IQ3_S where it fits. Pictures,
+  tool calls and Japanese checked on all three. `--quant Q4_K_M-zephel01` is [our own Q4_K_M](https://huggingface.co/zephel01/Agnes-3.1-Flash-GGUF) (38.9 GB with the table, a 32 GB
+  GPU), made with a mostly Japanese imatrix: KL 0.029, 266-292 / 349 / 469 / 494 / 625 tok/s, about equal to Numaro's. Qwen4's DFlash 2 drafter gave no gain and is not set up. Not run on an AMD GPU.
 - Sampling from the model card: temperature 1.0, top_p 0.95, top_k 20. The chat template's reasoning effort
   (`xhigh` / `high` / `low` / `off`) is passed through.
 
@@ -1587,6 +1596,7 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model qwen4-35b-gsq --download-model                   # ISTA-DASLab GSQ-RCO IQ3_XXS (15.5 GB) + the Q8_0 table (21.8 GB); --quant IQ2_S / IQ3_S
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL (unsloth's file + ja-clean's 13.0 GB written over it); --quant UD-IQ2_XXS
 ./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS (22.6 GB) + its table (12.8 GB), the Repair LoRA merged; --quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M, --no-repair
+./setup-deepseek.sh --model agnes31-flash --download-model                   # Agnes-3.1-Flash, Numaro's Q4_K_M (26.0 GB) + the table (11.5 GB); --quant IQ3_S / IQ2_XXS
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
