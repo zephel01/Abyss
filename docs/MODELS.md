@@ -456,7 +456,20 @@ Measured 2026-12-26 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, muc
   are with it, the KL without: its cost on this model is not measured. `STRATA_GLM_TAIL_SKIP=0` turns it off (slower).
 - Through the server: Japanese, a second turn, a tool call and its result, a math question with thinking on and off, a picture (text,
   colors, shapes, positions), needles in 5.6K / 14K / 24K tokens, two 9K conversations taking turns. The context is set to 65,536.
-- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. No drafts yet (the repo's DSpark file is not used).
+- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. No learned drafter in the checkpoint; adaptive n-gram/copy drafts work for Ling.
+
+#### FITQ 2.0 checkpoint (experimental)
+
+Abyss reads **BobClawblaw/Ling-3.3-flash-FITQ2-2.5bpw-dense4bpw** (snapshot `de9b009509b873cd9b6adf829a2f2c4d599c4897`, 171.82 GiB, experts 160.27 GiB, 142 shards): FITQ 2.0 rotated trellis weights — dense 579 `fq4` + 42 `plain8` + exact F32/BF16, and 68 x 512 routed experts all code 7 (`fq2p5`, 2.5 bpw, 4.71 MiB blob, rot 128). Pack files: `pack/{fitq.txt,dense.bin,index.txt,native_experts.txt,tokenizer/}`; no MTP/NextN in the checkpoint; `fitq-ling.gguf` in the snapshot root holds the exact tensors (including 334 BF16 vision records) but is not an mmproj.
+
+Measured 2026-12-31 on the same host (RTX 5090 32 GB, 183.7 GiB RAM, 262,144 context, engine `v1.3.330` with the FITQ 2.0 changes), ABBA against IQ2_M on port 8097:
+
+- **Memory:** `STRATA_GLM_RAM_GB=176`, `STRATA_GLM_RAM_RESIDENT=1`, `STRATA_GLM_POOL_GB=18.0`: VRAM pool 19.09 GiB / 4,148 slots (61/layer), pinned RAM tier 157.87 GiB / 34,288 slots; all 34,816 experts in VRAM or pinned RAM (`RAM-resident verified`), `disk evictions are OFF`, `disk 0.00 reads/tok` (also after a 32K prompt and a vision request).
+- **Speed (ABBA median, 2 runs/arm):** decode at 512 context (after a 543-token prompt) 34.84 tok/s against IQ2_M 32.30 (+7.9%), at 2K context (after 2,243 tokens) 20.09 against 22.63 (-11.2%); 9-probe decode median 22.7 tok/s (19.3-39.4). After the split-M prompt patch: prefill 4K / 16K / 32K 651 / 1143 / 1268 wall tok/s against IQ2_M 1016 / 2055 / 2297 (0.55-0.64x; the ABBA run on the pre-split-M engine was 424 / 527 / 548).
+- **Quality:** 9 probes 8/9, equal to IQ2_M (both miss the formal `fibo_code` check requiring literal `6765`; the generated `fib` code is the same). No KL/perplexity against llama.cpp or a float64 forward has been measured for this pack.
+- **Copy drafts:** a 397-token prompt asking to repeat 20 lines verbatim generated 367 tokens in 14.7 s = 25.0 tok/s with drafts against 16.9 s = 21.7 tok/s without (`STRATA_DS4_SPEC=0 STRATA_Q35_COPY_K=0`), 218/225 drafts accepted (96.9%). With the CPU lane off the greedy output is identical to the no-draft run (367-token copy, 193-token prose); math `1788 * 42 + 999` -> `76095`, normal prose ~17-18 tok/s. Verify windows cap Ling at 6 columns (5 drafts) and run Ling CSA layers on `fast_ling_csa` column by column.
+- **Vision:** on-demand `abyss-vision` with the standard `mmproj-Ling-3.3-flash-F16.gguf` (IQ2_M snapshot) and `"prep": "ling3vl"`; `/health` `images: true`; a 900x220 text image transcribed exactly in 4.6-5.0 s. `fitq-ling.gguf` itself lacks clip metadata and is BF16, so it is not passed as mmproj.
+- **Limits:** uniform code-7/rot-128 experts only (fail-closed on mixed codes), CUDA only, CPU lane needs AVX-VNNI (`fitq_cpu.cpp`, ~0.24 ms/expert vs ~0.17-0.21 ms PCIe), prompt CPU share off, no MTP/NextN weights (adaptive n-gram/copy drafts work by default). No `setup-deepseek.sh --model` entry yet: launch with `--glm-pack <snapshot>/pack`.
 
 ### MemT-1.0-Nano (beta, v1.3.204)
 

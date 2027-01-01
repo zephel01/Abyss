@@ -38,6 +38,7 @@ STRATA_ERNIE_DUMP  # src/core/ernie_fast_path.cu
 STRATA_ERNIE_GATE_BF16  # src/core/ernie_fast_path.cu
 STRATA_ERNIE_IDX  # src/core/ernie_fast_path.cu
 STRATA_ERNIE_IDX_DUMP  # src/core/ernie_fast_path.cu
+STRATA_FITQ_DENSE_ONLY  # include/strata/core/glm_model.hpp
 STRATA_FORCE_AVX2  # src/kernels/cpu/exl3_cpu.cpp
 STRATA_FORCE_NO_VNNI  # src/kernels/cpu/expert_layout.cpp
 STRATA_GDN_CONV_SERIAL  # src/prefill/kernels.cu
@@ -159,10 +160,10 @@ STRATA_GLM_PROFILE_WEIGHT  # src/core/glm_fast_path.cu
 STRATA_GLM_PROMOTE_FILL  # src/core/glm_fast_path.cu
 STRATA_GLM_PROMOTE_MARGIN  # src/core/glm_fast_path.cu
 STRATA_GLM_PROMOTE_MIN  # src/core/dsv4_verify.cu
+STRATA_GLM_RAM_CLASS_GB  # src/core/glm_fast_path.cu
 STRATA_GLM_RAM_EVICT  # src/core/glm_fast_path.cu
 STRATA_GLM_RAM_FREE  # src/core/glm_fast_path.cu
 STRATA_GLM_RAM_PROTECT  # src/core/glm_fast_path.cu
-STRATA_GLM_RAM_RESIDENT  # src/core/glm_fast_path.cu
 STRATA_GLM_RAM_SLACK  # src/core/glm_fast_path.cu
 STRATA_GLM_ROUTE_EARLY  # src/kernels/cuda/glm_fast.cu
 STRATA_GLM_ROUTE_LOG  # src/core/glm_fast_path.cu
@@ -227,6 +228,7 @@ STRATA_IQ_PREFETCH  # src/kernels/cpu/iq_avx512.cpp
 STRATA_KV_MAIN_OFF  # src/core/layer.cpp
 STRATA_KV_RING_OFF  # src/core/layer.cpp
 STRATA_KV_STAGE_OWN  # src/prefill/prefill.cpp
+STRATA_LING_DSPARK_PROF  # src/core/ling_dspark.cu
 STRATA_LING_PREFILL  # src/core/glm_prefill.cu
 STRATA_LING_TOPK  # src/core/glm_model.cu
 STRATA_MEMT_DUMP  # src/core/memt_path.cu
