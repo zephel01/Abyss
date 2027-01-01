@@ -299,7 +299,60 @@ static bool ram_thp() {
     return on;
 }
 
-static void* numa_pinned(size_t bytes) {
+// STRATA_GLM_PIN_PIECE_MB: register the RAM tier in pieces of about this many MB (0, the default: one range a
+// class, as before).  The driver refuses the I/O VA mapping of ONE registered range past ~130 GB on the 183 GB
+// RTX 5090 box (kernel log: NVRM osIovaMap status 0x59, "Failed to create a DMA mapping"), and tier_block_alloc
+// then quietly shrinks the tier 7/8 at a time; separate registrations of the same mmap add up past 155 GB there
+// (Maya's MAYA_GLM_PIN_PIECE_MB, same driver).  Pieces hold WHOLE slots: a host copy that starts in a slot and
+// covers it must not cross two registrations - the runtime refuses such a cudaMemcpyAsync with invalid argument.
+static size_t pin_piece_bytes(size_t stride) {
+    static const size_t want = [] {
+        const char* v = getenv("STRATA_GLM_PIN_PIECE_MB");
+        const long long mb = v != nullptr ? std::atoll(v) : 0;
+        return mb > 0 ? (size_t) mb << 20 : (size_t) 0;
+    }();
+    if (want == 0 || stride == 0) return want;
+    const size_t per = want / stride;
+    return (per > 0 ? per : 1) * stride;
+}
+
+// the tier's range registered in pieces (pin_piece_bytes() 0: one call); false: nothing is left registered
+static bool reg_pieces(void* p, size_t bytes, size_t stride) {
+    const size_t piece = pin_piece_bytes(stride);
+    if (piece == 0 || piece >= bytes) {
+        if (cudaHostRegister(p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) == cudaSuccess)
+            return true;
+        cudaGetLastError();
+        return false;
+    }
+    size_t off = 0;
+    for (; off < bytes; off += piece) {
+        const size_t len = bytes - off < piece ? bytes - off : piece;
+        if (cudaHostRegister((uint8_t*) p + off, len,
+                             cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
+            cudaGetLastError();
+            for (size_t u = 0; u < off; u += piece) cudaHostUnregister((uint8_t*) p + u);
+            cudaGetLastError();
+            std::fprintf(stderr, "glm fast: the RAM tier's piece at %.1f of %.1f GB did not register (%.0f MB pieces)\n",
+                         (double) off / 1073741824.0, (double) bytes / 1073741824.0,
+                         (double) piece / 1048576.0);
+            return false;
+        }
+    }
+    return true;
+}
+
+static void unreg_pieces(void* p, size_t bytes, size_t stride) {
+    const size_t piece = pin_piece_bytes(stride);
+    if (piece == 0 || piece >= bytes) {
+        cudaHostUnregister(p);
+        return;
+    }
+    for (size_t off = 0; off < bytes; off += piece) cudaHostUnregister((uint8_t*) p + off);
+    cudaGetLastError();
+}
+
+static void* numa_pinned(size_t bytes, size_t stride) {
 #ifdef __linux__
     const char* v = getenv("STRATA_GLM_NUMA");
     const auto nodes = numa_nodes();
@@ -411,8 +464,7 @@ static void* numa_pinned(size_t bytes) {
     // left fewer huge pages - the CPU lane read its experts 6-8% slower, 2-socket Xeon 6152)
     if ((nodes.size() >= 2 &&
          syscall(SYS_mbind, p, bytes, 3 /* MPOL_INTERLEAVE */, mask, (unsigned long) (sizeof mask * 8), 0u) != 0) ||
-        cudaHostRegister(p, bytes, cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
-        cudaGetLastError();
+        !reg_pieces(p, bytes, stride)) {
         munmap(p, bytes);
         return nullptr;
     }
@@ -435,9 +487,11 @@ static void* numa_pinned(size_t bytes) {
                 if (std::sscanf(line, "AnonHugePages: %lld kB", &huge_kb) == 1) break;
             std::fclose(sm);
         }
-        std::fprintf(stderr, "glm fast: RAM tier %.1f GB registered from an mmap, MADV_HUGEPAGE on %.1f GB of it; the "
+        std::fprintf(stderr, "glm fast: RAM tier %.1f GB registered from an mmap%s, MADV_HUGEPAGE on %.1f GB of it; the "
                              "process now holds %.1f GB in transparent huge pages (free 2 MB blocks before: %.1f GB)\n",
-                     (double) bytes / 1073741824.0, (double) thp_bytes / 1073741824.0, (double) huge_kb / 1048576.0,
+                     (double) bytes / 1073741824.0,
+                     pin_piece_bytes(stride) > 0 ? " in pieces" : "",
+                     (double) thp_bytes / 1073741824.0, (double) huge_kb / 1048576.0,
                      (double) huge_free / 1073741824.0);
     }
     return p;
@@ -525,9 +579,9 @@ static int64_t avail_ram_now() {
 #endif
 }
 
-static void numa_pinned_free(void* p, size_t bytes) {
+static void numa_pinned_free(void* p, size_t bytes, size_t stride) {
 #ifdef __linux__
-    cudaHostUnregister(p);
+    unreg_pieces(p, bytes, stride);
     munmap(p, bytes);
 #else
     (void) p;
@@ -564,10 +618,10 @@ static bool pin_alloc(void** p, size_t bytes, unsigned int flags) {
     return true;
 }
 // one RAM-tier block of n slots (numa_pinned's mmap + registration where that applies, else cudaHostAlloc)
-static void* tier_block_alloc(size_t bytes, bool try_numa, bool& registered) {
+static void* tier_block_alloc(size_t bytes, size_t stride, bool try_numa, bool& registered) {
     registered = false;
     if (!pin_cap_allows(bytes)) return nullptr;
-    void* p = try_numa ? numa_pinned(bytes) : nullptr;
+    void* p = try_numa ? numa_pinned(bytes, stride) : nullptr;
     if (p != nullptr) registered = true;
     else if (cudaHostAlloc(&p, bytes, cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();
@@ -576,9 +630,9 @@ static void* tier_block_alloc(size_t bytes, bool try_numa, bool& registered) {
     g_pin_counted += (int64_t) bytes;
     return p;
 }
-static void tier_block_free(void* p, size_t bytes, bool registered) {
+static void tier_block_free(void* p, size_t bytes, size_t stride, bool registered) {
     if (p == nullptr) return;
-    if (registered) numa_pinned_free(p, bytes);
+    if (registered) numa_pinned_free(p, bytes, stride);
     else cudaFreeHost(p);
     g_pin_counted -= (int64_t) bytes;
 }
@@ -2424,7 +2478,7 @@ bool Glm5Model::fast_setup(std::string& err) {
 #endif
             cls_least[c] = least;
             while (n >= least) {   // (over every socket: numa_pinned)
-                if ((p = tier_block_alloc((size_t) n * R.stride, tier_numa, R.registered)) != nullptr) break;
+                if ((p = tier_block_alloc((size_t) n * R.stride, R.stride, tier_numa, R.registered)) != nullptr) break;
                 n = (n > least && n * 7 / 8 < least) ? least : n * 7 / 8;
             }
             if (p == nullptr) {
@@ -2476,13 +2530,13 @@ bool Glm5Model::fast_setup(std::string& err) {
                 auto& R = F->rc[(size_t) best];
                 const int64_t back = std::min<int64_t>(R.n - cls_least[(size_t) best],
                                                        (int64_t) ((kPinSpare + kPinSpare / 4) / R.stride) + 1);
-                tier_block_free(R.base, (size_t) R.n * R.stride, R.registered);
+                tier_block_free(R.base, (size_t) R.n * R.stride, R.stride, R.registered);
                 F->ram_bytes -= (size_t) R.n * R.stride;
                 R.base = nullptr;
                 int64_t n = R.n - back;
                 void* p = nullptr;
                 while (n >= cls_least[(size_t) best]) {
-                    if ((p = tier_block_alloc((size_t) n * R.stride, tier_numa, R.registered)) != nullptr) break;
+                    if ((p = tier_block_alloc((size_t) n * R.stride, R.stride, tier_numa, R.registered)) != nullptr) break;
                     n = (n > cls_least[(size_t) best] && n * 7 / 8 < cls_least[(size_t) best])
                             ? cls_least[(size_t) best] : n * 7 / 8;
                 }
@@ -5826,7 +5880,7 @@ void Glm5Model::fast_destroy() {
         F->igpu_unreg = nullptr;
     }
 #endif
-    for (auto& R : F->rc) tier_block_free(R.base, (size_t) R.n * R.stride, R.registered);
+    for (auto& R : F->rc) tier_block_free(R.base, (size_t) R.n * R.stride, R.stride, R.registered);
     for (auto& d : F->draining) cudaEventDestroy(d.ev);
     for (auto& m : F->bg) cudaEventDestroy(m.ev);
     for (auto e : F->ev_free) cudaEventDestroy(e);
