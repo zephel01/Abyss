@@ -228,7 +228,6 @@ STRATA_IQ_PREFETCH  # src/kernels/cpu/iq_avx512.cpp
 STRATA_KV_MAIN_OFF  # src/core/layer.cpp
 STRATA_KV_RING_OFF  # src/core/layer.cpp
 STRATA_KV_STAGE_OWN  # src/prefill/prefill.cpp
-STRATA_LING_DSPARK_PROF  # src/core/ling_dspark.cu
 STRATA_LING_PREFILL  # src/core/glm_prefill.cu
 STRATA_LING_TOPK  # src/core/glm_model.cu
 STRATA_MEMT_DUMP  # src/core/memt_path.cu
