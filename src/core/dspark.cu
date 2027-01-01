@@ -333,9 +333,12 @@ bool Glm5Model::dspark_load(std::string& err) {
     const auto find = [&](const std::string& n, int type, std::initializer_list<uint64_t> shape) -> const strata::TensorInfo* {
         const strata::TensorInfo* t = G.find(n);
         if (t == nullptr) { if (why.empty()) why = n + " missing"; return nullptr; }
-        bool ok = (type < 0 || (int) t->type == type) && t->shape.size() == shape.size();
+        bool ok = (type < 0 || (int) t->type == type) && t->shape.size() >= shape.size();
         size_t i = 0;
         for (uint64_t d : shape) ok = ok && t->shape[i++] == d;
+        // trailing unit dims: Lucebox's MXFP4-Q8 drafter stores the confidence row as [5376,1], its Q2K-Q4K
+        // build as [5376] - the bytes are the same 5376 F16 values, so the loader takes either.
+        for (; i < t->shape.size(); ++i) ok = ok && t->shape[i] == 1;
         if (!ok && why.empty()) why = n + " has another type or shape";
         return ok ? t : nullptr;
     };
