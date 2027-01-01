@@ -17,6 +17,7 @@
 // Invariant: mapped KV + mapped elastic weight pieces <= the caches' full size, so the KV can always reach the context.
 // Where the API is missing (HIP, a device without it), a split across GPUs, unified memory or --kv-elastic 0: the
 // caches are one cudaMalloc as before (fixed).
+#include "strata/clear_now.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 
@@ -263,7 +264,7 @@ bool Glm5Model::ekv_kv_setup(const std::vector<size_t>& rows, std::vector<void*>
     ekv_ = E;
     if (E->side_size > 0 &&
         (!E->map_piece(E->kv_va, E->side_off, E->side_size, E->side_ch) ||
-         cudaMemset((void*) (E->kv_va + E->side_off), 0, E->side_size) != cudaSuccess)) {
+         strata::clear_now((void*) (E->kv_va + E->side_off), 0, E->side_size) != cudaSuccess)) {
         cudaGetLastError();
         ekv_destroy();
         return fixed("the buffer beside the caches did not map");
@@ -308,7 +309,7 @@ bool Glm5Model::ekv_kv_map(int64_t tokens, std::string& err) {
             const size_t at = R.mapped;
             R.mapped = to;
             E->kv_mapped += piece;
-            if (cudaMemset((void*) (E->kv_va + R.off + at), 0, piece) != cudaSuccess) {
+            if (strata::clear_now((void*) (E->kv_va + R.off + at), 0, piece) != cudaSuccess) {
                 cudaGetLastError();
                 err = "the KV cache's new rows did not clear";
                 return false;
@@ -396,7 +397,7 @@ bool Glm5Model::ekv_pool_layout(std::vector<int>& slots, const std::vector<size_
             ok = E->map_piece(E->p_va + L.off, at, E->gran, L.ch);
             L.mapped = at + E->gran;
         }
-        if (ok && zero) ok = cudaMemset((void*) (E->p_va + L.off), 0, L.mapped) == cudaSuccess;
+        if (ok && zero) ok = strata::clear_now((void*) (E->p_va + L.off), 0, L.mapped) == cudaSuccess;
     }
     if (!ok) {
         cudaGetLastError();
@@ -484,7 +485,7 @@ bool Glm5Model::ekv_pool_ranks(int r, std::string& err) {
         const size_t want = L.extent(E->gran, r);
         for (size_t at = L.mapped; ok && at < want; at += E->gran) {
             ok = E->map_piece(E->p_va + L.off, at, E->gran, L.ch);
-            if (ok && E->zero_pool) ok = cudaMemset((void*) (E->p_va + L.off + at), 0, E->gran) == cudaSuccess;
+            if (ok && E->zero_pool) ok = strata::clear_now((void*) (E->p_va + L.off + at), 0, E->gran) == cudaSuccess;
             if (ok) L.mapped = at + E->gran;
         }
         if (!ok) break;

@@ -9,8 +9,10 @@ was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.
 
 ## Unreleased
 
+- **AMD: a long prompt could be read wrongly (Qwen4-35B-A3B and the other MoE models with the same prompt attention; since v1.3.329).** When a prompt longer than any before came, the attention's scratch was cleared without waiting, and the late clear could wipe values already written: another answer at each start.
+  Found on an R9700, where waiting for that clear gave the same answer every time at the same reading speed. The clear now waits, and so does every other clear on AMD and those on NVIDIA that run while the model is in use (GLM's growing KV cache among them); no wrong answer was seen on NVIDIA.
 - `STRATA_DETERMINISTIC=1` now also stops three choices that still followed measured times: on AMD the kernels for a prompt's experts (`STRATA_HIP_EXPERTS=auto`) and for the dense FFN, and the length of the repeats' drafts.
-  Found while looking for why Qwen4-35B-A3B UD-Q4_K_XL can answer differently from start to start on an R9700; whether this is the cause is not checked there yet. Compiles with ROCm; RTX 5090: the same answers.
+  Compiles with ROCm; RTX 5090: the same answers.
 
 ## v1.3.334 - 2027-01-01
 

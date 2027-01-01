@@ -5,6 +5,7 @@
 // from ggml-common.h.  Every reduction below is parallel, so the summation ORDER differs from the
 // serial reference kernels - the values agree to float rounding, which the fast-vs-reference check in
 // glm_pack_test pins on the real model.
+#include "strata/clear_now.hpp"
 #include "strata/kernels/glm_fast.hpp"
 #include "strata/core/knobs.hpp"
 #include "strata/kernels/token_ban.hpp"
@@ -8339,7 +8340,7 @@ static unsigned int* argmax_cols_scratch() {
         const size_t bytes = (size_t) kAmCols * (2 * kAmBlocks + 4) * 4;
         unsigned int* p = nullptr;
         if (cudaMalloc(&p, bytes) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
-        cudaMemset(p, 0, bytes);
+        strata::clear_now(p, 0, bytes);
         buf[dev] = p;
     }
     return buf[dev];

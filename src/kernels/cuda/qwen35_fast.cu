@@ -15,6 +15,7 @@
 #pragma pop_macro("__shfl_up_sync")
 #pragma pop_macro("__shfl_sync")
 #endif
+#include "strata/clear_now.hpp"
 #include "strata/kernels/qwen35_fast.hpp"
 #include "gdn_tc.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -3385,7 +3386,7 @@ void attn_prompt(const float* q, const uint16_t* kc, const uint16_t* vc, int n_h
             caps[dev] = 0;
             if (cudaMalloc(&q16g, need * sizeof(wh16)) == cudaSuccess) {
                 caps[dev] = need;
-                cudaMemset(q16g, 0, need * sizeof(wh16));
+                strata::clear_now(q16g, 0, need * sizeof(wh16));
             } else {
                 q16g = nullptr;
                 cudaGetLastError();
@@ -3541,7 +3542,7 @@ bool top_prob_m(const float* logits, int n, const int* tok, const float* mx, flo
     if (buf[dev] == nullptr) {
         float* p = nullptr;
         if (cudaMalloc(&p, 64) != cudaSuccess) { (void) cudaGetLastError(); return false; }
-        cudaMemset(p, 0, 64);
+        strata::clear_now(p, 0, 64);
         buf[dev] = p;
     }
     top_prob_m_kernel<<<8, 256, 0, s>>>(logits, n, tok, mx, out, buf[dev], (unsigned int*) (buf[dev] + 8));

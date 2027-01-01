@@ -16,6 +16,7 @@
 // rounding (FP16 activations instead of q8_1), as between llama.cpp's batched and one-token paths.  The prompt's
 // routing also feeds the expert tiers' LFU counts, so the decode that follows starts from this conversation's
 // experts.  STRATA_GLM_NO_PREFILL=1 keeps the token-at-a-time prompt (A/B).
+#include "strata/clear_now.hpp"
 #include "glm_fast_state.hpp"
 #include "glm_pool_pin.hpp"
 #include "strata/kernels/fp4_sparse_down.hpp"
@@ -2563,7 +2564,7 @@ bool Glm5Model::vision_reclaim(std::string& err) {
         err = "the pool's tail is not free yet";
         return false;
     }
-    if (F->nv_guard > 0) cudaMemset(F->xpool, 0, F->xpool_bytes + F->nv_guard);   // (NVFP4: see kNvGuard)
+    if (F->nv_guard > 0) strata::clear_now(F->xpool, 0, F->xpool_bytes + F->nv_guard);   // (NVFP4: see kNvGuard)
     uint8_t* b = F->xpool;
     for (int il = l0_; il < lt_; ++il) {
         if (!F->L[(size_t) il].moe) continue;

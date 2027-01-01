@@ -86,7 +86,7 @@
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
 #define cudaMemcpyKind hipMemcpyKind   // (glm_fast_state.hpp's paced background copies, since v1.3.28 - issue #2)
-#define cudaMemset hipMemset
+#define cudaMemset(...) (::strata::hip_compat::memset_wait(__VA_ARGS__))   // (see strata/clear_now.hpp)
 #define cudaMemsetAsync hipMemsetAsync
 #define cudaPeekAtLastError hipPeekAtLastError
 #define cudaRuntimeGetVersion hipRuntimeGetVersion
@@ -113,6 +113,10 @@ namespace strata::hip_compat {
 template <typename T>
 inline hipError_t malloc_host(T** pointer, size_t bytes) {
     return hipHostMalloc(reinterpret_cast<void**>(pointer), bytes, hipHostMallocDefault);
+}
+inline hipError_t memset_wait(void* p, int value, size_t bytes) {
+    const hipError_t e = hipMemset(p, value, bytes);
+    return e != hipSuccess ? e : hipStreamSynchronize(nullptr);
 }
 }  // namespace strata::hip_compat
 

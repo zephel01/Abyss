@@ -20,6 +20,7 @@
 // STRATA_DS32_DENSE=1 (a check / timing): every position attended past top_k too (the indexer's keys still written).
 // Dumps (GLM_CB_DIR, with the loop's inp_embd / l_out / attn_norm ...): mla_lat / mla_q (before the rope) / mla_out (the
 // mixer) per layer; past top_k also dsa_score-<il> / dsa_sel-<il>.
+#include "strata/clear_now.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/ds32_fast.hpp"
@@ -275,7 +276,7 @@ bool Glm5Model::ds32_alloc(std::string& err) {
             return false;
         }
         if (own) ds32_owned_.push_back(r);
-        cudaMemset(r, 0, one * (size_t) g.gl_n());
+        strata::clear_now(r, 0, one * (size_t) g.gl_n());
         ds32_ring_.assign((size_t) g.gl_n(), nullptr);
         for (int i = 0; i < g.gl_n(); ++i) {
             const uintptr_t b0 = (uintptr_t) r + one * (size_t) i, k0 = (uintptr_t) fast_->L[(size_t) (g.gl_lo + i)].kc;

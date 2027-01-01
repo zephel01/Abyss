@@ -17,6 +17,7 @@
 //            + exp_probs_b, 8 of 128, SITU), its post conv, h += it
 // The head: the depth attention over the blocks + h with output_res_query, output_norm.  The math follows the model's
 // definition as llama.cpp's src/models/inkling2.cpp / inkling2-loop.cpp read it; the kernels are kernels/inkling_fast.cu.
+#include "strata/clear_now.hpp"
 #include "glm_fast_state.hpp"
 #include "strata/core/glm_model.hpp"
 #include "strata/kernels/glm_fast.hpp"
@@ -1354,7 +1355,7 @@ bool Glm5Model::ink_batch_step(const int* lanes, const int32_t* toks, int n, std
             err = "inkling batch: the batch table did not allocate";
             return false;
         }
-        cudaMemset(K->bt_d, 0, b);
+        strata::clear_now(K->bt_d, 0, b);
         std::memset(K->bt_h, 0, b);
         uint8_t* d = (uint8_t*) K->bt_d;
         K->bt_pos = (int64_t*) d;
@@ -1436,7 +1437,7 @@ bool Glm5Model::ink_window(const std::vector<int32_t>& toks, int64_t p0, const I
             err = "inkling verify: the window's buffers (" + std::to_string(bytes >> 20) + " MB)";
             return false;
         }
-        cudaMemset(W->base, 0, bytes);
+        strata::clear_now(W->base, 0, bytes);
         uint8_t* at = (uint8_t*) W->base;
         const auto take = [&](size_t b) { uint8_t* p = at; at += ink_al(b); return p; };
         for (int i = 0; i < Ink::kBufs; ++i) W->hb[i] = (float*) take((size_t) TM * E * 4);

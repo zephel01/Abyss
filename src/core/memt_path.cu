@@ -10,6 +10,7 @@
 // The projections run in FP32 on the BF16 weights (the GEMV's BF16 rows with the float input; the prompt path's
 // FP32 GEMM on rows widened to FP32).  With the memory off (memt_use(false), the default) nothing runs: the backbone
 // alone, the same bits as without these weights.
+#include "strata/clear_now.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -118,8 +119,8 @@ bool Glm5Model::memt_alloc(std::string& err) {
     const size_t sb = (size_t) M->n * M->per * sizeof(float);
     if (g.memt_qrank == 0) {   // (Nano: the states in VRAM for the session, 2 x 40 MiB)
         if (!ck(cudaMalloc(&M->S, sb), "the state", err) || !ck(cudaMalloc(&M->Sw, sb), "the write state", err)) return false;
-        cudaMemset(M->S, 0, sb);
-        cudaMemset(M->Sw, 0, sb);
+        strata::clear_now(M->S, 0, sb);
+        strata::clear_now(M->Sw, 0, sb);
     }
     if (g.memt_qrank > 0) {   // Flash: q g k v b w f [W] each, the split read's parts; the latents and their q8_1
         const size_t L = (size_t) g.memt_qrank + 2 * (size_t) g.memt_groups * g.memt_kvrank + 4 * (size_t) g.memt_grank;
@@ -207,7 +208,7 @@ static bool memt4_upload16(Memt* M, cudaStream_t s, std::string& err) {
     for (int i = 0; i < M->n; ++i) {
         uint16_t* d = M->l4[(size_t) i].s16;
         if (M->Sh.empty()) {
-            if (!ck(cudaMemset(d, 0, M->per * 2), "zero", err)) return false;
+            if (!ck(strata::clear_now(d, 0, M->per * 2), "zero", err)) return false;
             continue;
         }
         b.resize(M->per);
@@ -238,7 +239,7 @@ bool Glm5Model::memt_set(const float* host, std::string& err) {
         return memt4_upload16(M, fast_->cs, err);
     }
     if (!ck(cudaStreamSynchronize(fast_->cs), "sync", err)) return false;
-    if (host == nullptr) return ck(cudaMemset(M->S, 0, memt_state_floats() * sizeof(float)), "zero", err);
+    if (host == nullptr) return ck(strata::clear_now(M->S, 0, memt_state_floats() * sizeof(float)), "zero", err);
     return ck(cudaMemcpy(M->S, host, memt_state_floats() * sizeof(float), cudaMemcpyHostToDevice), "upload", err);
 }
 
@@ -650,7 +651,7 @@ bool Glm5Model::memt4_commit(const std::vector<int32_t>& ids, bool document, std
     bool ok = true;
     for (int i = 0; ok && i < M->n; ++i) {
         float* d = M->l4[(size_t) i].sw;
-        ok = M->Sh.empty() ? ck(cudaMemset(d, 0, M->per * 4), "zero", err)
+        ok = M->Sh.empty() ? ck(strata::clear_now(d, 0, M->per * 4), "zero", err)
                            : ck(cudaMemcpy(d, M->Sh.data() + (size_t) i * M->per, M->per * 4, cudaMemcpyHostToDevice),
                                 "the write state's upload", err);
     }
