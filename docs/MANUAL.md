@@ -2658,7 +2658,7 @@ XingChen-AGI's [Xing4.1-Flash](https://huggingface.co/XingChen-AGI/Xing4.1-Flash
 - `32G128G` (116.8 GB, IQ3_XXS experts): quality, for a 32 GB GPU + 128 GB RAM.
 
 Everything but the routed experts is Q8_0. Measured on an RTX 5090 + 192 GB of DDR5-5200; the numbers are in [MODELS](MODELS.md#xing41-flash-beta). Sampling, thinking on / off and the limits
-(one GPU, NVIDIA only, one conversation, text only, no tool calls, a 32K context, `STRATA_DS32_MTP=1` opt-in) are Xing4.1-Preview's.
+(one GPU, NVIDIA only, one conversation, text and tool calls only, a 32K context, `STRATA_DS32_MTP=1` opt-in) are Xing4.1-Preview's.
 
 ## Xing4.1-Preview (beta)
 
@@ -2684,8 +2684,9 @@ decode 16.7 tok/s, the prompt 1,226 tok/s. Checked against a float64 reference o
 Japanese and code prompts (token path and prompt path). The context is 32K because that is what this beta was checked
 at; longer contexts load, but each of the 45 MLA layers keeps its cache in VRAM (128K takes about 6 GB more than 32K,
 which the experts lose). Not yet: the MTP drafter (the MTP layer is in the file - IQ4_XS experts, the rest Q8_0 - but
-the pack leaves it out), tool calls (the model's `<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>`
-form is not read into OpenAI / Anthropic calls yet), conversation slots (one conversation at a time), images, AMD (HIP).
+the pack leaves it out), conversation slots (one conversation at a time), images, AMD (HIP). Tool calls (the model's
+`<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>` form) come back as OpenAI / Anthropic tool calls
+from v1.3.333 on.
 
 **What it is for.** XingChen-AGI builds Xing4.1-Preview for agentic coding and long agent tasks. Its card (the maker's
 own runs) reports SWE-Bench Pro V2 (Hard51) 74.5 against DeepSeek-V4-Flash-0731's 60.8 and GLM-5.3-Flash's 72.7,

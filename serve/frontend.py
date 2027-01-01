@@ -970,6 +970,17 @@ CALL_END = "</tool_call>"
 FUNC_START = "<function="                       # Qwen's form: <function=NAME><parameter=P>V</parameter>...</function>
 ARG_KEY, ARG_KEY_END = "<arg_key>", "</arg_key>"   # GLM's form: NAME<arg_key>K</arg_key><arg_value>V</arg_value>...
 ARG_VAL, ARG_VAL_END = "<arg_value>", "</arg_value>"
+# ... and the same form in Xing4.1's spelling (NAME<param_key>K</param_key><param_value>V</param_value>..., its tags
+# ordinary text in its vocabulary): a call is read in the spelling its first argument opens with
+ARG_TAGS = ((ARG_KEY, ARG_KEY_END, ARG_VAL, ARG_VAL_END),
+            ("<param_key>", "</param_key>", "<param_value>", "</param_value>"))
+
+
+def _arg_tags(rest: str):
+    """The argument tags of GLM's form that `rest` opens with (ARG_TAGS), or None."""
+    return next((t for t in ARG_TAGS if rest.startswith(t[0])), None)
+
+
 # DeepSeek V4's DSML form: one block holds every call of the turn -
 #   <｜DSML｜tool_calls>
 #   <｜DSML｜invoke name="NAME">
@@ -1371,30 +1382,33 @@ def _close_prefix(s: str) -> bool:
 
 def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
     """A call body -> ToolCall, in GLM's form (`NAME<arg_key>K</arg_key><arg_value>V</arg_value>...`, what GLM-5.x
-    writes: issue #5) or Qwen's (`<function=NAME>\\n<parameter=P>\\nVALUE\\n</parameter>...</function>`).  Values are
-    JSON-decoded when the tool's schema says the parameter is not a string (or, without a schema, when they parse as
-    JSON objects/arrays/numbers/booleans)."""
+    writes: issue #5; Xing4.1 with <param_key> / <param_value>) or Qwen's
+    (`<function=NAME>\\n<parameter=P>\\nVALUE\\n</parameter>...</function>`).  Values are JSON-decoded when
+    the tool's schema says the parameter is not a string (or, without a schema, when they parse as JSON
+    objects/arrays/numbers/booleans)."""
     body = body.strip()
     props = ((schema or {}).get("parameters") or {}).get("properties") or {}
     if not body.startswith(FUNC_START):
         name = call_name(body)
         rest = body[len(body.split("<", 1)[0]):]
-        if not name or not (rest == "" or rest.lstrip().startswith(ARG_KEY)):
+        tags = _arg_tags(rest.lstrip())
+        if not name or not (rest == "" or tags):
             raise ValueError("malformed tool call: " + body[:80])
         args = {}
-        while ARG_KEY in rest:
-            rest = rest[rest.index(ARG_KEY) + len(ARG_KEY):]
-            end = rest.find(ARG_KEY_END)
+        key_open, key_end, val_open, val_end = tags or ARG_TAGS[0]
+        while key_open in rest:
+            rest = rest[rest.index(key_open) + len(key_open):]
+            end = rest.find(key_end)
             if end < 0:
                 raise ValueError("malformed tool call: " + body[:80])
-            key, rest = rest[:end].strip(), rest[end + len(ARG_KEY_END):]
-            v0 = rest.find(ARG_VAL)
+            key, rest = rest[:end].strip(), rest[end + len(key_end):]
+            v0 = rest.find(val_open)
             if v0 < 0 or rest[:v0].strip():
                 raise ValueError("malformed tool call: " + body[:80])
-            rest = rest[v0 + len(ARG_VAL):]
-            end = rest.find(ARG_VAL_END)
+            rest = rest[v0 + len(val_open):]
+            end = rest.find(val_end)
             value = rest[:end] if end >= 0 else rest
-            rest = rest[end + len(ARG_VAL_END):] if end >= 0 else ""
+            rest = rest[end + len(val_end):] if end >= 0 else ""
             args[key] = _arg_value(value, _declared_types(props.get(key)))
         return ToolCall(name=name, arguments=args)
     if ">" not in body:
@@ -2454,22 +2468,24 @@ class OutputParser:
                         self.ss = "done"
                         return out
                     take(b)
-                    self.glm, self.vend, self.ss = True, ARG_VAL_END, "between"
+                    self.glm, self.ss = True, "between"
             elif self.ss == "between" and self.glm:
                 stripped = rest.lstrip()
-                if not stripped.startswith(ARG_KEY):
+                tags = _arg_tags(stripped)
+                if tags is None:
                     return out          # the next pair still arriving (or the call's end: the caller closes it)
-                k1 = stripped.find(ARG_KEY_END)
+                key_open, key_end, val_open, self.vend = tags
+                k1 = stripped.find(key_end)
                 if k1 < 0:
                     return out
-                after = stripped[k1 + len(ARG_KEY_END):]
+                after = stripped[k1 + len(key_end):]
                 v0 = len(after) - len(after.lstrip())
-                if not after[v0:].startswith(ARG_VAL):
+                if not after[v0:].startswith(val_open):
                     return out
-                pname = stripped[len(ARG_KEY):k1].strip()
+                pname = stripped[len(key_open):k1].strip()
                 args(("" if self.sfirst else ",") + json.dumps(pname) + ":")
                 self.sfirst = False
-                take((len(rest) - len(stripped)) + k1 + len(ARG_KEY_END) + v0 + len(ARG_VAL))
+                take((len(rest) - len(stripped)) + k1 + len(key_end) + v0 + len(val_open))
                 if _is_string(self.sdeclared.get(pname)):
                     args('"')
                     self.ss, self.sval_started = "str", True     # GLM's values are written as they are

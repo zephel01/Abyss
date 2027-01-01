@@ -7,6 +7,13 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.333 - 2027-01-01
+
+**Tool calls for Xing4.1-Flash and Xing4.1-Preview.**
+
+- **Xing4.1 writes a call's arguments as `<param_key>` / `<param_value>`**, where the server read only GLM's `<arg_key>` / `<arg_value>`: the call arrived with its name and an empty `{}`. Both spellings are read now, whole and streamed, and a required or
+  named tool opens in Xing's form. Checked with both sizes of Xing4.1-Flash and with Xing4.1-Preview on an RTX 5090: two calls in a turn, results handed back, arrays and numbers, streaming, `tool_choice`. Only `serve/` changed; the GGUFs stay as they are.
+
 ## v1.3.332 - 2027-01-01
 
 **Xing4.1-Flash runs, with our own GGUFs in two sizes.**

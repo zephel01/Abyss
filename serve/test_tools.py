@@ -126,6 +126,23 @@ class GlmCalls(unittest.TestCase):
             self.assertEqual([c.name for c in got], ["get_weather", "bash"], pieces)
             self.assertEqual(got[1].arguments, {"command": "date"})
 
+    def test_xing_spelling(self):
+        """Xing4.1 writes GLM's form with <param_key> / <param_value>: every argument was lost (an empty {})."""
+        xing = GLM.replace("arg_key", "param_key").replace("arg_value", "param_value")
+        c = parse_tool_call(xing[len("<tool_call>"):-len("</tool_call>")], TOOLS[0])
+        self.assertEqual((c.name, c.arguments), ("get_weather", GLM_ARGS))
+        two = xing + "<tool_call>bash<param_key>command</param_key><param_value>echo '<arg_key>'\n</param_value></tool_call>"
+        for pieces in (None, 1, 3, 7):
+            ev = run(two, pieces)
+            got = calls(ev)
+            self.assertEqual([(c.name, c.arguments) for c in got],
+                             [("get_weather", GLM_ARGS), ("bash", {"command": "echo '<arg_key>'\n"})], pieces)
+            for c in got:                                                   # the streamed pieces add up to the same
+                streamed = "".join(e.text for e in ev if e.kind == "tool_args" and e.call.id == c.id)
+                self.assertEqual(json.loads(streamed), c.arguments, pieces)
+        with self.assertRaises(ValueError):                                 # one call, one spelling
+            parse_tool_call("f<param_key>a</param_key><arg_value>1</arg_value>")
+
     def test_qwen_form_still_works(self):
         for pieces in (None, 1, 5):
             ev = run(QWEN, pieces)

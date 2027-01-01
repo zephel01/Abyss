@@ -2532,7 +2532,7 @@ XingChen-AGI の [Xing4.1-Flash](https://huggingface.co/XingChen-AGI/Xing4.1-Fla
 - `32G128G`（116.8 GB、エキスパートは IQ3_XXS）: 精度優先。GPU 32 GB + RAM 128 GB 向け。
 
 routed エキスパート以外はすべて Q8_0 です。RTX 5090 + DDR5-5200 192 GB で計測しました。数値は [MODELS](MODELS.ja.md#xing41-flashベータ) にあります。サンプリング、思考のオン／オフ、制限
-（GPU 1 枚、NVIDIA のみ、会話は 1 つずつ、テキストのみ、ツール呼び出しなし、文脈 32K、`STRATA_DS32_MTP=1` は希望するときだけ）は Xing4.1-Preview と同じです。
+（GPU 1 枚、NVIDIA のみ、会話は 1 つずつ、テキストとツール呼び出しのみ、文脈 32K、`STRATA_DS32_MTP=1` は希望するときだけ）は Xing4.1-Preview と同じです。
 
 ## Xing4.1-Preview（ベータ）
 
@@ -2556,9 +2556,9 @@ low / high / max はどれも同じように考えます。ターンの終わり
 書いた参照と比べて KL 0.00017（英語・日本語・コードのプロンプト。トークン経路もプロンプト経路も）。文脈を 32K にしているのは、
 このベータで確かめたのがそこまでだからです。もっと長くても読み込めますが、MLA の 45 層それぞれがキャッシュを VRAM に持つので、
 128K では 32K より約 6 GB 多く使い、その分エキスパートが VRAM から外れます。まだのもの: MTP ドラフター（MTP 層はファイルに
-入っています。エキスパートは IQ4_XS、ほかは Q8_0。ただしパックには入れません）、ツール呼び出し（モデルの
-`<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>` の形を、まだ OpenAI / Anthropic のツール呼び出しとして
-読めません）、会話のスロット（一度に 1 つの会話）、画像、AMD（HIP）。
+入っています。エキスパートは IQ4_XS、ほかは Q8_0。ただしパックには入れません）、会話のスロット（一度に 1 つの会話）、画像、AMD（HIP）。ツール呼び出し（モデルの
+`<tool_call>NAME<param_key>..</param_key><param_value>..</param_value>` の形）は、v1.3.333 から OpenAI / Anthropic の
+ツール呼び出しとして返ります。
 
 **向いている使い方。** XingChen-AGI は Xing4.1-Preview を、エージェントでのコーディングと長いエージェント作業向けに作っています。
 モデルカード（作り手自身の計測）では、SWE-Bench Pro V2（Hard51）が 74.5（DeepSeek-V4-Flash-0731 は 60.8、GLM-5.3-Flash は

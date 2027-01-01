@@ -2894,7 +2894,8 @@ class Service:
         elif force is not None and tools:
             # GLM's form opens with the tool's name, Qwen's with <function=NAME>
             hy4_calls = "<tool_call{}>" in self.template.source and bool(getattr(self, "tag_text", None))
-            glm_calls = "<arg_key>" in self.template.source or hy4_calls
+            glm_calls = ("<arg_key>" in self.template.source or "<param_key>" in self.template.source or   # (Xing4.1)
+                         hy4_calls)
             prefill = CALL_START + (force if glm_calls else "\n" + (f"<function={force}>\n" if force else ""))
             # (Hy4-flash: its own spelling in the prompt, GLM's for the parser - see tag_text)
             prompt += "<tool_calls:opensource><tool_call:opensource>" + force if hy4_calls else prefill
