@@ -7,12 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
-## Unreleased
+## v1.3.335 - 2027-01-01
 
-- **AMD: a long prompt could be read wrongly (Qwen4-35B-A3B and the other MoE models with the same prompt attention; since v1.3.329).** When a prompt longer than any before came, the attention's scratch was cleared without waiting, and the late clear could wipe values already written: another answer at each start.
-  Found on an R9700, where waiting for that clear gave the same answer every time at the same reading speed. The clear now waits, and so does every other clear on AMD and those on NVIDIA that run while the model is in use (GLM's growing KV cache among them); no wrong answer was seen on NVIDIA.
-- `STRATA_DETERMINISTIC=1` now also stops three choices that still followed measured times: on AMD the kernels for a prompt's experts (`STRATA_HIP_EXPERTS=auto`) and for the dense FFN, and the length of the repeats' drafts.
-  Compiles with ROCm; RTX 5090: the same answers.
+**AMD: long prompts could be read wrongly since v1.3.329 - please update.**
+
+- **Qwen4-35B-A3B and MiniCPM-o 5.5 on an AMD GPU gave another answer to the same long prompt at each start** (seen with about 6,500 tokens; v1.3.329 to v1.3.334, normal settings too). When a prompt longer than any before came, the attention's scratch was cleared without waiting, and the late clear could wipe values already written: part of the input was lost, not a rounding difference. Other MoE models with the same prompt attention can be affected too (not checked).
+  Checked on an R9700: Qwen4-35B-A3B UD-Q4_K_XL now answers the same in 4 of 4 starts (before: 4 different answers); reading 5,264-5,287 tok/s against 5,261-5,454 before, writing 141 tok/s.
+- MiniCPM-o 5.5 can still word a long answer differently from start to start with the normal settings: most likely the expert usage it learns from each answer changes the order of sums. `STRATA_DETERMINISTIC=1` or `STRATA_GLM_PREFILL_WINDOW=0` gives the same answer every time (3 of 3 starts each).
+- Every clear on AMD now waits, and so do those on NVIDIA that run while the model is in use (GLM's growing KV cache among them). No wrong answer was seen on NVIDIA; Qwen4-35B-A3B and Qwen3.8-27B answer as before.
+- `STRATA_DETERMINISTIC=1` also stops three choices that still followed measured times: on AMD the kernels for a prompt's experts (`STRATA_HIP_EXPERTS=auto`) and for the dense FFN, and the length of the repeats' drafts. On the R9700 a short MiniCPM-o prompt reads slower with it (291 -> 224 tok/s) and one answer changed; the normal settings are not affected.
 
 ## v1.3.334 - 2027-01-01
 
