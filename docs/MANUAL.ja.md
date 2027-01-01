@@ -1502,6 +1502,7 @@ UD-Q4_K_XL で、モデルの numpy 参照実装（`ref/qwen4.py`）と照合し
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL（unsloth のファイル + ja-clean の 13.0 GB を上書き）。--quant UD-IQ2_XXS
 ./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS（22.6 GB）+ テーブル（12.8 GB）、Repair LoRA を足し込む。--quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M、--no-repair
 ./setup-deepseek.sh --model agnes31-flash --download-model                   # Agnes-3.1-Flash、Numaro の Q4_K_M（26.0 GB）+ テーブル（11.5 GB）。--quant IQ3_S / IQ2_XXS
+./setup-deepseek.sh --model agnes31-pro --download-model                     # Agnes-3.1-Pro を PC の大きさで選ぶ：Me-Daniel の 67G（96.7 GB）か私たちの Q4_K_M（114.3 GB）+ DFlash 2 ドラフター（1.2 GB）。--quant 67G / Q4_K_M
 ```
 
 **RadixArk の NVFP4 チェックポイント**（v1.3.249）: [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

@@ -1597,6 +1597,7 @@ English and Japanese chat answers are right on all three files.
 ./setup-deepseek.sh --model qwen4-35b-ja --download-model                    # ja-clean UD-Q4_K_XL (unsloth's file + ja-clean's 13.0 GB written over it); --quant UD-IQ2_XXS
 ./setup-deepseek.sh --model qwen4-35b-unc --download-model                   # AtomicChat Uncensored AD-IQ4_XS (22.6 GB) + its table (12.8 GB), the Repair LoRA merged; --quant AD-IQ3_S / AD-IQ2_XXS / AD-Q4_K_M, --no-repair
 ./setup-deepseek.sh --model agnes31-flash --download-model                   # Agnes-3.1-Flash, Numaro's Q4_K_M (26.0 GB) + the table (11.5 GB); --quant IQ3_S / IQ2_XXS
+./setup-deepseek.sh --model agnes31-pro --download-model                     # Agnes-3.1-Pro by the PC's size: Me-Daniel's 67G (96.7 GB) or our Q4_K_M (114.3 GB), + the DFlash 2 drafter (1.2 GB); --quant 67G / Q4_K_M
 ```
 
 **RadixArk's NVFP4 checkpoint** (v1.3.249): [RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)

@@ -1828,7 +1828,8 @@ class TestVariants(unittest.TestCase):
                 self.assertIn(m["quant"], m["variants"], name)
             for q, v in m["variants"].items():
                 full = {**m, **v}
-                self.assertTrue(full.get("repo", "").startswith("zephel01/"), (name, q))
+                # (another maker's file: pinned, every file with its SHA-256)
+                self.assertTrue(full.get("repo", "").startswith("zephel01/") or v.get("revision") and v.get("files"), (name, q))
                 self.assertTrue(full.get("prefix_file"), (name, q))
                 self.assertGreater(full.get("gb", 0), 0, (name, q))
 
@@ -2234,6 +2235,65 @@ class Hy4(unittest.TestCase):
             A.main()
         self.assertIn("Hy4.1-flash runs on NVIDIA GPUs only", fail.call_args.args[0])
         self.assertNotIn("memory", fail.call_args.args[1])
+
+
+class Agnes31Pro(unittest.TestCase):
+    """--model agnes31-pro: Me-Daniel's 67G or our Q4_K_M by the PC's size, each pinned; its own encoder and its own
+    DFlash 2 drafter (Dyluhn's checkpoint, converted) on one NVIDIA GPU."""
+
+    def test_the_files_are_pinned(self):
+        m = A.MODELS["agnes31-pro"]
+        self.assertEqual((m["quants"], m["pack_args"]), (("67G", "Q4_K_M"), ["--fast"]))
+        for q, v in m["variants"].items():
+            self.assertEqual((A.REVISIONS[v["repo"]], len(v["revision"])), (v["revision"], 40))
+            self.assertEqual(v["gb"], -(-sum(f[1] for f in v["files"]) // 10 ** 9))
+            self.assertEqual(len({f[2] for f in v["files"]}), 3)
+            for i, (name, _, sha) in enumerate(v["files"]):
+                self.assertEqual((name, len(sha)), (f"Agnes-3.1-Pro-{q}-{i + 1:05d}-of-00003.gguf", 64))
+        e = A.QWEN35_MMPROJ["agnes31-pro"]
+        self.assertEqual(A.REVISIONS[e["repo"]], e["revision"])
+        self.assertNotEqual(e["file"][2], A.QWEN35_MMPROJ["qwen38"]["file"][2])
+
+    def test_the_size_by_the_pc(self):
+        for vram, ram, q, fits in ((24.0, 62.0, "67G", True), (32.0, 94.0, "Q4_K_M", True), (31.8, 188.0, "Q4_K_M", True),
+                                   (24.0, 124.0, "67G", True), (16.0, 62.0, "67G", False)):
+            got = A.fit_quant("agnes31-pro", vram, ram)
+            self.assertEqual((got["quant"], got["fits"]), (q, fits))
+
+    def test_the_drafter(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
+            d = Path(d)
+            files = []
+            for name, body in (("model.safetensors", b"st" * 100), ("config.json", b"{}")):
+                files.append((name, len(body), hashlib.sha256(body).hexdigest()))
+                p = d / "models" / A.DFLASH_PRO_REPO / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(body)
+            cfg, made = d / "c.json", []
+            cfg.write_text("{}", encoding="utf-8")
+
+            def convert(cmd, *args, **kw):
+                made.append(cmd)
+                Path(cmd[-1]).write_bytes(b"GGUF")
+                return mock.Mock(returncode=0)
+
+            one = [{"vram_gb": 32.0}]
+
+            def step(gpus=one, backend="cuda", **kw):
+                a = Namespace(dflash=kw.get("dflash", False), no_dflash=kw.get("no_dflash", False), yes=True)
+                A.dflash_pro_step(a, d, cfg, gpus, backend)
+                return json.loads(cfg.read_text(encoding="utf-8")).get("env", {})
+
+            with mock.patch.object(A, "DFLASH_PRO_FILES", tuple(files)), mock.patch("subprocess.run", side_effect=convert):
+                self.assertEqual(step(backend="hip"), {})   # (not measured on an AMD GPU)
+                self.assertEqual(step(gpus=one * 2), {})
+                out = str(d / "models" / A.DFLASH_PRO_REPO / A.DFLASH_PRO_GGUF)
+                self.assertEqual(step(), {"STRATA_Q4X_DFLASH": out})
+                self.assertTrue(made[0][1].endswith("agnes_dflash2_convert.py"))
+                step()
+                self.assertEqual(len(made), 1)   # (set up already)
+                self.assertEqual(step(no_dflash=True), {})
+                self.assertEqual(step(backend="hip", dflash=True), {"STRATA_Q4X_DFLASH": out})
 
 
 class Xing41Flash(unittest.TestCase):
@@ -3975,6 +4035,8 @@ class TierAVision(unittest.TestCase):
     def test_the_moe_files(self):
         want = {"qwen38": ("unsloth/Qwen3.8-Flash-Next-GGUF", "f5d175de2cf7f720d45d6064019a81fcf056e986",
                            "mmproj-BF16.gguf", 907542944),
+                "agnes31-pro": ("Me-Daniel/Agnes-3.1-Pro-GGUF", "6df1153d753445f1e280a67f664dd8599cfd0c29",
+                                "mmproj-Agnes-3.1-Pro-BF16.gguf", 907542944),
                 "qwen35": ("unsloth/Qwen3.5-122B-A10B-GGUF", "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
                            "mmproj-BF16.gguf", 912263904),
                 "ornith35": ("ornith-ai/Ornith-1.5-35B-A3B-GGUF", "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",

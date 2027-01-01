@@ -7,6 +7,15 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.336 - unreleased
+
+**Agnes-3.1-Pro: `--model agnes31-pro`.**
+
+- **Agnes-3.1-Pro (Agnes-AI, Qwen Community License 1.0; text, images, tools)** has Qwen3.8-Flash-Next's architecture with 56 layers. Setup picks the file by the PC's size: [Me-Daniel's 67G](https://huggingface.co/Me-Daniel/Agnes-3.1-Pro-GGUF) (96.7 GB with the table; a 24 GB GPU + 64 GB RAM, speed) or
+  [our own Q4_K_M](https://huggingface.co/zephel01/Agnes-3.1-Pro-GGUF) (114.3 GB; a 32 GB GPU + 96 GB RAM, closer to the original). KL to the Q8_0: 0.090 / 0.043.
+- **Its DFlash 2 drafter** ([Dyluhn's](https://huggingface.co/Dyluhn/Agnes-3.1-Pro-DFlash2), Apache-2.0) is set up by default on one NVIDIA GPU (`--no-dflash`: off). RTX 5090, 67G: code 111 -> 183 tok/s, chat 112 -> 144, Japanese 114-119 -> 127-131; rewriting a file is a little slower (167 -> 155). Our Q4_K_M with it: 134 / 112 / 108-109.
+- Held to a 24 GB GPU and a 64 GB PC's RAM, 67G writes 104-137 tok/s. Prompts of 36K: 10,308 (67G) and 9,666 tok/s (Q4_K_M) at 32 GB. Not run on an AMD GPU.
+
 ## v1.3.335 - 2027-01-01
 
 **AMD: long prompts could be read wrongly since v1.3.329 - please update.**
