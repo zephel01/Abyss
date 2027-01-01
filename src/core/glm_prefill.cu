@@ -43,6 +43,7 @@
 #include "strata/kernels/laguna_fast.hpp"
 #include "strata/kernels/muse_fast.hpp"
 #include "strata/kernels/ling_fast.hpp"
+#include "strata/kernels/ling_fitq2_moe.hpp"
 #include "strata/kernels/raon_fast.hpp"
 #include "strata/kernels/prompt_flash_attn.hpp"
 #include "strata/kernels/qsa27.hpp"
@@ -1419,7 +1420,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return own::needs_sums(t) && (own_type_l(t, g) || (hip_experts() == kXpAuto && (!hip_gfx12() || own::decode_once()) && own::supported(t)));
         };
         bool on = false, dense = getenv("STRATA_GLM_Q35_PROJ_MMQ") != nullptr;
-        for (int il = l0_; il < l1_; ++il) {
+        for (int il = l0_; il < exec_l1(); ++il) {
             const auto& Ly = F->L[(size_t) il];
             if (!Ly.moe) dense = true;
             else on = on || st(Ly.gu_type) || st(Ly.up_type) || st(Ly.d_type);
@@ -1442,7 +1443,8 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
         // (qwen35 / qwen4exp: F32 rows too - unsloth's Qwen3.8 UD files keep ssm_alpha / ssm_beta F32 where ISTA's are
         // BF16, and hgemm_q widens F32 to FP16 as it does the injects; issue #25: they dropped the whole prompt path)
         const bool f32 = g.qwen35() && w.type == gf::kTypeF32;
-        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 && !iq && !f32 &&
+        if (w.q == nullptr || (w.type != gf::kTypeBF16 && w.type != strata::kernels::exl3::kTypeEXL3 &&
+                               w.type != strata::kernels::fitq::kTypeFITQ && !iq && !f32 &&
                                !strata::kernels::dequant_bf16_supported(w.type)))
             why += "blk." + std::to_string(il) + "." + nm + " (type " + std::to_string(w.type) + ") ";
     };
@@ -1526,7 +1528,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             return true;
         }
     }
-    for (int il = l0_; il < l1_; ++il) {
+    for (int il = l0_; il < exec_l1(); ++il) {
         const auto& Ly = F->L[(size_t) il];
         if (g.is_hy4() || g.ink || g.giga || g.ds32 || g.nc || g.gem4) {
             // (hy4_prompt_ok / ink_prompt_ok / giga_prompt_ok / ds32_prompt_ok / nc_prompt_ok above)
@@ -1643,12 +1645,20 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
             if (!Ly.exl3 && hip_experts() != kXpMmq && deq_expert_type(Ly.gu_type) &&
                 deq_expert_type(Ly.up_type) && deq_expert_type(Ly.d_type))
                 hip_deq = true;
-            if (!Ly.exl3 && !int8_layer(Ly, g)) {   // (EXL3: run_set_x3)
+            if (!Ly.exl3 && !Ly.fitq && !int8_layer(Ly, g)) {   // (EXL3: run_set_x3; FITQ: run_set_fitq)
                 if (deq_expert_type(Ly.gu_type) && deq_expert_type(Ly.up_type) && deq_expert_type(Ly.d_type))
                     has_deq = true;   // (run_blas_dq)
                 else
                     why += "blk." + std::to_string(il) + " experts (types " + std::to_string(Ly.gu_type) + "/" +
                            std::to_string(Ly.d_type) + ") ";
+            }
+            if (Ly.fitq) {
+                const auto& fl = Ly.fq_lay;
+                if (!(fl.code[0] == 7 && fl.code[1] == 7 && fl.code[2] == 7 && fl.rot_in[0] == 128 &&
+                      fl.rot_out[0] == 128 && fl.rot_in[1] == 128 && fl.rot_out[1] == 128 && fl.rot_in[2] == 128 &&
+                      fl.rot_out[2] == 128 && Ly.fq_gu_sign != nullptr && Ly.fq_dn_sign != nullptr &&
+                      fl.w_off[0] == 0 && fl.s_off[0] > 0 && fl.os_off[0] > 0))
+                    why += "blk." + std::to_string(il) + " FITQ experts (unsupported code/rotation) ";
             }
             gstride = std::max(gstride, glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type));
             if (!Ly.exl3 && int8_layer(Ly, g)) {
@@ -2230,7 +2240,7 @@ bool Glm5Model::prefill_setup_own(std::string& err) {
 #endif
     const bool dims_ok = any_int8 && E % 512 == 0 && FF % 512 == 0;
     bool types_ok = false;
-    for (int il = l0_; il < l1_ && dims_ok && !types_ok; ++il) {
+    for (int il = l0_; il < exec_l1() && dims_ok && !types_ok; ++il) {
         const auto& Ly = fast_->L[(size_t) il];
         types_ok = !Ly.moe && int8_dense(Ly.ffn_gate.type, FF, E) && int8_dense(Ly.ffn_up.type, FF, E) &&
                    int8_dense(Ly.ffn_down.type, E, FF);
@@ -4045,6 +4055,15 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto hgemm_q = [&](const WSlot& w, int N, int Kd, const uint16_t* X16, int ldx, float* Y, int ldy, int Tn,
                              float beta) {
+        if (w.type == strata::kernels::fitq::kTypeFITQ) {
+            const auto* fw = (const strata::kernels::fitq::DenseWeight*) w.q;
+            if (fw == nullptr || beta != 0.0f ||
+                !strata::kernels::fitq::dense_run(*fw, X16, ldx, Tn, Y, ldy, 1.0f, nullptr,
+                                                  strata::kernels::fitq::Input::F16, s))
+                std::fprintf(stderr, "glm prefill: FITQ projection failed (n %d k %d rows %d beta %.3f)\n", N, Kd, Tn,
+                             beta);
+            return;
+        }
         if (beta == 0.0f && gemm_i8(w, N, Kd, X16, ldx, Y, ldy, Tn)) return;
 #if defined(STRATA_USE_HIP)
         if (!S->lt_tried) {
@@ -4786,7 +4805,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto pre_plan = [&](int il, PrePlan& pp) {
         pp = PrePlan{};
-        if (S->pbuf == nullptr || T < kPreMinT || il >= l1_ || !F->L[(size_t) il].moe || F->layer_rc[(size_t) F->tier_of(il)] < 0 ||
+        if (S->pbuf == nullptr || T < kPreMinT || il >= exec_l1() || !F->L[(size_t) il].moe || F->layer_rc[(size_t) F->tier_of(il)] < 0 ||
             (tail_skip && il == g.n_layers - 1))   // the skipped terminal FFN reads no experts
             return;
         const auto& P = F->lp[(size_t) F->tier_of(il)];
@@ -4899,6 +4918,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         return !S->pin_fail && F->cpu_pool && F->cpu_c_ms > 0.0 &&
                (size_t) il < F->cpu_fmt.size() && F->cpu_fmt[(size_t) il].n_ff > 0 &&
                !F->L[(size_t) il].exl3 &&   // (EXL3: no multi-row CPU kernel yet - its staged experts all go over PCIe)
+               !F->L[(size_t) il].fitq &&   // (FITQ: staged experts go over PCIe; the prompt path computes them on the GPU)
                // (nemochonk: its latent experts' rows too - exp_dim() wide, h of FastState::cpu_hb bytes.  On by default
                // in the token path's arithmetic (lane_q81; =1: ggml-cpu's dots); STRATA_NC_PREFILL_CPU=0: the decode's
                // lane only, every staged expert over PCIe.  RTX 5090 on Gen4 x4, RAM tier 60: 1.9K tokens 614 -> 1,235
@@ -5046,7 +5066,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         S->dq_checked = true;
         static const bool forced = [] { const char* v = getenv("STRATA_Q35D_MMQ"); return v != nullptr && std::atoi(v) != 0; }();
         int il_c = -1;
-        for (int il = l0_; il < l1_ && il_c < 0 && !forced; ++il) {
+        for (int il = l0_; il < exec_l1() && il_c < 0 && !forced; ++il) {
             const auto& Ly = F->L[(size_t) il];
             if (!Ly.moe && !q35d_prompt_ram(il) && Ly.ffn_gate.q != nullptr &&
                 int8_dense(Ly.ffn_gate.type, g.n_ff_dense, E) && S->w16_elems >= E)
@@ -5501,16 +5521,16 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         return true;
     };
 #endif
-    prestage(next_moe(l0_));   // (the dense layers before the first MoE one run meanwhile)
+    if (!fitq_dense_only()) prestage(next_moe(l0_));   // (the dense layers before the first MoE one run meanwhile)
     for (auto& t : S->tr) t.on = false;
     // the layer applications in a token's order: the layers themselves, or (inkling) its 48 applications of 24
     // physical layers (ink_app_phys: the looped core runs ink_passes times); il is the physical layer, il_next the
     // next application's (its experts are the ones to stage next)
-    const int n_app = g.ink ? g.ink_slots() : g.gl_hi > 0 ? g.n_apps() : l1_;   // (glm-loop: its looped block twice)
+    const int n_app = fitq_dense_only() ? exec_l1() : g.ink ? g.ink_slots() : g.gl_hi > 0 ? g.n_apps() : l1_;   // (glm-loop: its looped block twice)
     if (g.ink && !ink_prompt_embed(p0, T, hy4_io(S, (size_t) S->T * E), err)) return false;
     for (int ia = l0_; ia < n_app; ++ia) {
         const int il = g.ink ? g.ink_app_phys(ia) : g.app_phys(ia);
-        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : l1_) : g.app_phys(ia + 1);
+        const int il_next = g.ink ? (ia + 1 < n_app ? g.ink_app_phys(ia + 1) : exec_l1()) : (ia + 1 < n_app ? g.app_phys(ia + 1) : exec_l1());
         progress_at("the prompt: layer", ia);   // a layer is the serve watchdog's heartbeat (issue #40)
         progress_beat();
         S->wc_at.clear();
@@ -6664,7 +6684,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // (2 n_ff > n_embd - hy4's latent experts: the light kernels keep an expert's gate/up in its n_embd-wide output
         // rows, which do not hold them; those experts go through the sets)
         const bool light_fit = 2 * nff <= E;
-        const bool xact = light_fit && F->xc && xrows_env > 0 && (size_t) T * (size_t) K <= (size_t) moe_window_rows((size_t) T, g) &&
+        const bool xact = !Ly.fitq && light_fit && F->xc && xrows_env > 0 && (size_t) T * (size_t) K <= (size_t) moe_window_rows((size_t) T, g) &&
                           gf::rows_exact_type(Ly.gu_type) && gf::rows_exact_type(Ly.d_type) &&
                           !Ly.mixed() && !Ly.exl3 && Ly.nv_host.empty() && Ly.nv_scale == nullptr &&
                           (size_t) il < F->cpu_exact.size() && F->cpu_exact[(size_t) il] != 0 &&
@@ -7166,7 +7186,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             const char* v = getenv("STRATA_GLM_MMQ_GLU");
             return v == nullptr || std::atoi(v) != 0;
         }();
-        const bool glu = glu_on && mmq::glu_supported(Ly.gu_type, nff) && !nvl && !Ly.mixed() && !g.ink &&
+        const bool glu = glu_on && !Ly.fitq && mmq::glu_supported(Ly.gu_type, nff) && !nvl && !Ly.mixed() && !g.ink &&
                          !g.ling && !g.raon && !g.nc;   // (inkling, raon: SITU apart; ling: the llama-form limits apart; nemochonk: ReLU^2 apart)
         // the own GEMM, a product at a time: gate/up with the SwiGLU, down (each reads activations in its own form)
 #if defined(STRATA_MOE_OWN)
@@ -7178,8 +7198,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         }();
         const bool q4x_f4 = g.q4x && q4x_fp4_req && Ly.gu_type == 40;
         // (nemochonk: its ReLU^2 in swiglu_rows too, and the blob has no up rows - the gate product alone)
-        const bool own_gu = own_gate_up(Ly, g) && !g.ink && !g.ling && !g.raon && !g.nc && !q4x_f4, own_dn = own_down(Ly, g),
-                   own_split = own_gu_split(Ly, g) || (own_gate_up(Ly, g) && (g.ink || g.ling || g.raon || g.nc || q4x_f4));
+        const bool own_gu = !Ly.fitq && own_gate_up(Ly, g) && !g.ink && !g.ling && !g.raon && !g.nc && !q4x_f4,
+                   own_dn = !Ly.fitq && own_down(Ly, g),
+                   own_split = !Ly.fitq && (own_gu_split(Ly, g) ||
+                                            (own_gate_up(Ly, g) && (g.ink || g.ling || g.raon || g.nc || q4x_f4)));
         // STRATA_INK_FP4ACT=1 / 2 (opt-in, lossy; default 0 = the exact int8 path): inkling's NVFP4 experts with FP4
         // activations, one term / two (x ~ q1 + q2, the residual's term), on sm_120a's block-scaled FP4 tensor cores
         // (own::fp4_built: CUDA sm_120 only).  The row scales in Xs / Hs, the codes in Xq / Hq (their bytes fit).
@@ -7241,9 +7263,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         // one expert set through gate/up, swiglu and down: its rows [r0 + hb[0], r0 + hb[n_exp]) of the sorted order
         // (hb: the set's bounds on the host, d_bounds the same on the device), in parts of at most W rows
         // (the down matrices' over-read past their last row, see zero_tails; 0: n_ff fills MMQ's tiles)
-        const int64_t dn_qk = Ly.exl3 ? 0 : strata::qt::blck_size((strata::qt::Type) Ly.d_type);
-        const size_t dn_end = Ly.exl3 ? 0 : Ly.down_off + (size_t) E * (size_t) (nff / dn_qk) * strata::qt::type_size((strata::qt::Type) Ly.d_type);
-        const int dn_over = Ly.exl3 ? 0 : (int) glmfast::mmq_down_over(Ly.d_type, nff);   // (expert_stride leaves room for it)
+        const bool fitq_l = Ly.fitq;
+        const int64_t dn_qk = (Ly.exl3 || fitq_l) ? 0 : strata::qt::blck_size((strata::qt::Type) Ly.d_type);
+        const size_t dn_end = (Ly.exl3 || fitq_l) ? 0 : Ly.down_off + (size_t) E * (size_t) (nff / dn_qk) * strata::qt::type_size((strata::qt::Type) Ly.d_type);
+        const int dn_over = (Ly.exl3 || fitq_l) ? 0 : (int) glmfast::mmq_down_over(Ly.d_type, nff);   // (expert_stride leaves room for it)
         bool xq_done = false;   // (x is in x16 as int8 rows: run_set)
         (void) xq_done;
         const auto run_set = [&](const uint8_t* wbase, int n_exp, size_t stride, const int* d_bounds, const int* hb,
@@ -7661,7 +7684,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                Ly.nv_scale == nullptr && S->w16 != nullptr && S->w16_elems >= ((int64_t) 2 * nff + 1) * E &&
                                S->w16_elems >= (int64_t) (E + 1) * nff && deq_expert_type(Ly.gu_type) &&
                                deq_expert_type(Ly.up_type) && deq_expert_type(Ly.d_type);
-        const bool deq = !Ly.exl3 && (!int8_layer(Ly, g) || ink_nv_dq_on(Ly, g) || hip_deq_l);
+        const bool deq = !Ly.exl3 && !fitq_l && (!int8_layer(Ly, g) || ink_nv_dq_on(Ly, g) || hip_deq_l);
         const auto run_blas_dq = [&](const uint8_t* blob, int a, int nrows, int r0) {
             const int64_t wgu = (int64_t) 2 * nff * E, wdn = (int64_t) E * nff;
             const int gu_rows = (int) std::min<int64_t>(kDqRows, std::max<int64_t>(1, (S->w16_elems - wgu) / E));
@@ -7704,8 +7727,41 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                         "gemm dq down");
             }
         };
+        const auto run_set_fitq = [&](const uint8_t* wbase, int n_exp, size_t stride, const int* hb, int r0) -> bool {
+            const auto& L = Ly.fq_lay;
+            float lim = g.lim_exp(il);
+            if (lim <= -Glm5Geometry::kLlamaClampBase) lim = -lim - Glm5Geometry::kLlamaClampBase;
+            else if (!(lim > 0.0f) || !std::isfinite(lim)) lim = 0.0f;
+            const int E = (int) g.n_embd, nff = (int) g.n_ff_exp;
+            for (int i = 0; i < n_exp; ++i) {
+                const int cnt = hb[i + 1] - hb[i];
+                if (cnt <= 0) continue;
+                const uint8_t* b = wbase + (size_t) i * stride;
+                strata::kernels::fitq::PromptExpert pe;
+                for (int r = 0; r < 3; ++r) {
+                    pe.w[r] = b + L.w_off[r];
+                    pe.s[r] = reinterpret_cast<const float*>(b + L.s_off[r]);
+                    pe.os[r] = L.os_bytes[r] != 0 ? reinterpret_cast<const uint32_t*>(b + L.os_off[r]) : nullptr;
+                    pe.unit[r] = L.unit[r];
+                }
+                pe.gu_sign_in = Ly.fq_gu_sign;
+                pe.dn_sign_in = Ly.fq_dn_sign;
+                pe.limit = lim;
+                pe.n_embd = E;
+                pe.n_ff = nff;
+                const int o = place(r0 + hb[i], cnt);
+                if (!strata::kernels::fitq::prompt_expert(S->x, E, M.row_tok + r0 + hb[i], cnt, pe,
+                                                          M.OUTP + (size_t) o * E, E, s)) {
+                    std::fprintf(stderr, "glm prefill: FITQ expert %d of layer %d failed (%d rows)\n", i, il, cnt);
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::atomic<bool> fitq_fail{false};
         const auto run_any = [&](const uint8_t* wbase, int n_exp, size_t stride, const int* d_bounds, const int* hb,
-                                 int r0) {
+                                 int r0) -> bool {
+            if (Ly.fitq) return run_set_fitq(wbase, n_exp, stride, hb, r0);
             if (Ly.exl3) {
                 run_set_x3(wbase, n_exp, stride, d_bounds, hb, r0);
             } else if (deq) {
@@ -7714,6 +7770,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             } else {
                 run_set(wbase, n_exp, stride, d_bounds, hb, r0);
             }
+            return true;
         };
         if (2 * nff > E && (M.GUX == nullptr || Ly.exl3)) {   // (deepseek41: 2 x 2304 < 5120 - the packed rows still fit)
             err = "glm prefill: 2 * n_ff_exp > n_embd (the gate/up rows would not fit the set's output rows)";
@@ -7809,7 +7866,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             std::fprintf(stderr, "glm prefill light check layer %d: %d experts, %d rows, rel L2 %.3e, worst row %.3e\n", il,
                          n_light, nl_rows, std::sqrt(num / std::max(1e-30, den)), worst);
         }
-        run_any(P.base, P.n_main, P.stride, M.bounds + b_res, S->h_bounds + b_res, 0);
+        if (!run_any(P.base, P.n_main, P.stride, M.bounds + b_res, S->h_bounds + b_res, 0)) return false;
         if (!seeds.empty()) cudaEventRecord(S->ev_resdone, s);   // (the seed's victims may go now)
         (void) max_res;
         S->rows_resident += (uint64_t) rows_res;
@@ -7832,13 +7889,14 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                                 if (cudaEventQuery(S->ev_pdone[(size_t) q - 1]) == cudaSuccess) k1 = q;
                         const int k0 = k * PrefillState::kPreEv, cnt = std::min(k1 * PrefillState::kPreEv, npre) - k0;
                         cudaStreamWaitEvent(s, S->ev_pdone[(size_t) k1 - 1], 0);
-                        run_any(S->pbuf + (size_t) k0 * P.stride, cnt, P.stride, M.bounds + b_pre + k0,
-                                S->h_bounds + b_pre + k0, rows_res);
+                        if (!run_any(S->pbuf + (size_t) k0 * P.stride, cnt, P.stride, M.bounds + b_pre + k0,
+                                     S->h_bounds + b_pre + k0, rows_res))
+                            return false;
                         k = k1;
                     }
                 } else {
                     cudaStreamWaitEvent(s, S->ev_pready, 0);
-                    run_any(S->pbuf, npre, P.stride, M.bounds + b_pre, S->h_bounds + b_pre, rows_res);
+                    if (!run_any(S->pbuf, npre, P.stride, M.bounds + b_pre, S->h_bounds + b_pre, rows_res)) return false;
                 }
                 S->pre_rows += (uint64_t) rows_pre;
             }
@@ -7929,7 +7987,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                     }
                 }
                 cudaStreamWaitEvent(s, S->ev_ready[b], 0);
-                run_any(gdst, gr.n, P.stride, M.bounds + gr.b_off, S->h_bounds + gr.b_off, gr.r0);
+                if (!run_any(gdst, gr.n, P.stride, M.bounds + gr.b_off, S->h_bounds + gr.b_off, gr.r0)) {
+                    fitq_fail.store(true);
+                    return groups.size();
+                }
                 cudaEventRecord(S->ev_free[b], s);
                 S->rows_staged += (uint64_t) gr.nrows;
             }
@@ -7949,6 +8010,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             }
         };
         const size_t g_def = run_groups(0, disk_defer && cpu_nrows > 0 && !dlist.empty(), false);
+        if (fitq_fail.load()) return false;
         if (g_def == groups.size()) groups_end();
         // the next MoE layer's prestage: its copies run once this layer's are done - during the next mixer.  With
         // CPU experts it is queued after their outputs' upload, on the same stream: an upload on a stream of its own

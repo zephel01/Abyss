@@ -22,6 +22,8 @@
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/exl3.hpp"
+#include "strata/kernels/ling_fitq2_dense.hpp"
+#include "strata/kernels/ling_fitq2_moe.hpp"
 #include "strata/kernels/sampler.hpp"
 #include "strata/core/hop_link.hpp"
 #include "strata/core/part_port.hpp"
@@ -29,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cuda_runtime.h>
 #include <condition_variable>
 #include <functional>
@@ -785,6 +788,7 @@ public:
     std::vector<Shard> pack_shards_;
     struct NativeLayer {
         int layer = -1;
+        bool fitq = false;   // FITQ 2.0 routed experts (fitq.txt); stage 3 wires their kernels
         strata::kernels::cpu::NativeFmt fmt;
         int gate_shard = 0, up_shard = 0, down_shard = 0;
         uint64_t gate_off = 0, up_off = 0, down_off = 0;   // absolute file offsets of the tensors
@@ -802,6 +806,14 @@ public:
                           : 2 * (size_t) (j == 1 ? x_k[r] : x_n[r]);
         }
         size_t x_part(int r) const { return x_piece(r, 0) + x_piece(r, 1) + x_piece(r, 2); }
+        // FITQ 2.0 experts (fitq.txt, fitq == true): expert e's nine pieces (gate w/s_row/out_signs, up..., down...)
+        // lie at fq_off[9 e + 3 r + j] of pack_shards_[fq_shard[9 e + 3 r + j]]; fq_lay is the blob layout of one
+        // expert ([gate | up | down], each [w | s_row | out_signs] 16-byte aligned); the layer's input rotation
+        // sign masks stay in fitq_signs_ by name.
+        strata::kernels::fitq::ExpertLayout fq_lay;
+        std::string fq_gu_sign, fq_dn_sign;
+        std::vector<int> fq_shard;
+        std::vector<uint64_t> fq_off;
     };
     std::vector<NativeLayer> pack_layers_;                 // indexed by layer id (dense lead = null)
     void find_shared_layers();   // FastState::tl: the layers whose experts are the same bytes (glm_shared_layers.cu)
@@ -810,6 +822,14 @@ public:
     bool exl3_ = false;
     int exl3_shard0_ = -1;
     std::map<std::string, strata::kernels::exl3::Mat> exl3_mats_;
+    // ---- a FITQ 2.0 pack (tools/fitq_pack.py): dense projections come from fitq.txt and live in VRAM as
+    //      one aligned blob (w | s_row | out_signs), sign masks shared by name; WSlots of type fitq::kTypeFITQ
+    //      point at fitq_mats_ entries.
+    bool fitq_dense_ = false;
+    std::map<std::string, strata::kernels::fitq::DenseWeight> fitq_mats_;
+    std::map<std::string, const uint32_t*> fitq_signs_;
+    std::map<std::string, std::vector<uint8_t>> fitq_signs_host_;   // CPU lane copies of the sign masks
+    void* fitq_signs_arena_ = nullptr;
     std::vector<float> host_x_, host_moe_, host_h_;        // per-token CPU MoE scratch
     std::vector<float> host_probs_b_;                      // the per-layer router bias (prefetch ranking)
     std::vector<float> host_ff_, host_dn_;                 // per-expert gate/up and down outputs
@@ -1741,6 +1761,15 @@ public:
     bool prefill_v41_engram_block(int il, int bn, int kd, const float* rows, float* R, std::string& err);
     bool prefill_v41_engram_gemm() const;
     bool fast_setup(std::string& err);
+    // stage-2 dense-only test switch: STRATA_FITQ_DENSE_ONLY=1 limits a FITQ Ling pack to its leading dense layers
+    bool fitq_dense_only() const {
+        static const bool env = [] {
+            const char* v = std::getenv("STRATA_FITQ_DENSE_ONLY");
+            return v != nullptr && v[0] != '\0' && std::atoi(v) != 0;
+        }();
+        return env && fitq_dense_ && g_.ling;
+    }
+    int exec_l1() const { return fitq_dense_only() && l1_ > g_.dense_lead ? g_.dense_lead : l1_; }
     void fast_destroy();
     bool forward_fast(const std::vector<int32_t>& tokens, std::vector<float>& logits_out, std::string& err);
     bool fast_token(int32_t token, std::string& err);
@@ -1755,6 +1784,7 @@ public:
     // gate / up / down of one expert from the shards (or its chunk-th of n_chunks pieces)
     void fast_read_part(int il, int e, int role, uint8_t* blob, int chunk = 0, int n_chunks = 1);
     void fast_read_expert_x3(int il, int e, uint8_t* blob);   // a whole EXL3 expert in as few reads as it allows
+    void fast_read_expert_fitq(int il, int e, uint8_t* blob);   // a whole FITQ 2.0 expert in as few reads as it allows
     void fast_ahead_route(int il, const int* ids, unsigned int miss, const short (*ahead)[16]);   // [glmf::kMaxK]   // LOOKAHEAD
     void fast_ahead_reader();
     bool fast_boundary(std::string& err, bool early = false);   // between tokens: apply finished promotions

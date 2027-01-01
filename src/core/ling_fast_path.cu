@@ -233,9 +233,9 @@ bool Glm5Model::fast_ling_kda(int il, std::string& err) {
         ling_dump(s, "kda_gate", il, F->q35_y, DI);
     }
     gf::kda_rec(F->q35_h, F->q35_h + DI, F->q35_h + 2 * DI, F->q35_y, F->q35_gate, Ly.gdn_state, F->q35_o, Ly.ssm_norm,
-                g.norm_eps, H, g.kda_head_dim, F->q35_yq, s);
+                g.norm_eps, H, g.kda_head_dim, F->q35_yq, s, nullptr, F->q35_o);
     if (F->prof_on) F->mark("ling_kda_rec");
-    gf::MvJob o = {Ly.out.q, F->q35_yq, nullptr, F->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
+    gf::MvJob o = {Ly.out.q, F->q35_yq, F->q35_o, F->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
     if (!gf::mv(&o, 1, s)) { err = "ling: the KDA output"; return false; }
     if (F->prof_on) F->mark("ling_kda_out");
     if (dumps) ling_dump(s, "kda_out", il, F->mixer, E);

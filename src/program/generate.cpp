@@ -2837,8 +2837,8 @@ static int glm_pack_generate(const Options& o) {
 #if defined(STRATA_USE_HIP)
     const bool copy_new = false;   // (not measured on AMD)
 #else
-    const bool copy_new = model.geometry().muse || model.geometry().llama || model.geometry().gem4 || model.geometry().giga ||
-                          (model.geometry().ds32 && !model.geometry().ds32_wide) ||
+    const bool copy_new = model.geometry().muse || model.geometry().llama || model.geometry().ling || model.geometry().gem4 ||
+                          model.geometry().giga || (model.geometry().ds32 && !model.geometry().ds32_wide) ||
                           (model.geometry().q4x && model.geometry().n_expert > 0) ||
                           model.geometry().nh || (model.geometry().nc && model.q35_mtp_on());
 #endif
@@ -3730,7 +3730,7 @@ static int glm_pack_generate(const Options& o) {
             double cjk_sh = 0.0;   // (the share of CJK pieces among the steps' tokens: the mean of the first 16, then of weight 1/16)
             int64_t since_trial = 0;
             double rho = 0.0, tr_t = 0.0, tr_m = 0.0, inc_ring[8][2] = {};
-            const int rep_max = copy ? copy_k : d_max;
+            const int rep_max = copy ? (model.geometry().ling ? std::min(copy_k, 5) : copy_k) : d_max;   // (ling: <=6 rows: FITQ dense stage1 stays exact)
             constexpr int kNg = 16;   // (the repeat tables' positions: >= kVerifyMax - 1)
             NgramDrafter dr(spec_min);
             static const bool copy_key8 = [] {

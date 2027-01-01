@@ -115,7 +115,7 @@ class Tables(unittest.TestCase):
         body = re.search(r"int mv_type_ok\(int t\) \{(.*?)\n\}", cu, re.S).group(1)
         ok = set()
         for line in body.splitlines():
-            if "return 1" in line and "exl3" not in line:
+            if "return 1" in line and "exl3" not in line and "fitq" not in line:
                 ok |= {k[c] if c in k else int(c) for c in re.findall(r"case (\w+):", line)}
         for line in body.splitlines():   # (the cases above the line that returns)
             if "case" in line and "return" not in line:

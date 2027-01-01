@@ -2292,8 +2292,9 @@ bool Glm5Model::fast_dense_ffn(int il, std::string& err) {
         j[1] = {Ly.ffn_up.q, F->xq, F->x, F->du, nullptr, 1.0f, Ly.ffn_up.type, E, FF};
         if (!gf::mv(j, 2, s)) { err = "qwen35: the dense FFN's gate / up"; return false; }
         if (F->prof_on) F->mark("q35_dense_gu");
-        // (a BF16 / F32 down - unsloth's BF16 file - reads h as floats: kept in dg)
-        const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32;
+        // (a BF16 / F32 / FITQ down reads h as floats: kept in dg)
+        const bool hf = Ly.ffn_down.type == gf::kTypeBF16 || Ly.ffn_down.type == gf::kTypeF32 ||
+                        Ly.ffn_down.type == strata::kernels::fitq::kTypeFITQ;
         if (hf) gf::swiglu_f32(F->dg, F->du, g.swiglu_shexp, FF, F->dg, s);
         else if (prism_l(il)) {   // (down's rotated input: the product in floats, rotated, then its q8_1)
             gf::swiglu_f32(F->dg, F->du, g.swiglu_shexp, FF, F->dg, s);
@@ -2335,7 +2336,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     // between them) nor the dumps (they show the normed outputs)
     const bool mfuse = g.muse && !dumps && (F->abl_r == 0 || !F->abl_full);
     // (glm-loop: the layers' applications in order, app_phys - the looped block runs twice; the others: the layers)
-    const int n_app = g.gl_hi > 0 ? g.n_apps() : l1_;
+    const int n_app = fitq_dense_only() ? exec_l1() : g.gl_hi > 0 ? g.n_apps() : l1_;
     for (int ia = l0_; ia < n_app; ++ia) {
         const int il = g.app_phys(ia), pass = g.app_pass(ia);
         bool gated = false;
@@ -2396,9 +2397,9 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     }
     // a split's earlier part (#55): R += the last FFN only - the next part's first layer reads R as it is, and the
     // head's tensors (output_norm, output) live on the last part, which computes the head
-    if (mfuse && l1_ < g.n_layers)   // (muse: the last FFN's post norm, not taken in a next launch here)
+    if (mfuse && l1_ < g.n_layers && !fitq_dense_only())   // (muse: the last FFN's post norm, not taken in a next launch here)
         strata::kernels::muse::norm_rows(F->ffn, F->L[(size_t) l1_ - 1].mu_post_f, g.muse_post_eps, 1, g.n_embd, s);
-    if (l1_ < g.n_layers) {
+    if (l1_ < g.n_layers && !fitq_dense_only()) {
         strata::kernels::add_inplace(state_, F->ffn, g.n_embd, s);
         if (dumps) q35_dump(s, "l_out", l1_ - 1, state_, g.n_embd);
         { cudaError_t e = cudaGetLastError(); if (e != cudaSuccess) { err = std::string("qwen35moe: ") + cudaGetErrorString(e); return false; } }
@@ -2413,7 +2414,7 @@ bool Glm5Model::fast_qwen35_layers(int64_t p, std::string& err) {
     else
     gf::rms_q8(state_, F->ffn, nw->second, g.norm_eps, g.n_embd, F->head_x, F->head_xq, s);
     if (prism_on() && !prism_q8(F->head_x, g.n_embd, 1, F->head_xq, s)) { err = "prism: the head's input"; return false; }
-    if (l1_ == g.n_layers) abl_cap(g.n_layers, state_, 1, s);
+    if (l1_ == g.n_layers && !fitq_dense_only()) abl_cap(g.n_layers, state_, 1, s);
     if (F->prof_on) F->mark("q35_head");
     if (dumps) {
         q35_dump(s, "l_out", l1_ - 1, state_, g.n_embd);
