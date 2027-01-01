@@ -3845,7 +3845,13 @@ static int glm_pack_generate(const Options& o) {
             // at 8K and 250K 2 / 4 / 6 columns 1.4-1.9 / 2.1-2.2 / 2.9-3.1x, RTX 5090 1.5 / 2.0 / 2.5x.  Before, the
             // confidence threshold alone: 5-8-column windows at 250K took 90-130 ms for 2-4 tokens (23 ms a token)
             double cost_prior1 = 0.0;
+            // (STRATA_DETERMINISTIC: no width by the clock - the shares' own rule, here and in copy_pick)
+            static const bool det_widths = [] {
+                const char* v = std::getenv("STRATA_DETERMINISTIC");
+                return v != nullptr && std::atoi(v) != 0;
+            }();
             const auto cost_pick = [&](const double* a, int kmax, int fallback) {
+                if (det_widths) return fallback;
                 const bool prior = cw_n[1] == 0 && cost_prior1 > 0.0;
                 if (cw_n[1] == 0 && !prior) return fallback;   // (nothing measured yet)
                 const double t1 = prior ? cost_prior1 : cw[1];
@@ -3899,6 +3905,7 @@ static int glm_pack_generate(const Options& o) {
             double mtp_rate = 0.0;
             int64_t n_copy_pick = 0;
             const auto copy_pick = [&](const double* a, int kmax, int fallback) {
+                if (det_widths) return fallback;
                 int c_lo = 0;
                 for (int c2 = 1; c2 <= kmax + 1; ++c2)
                     if (cw_n[c2] > 0) { c_lo = c2; break; }

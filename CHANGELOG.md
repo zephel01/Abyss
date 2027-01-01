@@ -7,6 +7,11 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## Unreleased
+
+- `STRATA_DETERMINISTIC=1` now also stops three choices that still followed measured times: on AMD the kernels for a prompt's experts (`STRATA_HIP_EXPERTS=auto`) and for the dense FFN, and the length of the repeats' drafts.
+  Found while looking for why Qwen4-35B-A3B UD-Q4_K_XL can answer differently from start to start on an R9700; whether this is the cause is not checked there yet. Compiles with ROCm; RTX 5090: the same answers.
+
 ## v1.3.334 - 2027-01-01
 
 **Agnes-3.1-Flash: `--model agnes31-flash`.**

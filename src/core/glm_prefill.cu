@@ -526,6 +526,11 @@ static bool q4x_router_f32() {
     static const bool on = [] { const char* v = getenv("STRATA_PREFILL_ROUTER_F32"); return v != nullptr && std::atoi(v) != 0; }();
     return on;
 }
+// STRATA_DETERMINISTIC=1: the kernel checks below still tell a sound path from a broken one, but no close race decides
+[[maybe_unused]] static bool hip_det() {
+    static const bool on = strata::core::env_on("STRATA_DETERMINISTIC");
+    return on;
+}
 static bool hip_gfx12() {   // the current device is an RDNA4 one
 #if defined(STRATA_USE_HIP)
     int dev = 0;
@@ -5092,7 +5097,12 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (!ok) cudaGetLastError();
             static const double scale = [] { const char* v = getenv("STRATA_Q35D_MMQ_CHECK_SCALE"); return v != nullptr ? std::max(0.0, std::atof(v)) : 1.0; }();
             const double tm = (double) t_mmq * scale;
-            if (ok && t_f16 > 0 && tm >= (double) t_f16 && tm <= 1.5 * (double) t_f16) {
+            if (ok && hip_det()) {   // (the closer products, whatever the times: a close race would flip from start to start)
+                S->dq_off = true;
+                std::fprintf(stderr, "glm prefill: HIP%d the dense FFN (layer %d gate, %d tokens: MMQ %.2f ms, FP16 %.2f ms): "
+                                     "the FP16 products, fixed by STRATA_DETERMINISTIC (STRATA_Q35D_MMQ=1 keeps MMQ)\n",
+                             dev_, il_c, tn, tm, (double) t_f16);
+            } else if (ok && t_f16 > 0 && tm >= (double) t_f16 && tm <= 1.5 * (double) t_f16) {
                 S->dq_off = true;
                 std::fprintf(stderr, "glm prefill: HIP%d the dense FFN's MMQ is no faster than FP16 here (layer %d gate, "
                                      "%d tokens: MMQ %.2f ms, FP16 %.2f ms) - prompts use the FP16 products, the closer "
@@ -5448,6 +5458,19 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             if (f16_good && f16_wins && (pick != kXpOwn || t_f16 < t_own)) pick = kXpFp16;
         } else if (own_good || f16_good) {
             pick = own_good && (!f16_good || t_own < t_f16) ? kXpOwn : kXpFp16;
+        }
+        if (hip_det()) {
+            // one order, not the times: RDNA4's own GEMM, MMQ, the own GEMM, FP16 - the first sound one.  Only a path
+            // more than 4x slower than the fastest sound one is passed over (#49's MMQ: ~390x), far from any close race
+            double t_best = 1e30;
+            if (mmq_good) t_best = std::min(t_best, tm);
+            if (own_good) t_best = std::min(t_best, (double) t_own);
+            if (f16_good) t_best = std::min(t_best, (double) t_f16);
+            const bool mmq_ok = mmq_good && tm <= 4.0 * t_best, own_fit = own_good && (double) t_own <= 4.0 * t_best;
+            if (own_fit && hip_gfx12()) pick = kXpOwn;
+            else if (mmq_ok) pick = kXpMmq;
+            else if (own_fit) pick = kXpOwn;
+            else if (f16_good) pick = kXpFp16;
         }
         hip_xp_alt_f16() = f16_good;
         hip_xp_alt_own() = own_good;
