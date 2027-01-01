@@ -829,7 +829,7 @@ bool Glm5Model::q4x_ple_setup(std::string& err) {
         probe.close();
         int64_t experts = 0;
         for (int il = l0_; il < lt_; ++il)
-            if (F->L[(size_t) il].moe) experts += (int64_t) F->L[(size_t) il].blob * g.n_expert;
+            if (F->has_tier(il)) experts += (int64_t) F->L[(size_t) il].blob * g.n_expert;
         const int64_t avail = glmfast::ram_avail_bytes(), mt = glmfast::ram_total_bytes();
         const int64_t head = (int64_t) (glmfast::ram_tier_headroom_gb(false) * G);
         want_ram = !F->unified_memory && tb > 0 && avail > 0 && avail - tb - head >= experts &&

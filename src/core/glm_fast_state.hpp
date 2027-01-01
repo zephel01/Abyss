@@ -752,6 +752,26 @@ struct Glm5Model::FastState {
         uint64_t evictions = 0;
     };
     std::vector<LayerPool> lp;   // indexed by absolute layer
+    // SHARED LAYERS (glm_shared_layers.cu; empty: none): layers whose experts are the same bytes - Agnes-3.1-Pro runs one
+    // block of four layers three times, its GGUF holds it three times - keep ONE copy in both tiers.  tier_of(il) is the
+    // first of them: every key (il * n_expert + e), pool and RAM class below is that layer's, the routes name it too, and
+    // the other layers have no pool and no RAM class of their own (has_tier false)
+    std::vector<int> tl;
+    int tier_of(int il) const { return tl.empty() ? il : tl[(size_t) il]; }
+    bool has_tier(int il) const { return L[(size_t) il].moe && tier_of(il) == il; }
+    // how many layers read layer il's copy, and whether il is the last of them in a token (or a prompt's chunk)
+    int tier_visits(int il) const {
+        if (tl.empty()) return 1;
+        int n = 0;
+        for (const int t : tl) n += t == il;
+        return n;
+    }
+    bool tier_last(int il) const {
+        if (!tl.empty())
+            for (size_t k = (size_t) il + 1; k < tl.size(); ++k)
+                if (tl[k] == tl[(size_t) il]) return false;
+        return true;
+    }
     std::vector<int> slot_of;    // il * n_expert + e -> slot in lp[il], -1 absent
     std::vector<uint32_t> cnt;   // il * n_expert + e -> LFU count (aged), over both tiers
     // the background moves' DECAYED counts (STRATA_GLM_BG_DECAY): a route adds bg_inc, which grows by 1 / decay at

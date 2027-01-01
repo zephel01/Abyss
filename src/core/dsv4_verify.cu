@@ -1025,7 +1025,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
             hc = {(const float*) Ly.router, (const float*) Ly.sh_gate_w, Ly.sh_gate.q, Ly.sh_up.q, V->xq, V->q35_shg, V->sh_g,
                   V->sh_u, V->sh_hq, lim_s};
         routed = gf::moe_route_cols(V->rlog + (size_t) tb * g.n_expert, (size_t) g.n_expert, Ly.router_bias, g.n_expert,
-                                    k, g.w_scale, g.norm_w != 0, il, V->x + (size_t) tb * E, (size_t) E,
+                                    k, g.w_scale, g.norm_w != 0, F->tier_of(il), V->x + (size_t) tb * E, (size_t) E,
                                     V->md.data() + tb, T, V->route_sync, s, fast_skip_from(il),
                                     lane ? F->cpu_plan : 0ull, promote_min, pf_rank, g.gating, hid, fast_skip_w(il),
                                     F->tail_skip_disk ? 1 : 0, (route_quiet < 0 ? g.ink || g.q4x || g.gem4 || g.giga || g.is_hy4() : route_quiet != 0) && T >= quiet_min,
@@ -1039,7 +1039,7 @@ bool Glm5Model::verify_moe(int il, int tb, int T, const std::vector<int32_t>& to
         const float* rbias = g.ling && g.ling_group > 1
                                  ? ling_group_bias(il, V->rlog + (size_t) t * g.n_expert, Ly.router_bias, s)
                                  : Ly.router_bias;
-        gf::moe_route(V->rlog + (size_t) t * g.n_expert, rbias, g.n_expert, k, g.w_scale, g.norm_w != 0, il,
+        gf::moe_route(V->rlog + (size_t) t * g.n_expert, rbias, g.n_expert, k, g.w_scale, g.norm_w != 0, F->tier_of(il),
                       V->x + (size_t) t * E, E, V->md[(size_t) t], late ? nullptr : V->sh_g + (size_t) t * FFs,
                       late ? nullptr : V->sh_u + (size_t) t * FFs, lim_s, late ? 0 : FFs,
                       (uint8_t*) V->sh_hq + (size_t) t * (FFs / 32) * kQ8,

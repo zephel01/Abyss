@@ -804,6 +804,7 @@ public:
         size_t x_part(int r) const { return x_piece(r, 0) + x_piece(r, 1) + x_piece(r, 2); }
     };
     std::vector<NativeLayer> pack_layers_;                 // indexed by layer id (dense lead = null)
+    void find_shared_layers();   // FastState::tl: the layers whose experts are the same bytes (glm_shared_layers.cu)
     // ---- an EXL3 pack (tools/exl3_pack.py): the trellis-coded matrices, read from the model's safetensors (shards
     // exl3_shard0_ on, after the GGUF), uploaded per piece; the WSlots of type exl3::kTypeEXL3 point at exl3_mats_
     bool exl3_ = false;
