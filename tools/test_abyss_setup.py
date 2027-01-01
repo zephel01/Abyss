@@ -2285,7 +2285,7 @@ class Agnes31Pro(unittest.TestCase):
                 return json.loads(cfg.read_text(encoding="utf-8")).get("env", {})
 
             with mock.patch.object(A, "DFLASH_PRO_FILES", tuple(files)), mock.patch("subprocess.run", side_effect=convert):
-                self.assertEqual(step(backend="hip"), {})   # (not measured on an AMD GPU)
+                self.assertEqual(step(backend="cpu"), {})
                 self.assertEqual(step(gpus=one * 2), {})
                 out = str(d / "models" / A.DFLASH_PRO_REPO / A.DFLASH_PRO_GGUF)
                 self.assertEqual(step(), {"STRATA_Q4X_DFLASH": out})
@@ -2293,7 +2293,8 @@ class Agnes31Pro(unittest.TestCase):
                 step()
                 self.assertEqual(len(made), 1)   # (set up already)
                 self.assertEqual(step(no_dflash=True), {})
-                self.assertEqual(step(backend="hip", dflash=True), {"STRATA_Q4X_DFLASH": out})
+                self.assertEqual(step(backend="hip", no_dflash=True), {})
+                self.assertEqual(step(backend="hip"), {"STRATA_Q4X_DFLASH": out})   # (on by default there too)
 
 
 class Xing41Flash(unittest.TestCase):

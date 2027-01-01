@@ -2877,6 +2877,8 @@ DFLASH_PRO_REV = "192efa07c2bf435f97929196131a57e446f7c0c6"
 DFLASH_PRO_FILES = (("model.safetensors", 1206140008, "498cb60b03ea25aa7a89d9c7dd819e44a13ee4acd661585983fe94995bbae246"),
                     ("config.json", 1257, "5f538d666157c3b4eb7b1771fd9116626e43f236290924734215b1c17c77552d"))
 DFLASH_PRO_GGUF = "Agnes-3.1-Pro-DFlash2-Q8_0.gguf"
+DFLASH_PRO_NOTE_HIP = ("67G on a Radeon AI PRO R9700: code 46 -> 79-92 tok/s, JSON 50-52 -> 78-88, chat 47 -> 62-65, "
+                       "Japanese 48-49 -> 56-61")
 DFLASH_PRO_NOTE = ("RTX 5090, up to 512 greedy tokens: 67G code 111 -> 183 tok/s, chat 112 -> 144, Japanese 114-119 -> 127-131; "
                    "rewriting a file 167 -> 155")
 # Qwen3.8-27B's DFlash 2 block drafter (v1.3.171, on by default where it fits): z-lab's Q4_K_M GGUF (5 layers over the
@@ -3928,9 +3930,9 @@ def dflash_step(a, data: Path, cfg: Path, gpus) -> None:
 
 
 def dflash_pro_step(a, data: Path, cfg: Path, gpus, backend: str) -> None:
-    """Agnes-3.1-Pro's DFlash 2 drafter, on by default on one NVIDIA GPU: Dyluhn's checkpoint downloaded (SHA-256
-    checked), converted to the GGUF the engine reads and named in the config's env; --no-dflash takes it out (the files
-    stay), --dflash sets it up on an AMD GPU too (not measured there)."""
+    """Agnes-3.1-Pro's DFlash 2 drafter, on by default on one NVIDIA or AMD GPU: Dyluhn's checkpoint downloaded
+    (SHA-256 checked), converted to the GGUF the engine reads and named in the config's env; --no-dflash takes it out
+    (the files stay)."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
     env = conf.setdefault("env", {})
     have = env.get("STRATA_Q4X_DFLASH") or None
@@ -3952,12 +3954,12 @@ def dflash_pro_step(a, data: Path, cfg: Path, gpus, backend: str) -> None:
     if have and Path(have).exists():
         S.ok(f"DFlash 2 drafter: on ({have})")
         return
-    if backend != "cuda" and not (a.dflash and backend == "hip"):
-        S.ok("DFlash 2 drafter: off - measured on an NVIDIA GPU only (--dflash sets it up on an AMD GPU)")
+    if backend not in ("cuda", "hip"):
+        S.ok("DFlash 2 drafter: off (it needs an NVIDIA or AMD GPU)")
         return
     src = data / "models" / DFLASH_PRO_REPO
     S.say("  Dyluhn's DFlash 2 drafter for Agnes-3.1-Pro proposes tokens (the answers are still the model's own):")
-    S.say("  " + DFLASH_PRO_NOTE + " (--no-dflash: off)")
+    S.say("  " + (DFLASH_PRO_NOTE_HIP if backend == "hip" else DFLASH_PRO_NOTE) + " (--no-dflash: off)")
     for name, size, sha in DFLASH_PRO_FILES:
         dst = src / name
         S.say(f"  {name}, {size / 1e9:.2f} GB -> {src}")
