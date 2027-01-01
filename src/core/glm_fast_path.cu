@@ -848,7 +848,7 @@ bool Glm5Model::dspark_auto_keep(const void* fs, double dsp_bytes) const {
     double experts = 0.0;
     for (int il = l0_; il < lt_; ++il) {
         const auto& Ly = F->L[(size_t) il];
-        if (Ly.moe)
+        if (F->has_tier(il))
             experts += (double) g.n_expert * (double) glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
     }
     // (called before the drafter loads: its bytes come off the room; the prompt path borrows the pool's tail while a
@@ -1220,6 +1220,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         err = "glm fast: unresolved weights: " + missing.substr(0, 4000);
         return false;
     }
+    find_shared_layers();
     if (g.dsv4() && !g.v41 && (!dsv4_bind(err) || !dsv4_alloc(err))) return false;
     if (g.ernie && !ernie_setup(err)) return false;
     if (g.v41 && (!dsv41_bind(err) || !dsv41_alloc(err))) return false;
@@ -1461,7 +1462,7 @@ bool Glm5Model::fast_setup(std::string& err) {
     size_t blob_max = 0;
     int n_moe = 0;
     for (int il = l0_; il < lt_; ++il)
-        if (F->L[(size_t) il].moe) {
+        if (F->has_tier(il)) {
             blob_max = std::max(blob_max, F->L[(size_t) il].blob);
             ++n_moe;
         }
@@ -1538,7 +1539,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             size_t expert_bytes = 0;
             for (int il = l0_; il < lt_; ++il) {
                 const auto& Ly = F->L[(size_t) il];
-                if (Ly.moe) expert_bytes += (size_t) g.n_expert * glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
+                if (F->has_tier(il)) expert_bytes += (size_t) g.n_expert * glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
             }
             avail = glmfast::expert_pool_budget(true, free_b, (size_t) std::max(0LL, avail_kb) * 1024,
                                                 reserve, (size_t) (head_gb * 1073741824.0), expert_bytes);
@@ -1607,7 +1608,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             size_t ss = 0;
             for (int il = l0_; il < lt_; ++il) {
                 const auto& Ly = F->L[(size_t) il];
-                if (Ly.moe) ss += glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
+                if (F->has_tier(il)) ss += glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
             }
             ss = std::max<size_t>(ss, 1);
             const int kx = pf_ != nullptr ? (int) ((prefill_borrow_bytes() + ss - 1) / ss) : 0;
@@ -1696,19 +1697,19 @@ bool Glm5Model::fast_setup(std::string& err) {
         // every layer gets the same number of slots: avail / sum(blob over layers)
         size_t blob_sum = 0;
         for (int il = l0_; il < lt_; ++il)
-            if (F->L[(size_t) il].moe) blob_sum += F->L[(size_t) il].blob;
+            if (F->has_tier(il)) blob_sum += F->L[(size_t) il].blob;
         int per = (int) std::min<size_t>((size_t) g.n_expert, avail / std::max<size_t>(1, blob_sum));
         // keep a whole number of 256-byte-aligned blobs
         while (per > 0) {
             size_t tot = 0;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe) tot += (size_t) per * slot_stride(il);
+                if (F->has_tier(il)) tot += (size_t) per * slot_stride(il);
             if (tot <= avail) break;
             --per;
         }
         size_t stride_sum = 0;
         for (int il = l0_; il < lt_; ++il)
-            if (F->L[(size_t) il].moe) stride_sum += slot_stride(il);
+            if (F->has_tier(il)) stride_sum += slot_stride(il);
         // THE FLOOR (issue #23): a route's experts need not all fit.  A miss lands in a spare slot or, with none free,
         // in its own scratch slot (one a routed entry: glm_fast.cu's route), and the CPU lane computes its share from
         // RAM - so the pool may run below top-k: the spares and one resident at least.  An 8 GB RTX A2000 ran
@@ -1817,7 +1818,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         // STRATA_GLM_UNIFORM_SLOTS=1 keeps the uniform split (A/B).
         std::vector<int> nsl((size_t) NL, 0);
         for (int il = l0_; il < lt_; ++il)
-            if (F->L[(size_t) il].moe) nsl[(size_t) il] = per;
+            if (F->has_tier(il)) nsl[(size_t) il] = per;
         // the prompt's tail slots a layer: k_extra everywhere, except Inkling's weighted split below
         std::vector<int> kx((size_t) NL, k_extra);
         // Inkling 2 Mini (inkling2_loop): layers [ink_lo, ink_hi) run ink_passes times a token on the same weights, so
@@ -1875,10 +1876,22 @@ bool Glm5Model::fast_setup(std::string& err) {
                     tot_c += v;
                 }
                 if (tot_c <= 0) continue;
+                if (!F->tl.empty()) {   // (shared layers: the copies' counts by expert, ranked below)
+                    auto& sum = share[(size_t) F->tier_of(il)];
+                    if (sum.size() < c.size()) sum.resize(c.size(), 0.0);
+                    for (size_t j = 0; j < c.size(); ++j) sum[j] += c[j];
+                    continue;
+                }
                 std::sort(c.rbegin(), c.rend());
                 for (double& x : c) x /= tot_c;
                 share[(size_t) il] = std::move(c);
             }
+            if (!F->tl.empty())
+                for (auto& c : share) {
+                    const double t = std::accumulate(c.begin(), c.end(), 0.0);
+                    std::sort(c.rbegin(), c.rend());
+                    for (double& x : c) x /= t;
+                }
             // a layer the counts do not cover (the NextN block) takes the mean profile of the others
             {
                 std::vector<double> mean;
@@ -1893,12 +1906,12 @@ bool Glm5Model::fast_setup(std::string& err) {
                 if (nm > 0) {
                     for (double& x : mean) x /= nm;
                     for (int il = l0_; il < lt_; ++il)
-                        if (F->L[(size_t) il].moe && share[(size_t) il].empty()) share[(size_t) il] = mean;
+                        if (F->has_tier(il) && share[(size_t) il].empty()) share[(size_t) il] = mean;
                 }
             }
             bool all = true;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe && share[(size_t) il].empty()) all = false;
+                if (F->has_tier(il) && share[(size_t) il].empty()) all = false;
             if (all) {
                 const int cap = cap_main;
                 // the floor: a route's experts, the spares and the lendable tail, +16 when the budget has room for
@@ -1912,7 +1925,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                                      : std::min({cap, per, std::max(need, std::min(per, need + 16))});
                 size_t used = 0;
                 for (int il = l0_; il < lt_; ++il)
-                    if (F->L[(size_t) il].moe) {
+                    if (F->has_tier(il)) {
                         nsl[(size_t) il] = fl;
                         used += (size_t) fl * slot_stride(il);
                     }
@@ -1921,7 +1934,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                     const auto& sh = share[(size_t) il];
                     const int j = nsl[(size_t) il] - gf::kSpares;
                     const double v = (j >= 0 && j < (int) sh.size()) ? sh[(size_t) j] : 0.0;
-                    if (!ink_w) return v;
+                    if (!ink_w) return v * (double) F->tier_visits(il);
                     const double passes = il >= g.ink_lo && il < g.ink_hi ? (double) g.ink_passes : 1.0;
                     return v * passes / (double) slot_stride(il);   // (lookups served a byte)
                 };
@@ -1929,7 +1942,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                     int best = -1;
                     double bg = -1.0;
                     for (int il = l0_; il < lt_; ++il) {
-                        if (!F->L[(size_t) il].moe || nsl[(size_t) il] >= cap) continue;
+                        if (!F->has_tier(il) || nsl[(size_t) il] >= cap) continue;
                         if (used + slot_stride(il) > avail) continue;
                         const double gv = gain(il);
                         if (gv > bg) {
@@ -1948,19 +1961,19 @@ bool Glm5Model::fast_setup(std::string& err) {
                     const size_t X = (size_t) k_extra * stride_sum;
                     size_t sur = 0;
                     for (int il = l0_; il < lt_; ++il)
-                        if (F->L[(size_t) il].moe) sur += (size_t) std::max(0, nsl[(size_t) il] - kp) * slot_stride(il);
+                        if (F->has_tier(il)) sur += (size_t) std::max(0, nsl[(size_t) il] - kp) * slot_stride(il);
                     bool ok = sur >= X;
                     if (ok) {
                         const double f = (double) X / (double) sur;
                         size_t got = 0;
                         for (int il = l0_; il < lt_; ++il)
-                            if (F->L[(size_t) il].moe) {
+                            if (F->has_tier(il)) {
                                 const int room = std::max(0, nsl[(size_t) il] - kp);
                                 kx[(size_t) il] = std::min(room, (int) std::ceil(f * (double) room));
                                 got += (size_t) kx[(size_t) il] * slot_stride(il);
                             }
                         for (int il = l0_; il < lt_ && got < X; ++il)   // (a float's rounding: one more where there is room)
-                            if (F->L[(size_t) il].moe && kx[(size_t) il] < nsl[(size_t) il] - kp) {
+                            if (F->has_tier(il) && kx[(size_t) il] < nsl[(size_t) il] - kp) {
                                 ++kx[(size_t) il];
                                 got += slot_stride(il);
                             }
@@ -1970,7 +1983,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                         std::fprintf(stderr, "inkling: CUDA%d the weighted split cannot lend the prompt's tail - the "
                                              "uniform split\n", dev_);
                         for (int il = l0_; il < lt_; ++il)
-                            if (F->L[(size_t) il].moe) {
+                            if (F->has_tier(il)) {
                                 nsl[(size_t) il] = per;
                                 kx[(size_t) il] = k_extra;
                             }
@@ -1979,7 +1992,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                 if (ink_w) {
                     int lmin = INT32_MAX, lmax = 0, omin = INT32_MAX, omax = 0;
                     for (int il = l0_; il < lt_; ++il) {
-                        if (!F->L[(size_t) il].moe) continue;
+                        if (!F->has_tier(il)) continue;
                         const int n = nsl[(size_t) il];
                         if (il >= g.ink_lo && il < g.ink_hi) {
                             lmin = std::min(lmin, n);
@@ -1999,7 +2012,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         size_t tot = 0, xtot = 0;
         int nmin = INT32_MAX, nmax = 0;
         for (int il = l0_; il < lt_; ++il)
-            if (F->L[(size_t) il].moe) {
+            if (F->has_tier(il)) {
                 tot += (size_t) nsl[(size_t) il] * slot_stride(il);
                 xtot += (size_t) kx[(size_t) il] * slot_stride(il);
                 nmin = std::min(nmin, nsl[(size_t) il]);
@@ -2026,7 +2039,7 @@ bool Glm5Model::fast_setup(std::string& err) {
             std::vector<int> core((size_t) NL, -1);
             std::vector<size_t> strides((size_t) NL, 0);
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe) {
+                if (F->has_tier(il)) {
                     core[(size_t) il] = nsl[(size_t) il] - kx[(size_t) il];
                     strides[(size_t) il] = slot_stride(il);
                 }
@@ -2040,7 +2053,7 @@ bool Glm5Model::fast_setup(std::string& err) {
                 nmax = 0;
                 tot = xtot;
                 for (int il = l0_; il < lt_; ++il)
-                    if (F->L[(size_t) il].moe) {
+                    if (F->has_tier(il)) {
                         const int e = core[(size_t) il] - (nsl[(size_t) il] - kx[(size_t) il]);
                         emin = std::min(emin, e);
                         emax = std::max(emax, e);
@@ -2065,12 +2078,12 @@ bool Glm5Model::fast_setup(std::string& err) {
             cudaGetLastError();
             size_t layer_max = 0;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe)
+                if (F->has_tier(il))
                     layer_max = std::max(layer_max, (size_t) (nsl[(size_t) il] - kx[(size_t) il]) * slot_stride(il));
             for (size_t cap = main_bytes / 2; segs.empty() && cap >= layer_max && layer_max > 0; cap /= 2) {
                 std::vector<size_t> sizes(1, 0);
                 for (int il = l0_; il < lt_; ++il) {
-                    if (!F->L[(size_t) il].moe) continue;
+                    if (!F->has_tier(il)) continue;
                     const size_t lb = (size_t) (nsl[(size_t) il] - kx[(size_t) il]) * slot_stride(il);
                     if (sizes.back() > 0 && sizes.back() + lb > cap) sizes.push_back(0);
                     sizes.back() += lb;
@@ -2105,7 +2118,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         uint8_t* b = F->pool;
         int cur_seg = 0;
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe) continue;
+            if (!F->has_tier(il)) continue;
             auto& P = F->lp[(size_t) il];
             const int nl = nsl[(size_t) il];
             if (seg_of[(size_t) il] != cur_seg) b = segs[(size_t) (cur_seg = seg_of[(size_t) il])];
@@ -2122,7 +2135,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         uint8_t* xregion = F->xpool;
         b = xregion;
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe) continue;
+            if (!F->has_tier(il)) continue;
             auto& P = F->lp[(size_t) il];
             P.xbase = b;
             b += (size_t) kx[(size_t) il] * P.stride;
@@ -2154,7 +2167,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (q35_kv8_b_ > 0 && q35_kv8_b_ < q35_kv_b_ && nmax < g.n_expert && F->pool_slots > 0 && !ekv_on()) {
             const double freed = (double) (q35_kv_b_ - q35_kv8_b_);
             int n_moe = 0;
-            for (int il = l0_; il < lt_; ++il) n_moe += F->L[(size_t) il].moe ? 1 : 0;
+            for (int il = l0_; il < lt_; ++il) n_moe += F->has_tier(il) ? 1 : 0;
             if (freed >= 1073741824.0 && freed >= 0.10 * (double) tot && n_moe > 0) {
                 const double per = freed / ((double) tot / (double) F->pool_slots) / n_moe;   // (the pool's mean slot)
                 char what[96];
@@ -2174,7 +2187,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (getenv("STRATA_GLM_TIMING") != nullptr) {
             std::string sl;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe) sl += std::to_string(il) + ":" + std::to_string(nsl[(size_t) il]) + " ";
+                if (F->has_tier(il)) sl += std::to_string(il) + ":" + std::to_string(nsl[(size_t) il]) + " ";
             std::fprintf(stderr, "glm fast: CUDA%d slots per layer %s\n", dev_, sl.c_str());
         }
 
@@ -2208,7 +2221,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         std::vector<size_t> cls_stride;
         std::vector<double> cls_weight, cls_full;   // (cls_full: every expert of the class)
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe) continue;
+            if (!F->has_tier(il)) continue;
             const size_t st = (F->L[(size_t) il].blob + 4095u) & ~(size_t) 4095u;
             int c = -1;
             for (size_t k = 0; k < cls_stride.size(); ++k)
@@ -2597,7 +2610,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (pf_ != nullptr) {
             double held = (double) F->ram_bytes, all = 0;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe) {
+                if (F->has_tier(il)) {
                     const auto& P = F->lp[(size_t) il];
                     all += (double) g.n_expert * (double) P.stride;
                     held += (double) std::min(g.n_expert, P.n) * (double) P.stride;
@@ -2611,7 +2624,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         F->shared_readers = F->workers->size();   // (for the disk-read stats, printed after the pool is gone)
         // LOOKAHEAD: the predictions per layer, a load state per RAM slot, and the reader threads
         if (const char* ah = getenv("STRATA_GLM_AHEAD")) F->n_ahead = std::max(0, std::min(gf::kAhead, std::atoi(ah)));
-        if (g.n_expert > 512) F->n_ahead = 0;
+        if (g.n_expert > 512 || !F->tl.empty()) F->n_ahead = 0;   // (shared layers: layer il + 1's tables are not il + 1's)
         const char* ahr = getenv("STRATA_GLM_AHEAD_READ");
         F->ahead_read = F->n_ahead > 0 && (ahr == nullptr || std::atoi(ahr) != 0);
         const char* dl = getenv("STRATA_GLM_DISK_LANE");
@@ -2666,7 +2679,7 @@ bool Glm5Model::fast_setup(std::string& err) {
         if (F->ram_resident && (wv == nullptr || std::atoi(wv) != 0)) {
             int uncovered = 0, total = 0;
             for (int il = l0_; il < lt_; ++il) {
-                if (!F->L[(size_t) il].moe) continue;
+                if (!F->has_tier(il)) continue;
                 total += g.n_expert;
                 for (int e = 0; e < g.n_expert; ++e) {
                     const size_t key = (size_t) il * g.n_expert + e;
@@ -4453,13 +4466,13 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             if (F->cpu_exact[(size_t) il] != 0)
                 F->cpu_hb = std::max(F->cpu_hb, (kc::lane_q81_act_bytes(g.n_ff_exp) + 63) & ~(size_t) 63);
         }
-        if (il_cal < 0 && F->cpu_fmt[(size_t) il].n_ff > 0) il_cal = il;
+        if (il_cal < 0 && F->cpu_fmt[(size_t) il].n_ff > 0) il_cal = F->tier_of(il);
     }
     if (il_cal < 0) return true;
     if (!g.nc) fast_igpu_setup();   // (nemochonk: the iGPU lane's kernels have no ReLU^2 / gate-less form)
     if (const char* ck = getenv("STRATA_GLM_CPU_LANE_CHECK"))   // the check's layer (below)
         if (std::atoi(ck) > 0 && std::atoi(ck) < (int) F->cpu_fmt.size() && F->cpu_fmt[(size_t) std::atoi(ck)].n_ff > 0)
-            il_cal = std::atoi(ck);
+            il_cal = F->tier_of(std::atoi(ck));
     // a calibration blob: a RAM-tier expert of that layer (the warm-up filled the tier; a class holds every layer of
     // its blob size)
     const auto& R = F->rc[(size_t) F->layer_rc[(size_t) il_cal]];
@@ -5165,7 +5178,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         long long tot_rows = 0, bad_rows = 0, bad_h = 0, bad_x = 0;
         for (int il = l0_; il < lt_; ++il) {
             const auto& Ly = F->L[(size_t) il];
-            if (!Ly.moe || Ly.mtp || Ly.exl3 || F->cpu_fmt[(size_t) il].n_ff == 0 || F->cpu_exact[(size_t) il] == 0 ||
+            if (!F->has_tier(il) || Ly.mtp || Ly.exl3 || F->cpu_fmt[(size_t) il].n_ff == 0 || F->cpu_exact[(size_t) il] == 0 ||
                 !Ly.nv_host.empty())
                 continue;
             const auto& Rl = F->rc[(size_t) F->layer_rc[(size_t) il]];
@@ -5296,6 +5309,37 @@ bool Glm5Model::save_usage() {
 // tools/glm_expert_prior.py from routing traces; id order without it) fill its VRAM slots - all but the spares - and
 // the rest fill the RAM tier (a few slots per class stay free for disk reads).  The first request then runs warm and
 // the disk is touched again only for experts that fit nowhere.  STRATA_GLM_WARM=0 skips it (the tiers fill on demand).
+// (shared layers, FastState::tl: the lines of the layers that share a copy added into that copy's line - a profile an
+// earlier version or another split wrote has one a layer.  No shared layers: nothing is read)
+static std::string fold_usage(std::istream& in, const std::vector<int>& tl, int n_expert) {
+    if (tl.empty()) return {};
+    std::map<int, std::vector<uint64_t>> sum;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        int il = -1;
+        if (!(ss >> il) || il < 0 || il >= (int) tl.size()) continue;
+        auto& v = sum[tl[(size_t) il]];
+        v.resize((size_t) n_expert, 0);
+        std::string tok;
+        while (ss >> tok) {
+            const size_t c = tok.find(':');
+            const int e = std::atoi(tok.c_str());
+            if (c != std::string::npos && e >= 0 && e < n_expert) v[(size_t) e] += std::strtoull(tok.c_str() + c + 1, nullptr, 10);
+        }
+    }
+    std::string out;
+    for (const auto& kv : sum) {
+        out += std::to_string(kv.first);
+        for (int e = 0; e < n_expert; ++e)
+            if (kv.second[(size_t) e] > 0)
+                out += " " + std::to_string(e) + ":" + std::to_string(std::min<uint64_t>(kv.second[(size_t) e], (1u << 30) - 1));
+        out += "\n";
+    }
+    return out;
+}
+
 bool Glm5Model::fast_warm(std::string& err) {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
@@ -5329,7 +5373,10 @@ bool Glm5Model::fast_warm(std::string& err) {
             double c = 0;
             ss >> il;
             if (il < 0 || il >= NL) continue;
-            while (ss >> c) pcount[(size_t) il].push_back(c);
+            auto& pc = pcount[(size_t) F->tier_of(il)];
+            for (size_t j = 0; ss >> c; ++j)
+                if (j < pc.size()) pc[j] += c;   // (shared layers: one copy, the layers' counts together)
+                else pc.push_back(c);
         }
     }
     // no expert_prior.txt (a pack with only the counts, or the shipped profile STRATA_GLM_PRIOR points at): each
@@ -5363,14 +5410,16 @@ bool Glm5Model::fast_warm(std::string& err) {
     int n_prof = 0;
     std::vector<char> useeded((size_t) NL, 0);   // layers whose LFU counts the usage profile seeded
     if (!up.empty()) {
-        std::ifstream uf(up);
+        std::ifstream uf0(up);
+        std::istringstream uf1(fold_usage(uf0, F->tl, g.n_expert));
+        std::istream& uf = F->tl.empty() ? (std::istream&) uf0 : (std::istream&) uf1;
         std::string line;
         while (std::getline(uf, line)) {
             if (line.empty() || line[0] == '#') continue;
             std::istringstream ss(line);
             int il = -1;
             ss >> il;
-            if (il < l0_ || il >= lt_ || !F->L[(size_t) il].moe) continue;
+            if (il < l0_ || il >= lt_ || !F->has_tier(il)) continue;
             std::vector<std::pair<uint32_t, int>> v;
             std::string tok;
             while (ss >> tok) {
@@ -5430,7 +5479,7 @@ bool Glm5Model::fast_warm(std::string& err) {
     if (seed_prior) {
         int n_seed = 0;
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe || useeded[(size_t) il] || pcount[(size_t) il].empty()) continue;
+            if (!F->has_tier(il) || useeded[(size_t) il] || pcount[(size_t) il].empty()) continue;
             double mx = 0.0;
             for (double c : pcount[(size_t) il]) mx = std::max(mx, c);
             if (mx <= 0.0) continue;
@@ -5468,7 +5517,7 @@ bool Glm5Model::fast_warm(std::string& err) {
     std::vector<unsigned long long> th(2 * N + (size_t) NL * gf::kSpares, 0ull);
     std::vector<int> next((size_t) NL, 0);
     for (int il = l0_; il < lt_; ++il) {
-        if (!F->L[(size_t) il].moe) continue;
+        if (!F->has_tier(il)) continue;
         auto& P = F->lp[(size_t) il];
         // (at most every expert: a pool with the prompt's tail on top has more slots than experts + spares, and
         // the tail stays free for the prompt to borrow)
@@ -5491,7 +5540,7 @@ bool Glm5Model::fast_warm(std::string& err) {
     for (bool progress = true; progress;) {
         progress = false;
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe || next[(size_t) il] >= g.n_expert) continue;
+            if (!F->has_tier(il) || next[(size_t) il] >= g.n_expert) continue;
             const int c = F->layer_rc[(size_t) il];
             auto& R = F->rc[(size_t) c];
             if (rfree[(size_t) c] <= (F->ram_resident ? 0 : 4)) continue;   // resident: no disk-read slots to keep
@@ -6144,7 +6193,7 @@ bool Glm5Model::windows_in_vram() const {
     int64_t want = 0, have = 0;
     for (const Glm5Model* m = this; m != nullptr; m = m->split_next_.get()) {
         if (m->fast_ == nullptr) return false;
-        for (int il = m->l0_; il < m->l1_; ++il) want += m->fast_->L[(size_t) il].moe ? m->g_.n_expert : 0;
+        for (int il = m->l0_; il < m->l1_; ++il) want += m->fast_->has_tier(il) ? m->g_.n_expert : 0;
         have += m->fast_->pool_slots;
     }
     return want > 0 && have >= want;
@@ -6579,7 +6628,7 @@ void Glm5Model::fast_service() {
                 if (rf != nullptr && !rf_res) {
                     rf_res = true;
                     for (int l2 = l0_; l2 < lt_; ++l2) {
-                        if (!F->L[(size_t) l2].moe) continue;
+                        if (!F->has_tier(l2)) continue;
                         std::fprintf(rf, "S %d %d\nR %d", l2, F->lp[(size_t) l2].n, l2);
                         for (int e = 0; e < g.n_expert; ++e)
                             if (F->slot_of[(size_t) l2 * g.n_expert + e] >= 0) std::fprintf(rf, " %d", e);
@@ -6591,7 +6640,7 @@ void Glm5Model::fast_service() {
                 static thread_local uint64_t rf_n = 0;
                 if (rf != nullptr && rf_n++ % (uint64_t) (64 * std::max(1, lt_ - l0_)) == 0)
                     for (int l2 = l0_; l2 < lt_; ++l2) {
-                        if (!F->L[(size_t) l2].moe) continue;
+                        if (!F->has_tier(l2)) continue;
                         uint64_t sum = 0;
                         uint32_t mx = 0;
                         int nz = 0, nv = 0, nr2 = 0;
@@ -7833,7 +7882,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
         for (int k = 0; k < nl && F->resync_left > 0 && F->resync_round_left > 0; ++k) {
             const int il = l0_ + (F->resync_layer + k) % nl;
             F->resync_at = il - l0_;   // (where this round is; the next one resumes here if it runs out)
-            if (!F->L[(size_t) il].moe || F->layer_rc[(size_t) il] < 0) continue;
+            if (!F->has_tier(il) || F->layer_rc[(size_t) il] < 0) continue;
             auto& P = F->lp[(size_t) il];
             if (P.n == 0) continue;
             auto& R = F->rc[(size_t) F->layer_rc[(size_t) il]];
@@ -7927,7 +7976,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
         std::vector<FillCand> fc;
         const int NE = g.n_expert;
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe || F->layer_rc[(size_t) il] < 0 || F->L[(size_t) il].tid2eid != nullptr) continue;
+            if (!F->has_tier(il) || F->layer_rc[(size_t) il] < 0 || F->L[(size_t) il].tid2eid != nullptr) continue;
             FillCand top[2] = {{0u, il, -1}, {0u, il, -1}};   // the layer's two most routed disk-only experts
             for (int e = 0; e < NE; ++e) {
                 const size_t key = (size_t) il * NE + e;
@@ -8091,7 +8140,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
         if (F->slot_cover < 0.0) {
             size_t slots = 0, all = 0;
             for (int il = l0_; il < lt_; ++il)
-                if (F->L[(size_t) il].moe) {
+                if (F->has_tier(il)) {
                     slots += (size_t) F->lp[(size_t) il].n;
                     all += (size_t) g.n_expert;
                 }
@@ -8183,7 +8232,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
             };
             std::vector<Cand> cands;
             for (int il = l0_; il < lt_; ++il) {
-                if (!F->L[(size_t) il].moe || F->layer_rc[(size_t) il] < 0) continue;
+                if (!F->has_tier(il) || F->layer_rc[(size_t) il] < 0) continue;
                 const auto& P = F->lp[(size_t) il];
                 const auto& R = F->rc[(size_t) F->layer_rc[(size_t) il]];
                 int cs = -1;
@@ -8315,7 +8364,7 @@ bool Glm5Model::fast_boundary(std::string& err, bool early) {
                 nfree += st == FastState::kRFree;
             }
             for (int il = l0_; il < lt_; ++il) {
-                if (!F->L[(size_t) il].moe || F->layer_rc[(size_t) il] != (int) c) continue;
+                if (!F->has_tier(il) || F->layer_rc[(size_t) il] != (int) c) continue;
                 ++layers;
                 for (int e = 0; e < g.n_expert; ++e)
                     out += F->slot_of[(size_t) il * g.n_expert + e] < 0 && F->ram_of[(size_t) il * g.n_expert + e] < 0;
@@ -8462,7 +8511,7 @@ void Glm5Model::fast_tail_skip_setup() {
     if (r == gf::kMaxK && w <= 0.0f) return;
     int64_t n = 0;
     for (int il = l0_; il < l1_; ++il)
-        if (F->L[(size_t) il].moe) n += g.n_expert;
+        if (F->has_tier(il)) n += g.n_expert;
     const double held = n > 0 ? 100.0 * (double) F->pool_slots / (double) n : 100.0;
     const char* mc = getenv("STRATA_GLM_TAIL_SKIP_MAX_CACHED");
     const double max_cached = mc != nullptr ? std::atof(mc) : 90.0;
@@ -8532,7 +8581,7 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
         j[nj++] = {Ly.sh_gate_w, nullptr, F->x, F->q35_shg, nullptr, 1.0f, gf::kTypeF32, g.n_embd, 1};
     // the next layer's router on THIS layer's FFN input: its experts, one layer early
     // (only with prefetch on: the prediction costs a router GEMV and a second top-k per layer)
-    const bool pred = F->max_pf > 0 && il + 1 < l1_ && F->L[(size_t) il + 1].moe;
+    const bool pred = F->max_pf > 0 && F->tl.empty() && il + 1 < l1_ && F->L[(size_t) il + 1].moe;
     if (pred)
         j[nj++] = {F->L[(size_t) il + 1].router, nullptr, rx, F->plog, nullptr, 1.0f, F->L[(size_t) il + 1].router_type, g.n_embd,
                    g.n_expert};
@@ -8596,7 +8645,7 @@ bool Glm5Model::fast_moe(int il, bool& pf_pending, std::string& err) {
     // ling: the groups' mask on the selection (the router's bias with the experts of the groups left out at -1e30)
     const float* rbias = vl ? Ly.router_bias_vl : Ly.router_bias;
     if (g.ling && g.ling_group > 1) rbias = ling_group_bias(il, F->rlog, rbias, s);
-    gf::moe_route(F->rlog, rbias, g.n_expert, g.n_exp_used, g.w_scale, g.norm_w != 0, il, F->x,
+    gf::moe_route(F->rlog, rbias, g.n_expert, g.n_exp_used, g.w_scale, g.norm_w != 0, F->tier_of(il), F->x,
                   g.n_embd, md, sh_route ? F->sh_g : nullptr, sh_route ? F->sh_u : nullptr, g.lim_shexp(il), sh_route ? FFs : 0,
                   F->sh_hq, s,
                   pred ? F->plog : nullptr, pred ? (F->cur_img && F->L[(size_t) il + 1].router_bias_vl ? F->L[(size_t) il + 1].router_bias_vl

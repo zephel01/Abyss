@@ -1785,7 +1785,7 @@ bool Glm5Model::prefill_setup(std::string& err, int per_pool) {
     size_t blob_sum = 0, stride_sum = 0;
     for (int il = l0_; il < lt_; ++il) {
         const auto& Ly = F->L[(size_t) il];
-        if (!Ly.moe) continue;
+        if (!F->has_tier(il)) continue;
         blob_sum += Ly.blob;
         stride_sum += glmfast::expert_stride(Ly.blob, Ly.gu_type, Ly.d_type, g.n_ff_exp, Ly.up_type);
     }
@@ -2567,7 +2567,7 @@ bool Glm5Model::vision_reclaim(std::string& err) {
     if (F->nv_guard > 0) strata::clear_now(F->xpool, 0, F->xpool_bytes + F->nv_guard);   // (NVFP4: see kNvGuard)
     uint8_t* b = F->xpool;
     for (int il = l0_; il < lt_; ++il) {
-        if (!F->L[(size_t) il].moe) continue;
+        if (!F->has_tier(il)) continue;
         auto& P = F->lp[(size_t) il];
         P.xbase = b;
         b += (size_t) (P.n - P.n_main) * P.stride;
@@ -2737,7 +2737,7 @@ bool Glm5Model::lend_slots(const std::function<bool(int, int)>& take, char state
                    F->shadow_ok(F->rc[(size_t) F->layer_rc[(size_t) il]], key);
         };
         for (int il = l0_; il < lt_; ++il) {
-            if (!F->L[(size_t) il].moe) continue;
+            if (!F->has_tier(il)) continue;
             auto& P = F->lp[(size_t) il];
             // the layer's main-slot residents, coldest first: a lent slot's expert moves over the coldest one that is
             // colder than it (a device copy) - the prompt costs the decode its coldest experts, not whichever sat in
@@ -4709,17 +4709,17 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // the experts of layer il that are neither resident in its main slots nor held by the RAM tier (ascending)
     const auto disk_only = [&](int il) {
         std::vector<int> v;
-        const auto& P = F->lp[(size_t) il];
-        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) il]];
+        const auto& P = F->lp[(size_t) F->tier_of(il)];
+        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) F->tier_of(il)]];
         std::vector<char> res((size_t) g.n_expert, 0);
         std::lock_guard<std::mutex> lk(F->mu);
         for (int sl = 0; sl < P.n_main; ++sl)
             if (P.st[(size_t) sl] == FastState::kResident && P.key[(size_t) sl] >= 0) res[(size_t) P.key[(size_t) sl]] = 1;
         for (int e = 0; e < g.n_expert; ++e) {
             if (res[(size_t) e]) continue;
-            const int rs = F->ram_of[(size_t) il * g.n_expert + e];
+            const int rs = F->ram_of[(size_t) F->tier_of(il) * g.n_expert + e];
             if (rs >= 0 && RC.st[(size_t) rs] == FastState::kRHold) continue;
-            const int vs = F->slot_of[(size_t) il * g.n_expert + e];   // a tail slot this prompt did not borrow
+            const int vs = F->slot_of[(size_t) F->tier_of(il) * g.n_expert + e];   // a tail slot this prompt did not borrow
             if (vs >= 0 && P.st[(size_t) vs] == FastState::kResident) continue;
             v.push_back(e);
         }
@@ -4762,7 +4762,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // layer il's count: the buffer's, or (STRATA_GLM_PRESTAGE_ADAPT=1) what its mixer's window took before
     const auto pre_want = [&](int il) {
         const auto& Ly = F->L[(size_t) il];
-        const auto& P = F->lp[(size_t) il];
+        const auto& P = F->lp[(size_t) F->tier_of(il)];
         // deepseek4 adapts by default (=0: the whole buffer): with the CPU lane's AVX-512 i-quant rows the host takes
         // the lightly routed experts the full buffer would have copied - Ryzen AI Max+ 395 + RTX 5090 on PCIe Gen4 x4,
         // UD-Q2_K_XL: a 5.6K prompt 693 -> 1065 tok/s, an 18K one 1752 -> 1720
@@ -4786,22 +4786,22 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto pre_plan = [&](int il, PrePlan& pp) {
         pp = PrePlan{};
-        if (S->pbuf == nullptr || T < kPreMinT || il >= l1_ || !F->L[(size_t) il].moe || F->layer_rc[(size_t) il] < 0 ||
+        if (S->pbuf == nullptr || T < kPreMinT || il >= l1_ || !F->L[(size_t) il].moe || F->layer_rc[(size_t) F->tier_of(il)] < 0 ||
             (tail_skip && il == g.n_layers - 1))   // the skipped terminal FFN reads no experts
             return;
-        const auto& P = F->lp[(size_t) il];
-        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) il]];
+        const auto& P = F->lp[(size_t) F->tier_of(il)];
+        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) F->tier_of(il)]];
         const int NE = g.n_expert;
         // an expert's predicted rows: its share of this machine's routing (the usage profile, which the prompts
         // feed) and of the layer's last chunk, half each
         double us = 0.0, ls = 0.0;
-        for (int e = 0; e < NE; ++e) us += F->usage[(size_t) il * NE + e];
+        for (int e = 0; e < NE; ++e) us += F->usage[(size_t) F->tier_of(il) * NE + e];
         const auto& lc = S->last_cnt[(size_t) il];
         for (int c : lc) ls += c;
         {
             std::lock_guard<std::mutex> lk(F->mu);
             for (int e = 0; e < NE; ++e) {
-                const size_t key = (size_t) il * NE + e;
+                const size_t key = (size_t) F->tier_of(il) * NE + e;
                 const int vs = F->slot_of[key];
                 if (vs >= 0 && vs < P.n && P.st[(size_t) vs] == FastState::kResident && P.key[(size_t) vs] == e)
                     continue;   // in VRAM (a main slot, or a tail slot this prompt did not borrow)
@@ -4821,8 +4821,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     };
     const auto pre_issue = [&](PrePlan& pp, int upto) {
         const auto& Ly = F->L[(size_t) pp.il];
-        const auto& P = F->lp[(size_t) pp.il];
-        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) pp.il]];
+        const auto& P = F->lp[(size_t) F->tier_of(pp.il)];
+        const auto& RC = F->rc[(size_t) F->layer_rc[(size_t) F->tier_of(pp.il)]];
         if (pp.issued == 0) {
             cudaStreamWaitEvent(F->copy, S->ev_pfree, 0);
             if (S->seed_s != nullptr) cudaStreamWaitEvent(F->copy, S->ev_seedp, 0);   // (the seed's copies out)
@@ -5136,7 +5136,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
     // expert) - the next MoE layer is.
     const auto hip_experts_check = [&](int il, int T, const MoeBufs& M) -> bool {
         const auto& Ly = F->L[(size_t) il];
-        const auto& P = F->lp[(size_t) il];
+        const auto& P = F->lp[(size_t) F->tier_of(il)];
         const int nff = g.n_ff_exp;
         // (NemoChonk, Cascade 3, ERNIE: the experts at the latent's width, no gate half or ReLU^2 - not the SwiGLU of n_embd
         // rows timed here, whose reference read past the blob: a crash at the first batched prompt)
@@ -6584,7 +6584,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         gb::route(M.logits, Ly.router_bias, NE, K, g.w_scale, g.norm_w != 0, T, M.ids, M.rw, s, g.gating,
                   Ly.tid2eid, S->toks_d, Ly.router_bias_vl, S->img_on ? S->img_d : nullptr,
                   g.ling ? g.ling_group : 0, g.ling ? g.ling_topk_group : 0);
-        const bool seed_layer = seed_on && F->layer_rc[(size_t) il] >= 0;
+        // (shared layers: the seed moves the tiers after their last layer read them - the earlier ones are still to come)
+        const bool seed_layer = seed_on && F->tier_last(il) && F->layer_rc[(size_t) F->tier_of(il)] >= 0;
         if (seed_layer) {   // (the seed's ranking: the chunk's last rows alone, before the whole chunk's count)
             const int R = std::min(T, seed_rows);
             gb::expert_count(M.ids + (size_t) (T - R) * K, R * K, NE, M.counts, M.rank, s);
@@ -6628,8 +6629,8 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
         }
 
         // ---- the plan (host): resident experts in slot order, then the staged ones in groups
-        auto& P = F->lp[(size_t) il];
-        auto& RC = F->rc[(size_t) F->layer_rc[(size_t) il]];
+        auto& P = F->lp[(size_t) F->tier_of(il)];
+        auto& RC = F->rc[(size_t) F->layer_rc[(size_t) F->tier_of(il)]];
         struct Staged {
             int e;
             const uint8_t* ram;   // the RAM tier slot (or, dev, its VRAM slot), or null: disk
@@ -6708,7 +6709,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             for (int e = 0; xact && e < NE && n_light < kLightMax; ++e) {
                 const int cnt = S->h_counts[e];
                 if (cnt <= 0 || cnt > light_rows) continue;
-                const int vs = F->slot_of[(size_t) (il * NE + e)];
+                const int vs = F->slot_of[(size_t) (F->tier_of(il) * NE + e)];
                 if (vs >= P.n_main && vs < P.n && P.st[(size_t) vs] == FastState::kResident && P.key[(size_t) vs] == e) {
                     S->h_counts[e] = -cnt;
                     S->xl_ptrs_h[(size_t) n_light] = (unsigned long long) P.slot_ptr(vs);
@@ -6743,7 +6744,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             }
             for (int e = 0; e < NE; ++e) {
                 if (S->h_counts[e] <= 0) continue;
-                const int key = il * NE + e;
+                const int key = F->tier_of(il) * NE + e;
                 const int rs = F->ram_of[(size_t) key];
                 const int vs = F->slot_of[(size_t) key];
                 const uint8_t* src = nullptr;
@@ -6777,7 +6778,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 const int cnt = std::abs(S->h_counts[e]);
                 if (cnt == 0) continue;
                 ev += (uint64_t) cnt;
-                uint32_t& uu = F->usage[(size_t) il * NE + e];
+                uint32_t& uu = F->usage[(size_t) F->tier_of(il) * NE + e];
                 uu = (uint32_t) std::min<uint64_t>((uint64_t) uu + (uint64_t) cnt, 1u << 30);
                 if (uu >= (1u << 30))
                     for (auto& u : F->usage) u >>= 1;
@@ -6786,9 +6787,10 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 int n_moe = 0;
                 for (int l2 = l0_; l2 < l1_; ++l2) n_moe += F->L[(size_t) l2].moe ? 1 : 0;
                 const double h = (double) ev * (double) std::max(1, n_moe) / 32768.0;
-                const double keep = std::exp2(-h), w = h > 1e-9 ? (1.0 - keep) / (h * 0.69314718055994531) : 1.0;
+                const double keep0 = std::exp2(-h), keep = F->tier_of(il) == il ? keep0 : 1.0,   // (shared layers: aged once a chunk)
+                             w = h > 1e-9 ? (1.0 - keep0) / (h * 0.69314718055994531) : 1.0;
                 for (int e = 0; e < NE; ++e) {
-                    uint32_t& cc = F->cnt[(size_t) il * NE + e];
+                    uint32_t& cc = F->cnt[(size_t) F->tier_of(il) * NE + e];
                     const double v = std::floor((double) cc * keep) + std::nearbyint((double) std::abs(S->h_counts[e]) * w);
                     cc = (uint32_t) std::min(v, (double) (1u << 24));
                 }
@@ -6796,7 +6798,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             } else {
                 for (int e = 0; e < NE; ++e) {
                     const int cnt = std::abs(S->h_counts[e]);
-                    uint32_t& cc = F->cnt[(size_t) il * NE + e];
+                    uint32_t& cc = F->cnt[(size_t) F->tier_of(il) * NE + e];
                     cc = (uint32_t) std::min<uint64_t>((uint64_t) cc + (uint64_t) cnt, 1u << 24);
                 }
                 F->cnt_events += ev;
@@ -6965,7 +6967,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
             std::vector<std::pair<uint64_t, int>> vict;   // (tail count << 32 | LFU count, main slot)
             std::lock_guard<std::mutex> lk(F->mu);
             const auto ram_slot = [&](int e, const uint8_t* src) {
-                const int rs = F->ram_of[(size_t) (il * NE + e)];
+                const int rs = F->ram_of[(size_t) (F->tier_of(il) * NE + e)];
                 if (rs < 0 || RC.st[(size_t) rs] != FastState::kRHold) return -1;
                 return src == nullptr || RC.base + (size_t) rs * RC.stride == src ? rs : -1;
             };
@@ -6994,7 +6996,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 for (int sl = 0; sl < P.n_main; ++sl)
                     if (P.st[(size_t) sl] == FastState::kResident && P.key[(size_t) sl] >= 0) {
                         const int e = P.key[(size_t) sl];
-                        vict.push_back({((uint64_t) tc[e] << 32) | F->cnt[(size_t) (il * NE + e)], sl});
+                        vict.push_back({((uint64_t) tc[e] << 32) | F->cnt[(size_t) (F->tier_of(il) * NE + e)], sl});
                     }
             std::stable_sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.t > b.t; });
             std::sort(vict.begin(), vict.end());
@@ -7003,7 +7005,7 @@ bool Glm5Model::prefill_half(int64_t p0, int T, std::string& err, const int32_t*
                 const Cand& c = cand[j];
                 const int v = vict[j].second, ve = P.key[(size_t) v];
                 if ((uint64_t) c.t < (vict[j].first >> 32) + (uint64_t) seed_margin) break;
-                const int ckey = il * NE + c.e, vkey = il * NE + ve;
+                const int ckey = F->tier_of(il) * NE + c.e, vkey = F->tier_of(il) * NE + ve;
                 F->slot_of[(size_t) ckey] = v;
                 F->slot_of[(size_t) vkey] = -1;
                 P.key[(size_t) v] = c.e;
