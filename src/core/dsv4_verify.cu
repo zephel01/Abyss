@@ -256,7 +256,9 @@ bool Glm5Model::verify_ready() const {
                 m != this || m->next_port_ != nullptr || m->abl_loaded())
                 return false;
             for (int il = m->l0_; il < m->l1_; ++il)
-                if (F->L[(size_t) il].exl3 || F->L[(size_t) il].idx_q_b_x.q != nullptr) return false;
+                if (F->L[(size_t) il].exl3 || F->L[(size_t) il].idx_q_b_x.q != nullptr ||
+                    F->L[(size_t) il].out.type == gf::kTypeBF16 || F->L[(size_t) il].ffn_down.type == gf::kTypeBF16)
+                    return false;   // (a BF16 attn_output / dense ffn_down reads floats, the window's columns keep q8_1)
             continue;
         }
         if (m->g_.is_hy4()) {   // (hy4: verify_part_hy4, with or without its drafter; one part.  STRATA_HY4_WINDOW=0: off)

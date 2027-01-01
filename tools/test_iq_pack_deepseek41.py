@@ -124,6 +124,25 @@ class Deepseek41EngramLayout(unittest.TestCase):
             self.assertIn(f"table 0 1 192 24 {src.resolve()}", lines)
             self.assertIn(f"table 1 14 6720 24 {src.resolve()}", lines)
 
+    def test_ple_keys_with_a_table_a_layer(self):   # (#109: convert_ds41_upstream.py's blk.N.engram_embd.weight)
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            where = {}
+            for il, data_start in ((1, 192), (14, 320)):
+                src = root / ("t%d.gguf" % il)
+                src.write_bytes(b"\0" * (data_start + 24 * 272))
+                tensor = FakeTensor(8, "Q8_0", 24, 272, 272)
+                where["blk.%d.engram_embd.weight" % il] = (SimpleNamespace(data_start=data_start, tensors=[tensor]), tensor, None, src)
+            out = root / "pack"
+            out.mkdir()
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = iq_pack.write_engram(out, SimpleNamespace(metadata=metadata()), SimpleNamespace(where=where))
+            self.assertEqual(rc, 0)
+            lines = (out / "engram.txt").read_text().splitlines()
+            self.assertIn("format ggml 8 272", lines)
+            self.assertIn(f"table 0 1 192 24 {(root / 't1.gguf').resolve()}", lines)
+            self.assertIn(f"table 1 14 320 24 {(root / 't14.gguf').resolve()}", lines)
+
 
 if __name__ == "__main__":
     unittest.main()
