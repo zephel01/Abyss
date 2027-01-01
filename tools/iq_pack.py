@@ -952,6 +952,10 @@ def write_engram(out, g, model: Model) -> int:
                               int(m.get(p + "max_ngram_size", 0)) != 4):
         print("deepseek41: engram head_count / key_length / max_ngram_size are not 8 / 256 / 4")
         return 1
+    # the same ple.* metadata with the tables kept per layer (Abiray's convert_ds41_upstream.py:
+    # blk.N.engram_embd.weight instead of one per_layer_token_embd) - each table's rows start at its own 0
+    split = ple and "per_layer_token_embd.weight" not in model.where and \
+        all("blk.%d.engram_embd.weight" % il in model.where for il in layers)
     base = [0, 0]   # (ple: each table's first row in the one tensor)
     if llama:
         offs = list(m["deepseek41.ple.head_offsets" if ple else p + "offsets"])
@@ -973,16 +977,16 @@ def write_engram(out, g, model: Model) -> int:
     # table k's rows begin after the tables before it
     one = not ple and llama and "blk.%d.engram_embd.weight" % layers[0] not in model.where and \
         "per_layer_token_embd.weight" in model.where
-    if one:
+    if one or split:   # (split: per-layer tensors, but the ple offsets still run on across both tables)
         base = [sum(int(x) for x in primes[:24 * k]) for k in range(2)]
     for k, il in enumerate(layers):
-        name = "per_layer_token_embd.weight" if ple or one else "blk.%d.engram_embd.weight" % il
+        name = "per_layer_token_embd.weight" if (ple and not split) or one else "blk.%d.engram_embd.weight" % il
         if name not in model.where:
             print("deepseek41: %s is missing" % name)
             return 1
         gg, t, _, path = model.where[name]
         need = sum(int(x) for x in primes[24 * k:24 * k + 24])
-        rows = int(t.shape[1]) - base[k]
+        rows = int(t.shape[1]) - (base[k] if (ple and not split) or one else 0)
         if one:
             rows = min(rows, need) if k == 0 else rows
         mxfp8 = t.type_id == 43 and name == "per_layer_token_embd.weight" and int(t.shape[0]) == 256
@@ -1004,9 +1008,9 @@ def write_engram(out, g, model: Model) -> int:
         if not ok:
             print("deepseek41: %s is %s %s for %d rows of buckets" % (name, t.type_name, list(t.shape), need))
             return 1
-        if ple or one:
+        if (ple and not split) or one:
             rows = need   # (the first table's rows end where the second's begin)
-        lines.append("table %d %d %d %d %s" % (k, il, gg.data_start + t.offset + base[k] * (rb if ple or one else 0), rows,
+        lines.append("table %d %d %d %d %s" % (k, il, gg.data_start + t.offset + base[k] * (rb if (ple and not split) or one else 0), rows,
                                                pathlib.Path(path).resolve()))
     lines.insert(0, "format " + fmt)
     lines.append("primes " + " ".join(str(int(x)) for x in primes))
