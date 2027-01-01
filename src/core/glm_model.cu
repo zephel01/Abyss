@@ -5581,7 +5581,7 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             // hy4: a projection a GGUF keeps in BF16 (the llama.cpp-fork conversions) runs on the BF16 GEMV too
             // hy_v3: the BF16 shared expert, dense lead FFN and (Q8_0 file) attn_k / attn_v too
             // nemochonk: every projection of the BF16-MXFP4 file (the head's output.weight too)
-            if (g_.dsv4() || g_.is_hy4() || g_.hyv3 || g_.nc)
+            if (g_.dsv4() || g_.is_hy4() || g_.hyv3 || g_.nc || (g_.arch == 0 && t->shape.size() == 2))
                 ws_map_[r.name] = strata::core::WSlot{nullptr, strata::kernels::glmf::kTypeBF16, (const void*) ((uint8_t*) w_arena_ + at),
                                                       (int64_t) t->shape[0], (int64_t) (t->shape.size() > 1 ? t->shape[1] : 1)};
             at += (r.bytes + 255u) & ~(uint64_t) 255u;
