@@ -509,6 +509,10 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False, arch: st
                                   and name.endswith(HY4_ANY_TO_F32))
             # nemochonk: the rows read as F32 (NEMOCHONK_F32) written as F32 whatever the file stores them in
             widen_q = widen_q or (arch == "nemochonk" and t.type_name != "F32" and name.endswith(NEMOCHONK_F32))
+            # qwen4exp: the shared expert's scalar gate, a row a layer the engine reads as F32 - some files quantize it
+            # (genomechan's Agnes-3.1-Flash GSQ-RCO: Q8_0 / Q6_K, IQ4_XS, Q3_K)
+            widen_q = widen_q or (arch == "qwen4exp-fast" and t.type_name not in ("F32", "F16", "BF16") and
+                                  name.endswith("ffn_gate_inp_shexp.weight"))
             # nemotron_h_moe: the same for its F32 rows (NEMOTRON_H_F32)
             widen_q = widen_q or (arch == "nemotron_h_moe" and t.type_name != "F32" and name.endswith(NEMOTRON_H_F32))
             # (a BF16 Mamba-2 projection goes into dense.bin as BF16 - NEMOTRON_H_BF16_OK)

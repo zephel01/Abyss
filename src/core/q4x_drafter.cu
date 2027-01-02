@@ -760,13 +760,20 @@ bool Glm5Model::q4x_mtp_load_gguf(const std::string& src, std::string& err) {
             return false;
         }
         const int ty = (int) t->type;
+        // (a vector the file quantizes - genomechan's Agnes-3.1-Flash keeps the block's norms in Q8_0 - is read as F32)
+        const bool wide = ty == 1 || (out == 1 && ty != 0 && ty != gf::kTypeBF16);
+        const auto* tr = strata::qt::traits((strata::qt::Type) ty);
+        if (wide && (tr == nullptr || tr->to_float == nullptr)) {
+            err = "q4x mtp: " + P + key + " is " + t->type_name() + ", which cannot be read as F32";
+            return false;
+        }
         if (ty != 0 && ty != 1 && ty != gf::kTypeBF16 && !gf::mv_supported(ty)) {
             err = "q4x mtp: " + P + key + " is " + t->type_name() + ", which the GEMVs do not serve";
             return false;
         }
         up.push_back({key, t});
         upf.push_back(f);
-        dense_b += al(ty == 1 ? (size_t) t->elements() * 4 : strata::qt::row_size((strata::qt::Type) ty, in) * (size_t) out);
+        dense_b += al(wide ? (size_t) t->elements() * 4 : strata::qt::row_size((strata::qt::Type) ty, in) * (size_t) out);
         return true;
     };
     for (const Need& n : need)
@@ -833,9 +840,9 @@ bool Glm5Model::q4x_mtp_load_gguf(const std::string& src, std::string& err) {
             uint8_t* dst = (uint8_t*) M->dense + at;
             Q4xDrafter::W w;
             size_t b;
-            if (t->type == 1) {   // F16: widened
+            if ((int) t->type == 1 || (out == 1 && (int) t->type != 0 && (int) t->type != gf::kTypeBF16)) {   // widened
                 f32.resize((size_t) t->elements());
-                strata::qt::traits(strata::qt::F16)->to_float(src, f32.data(), (int64_t) t->elements());
+                strata::qt::traits((strata::qt::Type) t->type)->to_float(src, f32.data(), (int64_t) t->elements());
                 b = f32.size() * 4;
                 cudaMemcpy(dst, f32.data(), b, cudaMemcpyHostToDevice);
                 w.type = 0;

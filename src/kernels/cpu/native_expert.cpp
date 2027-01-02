@@ -244,7 +244,7 @@ bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_
         err = "native experts: no CPU dot product for the up type " + std::to_string(up_type);
         return false;
     }
-    if (au != ag) {
+    if (au != ag && !device_only) {
         err = "native experts: gate type " + std::to_string(gu_type) + " and up type " + std::to_string(up_type) +
               " take different activation formats (one quantized activation serves both)";
         return false;

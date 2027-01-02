@@ -72,6 +72,8 @@ int main() {
               "same types are not mixed");
         check(!cpu::native_fmt(GGML_TYPE_IQ2_S, GGML_TYPE_Q8_0, GGML_TYPE_Q2_0, E, FF, same, err),
               "gate/up of different activation formats refused");
+        check(cpu::native_fmt(GGML_TYPE_IQ2_S, GGML_TYPE_Q8_0, GGML_TYPE_Q2_0, E, FF, same, err, true) && same.mixed(),
+              "... and laid out for the GPU alone (device_only)");
         int gt = 0, ut = 0;
         check(cpu::parse_gu_field("22,16", gt, ut) && gt == 22 && ut == 16, "parse G,U");
         check(cpu::parse_gu_field("17", gt, ut) && gt == 17 && ut == 17, "parse T");

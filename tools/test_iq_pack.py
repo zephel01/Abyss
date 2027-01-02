@@ -113,6 +113,18 @@ class CompatibilityTests(unittest.TestCase):
                 self.assertEqual(iq_pack.index_standalone(source, root, iq_pack.Model(source)), 1)
             self.assertEqual((root / "dense.bin").read_bytes(), b"previous pack")
 
+    def test_qwen4exp_quantized_shared_gate_is_widened(self):
+        # (genomechan's Agnes-3.1-Flash GSQ-RCO stores the shared expert's scalar gate quantized; the engine reads F32)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            source = root / "model.gguf"
+            values = np.linspace(-1, 1, 64, dtype=np.float32).reshape(1, 64)
+            write_gguf(source, [("blk.0.ffn_gate_inp_shexp.weight", values, Q.Q8_0)])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(iq_pack.index_standalone(source, root, iq_pack.Model(source), arch="qwen4exp-fast"), 0)
+            want = quants.dequantize(quants.quantize(values, Q.Q8_0), Q.Q8_0).astype(np.float32)
+            self.assertIn(want.tobytes(), (root / "dense.bin").read_bytes())
+
     def test_q2_ple_and_large_tensors_stay_native(self):
         self.assertFalse(iq_pack.needs_bf16("blk.1.ple_key.weight", "Q2_0"))
         for name in ["blk.0.ffn_gate_exps.weight", "token_embd.weight", "output.weight",

@@ -47,7 +47,8 @@ bool native_experts_available() noexcept;
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err);
 /// ... with up at its own type (up_type == gu_type: the same as above).  Gate and up must share the activation
 /// format (vec_dot_type), so one quantized activation serves both.
-/// device_only: the layout alone - the pool's buffer limits (kNativeActBytes / kNativeHBytes) are not checked.  For a
+/// device_only: the layout alone - neither the pool's buffer limits (kNativeActBytes / kNativeHBytes) nor one
+/// activation format for gate and up - are not checked.  For a
 /// layer whose caller holds the activations in buffers of its own size (NemoChonk: n_ff 4096's down activation is
 /// past kNativeHBytes in every format - Q8_0 4352 B, Q8_K 4672; the decode's CPU lane sizes its h buffers from
 /// h_bytes, FastState::cpu_hb) or that the CPU never computes.

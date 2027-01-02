@@ -347,9 +347,11 @@ class Check(unittest.TestCase):
                                         "output": ["Q6_K"], "token_embd": ["Q8_0"]})
         self.assertEqual(rep["weights"], [0, 1])      # (shard 3 holds only the Engram table: not memory)
         self.assertEqual(rep["notes"], [])
-        # every pairing the engine has a kernel for, the FP4 experts of the unquantized sets, a Q8_0 Engram table
+        # every pairing the engine has a kernel for (Q2_K beside Q2_0 runs on the GPU alone, in Qwen4-type models: refused
+        # here, where the CPU lane computes experts too), the FP4 experts of the unquantized sets, a Q8_0 Engram table
         for g, u in sorted(H.GU_PAIRS):
-            self.assertEqual(check(ds41_tensors((g, u, ID["Q4_K"])))["problems"], [], (g, u))
+            same = H.CPU_ACT[g] == H.CPU_ACT[u]
+            self.assertEqual(not check(ds41_tensors((g, u, ID["Q4_K"])))["problems"], same, (g, u))
         self.assertEqual(check(ds41_tensors((39, 39, 39), dense=ID["BF16"]), engram=ID["Q8_0"])["problems"], [])
 
     def test_an_expert_type_without_a_kernel(self):

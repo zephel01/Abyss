@@ -138,6 +138,7 @@ Other people's 1214 GGUFs:
 ./setup-deepseek.sh --model v41-1214-huihui --download-model --dspark   # huihui-ai abliterated UD-IQ1_M (250 GB, v1.3.289)
 ./setup-deepseek.sh --model v41-1214-gsq-unc --download-model --dspark  # AtomicChat Uncensored GSQ-RCO IQ1_M (231 GB, v1.3.294)
 ./setup-deepseek.sh --model v41-1214-gsq-hh --download-model --dspark   # GSQ-RCO IQ1_M + huihui-ai's abliterated layers 8-28 (231 GB, v1.3.294)
+./setup-deepseek.sh --model v41-1214-e312 --download-model --dspark     # genomechan Uncensored GSQ-RCO IQ2_XXS, 312 experts a layer (224 GB, v1.3.337)
 ```
 
 - **unsloth** ([unsloth/DeepSeek-V4.1-Flash-1214-GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF),

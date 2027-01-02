@@ -7,6 +7,17 @@ only what changed and starts; the model is not downloaded again.
 Abyss numbers its own releases from v1.1.0 (zephel01/Abyss). v1.0.31 and older below are Project Maya's, which Abyss
 was copied from; DeepSeek V4 support (the `deepseek4` port) came on top of v1.0.31.
 
+## v1.3.337 - 2027-01-02
+
+**Two models by genomechan: `--model v41-1214-e312` and `--model agnes31-flash-abl`; Agnes-3.1-Pro is faster.**
+
+- **DeepSeek V4.1 Flash 1214 Uncensored E312** ([IQ2_XXS](https://huggingface.co/genomechan/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-IQ2_XXS-E312-DGX-Spark-GGUF), MIT): AtomicChat's Uncensored file with 312 of the 384 experts a layer, 113.6 GB plus the 110.6 GB Engram table (`v41-1214-ista-gsq`'s own file, linked
+  when it is there). RTX 5090 + 192 GB RAM: 61-84 tok/s, with `--dspark` 75-120.
+- **Agnes-3.1-Flash abliterated GSQ-RCO** ([Q4_K_XL / Q3_K_XL / IQ2_S](https://huggingface.co/genomechan/Agnes-3.1-Flash-abliterated-GSQ-RCO-GGUF), Apache-2.0) for a 32 / 24 / 16 GB GPU, with MTP drafts, pictures and tools. RTX 5090: Japanese 242-274, code 395, rewriting a file 509 tok/s at Q4_K_XL; a 36K prompt 14,684 tok/s.
+  IQ2_S is clearly weaker (5 of 10 small Python tasks; the other two solved all 10). For these files the engine reads 24 more pairs of gate / up types in a layer, each checked against a double-precision reference.
+- **Shared layers are now in a release, and on by default on AMD too** (`STRATA_GLM_SHARE_LAYERS`): identical layers of Agnes-3.1-Pro are kept once. Our Q4_K_M: RTX 5090 123 -> 137 tok/s on average, R9700 60.1 -> 64.4, experts in RAM 56.7 -> 46.0 GB, the same answers. The 67G file is as before (its repeated layers were quantized differently).
+- **The drafter of Agnes-3.1-Pro is on by default on AMD** (`--no-dflash`: off). PRs #108-#111 are merged; thank you.
+
 ## v1.3.336 - 2027-01-02
 
 **Agnes-3.1-Pro: `--model agnes31-pro`.**

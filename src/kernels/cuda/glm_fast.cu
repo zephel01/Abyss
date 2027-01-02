@@ -7644,10 +7644,13 @@ namespace {
 // themselves (unsloth's UD-IQ1_S Qwen3.8: IQ2_S / IQ2_XXS both ways), the 3-bit and the 1-bit pairs; Q4_K / Q6_K
 // (bartowski's Ling-3.2-air Q4_K_M: Q4_K gate + Q6_K up in layers 2-10); IQ3_S / Q4_K (its IQ3_XS, #62);
 // IQ3_S / IQ4_XS, Q5_K / Q6_K, IQ4_XS / Q5_K, IQ4_XS / Q6_K (orcarouter's Hy4.1-flash Mix-128G); IQ2_S / IQ3_S, IQ1_S /
-// IQ2_XS, IQ1_M / IQ2_XS (unsloth's Dynamic v3.5 Qwen4-35B-A3B: UD-IQ2_XXS, UD-IQ1_S, UD-IQ1_M)
+// IQ2_XS, IQ1_M / IQ2_XS (unsloth's Dynamic v3.5 Qwen4-35B-A3B: UD-IQ2_XXS, UD-IQ1_S, UD-IQ1_M); the K-quants, IQ4_XS, Q2_0
+// and the smallest i-quants among themselves (GSQ-RCO files that pick gate and up apart: genomechan's Agnes-3.1-Flash)
 #define GLMF_GU_PAIRS(X) X(16, 17) X(17, 16) X(16, 22) X(22, 16) X(17, 22) X(22, 17) X(18, 21) X(21, 18) X(19, 29) X(29, 19) \
     X(12, 14) X(14, 12) X(21, 12) X(12, 21) X(21, 23) X(23, 21) X(13, 14) X(14, 13) X(23, 13) X(13, 23) X(23, 14) X(14, 23) \
-    X(22, 21) X(21, 22) X(19, 17) X(17, 19) X(29, 17) X(17, 29)
+    X(22, 21) X(21, 22) X(19, 17) X(17, 19) X(29, 17) X(17, 29) \
+    X(16, 29) X(29, 16) X(10, 29) X(29, 10) X(10, 16) X(16, 10) X(10, 11) X(11, 10) X(11, 12) X(12, 11) X(12, 13) X(13, 12) \
+    X(11, 13) X(13, 11) X(10, 23) X(23, 10) X(11, 23) X(23, 11) X(12, 23) X(23, 12) X(42, 23) X(23, 42) X(10, 42) X(42, 10)
 
 bool gate_up_mixed(int gu_type, int up_type, const MoeDev& d, int k, int n_embd, int n_ff, float limit, const void* xq,
                    void* hq, const void* sh_down, int sh_type, const void* sh_hq, int n_ff_sh, float* sh_out,

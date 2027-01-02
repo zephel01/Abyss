@@ -5157,7 +5157,10 @@ bool strata::core::Glm5Model::load_pack(const std::string& pack_dir, int64_t max
             }
             NativeLayer nl;
             nl.layer = layer;
-            if (!strata::kernels::cpu::native_fmt(gu, ut, dty, g_.exp_dim(), g_.n_ff_exp, nl.fmt, err, g_.nc)) return false;
+            // (qwen4exp too is checked for the GPU alone: a layer whose gate and up take different CPU activations - Q2_K
+            // beside Q2_0, genomechan's Agnes-3.1-Flash Q3_K_XL - runs without the CPU lane, fast_cpu_lane_setup)
+            if (!strata::kernels::cpu::native_fmt(gu, ut, dty, g_.exp_dim(), g_.n_ff_exp, nl.fmt, err, g_.nc || g_.q4x))
+                return false;
             // nemochonk: the experts are up / down only (ReLU^2, no gate) - the row's gate role IS ffn_up_exps (gate_off
             // = up_off) and the blob [up | down] has no second gate/up part
             if (g_.nc) {
