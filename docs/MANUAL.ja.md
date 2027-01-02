@@ -1335,6 +1335,8 @@ v1.3.260 から画像も読めます（下記）。unsloth のファイルに入
     AD-Q4_K_M 273.3 / 308.8、258.4 / 271.1、約 28 GB。MTP のあり・なしで同じトークンでした（md5）。setup は MTP を書きます。
 - **Agnes-AI の Agnes-3.1-Flash**（[Numaro/Agnes-3.1-Flash-NumaroQ-GGUF](https://huggingface.co/Numaro/Agnes-3.1-Flash-NumaroQ-GGUF)、Apache-2.0。
   `--model agnes31-flash`、v1.3.334）：同じ構造で 48 層のモデルです。画像エンコーダーは専用のもの（リポジトリの BF16 の mmproj）を使います。
+  GPU 1 枚なら setup が MTP の下書きをオンにします。AMD でも同じです（v1.3.338。`--no-mtp` でオフ）。R9700、`agnes31-flash-abl` の
+  Q4_K_XL で、オフ / オン（tok/s）：日本語 102 / 109、コード 100 / 162、JSON 107 / 143、ファイルの書き換え 102 / 170。
   既定は Q4_K_M（26.0 GB、32 GB の GPU 向け）です。24 GB の GPU には `--quant IQ3_S`（18.8 GB）、16 GB には `IQ2_XXS`（11.9 GB）が
   あります。どれも同じ 11.5 GB の n-gram テーブルを使います。RTX 5090、32K、greedy 最大 512 トークン、MTP の下書きで（tok/s、
   日本語 / チャット / コード / JSON / ファイルの書き換え）：Q4_K_M 250〜278 / 365 / 450 / 506 / 661。24 GB に制限した IQ3_S

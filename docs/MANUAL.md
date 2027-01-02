@@ -1425,6 +1425,8 @@ n-grams.
     Setup writes MTP.
 - **Agnes-AI's Agnes-3.1-Flash** ([Numaro/Agnes-3.1-Flash-NumaroQ-GGUF](https://huggingface.co/Numaro/Agnes-3.1-Flash-NumaroQ-GGUF), Apache-2.0;
   `--model agnes31-flash`, v1.3.334): the same architecture with 48 layers, and its own image encoder (the repo's BF16 mmproj).
+  Setup turns its MTP drafts on with one GPU, AMD too (v1.3.338; `--no-mtp`: off): R9700, `agnes31-flash-abl` Q4_K_XL, off / on
+  (tok/s): Japanese 102 / 109, code 100 / 162, JSON 107 / 143, rewriting a file 102 / 170.
   The default is Q4_K_M (26.0 GB, a 32 GB GPU); `--quant IQ3_S` (18.8 GB) for a 24 GB GPU, `IQ2_XXS` (11.9 GB) for 16 GB, each
   with the same 11.5 GB n-gram table. RTX 5090, 32K, up to 512 greedy tokens, MTP drafts (tok/s, Japanese / chat / code / JSON /
   rewriting a file): Q4_K_M 250-278 / 365 / 450 / 506 / 661; IQ3_S held to 24 GB 246-257 / 298 / 374 / 413 / 488; IQ2_XXS held to

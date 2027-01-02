@@ -5062,10 +5062,37 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
                      Ly.xl.K[2], std::sqrt(eg / nr), std::sqrt(ec / nr), std::sqrt(egc / nr));
         cudaFree(dx);
         cudaFree(dout);
-    } else if (getenv("STRATA_GLM_CPU_LANE_CHECK") != nullptr) {
+    } else if (const char* ck = getenv("STRATA_GLM_CPU_LANE_CHECK"); ck != nullptr) {
+        // (a layer the CPU lane does not take - its gate and up need different CPU activations, Q2_K beside Q2_0 - is
+        // checked on the device alone, with a RAM-tier expert of its own; no such expert: said, and il_cal's check)
+        int il_ck = il_cal, ck_id = cal_id;
+        const uint8_t* ckb = cal;
+        int want = std::atoi(ck);
+        if (want > 0 && want < (int) F->L.size()) want = F->tier_of(want);   // (shared layers: the copy's)
+        if (want > 1 && want != il_cal) {
+            const uint8_t* ex = nullptr;
+            if (want >= l0_ && want < lt_ && F->has_tier(want) && F->L[(size_t) want].moe && !F->L[(size_t) want].mtp &&
+                !F->L[(size_t) want].exl3) {
+                const auto& Rw = F->rc[(size_t) F->layer_rc[(size_t) want]];
+                for (int s = 0; s < Rw.n && ex == nullptr; ++s)
+                    if (Rw.st[(size_t) s] == FastState::kRHold && Rw.key[(size_t) s] / g.n_expert == want) {
+                        ex = Rw.base + (size_t) s * Rw.stride;
+                        ck_id = Rw.key[(size_t) s] % g.n_expert;
+                    }
+            }
+            if (ex != nullptr) {
+                il_ck = want;
+                ckb = ex;
+            } else {
+                std::fprintf(stderr, "glm fast: CPU lane check: layer %d has no expert in RAM to check - layer %d "
+                                     "instead\n", want, il_cal);
+            }
+        }
         const int E = XE, FFE = g.n_ff_exp;   // (the experts' width: nemochonk's latent)
-        const auto& Ly = F->L[(size_t) il_cal];
-        const auto& nf = F->cpu_fmt[(size_t) il_cal];
+        const auto& Ly = F->L[(size_t) il_ck];
+        const bool lane = F->cpu_fmt[(size_t) il_ck].n_ff > 0;
+        const size_t gu_row = strata::qt::row_size(Ly.gu_type, E), up_row = strata::qt::row_size(Ly.up_type, E),
+                     d_row = strata::qt::row_size(Ly.d_type, FFE);
         float *dh = nullptr, *dw = nullptr, *dx = nullptr, *dout = nullptr;
         void *dxq = nullptr, *dhq = nullptr;
         cudaMalloc(&dh, (size_t) E * 4);
@@ -5079,25 +5106,25 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         cudaMemcpy(dh, h.data(), (size_t) E * 4, cudaMemcpyHostToDevice);
         cudaMemcpy(dw, ones.data(), (size_t) E * 4, cudaMemcpyHostToDevice);
         gf::rms_q8(dh, nullptr, dw, g.norm_eps, E, dx, dxq, F->cs);
-        cudaMemcpyAsync(F->scratch, cal, blob, cudaMemcpyHostToDevice, F->cs);
+        cudaMemcpyAsync(F->scratch, ckb, Ly.blob, cudaMemcpyHostToDevice, F->cs);
         const unsigned long long sp = (unsigned long long) F->scratch;
         const float one = 1.0f;
         // NVFP4: the expert's own scales (gate = up inside the SiLU, down on the sum), as a decode applies them
         const bool nv = !Ly.nv_host.empty();
-        const float sgu = nv ? Ly.nv_host[(size_t) 2 * cal_id] : 1.0f, sdn = nv ? Ly.nv_host[(size_t) 2 * cal_id + 1] : 1.0f;
+        const float sgu = nv ? Ly.nv_host[(size_t) 2 * ck_id] : 1.0f, sdn = nv ? Ly.nv_host[(size_t) 2 * ck_id + 1] : 1.0f;
         cudaMemcpyAsync(F->md.plan_ptr, &sp, 8, cudaMemcpyHostToDevice, F->cs);
         cudaMemcpyAsync(F->md.plan_w, &one, 4, cudaMemcpyHostToDevice, F->cs);
-        cudaMemcpyAsync(F->md.plan_id, &cal_id, 4, cudaMemcpyHostToDevice, F->cs);
+        cudaMemcpyAsync(F->md.plan_id, &ck_id, 4, cudaMemcpyHostToDevice, F->cs);
         cudaMemsetAsync(F->md.cpu_flag, 0, 4, F->cs);
         gf::MoeDev mdc = F->md;
         mdc.nv_scale = Ly.nv_scale;
-        gf::moe_gate_up(Ly.gu_type, mdc, 1, E, FFE, g.lim_exp(il_cal), dxq, dhq, nullptr, 0, nullptr, 0, nullptr, F->cs,
+        gf::moe_gate_up(Ly.gu_type, mdc, 1, E, FFE, g.lim_exp(il_ck), dxq, dhq, nullptr, 0, nullptr, 0, nullptr, F->cs,
                         Ly.up_type);
         gf::moe_down(Ly.d_type, mdc, 1, E, FFE, Ly.down_off, dhq, nullptr, dout, F->cs);
         cudaMemcpyAsync(xc.data(), dx, (size_t) E * 4, cudaMemcpyDeviceToHost, F->cs);
         cudaMemcpyAsync(og.data(), dout, (size_t) E * 4, cudaMemcpyDeviceToHost, F->cs);
         cudaStreamSynchronize(F->cs);
-        fast_cpu_experts(il_cal, 1, &cal, &sdn, xc.data(), oc.data(), nullptr, nv ? &sgu : nullptr);
+        if (lane) fast_cpu_experts(il_ck, 1, &ckb, &sdn, xc.data(), oc.data(), nullptr, nv ? &sgu : nullptr);
         // the reference: rows dequantised by ggml, dots in double
         const strata::qt::Traits* tg = strata::qt::traits((strata::qt::Type) Ly.gu_type);
         const strata::qt::Traits* tu = strata::qt::traits((strata::qt::Type) Ly.up_type);
@@ -5106,9 +5133,9 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         std::vector<double> hr((size_t) FFE), orf((size_t) E);
         for (int r = 0; r < FFE; ++r) {
             double gs = 0.0, us = 0.0;
-            tg->to_float(cal + (size_t) r * nf.gu_row, row.data(), E);
+            tg->to_float(ckb + (size_t) r * gu_row, row.data(), E);
             for (int i = 0; i < E; ++i) gs += (double) row[(size_t) i] * xc[(size_t) i];
-            const double lim = g.lim_exp(il_cal);
+            const double lim = g.lim_exp(il_ck);
             if (lim == (double) Glm5Geometry::kRelu2PlainLimit) {   // (nemotron_h's ReLU^2: no up rows, no clamp)
                 const double v = std::max(gs * sgu, 0.0);
                 hr[(size_t) r] = v * v;
@@ -5119,7 +5146,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
                 hr[(size_t) r] = v * v;
                 continue;
             }
-            tu->to_float(cal + Ly.gu_bytes + (size_t) r * nf.up_row, row.data(), E);
+            tu->to_float(ckb + Ly.gu_bytes + (size_t) r * up_row, row.data(), E);
             for (int i = 0; i < E; ++i) us += (double) row[(size_t) i] * xc[(size_t) i];
             gs *= sgu;
             us *= sgu;
@@ -5129,7 +5156,7 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
         }
         for (int r = 0; r < E; ++r) {
             double s = 0.0;
-            td->to_float(cal + Ly.down_off + (size_t) r * nf.d_row, row.data(), FFE);
+            td->to_float(ckb + Ly.down_off + (size_t) r * d_row, row.data(), FFE);
             for (int j = 0; j < FFE; ++j) s += (double) row[(size_t) j] * hr[(size_t) j];
             orf[(size_t) r] = s * sdn;
         }
@@ -5140,9 +5167,14 @@ bool Glm5Model::fast_cpu_lane_setup(std::string& err) {
             ec += (oc[(size_t) r] - orf[(size_t) r]) * (oc[(size_t) r] - orf[(size_t) r]);
             egc += (double) (og[(size_t) r] - oc[(size_t) r]) * (og[(size_t) r] - oc[(size_t) r]);
         }
-        std::fprintf(stderr, "glm fast: CPU lane check (layer %d, types %d/%d/%d): relative L2 error vs the double "
-                             "reference: device %.5f, CPU lane %.5f; device vs CPU lane %.5f\n", il_cal, Ly.gu_type,
-                     Ly.up_type, Ly.d_type, std::sqrt(eg / nr), std::sqrt(ec / nr), std::sqrt(egc / nr));
+        if (!lane)
+            std::fprintf(stderr, "glm fast: CPU lane check (layer %d, types %d/%d/%d): relative L2 error vs the double "
+                                 "reference: device %.5f; no CPU lane for this layer's types\n", il_ck, Ly.gu_type,
+                         Ly.up_type, Ly.d_type, std::sqrt(eg / nr));
+        else
+            std::fprintf(stderr, "glm fast: CPU lane check (layer %d, types %d/%d/%d): relative L2 error vs the double "
+                                 "reference: device %.5f, CPU lane %.5f; device vs CPU lane %.5f\n", il_ck, Ly.gu_type,
+                         Ly.up_type, Ly.d_type, std::sqrt(eg / nr), std::sqrt(ec / nr), std::sqrt(egc / nr));
         cudaFree(dh);
         cudaFree(dw);
         cudaFree(dx);

@@ -552,6 +552,21 @@ class InkDSparkStep(unittest.TestCase):
             self.assertTrue(A.mtp_q4_step(a, cfg, a.model, "Q4_K_XL", "cuda", [{"vram_gb": 32.0}]))
             self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {"STRATA_Q4X_MTP": "1"})
 
+    def test_agnes31_flash_drafts_with_mtp_on_amd_too(self):
+        # (R9700, abliterated Q4_K_XL: code 100 -> 162, Japanese 102 -> 109 tok/s; Qwen4-35B-A3B keeps its own rule)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
+            cfg = Path(d) / "c.json"
+            one, two = [{"vram_gb": 32.0}], [{"vram_gb": 32.0}] * 2
+            for key in A.AGNES31_FLASH_KEYS:
+                a = Namespace(model=key, mtp=False, no_mtp=False, dflash=False, no_dflash=False, yes=True)
+                cfg.write_text("{}", encoding="utf-8")
+                self.assertFalse(A.mtp_q4_step(a, cfg, key, "Q4_K_XL", "hip", two))
+                self.assertTrue(A.mtp_q4_step(a, cfg, key, "Q4_K_XL", "hip", one))
+                self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {"STRATA_Q4X_MTP": "1"})
+                a.no_mtp = True
+                self.assertFalse(A.mtp_q4_step(a, cfg, key, "Q4_K_XL", "hip", one))
+                self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {})
+
     def test_agnes31_flash_drafts_with_its_own_mtp_block(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
             cfg = Path(d) / "c.json"

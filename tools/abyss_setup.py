@@ -4239,7 +4239,8 @@ def dflash_q4_step(a, data: Path, cfg: Path, gpus, backend: str, quant: str) -> 
 def mtp_q4_step(a, cfg: Path, model_key: str, quant: str = "", backend: str = "cuda", gpus=None) -> bool:
     """Qwen4-35B-A3B's MTP block as the drafter: STRATA_Q4X_MTP=1 in the config - unsloth's files carry the block
     (blk.40), so nothing is downloaded - and the DFlash 2 drafter out (the engine runs one of them).  On by default for
-    UD-IQ2_XXS on one NVIDIA GPU (faster than DFlash 2 on Japanese, code and long prompts there); --mtp sets it for
+    UD-IQ2_XXS on one NVIDIA GPU (faster than DFlash 2 on Japanese, code and long prompts there) and for
+    Agnes-3.1-Flash on one GPU, AMD too (R9700, abliterated Q4_K_XL: code 100 -> 162 tok/s); --mtp sets it for
     any unsloth file, --no-mtp / --dflash keep it off.  True when the MTP block is the config's drafter (the DFlash step
     is skipped)."""
     conf = json.loads(cfg.read_text(encoding="utf-8"))
@@ -4256,7 +4257,7 @@ def mtp_q4_step(a, cfg: Path, model_key: str, quant: str = "", backend: str = "c
             save(f"MTP drafter off in {cfg.name}")
         return False
     default = ((model_key == "qwen4-35b" and quant in MTP_Q4_DEFAULT or model_key in ("dark-frost-35b", "qwen4-35b-gsq", "qwen4-35b-ja", "qwen4-35b-unc", *AGNES31_FLASH_KEYS))
-               and backend == "cuda" and len(gpus or [None]) <= 1 and not getattr(a, "dflash", False))
+               and (backend == "cuda" or backend == "hip" and model_key in AGNES31_FLASH_KEYS) and len(gpus or [None]) <= 1 and not getattr(a, "dflash", False))
     if getattr(a, "dflash", False):
         if have:
             del env["STRATA_Q4X_MTP"]
@@ -5029,7 +5030,7 @@ def main() -> int:
     ap.add_argument("--no-dflash", action="store_true", help="turn the DFlash 2 drafter off in the config (the file stays); "
                     "qwen38-27b / orcacyber-nano / qwen4-35b: do not set it up; muse-glimmer (every key), cascade3: take it out of the config")
     ap.add_argument("--mtp", action="store_true", help="(qwen4-35b, dark-frost-35b, langcohesive-35b) the model file's own MTP block as the drafter "
-                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS and dark-frost-35b): faster "
+                    "instead of DFlash 2 (STRATA_Q4X_MTP=1, nothing downloaded; the default for UD-IQ2_XXS, dark-frost-35b and agnes31-flash*): faster "
                     "Japanese and long-prompt answers, slower code than DFlash 2 at UD-Q4_K_XL (docs/MANUAL.md, Qwen4-35B-A3B)")
     ap.add_argument("--no-mtp", action="store_true", help="(qwen4-35b) take the MTP drafter out of the config (UD-IQ2_XXS: "
                     "DFlash 2 where it fits instead)")
