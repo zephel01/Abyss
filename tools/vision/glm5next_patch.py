@@ -65,23 +65,14 @@ def main():
 
     clip = m / "clip.cpp"
     edit(clip, [
-        # the SwiGLU clamp (glm5next's blocks and merger: gate <= limit, -limit <= up <= limit)
-        ("        case FFN_SILU:\n"
-         "            if (gate) {\n"
-         "                cur = ggml_swiglu_split(ctx0, cur, tmp);\n",
-         "        case FFN_SILU:\n"
-         "            if (gate) {\n"
-         "                if (hparams.ffn_clamp > 0.0f) {   // glm5next\n"
-         "                    cur = ggml_clamp(ctx0, cur, -1e30f, hparams.ffn_clamp);\n"
-         "                    tmp = ggml_clamp(ctx0, tmp, -hparams.ffn_clamp, hparams.ffn_clamp);\n"
-         "                }\n"
-         "                cur = ggml_swiglu_split(ctx0, cur, tmp);\n"),
-        # the graph
+        # the graph: GLM4V's tower with GLM-5.3's own graph (models/glm5next.cpp)
         ("        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "            {\n"
          "                builder = std::make_unique<clip_graph_glm4v>(ctx, img);\n"
          "            } break;\n",
          "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "            {\n"
          "                builder = std::make_unique<clip_graph_glm4v>(ctx, img);\n"
          "            } break;\n"
@@ -105,54 +96,63 @@ def main():
          "                        hparams.set_limit_image_tokens(min_tok, max_tok);\n"
          "                        hparams.set_warmup_n_tokens(46*46); // avoid OOM on warmup\n"
          "                        get_f32(\"clip.vision.ffn_clamp\", hparams.ffn_clamp, false);\n"
+         "                        hparams.swiglu_clamp = hparams.ffn_clamp;\n"
          "                    } break;\n"
          "                case PROJECTOR_TYPE_GLM4V:\n"
          "                    {\n"
          "                        hparams.rope_theta = 10000.0f;\n"),
         # the projector tensors are GLM-4V's
         ("            case PROJECTOR_TYPE_GLM4V:\n"
+         "            case PROJECTOR_TYPE_GLM5V:\n"
          "                {\n"
          "                    model.mm_fc_w        = get_tensor(string_format(TN_MM_PROJECTOR, \"weight\"));\n",
          "            case PROJECTOR_TYPE_GLM4V:\n"
+         "            case PROJECTOR_TYPE_GLM5V:\n"
          "            case PROJECTOR_TYPE_GLM5NEXT:\n"
          "                {\n"
          "                    model.mm_fc_w        = get_tensor(string_format(TN_MM_PROJECTOR, \"weight\"));\n"),
         # embedding size
         ("        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "            return ctx->model.mm_ffn_down_w->ne[1];\n",
          "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "        case PROJECTOR_TYPE_GLM5NEXT:\n"
          "            return ctx->model.mm_ffn_down_w->ne[1];\n"),
-        # 2D positions (merge-window order)
-        ("        case PROJECTOR_TYPE_QWEN3VL:\n"
+        # output token grid x and y (two switches with the same label list)
+        ("        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
+         "        case PROJECTOR_TYPE_PADDLEOCR:\n",
          "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
+         "        case PROJECTOR_TYPE_GLM5NEXT:\n"
+         "        case PROJECTOR_TYPE_PADDLEOCR:\n"),
+        # patch count (two conv frames)
+        ("        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
+         "        case PROJECTOR_TYPE_YOUTUVL:\n"
+         "        case PROJECTOR_TYPE_MUSE_GLIMMER:\n",
+         "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
+         "        case PROJECTOR_TYPE_GLM5NEXT:\n"
+         "        case PROJECTOR_TYPE_YOUTUVL:\n"
+         "        case PROJECTOR_TYPE_MUSE_GLIMMER:\n"),
+        # 2D positions (merge-window order)
+        ("        case PROJECTOR_TYPE_QWEN2VL:\n"
+         "        case PROJECTOR_TYPE_QWEN3VL:\n"
+         "        case PROJECTOR_TYPE_LING3VL:\n"
+         "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "            {\n"
          "                const int merge_ratio = hparams.n_merge;\n",
+         "        case PROJECTOR_TYPE_QWEN2VL:\n"
          "        case PROJECTOR_TYPE_QWEN3VL:\n"
+         "        case PROJECTOR_TYPE_LING3VL:\n"
          "        case PROJECTOR_TYPE_GLM4V:\n"
+         "        case PROJECTOR_TYPE_GLM5V:\n"
          "        case PROJECTOR_TYPE_GLM5NEXT:\n"
          "            {\n"
          "                const int merge_ratio = hparams.n_merge;\n"),
-        # patch count (two conv frames)
-        ("        case PROJECTOR_TYPE_GLM4V:\n"
-         "        case PROJECTOR_TYPE_YOUTUVL:\n"
-         "        case PROJECTOR_TYPE_MUSE_GLIMMER:\n"
-         "            {\n"
-         "                // dynamic size (2 conv, so double patch size)\n",
-         "        case PROJECTOR_TYPE_GLM4V:\n"
-         "        case PROJECTOR_TYPE_GLM5NEXT:\n"
-         "        case PROJECTOR_TYPE_YOUTUVL:\n"
-         "        case PROJECTOR_TYPE_MUSE_GLIMMER:\n"
-         "            {\n"
-         "                // dynamic size (2 conv, so double patch size)\n"),
-    ])
-    # output grid width and height (two switches with the same label list)
-    edit(clip, [
-        ("        case PROJECTOR_TYPE_GLM4V:\n"
-         "        case PROJECTOR_TYPE_PADDLEOCR:\n",
-         "        case PROJECTOR_TYPE_GLM4V:\n"
-         "        case PROJECTOR_TYPE_GLM5NEXT:\n"
-         "        case PROJECTOR_TYPE_PADDLEOCR:\n"),
     ], count=None)
     edit(m / "mtmd.cpp", [
         ("            case PROJECTOR_TYPE_GLM4V:\n"
