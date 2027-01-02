@@ -9,7 +9,7 @@
 // hundred 4 KB reads - and only layers whose samples agree are compared whole.  That result is kept in the pack's folder
 // (shared_layers.txt) with the files' sizes and times, so the whole comparison runs once.
 //
-// STRATA_GLM_SHARE_LAYERS=0: off; =1: on where it is off by default (the AMD build, until it is measured there).
+// STRATA_GLM_SHARE_LAYERS=0: off (a copy each).  On by default on NVIDIA and AMD (measured on an RTX 5090 and an R9700).
 // qwen4exp on one device only.
 #include "glm_fast_state.hpp"
 #include "glm_pool_pin.hpp"
@@ -35,11 +35,7 @@ void Glm5Model::find_shared_layers() {
     FastState* F = fast_;
     const Glm5Geometry& g = g_;
     F->tl.clear();
-#if defined(STRATA_USE_HIP)
-    bool on = false;
-#else
     bool on = true;
-#endif
     if (const char* v = getenv("STRATA_GLM_SHARE_LAYERS"); v != nullptr && v[0] != '\0') on = std::atoi(v) != 0;
     if (!on || !g.q4x || l0_ != 0 || l1_ != g.n_layers || exl3_ || g.n_expert <= 0) return;
 
