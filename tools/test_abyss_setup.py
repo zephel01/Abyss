@@ -528,6 +528,30 @@ class InkDSparkStep(unittest.TestCase):
         self.assertEqual((A.AGNES31_MMPROJ["repo"], A.AGNES31_MMPROJ["revision"]), (m["repo"], m["revision"]))
         self.assertNotEqual(A.AGNES31_MMPROJ["file"][2], A.QWEN4_MMPROJ["file"][2])
 
+    def test_agnes31_flash_abliterated_shares_one_table_and_drafts_with_mtp(self):
+        m = A.MODELS["agnes31-flash-abl"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        self.assertEqual((m["quant"], m["pack_args"], sorted(m["quants"])),
+                         ("Q4_K_XL", ["--fast"], sorted(m["files_by_quant"])))
+        tables = set()
+        for q, files in m["files_by_quant"].items():
+            (p1, s1, h1), table = files
+            self.assertTrue(p1.startswith(q + "/") and p1.endswith(f"-{q}-00001-of-00002.gguf") and len(h1) == 64)
+            self.assertEqual(m["gb_by_quant"].get(q, m["gb"]), -(-(s1 + table[1]) // 10 ** 9))
+            tables.add(table)
+        self.assertEqual(len(tables), 1)
+        self.assertIn("-engram-", tables.pop()[0])   # (the name iq_pack.py looks for beside shard 1)
+        for keys in (A.QWEN4_KEYS, A.QWEN4_MTP_IN_FILE, A.AGNES31_FLASH_KEYS):
+            self.assertIn("agnes31-flash-abl", keys)
+        self.assertEqual((A.AGNES31_ABL_MMPROJ["repo"], A.AGNES31_ABL_MMPROJ["revision"]), (m["repo"], m["revision"]))
+        self.assertNotEqual(A.AGNES31_ABL_MMPROJ["file"][2], A.AGNES31_MMPROJ["file"][2])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
+            cfg = Path(d) / "c.json"
+            cfg.write_text("{}", encoding="utf-8")
+            a = Namespace(model="agnes31-flash-abl", mtp=False, no_mtp=False, dflash=False, no_dflash=False, yes=True)
+            self.assertTrue(A.mtp_q4_step(a, cfg, a.model, "Q4_K_XL", "cuda", [{"vram_gb": 32.0}]))
+            self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["env"], {"STRATA_Q4X_MTP": "1"})
+
     def test_agnes31_flash_drafts_with_its_own_mtp_block(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(A, "S"):
             cfg = Path(d) / "c.json"
@@ -4447,6 +4471,20 @@ class SameBytesRepos(unittest.TestCase):
             self.assertEqual(len(pairs), 7)
             self.assertTrue(all(Path(x[0]).name == Path(y[0]).name and len(x[2]) == 64 for x, y in pairs))
             self.assertEqual([x[2] == y[2] for x, y in pairs], [True] * 3 + [False] * 4)
+
+    def test_e312_takes_istas_engram_file(self):
+        m, src = A.MODELS["v41-1214-e312"], A.MODELS["v41-1214-ista-gsq"]
+        self.assertEqual(A.REVISIONS[m["repo"]], m["revision"])
+        self.assertTrue(all("v41-1214-e312" in k for k in (A.V41_KEYS, A.DSPARK_1214_KEYS)))
+        self.assertNotIn("v41-1214-e312", A.V41_1017_KEYS)
+        self.assertNotIn("v41-1214-e312", A.ABL_FILES)
+        files = m["files_by_quant"]["IQ2_XXS"]
+        self.assertEqual([f[0][-19:] for f in files], [f"{k:05d}-of-00006.gguf" for k in range(1, 7)])
+        self.assertEqual(m["gb"], -(-sum(f[1] for f in files) // 10 ** 9))
+        repo, mdir, (eng,) = A.engram_from_group(m, Path("/m"))
+        self.assertEqual((repo, mdir), (src["repo"], Path("/m")))
+        self.assertIn(eng, src["files_by_quant"]["IQ1_M"])
+        self.assertEqual(A.iq_pack_args(m, Path("/m"))[-2:], ["--engram", str(Path("/m") / eng[0])])
 
     def test_huihui_links_unsloths_shard(self):
         hh = A.MODELS["v41-1214-huihui"]["files_by_quant"]["UD-IQ1_M"]
