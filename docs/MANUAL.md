@@ -2653,7 +2653,10 @@ model's Qwen3-Coder style `<tool_call><function=...>` blocks) come back as OpenA
 `./setup-deepseek.sh --model ling33` (Xylolabs' IQ2_M, 194.4 GB) writes `abyss-ling33-iq2_m.json`: a 65,536 context, temperature 1.0,
 top_p 0.95, top_k 20, the disk tail skip at 3; it asks about images (the repo's 0.9 GB mmproj on `abyss-vision`; `--no-vision` skips
 it). The experts are 176 GB: 9-24 tok/s on an RTX 5090 with a 60 GB RAM tier, and made for 192 GB of RAM. Conversation slots work as on
-Ling-3.2-air; `STRATA_LING_MTP` does not apply. NVIDIA, one GPU. What was measured: [MODELS](MODELS.md#ling-33-flash-beta).
+Ling-3.2-air; `STRATA_LING_MTP` does not apply. Adaptive n-gram/copy drafts are on for Ling by default (up to 5 drafts a window,
+verified on the token path; `STRATA_Q35_COPY_K=0` or `STRATA_DS4_SPEC=0` turns drafting off): the greedy answer equals the token
+path's under `STRATA_DETERMINISTIC=1` and `STRATA_GLM_TAIL_SKIP=0` (`STRATA_GLM_TAIL_SKIP=0 python3 tools/spec_exact_check.py
+<config>`). NVIDIA, one GPU. What was measured: [MODELS](MODELS.md#ling-33-flash-beta).
 
 ## GLM-5.4 (beta)
 

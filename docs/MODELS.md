@@ -456,7 +456,7 @@ Measured 2026-12-26 (RTX 5090 at PCIe Gen4 x4, 121 GB RAM, a 60 GB RAM tier, muc
   are with it, the KL without: its cost on this model is not measured. `STRATA_GLM_TAIL_SKIP=0` turns it off (slower).
 - Through the server: Japanese, a second turn, a tool call and its result, a math question with thinking on and off, a picture (text,
   colors, shapes, positions), needles in 5.6K / 14K / 24K tokens, two 9K conversations taking turns. The context is set to 65,536.
-- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. No drafts yet (the repo's DSpark file is not used).
+- It thinks unless a request says `"chat_template_kwargs": {"enable_thinking": false}`. No learned drafter yet (the repo's DSpark file is not used); adaptive n-gram/copy drafts are on by default.
 
 ### MemT-1.0-Nano (beta, v1.3.204)
 

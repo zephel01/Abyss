@@ -273,9 +273,9 @@ bool Glm5Model::verify_ready() const {
         if ((m->g_.v41 || m->g_.qwen35()) && F->defer) return false;   // (no deferral)
         // (one part; qwen4exp's window crosses a split as its token does: verify_part_q4x's hop)
         if ((m->g_.v41 || (m->g_.qwen35() && !m->g_.q4x)) && (m->split_next_ != nullptr || m != this)) return false;
-        // (ling: the window only with its NextN drafter - STRATA_LING_MTP - so nothing changes without it; one part,
-        // no refusal edit)
-        if (m->g_.ling && (m->mtp_il_ < 0 || m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;
+        // (ling: one part, no refusal edit; the window serves its NextN drafter and the n-gram/copy repeats even
+        // without a drafter)
+        if (m->g_.ling && (m->split_next_ != nullptr || m != this || m->abl_loaded())) return false;
         // (nemochonk: the window only with its MTP drafter - verify_part_nc; one part, no refusal edit)
         if (m->g_.nh) {   // (nemotron_h: verify_part_nh - with or without a drafter; STRATA_NH_WINDOW=0: a token at a time)
             static const bool on = [] { const char* v = getenv("STRATA_NH_WINDOW"); return v == nullptr || std::atoi(v) != 0; }();
@@ -2559,7 +2559,8 @@ bool Glm5Model::verify_part_ds32(const std::vector<int32_t>& toks, int64_t p0, s
     return true;
 }
 
-// ling's (one part, STRATA_LING_MTP): every column through the token path's kernels - the KDA layers' kda_prep /
+// ling's (one part; the NextN drafter - STRATA_LING_MTP - and the n-gram/copy repeats without one): every column
+// through the token path's kernels - the KDA layers' kda_prep /
 // kda_rec, the MLA layers' rope / prep / absorb / attend / out, the norms, swiglu, the routes and experts - a column at
 // a time where the token path's kernel reads or writes a state (the conv rows, the recurrence, the latent cache), and
 // the GEMVs over the columns at once through glm_mvn (mv()'s sums a column, the weights read once).  The KDA states as
@@ -2578,7 +2579,10 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
     const auto Rt = [&](int t) { return V->R + (size_t) t * 2 * E; };
     const auto xq_t = [&](int t) { return (uint8_t*) V->xq + (size_t) t * q8e; };
     V->q35_p0 = p0;
-    for (int t = 0; t < T; ++t) V->q35_toks[t] = toks[(size_t) t];
+    for (int t = 0; t < T; ++t) {
+        V->q35_toks[t] = toks[(size_t) t];
+        V->md[(size_t) t].scratch = V->scr_set[std::min(t, V->n_scr)];
+    }
     if (q35_mtp_on() && !q35_mtp_pend_commit(toks[0], err)) return false;   // (the drafter: the last position's row)
     int li = 0;
     for (int il = l0_; il < l1_; ++il) {
@@ -2614,11 +2618,19 @@ bool Glm5Model::verify_part_ling(const std::vector<int32_t>& toks, int64_t p0, s
                              g.kda_lb, V->lg_scr + C, H, g.kda_head_dim, g.d_conv, s);
                 gf::kda_rec(V->lg_scr, V->lg_scr + DI, V->lg_scr + 2 * DI, V->lg_scr + C, beta + (size_t) t * H,
                             Ly.gdn_state, V->q35_z + (size_t) t * DI, Ly.ssm_norm, g.norm_eps, H, g.kda_head_dim,
-                            (uint8_t*) V->q35_yq + (size_t) t * q8d, s);
+                            (uint8_t*) V->q35_yq + (size_t) t * q8d, s, nullptr, V->q35_o + (size_t) t * DI);
             }
-            gf::MvJob o = {Ly.out.q, V->q35_yq, nullptr, V->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
+            gf::MvJob o = {Ly.out.q, V->q35_yq, V->q35_o, V->mixer, nullptr, 1.0f, Ly.out.type, DI, E};
             if (!glm_mvn(&o, 1, T, s)) { err = "ling verify: the KDA output"; return false; }
             ++li;
+        } else if (g.ling_csa) {
+            // (the token path a column: the prompt mixer's tensor-core GEMMs and prompt attention part from it)
+            for (int t = 0; t < T; ++t) {
+                cudaMemcpyAsync(F->x, V->x + (size_t) t * E, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+                cudaMemcpyAsync(F->xq, xq_t(t), q8e, cudaMemcpyDeviceToDevice, s);
+                if (!fast_ling_csa(il, p0 + t, err)) return false;
+                cudaMemcpyAsync(V->mixer + (size_t) t * E, F->mixer, (size_t) E * sizeof(float), cudaMemcpyDeviceToDevice, s);
+            }
         } else {
             gf::MvJob j[3];
             j[0] = {Ly.lg_wq.q, V->xq, V->x, V->q35_qf, nullptr, 1.0f, Ly.lg_wq.type, E, HQ};
